@@ -2799,6 +2799,8 @@ const nwByTime = (entries, timeOf) => (entries || []).map((e, i) => ({ e, i, t: 
   .sort((a, b) => (a.t == null) - (b.t == null) || (a.t != null && b.t != null && a.t !== b.t ? (a.t < b.t ? -1 : 1) : a.i - b.i))
   .map(x => x.e);
 
+// nwBarNow: the bar showing now (a one-tap Ledger done after a log takes over that bar's Undo, so one Undo takes back both).
+Object.assign(window, { nwBarNow: () => nwBar.cur });
 Object.assign(window, { nwContext, useDraft, useDraftForm, nwDrafts, nwAddNote, nwListNotes, nwRemoveNote, nwNotesKey, nwSetContext, nwLog, nwShowBar, useBusy, nwWhereText, nwByTime, nwDayKey, nwHM, nwNewId, NwSavedBar, NwQuickNote, NwStepNote });
   </script>
 
@@ -11780,30 +11782,37 @@ function RejuvenateScreen({ onLog, onClose }) {
 // ─────────────────────────────────────────────────────
 // PAUSE, CONTAIN, RETURN (Nov 25, 2026 session with Dr. Shobha)
 // For a cascade: the racing thoughts between tasks (the task plus the feeling, the thought, what will happen).
-// The cascade goes to the Brain Dump; the tasks themselves belong in Today's three.
+// The cascade goes to the Brain Dump as a note. The tasks that came up go there too, as task: lines, one per task
+// (his Nov 26 note), so they reach the Ledger; the cascade itself stays in its own box.
 // ─────────────────────────────────────────────────────
 function CascadeScreen({ onLog, onClose }) {
   const [stage, setStage] = useState('pause'); // pause | contain | return
   const [text, setText, clearText] = window.useDraft('practice', 'cascade', '');
   const [next, setNext, clearNext] = window.useDraft('practice', 'cascade-return', '');
+  const [tasks, setTasks, clearTasks] = window.useDraft('practice', 'cascade-tasks', '');
   const [msg, setMsg] = useState('');
   const [parked, setParked] = useState(false);
+  const [taskN, setTaskN] = useState(0);
   const [busy, wrap] = window.useBusy();
   const park = wrap(async () => {
     const t = text.trim();
-    if (t && window.nwBrainDump && window.nwBrainDump.add) {
-      const c = window.nwBrainDump.add(`Cascade: ${t}`, 'note:');
-      const where = await c.saved;
-      if (where === false) { setMsg('Nothing was stored: this device is full. Copy the text somewhere safe.'); return; }
+    const tl = tasks.split('\n').map(x => x.trim()).filter(Boolean);
+    if ((t || tl.length) && window.nwBrainDump && window.nwBrainDump.add) {
+      const adds = [];
+      if (t) adds.push(window.nwBrainDump.add(`Cascade: ${t}`, 'note:'));
+      if (tl.length) adds.push(window.nwBrainDump.add(tl.join('\n'), 'task:'));
+      const wheres = await Promise.all(adds.map(c => c.saved));
+      if (wheres.some(w => w === false)) { setMsg('Nothing was stored: this device is full. Copy the text somewhere safe.'); return; }
       if (pOnline() && window.nwGoogle && window.nwGoogle.token()) { try { await window.nwBrainDump.sendWaiting(); } catch (_) {} }
-      setParked(true);
-      clearText();
+      setParked(!!t); setTaskN(tl.length);
+      if (t) clearText();
+      if (tl.length) clearTasks();
     }
     setStage('contain-done');
   });
   const finish = wrap(async () => {
     const n = next.trim();
-    const ok = await onLog({ practiceId: 'pause-contain-return', source: 'app-cascade', note: `${parked ? 'Cascade parked in the Brain Dump. ' : ''}Return: ${n || '(not written)'}` });
+    const ok = await onLog({ practiceId: 'pause-contain-return', source: 'app-cascade', note: `${parked ? 'Cascade parked in the Brain Dump. ' : ''}${taskN ? `${taskN} task${taskN === 1 ? '' : 's'} to the Brain Dump. ` : ''}Return: ${n || '(not written)'}` });
     if (ok) { clearNext(); onClose(); }
   });
   return (
@@ -11820,15 +11829,17 @@ function CascadeScreen({ onLog, onClose }) {
       {stage === 'contain' && (
         <div>
           <div style={pLabel}>Contain</div>
-          <div style={{ fontSize: 16, color: PC.text, marginBottom: 8 }}>Put the cascade here: the feeling, the thought, what you think will happen. Not the tasks.</div>
+          <div style={{ fontSize: 16, color: PC.text, marginBottom: 8 }}>Put the cascade here: the feeling, the thought, what you think will happen.</div>
           <textarea aria-label="The cascade" value={text} onChange={e => setText(e.target.value)} rows={4} style={{ width: '100%', fontSize: 16, padding: 10, borderRadius: 8, border: `1px solid ${PC.border}`, background: PC.card, color: PC.text, boxSizing: 'border-box' }} />
-          <button style={pBtn('solid', { width: '100%', marginTop: 8 })} disabled={busy} onClick={park}>{text.trim() ? 'Put it in the Brain Dump' : 'Skip writing it'}</button>
+          <div style={{ fontSize: 16, color: PC.text, margin: '12px 0 8px' }}>Tasks that came up, one per line. They go to the Brain Dump as task: lines, so they reach the Ledger.</div>
+          <textarea data-pr-cascade-tasks aria-label="Tasks that came up" value={tasks} onChange={e => setTasks(e.target.value)} rows={3} style={{ width: '100%', fontSize: 16, padding: 10, borderRadius: 8, border: `1px solid ${PC.border}`, background: PC.card, color: PC.text, boxSizing: 'border-box' }} />
+          <button style={pBtn('solid', { width: '100%', marginTop: 8 })} disabled={busy} onClick={park}>{text.trim() || tasks.trim() ? 'Put it in the Brain Dump' : 'Skip writing it'}</button>
           {msg && <div style={{ fontSize: 14, color: PC.muted, marginTop: 8 }}>{msg}</div>}
         </div>
       )}
       {stage === 'contain-done' && (
         <div>
-          <div style={{ fontSize: 18, color: PC.text, marginBottom: 12 }}>{parked ? "It's in the Brain Dump. " : ''}Make one physical gesture to close it (close the laptop lid, put the phone face down). Then 30 seconds to feel the lightness.</div>
+          <div style={{ fontSize: 18, color: PC.text, marginBottom: 12 }}>{parked || taskN ? `It's in the Brain Dump${taskN ? `, with ${taskN} task${taskN === 1 ? '' : 's'} as task: lines for the Ledger` : ''}. ` : ''}Make one physical gesture to close it (close the laptop lid, put the phone face down). Then 30 seconds to feel the lightness.</div>
           <button style={pBtn('solid', { width: '100%' })} onClick={() => setStage('return')}>Next</button>
         </div>
       )}
@@ -12490,11 +12501,33 @@ async function pReadJoys() {
   return out.sort((a, b) => `${b.iso} ${b.time}`.localeCompare(`${a.iso} ${a.time}`));
 }
 
+// ── When it happened (his Nov 28 note: "a date AND time picker for Joy, went wrong, Predict, Dump") ──
+// Untouched it means now, at the moment of saving (it shows the current date and time and keeps up with the clock);
+// a picked date or time is used as it is. value: null (now) or { date: 'YYYY-MM-DD', time: 'HH:MM' }.
+function NwWhen({ value, onChange, timeId }) {
+  const [, tick] = useState(0);
+  useEffect(() => { if (value) return undefined; const iv = setInterval(() => tick(x => x + 1), 30000); return () => clearInterval(iv); }, [value]);
+  const now = new Date();
+  const date = value ? value.date : pLocalISO(now), time = value ? value.time : pTimeHM(now);
+  return (
+    <div data-nw-when style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
+      <input aria-label="Date" type="date" value={date} max={pLocalISO(now)} onChange={e => e.target.value && onChange({ date: e.target.value, time })} style={{ ...nwQuickInput, minHeight: 34, width: 150 }} />
+      <input id={timeId} aria-label="Time" type="time" value={time} onChange={e => e.target.value && onChange({ date, time: e.target.value })} style={{ ...nwQuickInput, minHeight: 34, width: 110 }} />
+      {value && <button data-nw-when-now style={{ ...nwQuickBtn, minHeight: 34, padding: '4px 10px' }} onClick={() => onChange(null)}>Now</button>}
+    </div>
+  );
+}
+// The moment an entry happened: now, or the picked local date and time.
+function nwWhenDate(v) { return v && /^\d{4}-\d{2}-\d{2}$/.test(v.date || '') && /^\d\d:\d\d$/.test(v.time || '') ? new Date(`${v.date}T${v.time}:00`) : new Date(); }
+// Its Brain Dump line: stamped with that time. On another day it goes under that day's heading when the doc has it,
+// and its stamp has the date (so it never reads as today's).
+function nwWhenDump(v, d) { if (!v) return {}; const iso = pLocalISO(d); return iso !== pLocalISO() ? { at: d.toISOString(), day: iso, dated: true } : { at: d.toISOString() }; }
+
 function JoyPanel({ tab, onDone }) {
   const [what, setWhat, clearWhat] = window.useDraft(tab, 'joy-what', '');
   const [who, setWho, clearWho] = window.useDraft(tab, 'joy-who', []);
   const [typed, setTyped, clearTyped] = window.useDraft(tab, 'joy-newname', '');
-  const [time, setTime] = useState(pTimeHM());
+  const [whenV, setWhenV] = useState(null);
   const names = pUseJoyNames();
   const [busy, wrap] = window.useBusy();
   const [msg, setMsg] = useState('');
@@ -12510,9 +12543,10 @@ function JoyPanel({ tab, onDone }) {
       run: async () => {
         try {
           const bd = nwDumpLineId();
-          const { doc, entry } = await pAddJoy({ what, who: names2, time, bd });
+          const d = nwWhenDate(whenV);
+          const { doc, entry } = await pAddJoy({ what, who: names2, date: d, time: pTimeHM(d), bd });
           const mk = pMonthKey(new Date(entry.at));
-          nwDumpLine('joy:', nwJoyLine(entry), { id: bd });
+          nwDumpLine('joy:', nwJoyLine(entry), { id: bd, ...nwWhenDump(whenV, d) });
           return {
             where: pWhere.get(doc) || 'cloud', ref: { id: entry.id, what: summary },
             undo: async () => { const d = await pUpdate(P_KEYS.joy(mk), null, (x) => { x.entries = (x.entries || []).filter(e => e.id !== entry.id); return x; }); nwDumpLineTakeBack(bd); return pWhere.get(d) || 'cloud'; },
@@ -12520,7 +12554,7 @@ function JoyPanel({ tab, onDone }) {
         } catch (e) { setMsg(`Not saved: ${e.message}`); return null; }
       },
     });
-    if (r && r.where) { clearWhat(); clearWho(); clearTyped(); setMsg(''); onDone && onDone(); }
+    if (r && r.where) { clearWhat(); clearWho(); clearTyped(); setWhenV(null); setMsg(''); onDone && onDone(); }
   });
   return (
     <div data-nw-joy>
@@ -12535,8 +12569,7 @@ function JoyPanel({ tab, onDone }) {
         <button style={nwQuickBtn} onClick={addTyped}>Add name</button>
       </div>
       <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8 }}>
-        <label htmlFor="nw-joy-time" style={{ fontSize: 13, color: '#9ca3af' }}>Time</label>
-        <input id="nw-joy-time" type="time" value={time} onChange={e => setTime(e.target.value)} style={{ ...nwQuickInput, minHeight: 36, width: 120 }} />
+        <NwWhen value={whenV} onChange={setWhenV} timeId="nw-joy-time" />
         <button style={{ ...nwQuickBtn, ...nwQuickBtnOn, marginLeft: 'auto' }} disabled={busy || !what.trim()} onClick={save}>Save joy</button>
       </div>
       {msg && <div role="alert" style={{ fontSize: 13, color: '#fca5a5', marginTop: 6 }}>{msg}</div>}
@@ -13018,6 +13051,7 @@ function nwOpPreview(op) {
   if (op.kind === 'done') return { title: `Mark done: ${op.parent} · ${nwStepLabel(op.stepNum)}`, lines: [`Done → TRUE`, `Completed_At → ${op.completedAt}`, ...(op.actualMins ? [`Actual_Mins → ${op.actualMins}`] : []), ...(op.moveTo ? [`Bucket → ${op.moveTo} (all ${op.moveCount} step${op.moveCount === 1 ? '' : 's'} of this task: it was the last open step)`] : [])] };
   if (op.kind === 'comment') return { title: `Add a comment: ${op.parent} · ${nwStepLabel(op.stepNum)}`, lines: [`Comments → add a new line at the end: ${op.line}`] };
   if (op.kind === 'unstep') return { title: `Undo the new step: ${op.parent} · ${nwStepLabel(op.stepNum)}`, lines: [`Empties the cells the app wrote in that row: ${op.cols.join(', ')}`] };
+  if (op.kind === 'undone') return { title: `Mark not done: ${op.parent} · ${nwStepLabel(op.stepNum)}`, lines: [`Done → FALSE`, `Completed_At → emptied`, ...(op.clearActual ? [`Actual_Mins → emptied`] : []), ...((op.restore || []).length ? [`Bucket → back to what it was (${op.restore.length} step${op.restore.length === 1 ? '' : 's'})`] : [])] };
   if (op.kind === 'step') return { title: `Add a step to ${op.parent}`, lines: [`New row at the end: Step_Num ${op.row.Step_Num} · ${op.row.Step_Action}`, `Parent_Task, Bucket, Domain copied from the task`] };
   return { title: `Add a task: ${op.parent}`, lines: op.rows.map(r => `New row at the end: Step_Num ${r.Step_Num} · ${r.Step_Action}`).concat([`Bucket: ${op.rows[0].Bucket || '(none)'} · Domain: ${op.rows[0].Domain || '(none)'}`]) };
 }
@@ -13093,10 +13127,24 @@ async function nwLedgerApply(op) {
     const cells = [{ col: 'Done', row: row.row, value: true }, { col: 'Completed_At', row: row.row, value: op.completedAt }];
     if (op.actualMins) cells.push({ col: 'Actual_Mins', row: row.row, value: op.actualMins });
     // Last open step of the task (checked again on this fresh read): the task moves to the Done Log bucket.
+    // Each moved step's old bucket is returned, so an Undo can put it back.
+    const moved = [];
     if (op.moveTo) {
       const sib = parsed.rows.concat(parsed.workRows || []).filter(x => String(x.Parent_Task).trim() === String(row.Parent_Task).trim());
-      if (sib.every(x => x.row === row.row || nwIsDone(x))) sib.forEach(x => cells.push({ col: 'Bucket', row: x.row, value: op.moveTo }));
+      if (sib.every(x => x.row === row.row || nwIsDone(x))) sib.forEach(x => { cells.push({ col: 'Bucket', row: x.row, value: op.moveTo }); moved.push({ stepNum: x.Step_Num, stepAction: x.Step_Action, from: x.Bucket || '' }); });
     }
+    await nwLedgerBatchWrite(id, parsed, cells);
+    return { moved };
+  } else if (op.kind === 'undone') {
+    // Undo of a mark-done (or "Not done" on a done step): Done → FALSE, Completed_At emptied (and Actual_Mins when this
+    // app wrote it), and the steps a done moved to the Done Log go back to the bucket each was in.
+    const cells = [{ col: 'Done', row: row.row, value: false }, { col: 'Completed_At', row: row.row, value: '' }];
+    if (op.clearActual) cells.push({ col: 'Actual_Mins', row: row.row, value: '' });
+    const every = parsed.rows.concat(parsed.workRows || []);
+    (op.restore || []).forEach(m => {
+      const hit = every.find(x => String(x.Parent_Task).trim() === String(op.parent).trim() && nwStepNo(x.Step_Num) === nwStepNo(m.stepNum) && String(x.Step_Action || '').trim() === String(m.stepAction || '').trim());
+      if (hit && m.from) cells.push({ col: 'Bucket', row: hit.row, value: m.from });
+    });
     await nwLedgerBatchWrite(id, parsed, cells);
   } else if (op.kind === 'comment') {
     const cur = String(row.Comments || '');
@@ -13137,7 +13185,7 @@ async function nwLedgerSend(op) {
     nwPendingSet([...nwPending(), { id: pid, at: new Date().toISOString(), op }]);
     return { ok: true, where: 'device-only', pending: pid };
   }
-  try { const done = await nwLedgerApply(op); await nwLedgerLoad(); return { ok: true, where: 'cloud', wrote: done && done.wrote }; }
+  try { const done = await nwLedgerApply(op); await nwLedgerLoad(); return { ok: true, where: 'cloud', wrote: done && done.wrote, moved: done && done.moved }; }
   catch (e) {
     if (e.code === 'offline') { nwPendingSet([...nwPending(), { id: `lp_${Date.now().toString(36)}`, at: new Date().toISOString(), op }]); return { ok: true, where: 'device-only' }; }
     return { ok: false, error: e.code === 'no-link' ? nwGErr(e) : (e.code && /formula-col|never|no-col|no-match/.test(e.code) ? e.message : nwGErr(e, 'Sheets')) };
@@ -13164,6 +13212,65 @@ function nwLedgerAddStep(op, setErr) {
   });
 }
 const nwLedgerDoneBar = (op, where) => window.nwShowBar({ tab: 'practice', mode: 'saved', what: `Ledger: ${nwOpSummary(op)}`, where: where === 'cloud' ? 'cloud' : 'device-only', ref: { what: `Ledger: ${nwOpSummary(op)}` } });
+// The op that takes back one mark-done: moved is what the done returned (the steps it moved to the Done Log, with their old buckets).
+const nwMakeUndoneOp = (op, moved) => ({ kind: 'undone', parent: op.parent, stepNum: op.stepNum, stepAction: op.stepAction, row: op.row, ...(op.actualMins ? { clearActual: true } : {}), restore: moved || [] });
+// Marking a Ledger step done is one tap (his Nov 28 note: no "Confirm and send"): written at once, with the Saved bar's
+// Undo, which marks it not done again. Offline it waits like any other change, and Undo takes it off the waiting list.
+// prev: the bar that the same tap just showed (Today's three or What now? logged first), so one Undo takes back both.
+function nwLedgerMarkDone(op, setErr, prev) {
+  const what = `Ledger: ${nwOpSummary(op)}`;
+  return window.nwLog({
+    tab: 'practice', what, scope: 'ledger-done', sig: `${op.parent}|${op.stepNum}|${op.stepAction}`,
+    run: async () => {
+      const r = await nwLedgerSend(op);
+      if (!r.ok) { setErr && setErr(r.error); return null; }
+      setErr && setErr('');
+      const undo = async () => {
+        let where;
+        if (r.pending) { nwPendingSet(nwPending().filter(x => x.id !== r.pending)); where = 'device-only'; }
+        else {
+          const u = await nwLedgerSend(nwMakeUndoneOp(op, r.moved));
+          if (!u.ok) throw new Error(u.error);
+          where = u.where;
+        }
+        if (prev && typeof prev.undo === 'function') { const w = await prev.undo(); if (w !== 'cloud') where = w || where; }
+        return where === 'cloud' ? 'cloud' : (where ? 'device-only' : false);
+      };
+      return { where: r.where === 'cloud' ? 'cloud' : 'device-only', undo, ref: { what }, ...(prev && prev.addNote ? { addNote: prev.addNote } : {}) };
+    },
+  });
+}
+// "Not done" on a step that is already done: one tap; the Saved bar's Undo marks it done again with its old Completed_At.
+function nwLedgerMarkNotDone(r, setErr) {
+  const op = { kind: 'undone', parent: r.Parent_Task, stepNum: r.Step_Num, stepAction: r.Step_Action, row: r.row, restore: [] };
+  const what = `Ledger: ${nwOpSummary(op)}`;
+  return window.nwLog({
+    tab: 'practice', what, scope: 'ledger-undone', sig: `${op.parent}|${op.stepNum}|${op.stepAction}`,
+    run: async () => {
+      const s = await nwLedgerSend(op);
+      if (!s.ok) { setErr && setErr(s.error); return null; }
+      setErr && setErr('');
+      const undo = async () => {
+        if (s.pending) { nwPendingSet(nwPending().filter(x => x.id !== s.pending)); return 'device-only'; }
+        const back = { kind: 'done', parent: op.parent, stepNum: op.stepNum, stepAction: op.stepAction, row: op.row, completedAt: String(r.Completed_At || '').trim() || nwLedgerStamp() };
+        const u = await nwLedgerSend(back);
+        if (!u.ok) throw new Error(u.error);
+        return u.where;
+      };
+      return { where: s.where === 'cloud' ? 'cloud' : 'device-only', undo, ref: { what } };
+    },
+  });
+}
+// A one-tap Ledger change that could not be written says why, where the tap was (with the Google sign-in when that is the reason).
+function LedgerErr({ error }) {
+  if (!error) return null;
+  return (
+    <div data-pr-ledger-err style={{ marginTop: 6 }}>
+      <div role="alert" style={{ fontSize: 13, color: PC.bad }}>{error}</div>
+      {/Not signed in|expired/.test(error) && <div style={{ marginTop: 6 }}><ConnectGoogle /></div>}
+    </div>
+  );
+}
 
 // ── Part 2 (v4-A): the Ledger found in Drive by its name, so a new device needs no pasted link ──
 // The link stays on this device only (NW_DEV.link); how it was found is kept beside it, also device-only (name starts with __nw).
@@ -13240,7 +13347,7 @@ function ConnectGoogle({ onDone }) {
   );
 }
 
-function LedgerTask({ task, rows, onOp }) {
+function LedgerTask({ task, rows, onOp, onNotDone }) {
   const all = rows.filter(r => r.Parent_Task === task).sort((a, b) => nwStep(a) - nwStep(b) || a.row - b.row);
   const [comment, setComment, clearComment] = useDeviceDraft(`ledger-comment:${task}`, '');
   const [newStep, setNewStep, clearNewStep] = useDeviceDraft(`ledger-newstep:${task}`, '');
@@ -13257,6 +13364,11 @@ function LedgerTask({ task, rows, onOp }) {
             {r.Deadline ? <span style={{ color: PC.muted }}> · due {r.Deadline}</span> : null}
           </div>
           {r.Comments && <div style={{ fontSize: 12, color: PC.muted, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', marginTop: 2 }}>{r.Comments}</div>}
+          {nwIsDone(r) && onNotDone && (
+            <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
+              <button data-pr-ledger-notdone style={pBtn('ghost', { fontSize: 13, minHeight: 36, padding: '4px 10px' })} onClick={() => onNotDone(r)}>Not done</button>
+            </div>
+          )}
           {!nwIsDone(r) && (
             <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
               <button style={pBtn('ghost', { fontSize: 13, minHeight: 36, padding: '4px 10px' })} onClick={() => onOp(nwMakeDoneOp(rows, r))}>Done</button>
@@ -13471,6 +13583,10 @@ function LedgerStrip() {
     const r = await nwLedgerSend(op);
     if (r.ok) { nwLedgerDoneBar(op, r.where); setOp(null); setErr(''); } else setErr(r.error);
   });
+  // Done and Not done are one tap with the Saved bar's Undo (his Nov 28 note); comments and new tasks still show what they will write.
+  const markDone = wrap(async (o) => { setOp(null); setErr(''); await nwLedgerMarkDone(o, setErr); });
+  const markNotDone = wrap(async (r) => { setOp(null); setErr(''); await nwLedgerMarkNotDone(r, setErr); });
+  const onOp = (o) => { if (o.kind === 'done') markDone(o); else { setOp(o); setErr(''); } };
   const sendPending = wrap(async () => {
     let list = nwPending(), sent = 0, failed = '';
     for (const p of list.slice()) {
@@ -13491,7 +13607,7 @@ function LedgerStrip() {
             <div style={{ fontSize: 15, color: PC.text, fontWeight: 600 }}>{task}</div>
             <div style={{ fontSize: 13, color: PC.muted, fontWeight: 400 }}>Next: {rows[0].Step_Action}{rows.length > 1 ? ` · ${rows.length} open steps` : ''}{rows[0].Deadline ? ` · due ${rows[0].Deadline}` : ''}</div>
           </button>
-          {openTask === task && <LedgerTask task={task} rows={L.rows} onOp={(o) => { setOp(o); setErr(''); }} />}
+          {openTask === task && <LedgerTask task={task} rows={L.rows} onOp={onOp} onNotDone={markNotDone} />}
         </div>
       ))}
     </div>
@@ -13530,6 +13646,7 @@ function LedgerStrip() {
       )}
       {adding && <LedgerAddTask rows={L.rows} onOp={(o) => { setOp(o); setErr(''); }} onClose={() => setAdding(false)} />}
       {op && <LedgerPreview op={op} busy={busy} error={err} onConfirm={confirm} onCancel={() => { setOp(null); setErr(''); }} />}
+      {!op && <LedgerErr error={err} />}
     </div>
   );
 }
@@ -13615,7 +13732,7 @@ const nwWordsStr = (list) => {
 const nwWordsList = (w) => (!w || w === 'mine' ? ['mine'] : w === 'ai' ? ['ai'] : String(w).split(', ').map(x => (x === 'Nikhil' ? 'mine' : x === 'AI draft' ? 'ai' : x)));
 // Tags (several at once since Nov 20) are kept as one string: "task: wins:".
 const nwTagList = (tag) => String(tag || '').split(/\s+/).filter(Boolean);
-const nwDumpSuffix = (d = new Date(), words) => `(from Nikhil's World, ${nwDumpStamp(d)}${nwDumpWho(words)})`;
+const nwDumpSuffix = (d = new Date(), words, dated) => `(from Nikhil's World, ${dated ? `${d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}, ` : ''}${nwDumpStamp(d)}${nwDumpWho(words)})`;
 // These tags keep one Brain Dump paragraph per typed line (his Nov 9 note). Any other tag, or none, keeps the lines together.
 // Since Nov 17 the stamp goes once, on the last line, not on every line; the tags stay on every line (each task stands alone).
 const D_SPLIT_TAGS = ['task:', 'done:', 'wins:'];
@@ -13627,10 +13744,10 @@ const D_LINE_BREAK = '\u000b';
 //  • anything else up to 12 lines and 1,500 characters — one paragraph: the tag once, the lines kept (soft line breaks), the stamp once.
 //    A line that starts with a name and a colon ("Corky:", "Me:") is its own line, never joined to another.
 //  • longer — a paste: the full text goes to "Brain Dump Pastes <Mon YYYY>"; the Brain Dump gets one pointer line.
-function nwDumpShape(text, tag, d = new Date(), words) {
+function nwDumpShape(text, tag, d = new Date(), words, dated) {
   const lines = String(text || '').split('\n').map(x => x.trim()).filter(Boolean);
   if (!lines.length) return { paras: [], paste: null };
-  const t = tag ? tag + ' ' : '', sfx = nwDumpSuffix(d, words);
+  const t = tag ? tag + ' ' : '', sfx = nwDumpSuffix(d, words, dated);
   if (nwTagList(tag).some(x => D_SPLIT_TAGS.includes(x))) return { paras: lines.map((x, i) => `${t}${x}${i === lines.length - 1 ? ' ' + sfx : ''}`), paste: null };
   const chars = lines.join('\n').length;
   if (lines.length <= D_PASTE_LINES && chars <= D_PASTE_CHARS) return { paras: [`${t}${lines.join(D_LINE_BREAK)} ${sfx}`], paste: null };
@@ -13819,7 +13936,7 @@ function nwDumpSendWaiting() {
     let sent = 0, error = '', doc = null;
     for (const c of nwCapMine()) {
       try {
-        const shape = nwDumpShape(c.text, c.tag, new Date(c.at), c.words);
+        const shape = nwDumpShape(c.text, c.tag, new Date(c.at), c.words, !!c.dated);
         if (nwCapIsConf(c)) {
           // All of it to the Confidential doc; nothing, not even a pointer line, in the main Brain Dump.
           const w = await nwDumpAdd(shape.paste ? shape.paste.paras : shape.paras, new Date(), { conf: true });
@@ -13911,6 +14028,7 @@ function DumpWhose({ words, setWords }) {
 function DumpPanel({ tab, onDone }) {
   const [text, setText, clearText] = useDeviceDraft('dump-text', '');
   const [tags, setTags] = useState([]);
+  const [whenV, setWhenV] = useState(null);
   const tag = D_TAGS.filter(t => tags.includes(t)).join(' ');
   const [wordsSel, setWordsSel] = useState(['mine']);
   const words = nwWordsStr(wordsSel);
@@ -13926,8 +14044,10 @@ function DumpPanel({ tab, onDone }) {
   const send = wrap(async () => {
     if (!nwDumpParas(text, tag).length) return;
     setMsg('');
-    const c = window.nwBrainDump.add(text, tag, words && words !== 'mine' ? { words } : null);
-    clearText(); setTags([]); setWordsSel(['mine']); setLastSent(c.text.split('\n')[0]);
+    const d = nwWhenDate(whenV);
+    const extra = { ...(words && words !== 'mine' ? { words } : {}), ...nwWhenDump(whenV, d) };
+    const c = window.nwBrainDump.add(text, tag, Object.keys(extra).length ? extra : null);
+    clearText(); setTags([]); setWordsSel(['mine']); setWhenV(null); setLastSent(c.text.split('\n')[0]);
     const where = await c.saved;
     const bar = (w) => window.nwShowBar({ tab, mode: 'saved', what: 'Brain Dump capture', where: w, ref: { what: `Brain Dump: ${c.text.slice(0, 40)}` } });
     if (where === false) { setMsg('Nothing was stored: this device is full. Copy the text somewhere safe.'); bar(false); return; }
@@ -13958,6 +14078,7 @@ function DumpPanel({ tab, onDone }) {
       </div>
       {tags.includes('confidential:') && <div data-nw-dump-conf style={{ fontSize: 12, color: '#9ca3af', marginTop: 6 }}>Confidential: kept on this device and sent only to "{nwDumpConfTitle()}" in your Drive. Not in the database, the main Brain Dump, or anything the app sends to Claude. Leave out names and emails of study participants; use their study ID.</div>}
       <DumpWhose words={wordsSel} setWords={setWordsSel} />
+      <div style={{ marginTop: 8 }}><NwWhen value={whenV} onChange={setWhenV} /></div>
       <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center' }}>
         <button style={{ ...nwQuickBtn, ...nwQuickBtnOn }} disabled={busy || !text.trim()} onClick={send}>Send</button>
         {waiting > 0 && <button style={nwQuickBtn} disabled={busy || !nwGoogleOnline() || !signedIn} onClick={sendWaiting}>Send waiting ({waiting})</button>}
@@ -14387,8 +14508,9 @@ function ThreeCard() {
     if (lg) {
       const lr = nwThreeRow(L.rows, lg);
       if (lr && nwIsDone(lr)) return;
-      setDoneOp(lr ? nwMakeDoneOp(L.rows, lr, {}) : { kind: 'done', parent: lg.task, stepNum: lg.stepNum, stepAction: lg.stepAction, row: lg.row, completedAt: nwLedgerStamp() });
+      const op = lr ? nwMakeDoneOp(L.rows, lr, {}) : { kind: 'done', parent: lg.task, stepNum: lg.stepNum, stepAction: lg.stepAction, row: lg.row, completedAt: nwLedgerStamp() };
       setOpErr('');
+      await nwLedgerMarkDone(op, setOpErr, r);
     }
   });
   const sendDone = wrap(async () => {
@@ -14533,6 +14655,7 @@ function ThreeCard() {
         );
       })}
       {doneOp && <LedgerPreview op={doneOp} busy={busy} error={opErr} onConfirm={sendDone} onCancel={() => { setDoneOp(null); setOpErr(''); }} />}
+      {!doneOp && <LedgerErr error={opErr} />}
 
       <div style={{ borderTop: `1px solid ${PC.border}`, paddingTop: 8 }}>
         <button data-pr-three-park style={pBtn('ghost', { width: '100%', minHeight: 44 })} onClick={() => setParkOpen(o => !o)}>Park a thought</button>
@@ -14605,9 +14728,17 @@ function WhatNow({ todayLog, onLog, feedbackWords }) {
     const actual = Math.max(1, Math.round((run.mins !== '' ? +run.mins * 60000 : Date.now() - run.startedAt) / 60000));
     const ok = await onLog({ practiceId: 'what-now', source: 'app', rampId: st.rampId || undefined, stepIndex: run.i + 1, actualMins: actual, plannedMins: s.minutes, ...(s.ledger ? { ledgerStep: true } : { note: s.text }), ...(run.note.trim() ? { myNote: run.note.trim() } : {}) });
     if (!ok) return;
-    if (s.ledger) { const lr = L.rows.find(x => x.row === s.ledger.row); setDoneOp(lr ? nwMakeDoneOp(L.rows, lr, { actualMins: `${actual} mins` }) : { kind: 'done', parent: s.ledger.task, stepNum: s.ledger.stepNum, stepAction: s.ledger.stepAction, row: s.ledger.row, completedAt: nwLedgerStamp(), actualMins: `${actual} mins` }); }
+    const ri = run.i;
     setRun(null);
-    setPlan(p => p.map((x, j) => (j === run.i ? { ...x, done: true } : x)));
+    setPlan(p => p.map((x, j) => (j === ri ? { ...x, done: true } : x)));
+    if (s.ledger) {
+      const lr = L.rows.find(x => x.row === s.ledger.row);
+      const op = lr ? nwMakeDoneOp(L.rows, lr, { actualMins: `${actual} mins` }) : { kind: 'done', parent: s.ledger.task, stepNum: s.ledger.stepNum, stepAction: s.ledger.stepAction, row: s.ledger.row, completedAt: nwLedgerStamp(), actualMins: `${actual} mins` };
+      // The bar onLog just showed (the logged step): one Undo takes back both.
+      const prev = window.nwBarNow ? window.nwBarNow() : null;
+      setOpErr('');
+      await nwLedgerMarkDone(op, setOpErr, prev && prev.mode === 'saved' ? prev : null);
+    }
   });
   const sendDone = wrap(async () => {
     const r = await nwLedgerSend(doneOp);
@@ -14700,6 +14831,7 @@ function WhatNow({ todayLog, onLog, feedbackWords }) {
             </div>
           )}
           {doneOp && <LedgerPreview op={doneOp} busy={busy2} error={opErr} onConfirm={sendDone} onCancel={() => { setDoneOp(null); setOpErr(''); }} />}
+          {!doneOp && <LedgerErr error={opErr} />}
           {res.parked.length > 0 && (
             <details data-pr-now-parked style={{ marginTop: 10 }}>
               <summary style={{ fontSize: 14, color: PC.muted, cursor: 'pointer' }}>Parked worries ({res.parked.length}) · not tasks</summary>
@@ -14901,8 +15033,7 @@ function PredictPanel({ tab, onDone }) {
   const [tags, setTags, clearTags] = window.useDraft(tab, 'predict-tags', []);
   const [typed, setTyped, clearTyped] = window.useDraft(tab, 'predict-newtag', '');
   const [before, setBefore] = useState(null);
-  const [date, setDate] = useState(pLocalISO());
-  const [time, setTime] = useState(pTimeHM());
+  const [whenV, setWhenV] = useState(null);
   const [known, setKnown] = useState([]);
   const [busy, wrap] = window.useBusy();
   const [msg, setMsg] = useState('');
@@ -14911,7 +15042,7 @@ function PredictPanel({ tab, onDone }) {
   const addTag = () => { const t = typed.trim(); if (t && !tags.includes(t)) setTags([...tags, t]); clearTyped(); };
   const save = wrap(async () => {
     if (!text.trim() || before == null) return;
-    const when = new Date(`${date}T${time}:00`);
+    const when = nwWhenDate(whenV);
     const tg = typed.trim() && !tags.includes(typed.trim()) ? [...tags, typed.trim()] : tags;
     const entry = { practiceId: 'prediction-log', before, prediction: text.trim(), tags: tg, source: 'app-predict', stepNotes: [{ step: 1, text: 'Prediction', note: text.trim() }] };
     const what = `Prediction: ${text.trim().slice(0, 40)}${text.trim().length > 40 ? '…' : ''}`;
@@ -14923,14 +15054,14 @@ function PredictPanel({ tab, onDone }) {
           const bd = nwDumpLineId();
           const doc = await pAppendLog({ ...entry, bd }, when, { force: true });
           const id = pAdded.get(doc);
-          nwDumpLine('predict:', entry.prediction, { id: bd });
+          nwDumpLine('predict:', entry.prediction, { id: bd, ...nwWhenDump(whenV, when) });
           return { where: pWhere.get(doc) || 'cloud', ref: { id, what, day: dayKey },
             undo: async () => { const d = await pRemoveEntry(dayKey, { id }); nwDumpLineTakeBack(bd); return pWhere.get(d) || 'cloud'; },
             addNote: async (note) => { const d = await pUpdate(P_KEYS.log(dayKey), null, (x) => { const hit = pFindEntry(x, { id }); if (!hit) throw new Error('That entry is no longer there.'); hit.myNote = hit.myNote ? `${hit.myNote}\n${note}` : note; return x; }); return pWhere.get(d) || 'cloud'; } };
         } catch (e) { setMsg(`Not saved: ${e.message}`); return null; }
       },
     });
-    if (r && r.where) { clearText(); clearTags(); clearTyped(); setBefore(null); setMsg(''); onDone && onDone(); }
+    if (r && r.where) { clearText(); clearTags(); clearTyped(); setBefore(null); setWhenV(null); setMsg(''); onDone && onDone(); }
   });
   return (
     <div data-nw-predict>
@@ -14949,8 +15080,7 @@ function PredictPanel({ tab, onDone }) {
         <button style={nwQuickBtn} onClick={addTag}>Add tag</button>
       </div>
       <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
-        <input aria-label="Date" type="date" value={date} max={pLocalISO()} onChange={e => e.target.value && setDate(e.target.value)} style={{ ...nwQuickInput, minHeight: 34, width: 150 }} />
-        <input aria-label="Time" type="time" value={time} onChange={e => setTime(e.target.value)} style={{ ...nwQuickInput, minHeight: 34, width: 110 }} />
+        <NwWhen value={whenV} onChange={setWhenV} />
         <button style={{ ...nwQuickBtn, ...nwQuickBtnOn, marginLeft: 'auto' }} disabled={busy || !text.trim() || before == null} onClick={save}>Save prediction</button>
       </div>
       <div style={{ fontSize: 12, color: '#9ca3af', marginTop: 6 }}>Add what happened later: Practice, Predictions.</div>
@@ -15318,13 +15448,14 @@ function WrongPanel({ tab, onDone }) {
   const [keep, setKeep] = useState('');
   const [list, setList] = useState(null);
   const [tick, setTick] = useState(0);
+  const [whenV, setWhenV] = useState(null);
   useEffect(() => { let live = true; pReadWrongs().then(l => { if (live) setList(l); }).catch(() => { if (live) setList([]); }); return () => { live = false; }; }, [tick]);
   const chips = [...names, P_NOBODY, ...who.filter(n => !names.includes(n) && n !== P_NOBODY)];
   const toggle = (n) => setWho(n === P_NOBODY ? (who.includes(P_NOBODY) ? [] : [P_NOBODY]) : (who.includes(n) ? who.filter(x => x !== n) : [...who.filter(x => x !== P_NOBODY), n]));
   const save = wrap(async () => {
     if (!what.trim()) return;
     const names2 = typed.trim() && !who.includes(typed.trim()) ? [...who, typed.trim()] : who;
-    const now = new Date();
+    const now = nwWhenDate(whenV);
     const entry = { id: `w_${now.getTime().toString(36)}${Math.random().toString(36).slice(2, 6)}`, at: now.toISOString(), time: pTimeHM(now), what: what.trim(), did: did.trim(), who: names2, part: part.trim(), myTry: '', compare: null };
     const summary = `Went wrong: ${entry.what.slice(0, 40)}${entry.what.length > 40 ? '…' : ''}`;
     const r = await window.nwLog({
@@ -15333,7 +15464,7 @@ function WrongPanel({ tab, onDone }) {
         try {
           entry.bd = nwDumpLineId();
           const where = await pWrongWrite(entry, (l) => l.concat([entry]));
-          nwDumpLine('wrong:', nwWrongLine(entry), { id: entry.bd });
+          nwDumpLine('wrong:', nwWrongLine(entry), { id: entry.bd, ...nwWhenDump(whenV, now) });
           setTick(t => t + 1);
           return { where, ref: { id: entry.id, what: summary },
             undo: async () => { const w = await pWrongWrite(entry, (l) => l.filter(e => e.id !== entry.id)); nwDumpLineTakeBack(entry.bd); setTick(t => t + 1); return w; } };
@@ -15342,7 +15473,7 @@ function WrongPanel({ tab, onDone }) {
     });
     if (r && r.where) {
       setKeep(entry.did === 'Nothing yet' ? entry.what : '');
-      clearWhat(); clearDid(); clearWho(); clearTyped(); clearPart(); setMsg('');
+      clearWhat(); clearDid(); clearWho(); clearTyped(); clearPart(); setWhenV(null); setMsg('');
     }
   });
   return (
@@ -15364,7 +15495,8 @@ function WrongPanel({ tab, onDone }) {
       </div>
       <div style={{ ...nwQuickLabel, marginTop: 8 }}>WHICH PART (OPTIONAL)</div>
       <input aria-label="Which part" value={part} onChange={e => setPart(e.target.value)} placeholder="Which part" style={nwQuickInput} />
-      <div style={{ display: 'flex', marginTop: 8 }}>
+      <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 8, flexWrap: 'wrap' }}>
+        <NwWhen value={whenV} onChange={setWhenV} />
         <button style={{ ...nwQuickBtn, ...nwQuickBtnOn, marginLeft: 'auto' }} disabled={busy || !what.trim()} onClick={save}>Save</button>
       </div>
       {msg && <div role="alert" style={{ fontSize: 13, color: '#fca5a5', marginTop: 6 }}>{msg}</div>}
