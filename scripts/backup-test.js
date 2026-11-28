@@ -190,7 +190,7 @@ const typed = (v, k) => {
 };
 let sandboxes = 0;
 function gasSandbox({ docs, now, driveFiles }) {
-  const log = { fetches: [], created: [], trashed: [], props: {}, propWrites: 0, logs: [], triggers: [], drivePatches: 0 };
+  const log = { fetches: [], created: [], trashed: [], props: {}, propWrites: 0, logs: [], triggers: [], drivePatches: 0, setContent: [] };
   const FIXED = new Date(now).getTime();
   class FakeDate extends Date { constructor(...a) { if (a.length) super(...a); else super(FIXED); } static now() { return FIXED; } }
   const fmt = (date, tz, f) => {
@@ -205,11 +205,13 @@ function gasSandbox({ docs, now, driveFiles }) {
       const a = Math.abs(min);
       return (min < 0 ? '-' : '+') + String(Math.floor(a / 60)).padStart(2, '0') + String(a % 60).padStart(2, '0');
     }
+    if (f === 'EEE MMM d') return new Intl.DateTimeFormat('en-US', { timeZone: tz, weekday: 'short', month: 'short', day: 'numeric' }).format(date).replace(',', '');
+    if (f === 'h:mm a') return new Intl.DateTimeFormat('en-US', { timeZone: tz, hour: 'numeric', minute: '2-digit', hour12: true }).format(date).replace(/\u202f/g, ' ');
     throw new Error('format ' + f);
   };
   const files = driveFiles || [];
   let n = ++sandboxes * 1000; // file IDs unique across sandboxes that share a Drive
-  const fileObj = (f) => ({ getId: () => f.id, getName: () => f.name, getSize: () => Buffer.byteLength(f.content || ''), isTrashed: () => !!f.trashed, setTrashed: (t) => { f.trashed = t; log.trashed.push(f.id); }, getDateCreated: () => new Date(f.createdTime) });
+  const fileObj = (f) => ({ getId: () => f.id, getName: () => f.name, getSize: () => Buffer.byteLength(f.content || ''), isTrashed: () => !!f.trashed, setTrashed: (t) => { f.trashed = t; log.trashed.push(f.id); }, getDateCreated: () => new Date(f.createdTime), setContent: (c) => { f.content = c; log.setContent.push(f.id); return fileObj(f); } });
   const iter = (list) => { let i = 0; return { hasNext: () => i < list.length, next: () => list[i++] }; };
   const folderObj = (f) => ({ ...fileObj(f),
     createFile: (blob) => { const nf = { id: 'GAS' + n++, name: blob.getName(), content: blob.getDataAsString(), parents: [f.id], createdTime: new FakeDate().toISOString() }; files.push(nf); log.created.push(nf.name); return fileObj(nf); },
@@ -237,7 +239,8 @@ function gasSandbox({ docs, now, driveFiles }) {
     DriveApp: {
       getFoldersByName: (name) => iter(files.filter(f => f.mimeType === FOLDER_MIME && f.name === name).map(folderObj)),
       createFolder: (name) => { const f = { id: 'GASFOLDER' + n++, name, mimeType: FOLDER_MIME, createdTime: new FakeDate().toISOString() }; files.push(f); log.created.push('folder:' + name); return folderObj(f); },
-      getFileById: (id) => fileObj(files.find(f => f.id === id)),
+      getFileById: (id) => { const f = files.find(x => x.id === id); if (!f) throw new Error('No item with the given ID could be found.'); return fileObj(f); },
+      getFilesByName: (name) => { if (ctx.__driveDown) throw new Error('Drive is down'); return iter(files.filter(x => x.mimeType !== FOLDER_MIME && x.name === name).map(fileObj)); },
     },
     Utilities: {
       DigestAlgorithm: { MD5: 'md5', SHA_256: 'sha256' }, Charset: { UTF_8: 'utf8' },
@@ -381,6 +384,76 @@ async function part4() {
   ok(idx.includes('projectId: "nikhils-world"'), "index.html's projectId is nikhils-world");
 }
 
+// ── 5. The digest for other assistants ─────────────────────────────
+function digestFixture(at) {
+  const v = (o) => JSON.stringify(o);
+  return {
+    feedback_app: { key: 'feedback:app', value: v({ entries: [
+      { id: 'f1', at: at.old, screen: 'practice · Joys', text: 'Open request: a date and time picker', status: 'new' },
+      { id: 'f2', at: at.old, screen: 'home', text: 'An already built request', status: 'done' }] }), updatedAt: at.recent },
+    practice_joy_2026_11: { key: 'practice:joy:2026_11', value: v({ entries: [
+      { id: 'j1', at: at.recent, what: 'Laughing in the kitchen', who: ['Corky', 'Sophie'] },
+      { id: 'j2', at: at.old, what: 'An old joy from before the window' },
+      { id: 'j3', at: at.recent, what: 'x'.repeat(5000) }] }), updatedAt: at.recent },
+    practice_log_2026_11_27: { key: 'practice:log:2026_11_27', value: v({ entries: [
+      { id: 'l1', at: at.recent, time: '07:00', practiceId: 'prediction-log', before: 7, prediction: 'She will be mad', stepNotes: [{ step: 1, text: 'Prediction', note: 'She will be mad' }] },
+      { id: 'l2', at: at.recent, practiceId: 'waking-ladder', deleted: true, note: 'A deleted entry' },
+      { id: 'l3', time: '06:20', practiceId: 'waking-ladder', level: 4, stepNotes: [{ step: 2, text: 'Count to 60 in your head. The clock stays hidden.', note: 'Lost count once' }] }] }), updatedAt: at.recent },
+    practice_asks_2026_11_27: { key: 'practice:asks:2026_11_27', value: v({ entries: [
+      { id: 'a1', at: at.recent, kind: 'compare', words: 'His own question', prompt: 'THE FULL PROMPT SENT TO THE MODEL', text: 'The answer from the assistant' }] }), updatedAt: at.recent },
+    dump_captures_2026_11: { key: 'dump:captures:2026_11', value: v({ entries: [{ id: 'd1', at: at.recent, text: 'A capture already in the Brain Dump', status: 'sent' }] }), updatedAt: at.recent },
+    practice_homework: { key: 'practice:homework', value: v({ items: [{ title: 'Open homework item', due: 'Sun Nov 29 session', status: 'open' }, { title: 'Finished homework item', status: 'done: in session' }] }), updatedAt: at.recent },
+    gdrive_token: { key: 'gdrive_token', value: 'SECRET-TOKEN-VALUE' },
+    'device-timezone': { key: 'device-timezone', value: v({ zone: 'America/Anchorage', label: 'AKST', offset: '-09:00', at: at.recent }) },
+  };
+}
+
+async function part5() {
+  console.log('\n[5. tools/drive-backup.gs: the plain-text digest for other assistants]');
+  const now = '2026-11-28T17:30:00Z';
+  const DIGEST = 'nikhil-world-digest.txt';
+  const docs = Object.entries(digestFixture({ recent: '2026-11-27T16:00:00.000Z', old: '2026-11-01T16:00:00.000Z' })).map(([id, fields]) => ({ id, fields }));
+  const folder = () => ({ id: 'F1', name: FOLDER, mimeType: FOLDER_MIME, createdTime: '2025-01-01T00:00:00Z' });
+  const s1 = gasSandbox({ docs, now, driveFiles: [folder()] });
+  const r1 = s1.ctx.runBackup();
+  const dg = s1.files.filter(f => f.name === DIGEST);
+  const t = (dg[0] && dg[0].content) || '';
+  const last = (l) => l.logs[l.logs.length - 1];
+  ok(r1.changed && dg.length === 1 && dg[0].parents[0] === 'F1' && s1.log.props.digestFileId === dg[0].id, 'a backup run also writes ' + DIGEST + ', once, in the backups folder, and remembers its file ID');
+  ok(/^Backed up \d+ keys to "Nikhil's World Backups\/nikhil-world-backup-2026-11-28-AKST\.json"\. Digest updated\.$/.test(last(s1.log)), 'the run log says the backup and the digest were written → ' + last(s1.log));
+  ok(t.includes('Open request: a date and time picker') && !t.includes('An already built request'), 'open app feedback is in it; done feedback is not');
+  ok(t.includes('Laughing in the kitchen') && t.includes('with Corky, Sophie') && !t.includes('An old joy from before the window'), 'joys from the last 14 days are in it, with who was there; older ones are not');
+  ok(t.split('She will be mad').length === 2 && !t.includes('A deleted entry') && t.includes('Count to 60 in your head: Lost count once') && t.includes('Fri Nov 27, 06:20'), "practice log: the prediction once (not again as a step note), a step note under the step's short name, an entry with only a time dated by its key, deleted entries left out");
+  ok(t.includes('His own question') && t.includes("Assistant's answer: The answer from the assistant") && !t.includes('THE FULL PROMPT SENT TO THE MODEL'), "asks: his words, then the labeled answer from the app's assistant; never the prompt");
+  ok(!t.includes('A capture already in the Brain Dump') && t.includes('Brain Dump Pastes'), 'Brain Dump captures are not repeated (it points to the Brain Dump docs)');
+  ok(t.includes('Open homework item') && !t.includes('Finished homework item') && t.includes('not his own words'), 'homework: open items only, marked as not his own words');
+  ok(!t.includes('SECRET-TOKEN-VALUE') && !t.includes('gdrive_token'), 'keys the backups leave out (tokens) are never in it');
+  ok(t.includes('more characters in the backup]') && !t.includes('x'.repeat(1300)), 'long texts are cut, saying how much more is in the backup');
+  ok(/EVERYTHING IN THE APP[\s\S]*- practice:log:<date>/.test(t) && t.includes('https://firestore.googleapis.com/v1/projects/nikhils-world/databases/(default)/documents/appdata'), 'it lists every key in the app and says where the full data is');
+  const nSet = s1.log.setContent.length, nMade = s1.log.created.length;
+  ok(s1.ctx.runBackup().changed === false && s1.log.setContent.length === nSet && s1.log.created.length === nMade, 'an unchanged run leaves the digest alone');
+  const joy = docs.find(d => d.id === 'practice_joy_2026_11');
+  joy.fields = { ...joy.fields, value: JSON.stringify({ entries: [{ id: 'j9', at: '2026-11-28T16:00:00.000Z', what: 'A brand new joy' }] }) };
+  joy.updateTime = '2026-11-28T16:00:00.000000Z';
+  const s2 = gasSandbox({ docs, now: '2026-11-28T17:45:00Z', driveFiles: s1.files });
+  s2.log.props = s1.log.props;
+  ok(s2.ctx.runBackup().changed === true, 'a change makes a new backup');
+  const dg2 = s2.files.filter(f => f.name === DIGEST);
+  ok(dg2.length === 1 && dg2[0].id === dg[0].id && dg2[0].content.includes('A brand new joy') && s2.log.setContent.includes(dg[0].id) && !dg2[0].trashed, 'the next changed run rewrites the same file in place (same ID, still one file)');
+  const s3 = gasSandbox({ docs, now, driveFiles: [folder(), { id: 'HAND', name: DIGEST, parents: ['ELSEWHERE'], content: 'an older snapshot', createdTime: '2026-11-28T16:40:00Z' }] });
+  s3.ctx.runBackup();
+  ok(s3.files.filter(f => f.name === DIGEST).length === 1 && s3.files.find(f => f.id === 'HAND').content.startsWith("NIKHIL'S WORLD: RECENT ENTRIES") && s3.log.props.digestFileId === 'HAND', 'a digest file that already exists anywhere in Drive is taken over, not duplicated');
+  const s4 = gasSandbox({ docs, now, driveFiles: [folder()] });
+  s4.ctx.__driveDown = true;
+  const r4 = s4.ctx.runBackup();
+  ok(r4.changed && s4.files.some(f => f.name === 'nikhil-world-backup-2026-11-28-AKST.json') && 'lastSignature' in s4.log.props && /Digest not updated \(the backup is fine\): Drive is down$/.test(last(s4.log)) && !s4.files.some(f => f.name === DIGEST), 'if the digest fails, the backup still counts and the log says why → ' + last(s4.log));
+  const s5 = gasSandbox({ docs, now, driveFiles: [folder()] });
+  const id5 = s5.ctx.runDigest();
+  ok(s5.files.some(f => f.id === id5 && f.name === DIGEST) && !s5.files.some(f => /\.json$/.test(f.name || '')) && !('lastSignature' in s5.log.props) && s5.log.fetches.every(f => f.method === 'get'), 'runDigest writes the digest without making a backup, and only reads Firestore');
+  ok(!/\.setTrashed\(|method:\s*'delete'|removeFile|Files\.remove/i.test(GS.slice(GS.indexOf('// ── The digest'))), 'the digest code never trashes or deletes anything');
+  ok([s1, s3, s4, s5].every(s => s.log.trashed.length === 0), 'with no older same-name backup in the folder, nothing at all goes to the trash');
+}
+
 (async () => {
   const which = process.argv[2] || 'all';
   const run = (n) => which === 'all' || which === String(n);
@@ -388,6 +461,7 @@ async function part4() {
   if (run(2)) await part2();
   if (run(3)) await part3();
   if (run(4)) await part4();
+  if (run(5)) await part5();
   console.log(`\n${passes} passed, ${failures} failed`);
   process.exit(failures ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });
