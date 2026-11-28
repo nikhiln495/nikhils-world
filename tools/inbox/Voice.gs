@@ -45,7 +45,11 @@ var NWI_LABEL_RE = /^(Speaker \d+|[A-Z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'-]*)?):\s*/
 function runVoiceInbox() {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) return;
-  try { nwiPilotPreflight_(); nwiCloudPreflight_(); nwiVoiceRun_(); } finally { lock.releaseLock(); }
+  try {
+    nwiPilotPreflight_(); nwiCloudPreflight_(); nwiVoiceRun_();
+    if (!NWI_DEADLINE) NWI_DEADLINE = Date.now() + NWI_RUN_BUDGET_MS;
+    try { nwiSortRun_(); } catch (e) { nwiLog_('', '', '', '', 'sort run stopped: ' + e.message); }
+  } finally { lock.releaseLock(); }
 }
 
 // Read-only configuration check. Does not install timers, change folders or call Gemini.
@@ -321,6 +325,10 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds) {
     try { nwiToBrainDump_(f, tag || '', body, later); }
     catch (e) { nwiLog_(f.name, '', '', '', 'Brain Dump not updated: ' + e.message); }
   }
+  // Nov 27: what it says goes into Nikhil's World too (joys, predictions, Went wrong, practice reps; Sort.gs), once the
+  // recording has settled. A work or private memo is not sorted.
+  try { nwiSortQueue_(f, part, work ? 'work' : tag === 'private' ? 'private' : ''); }
+  catch (e) { nwiLog_(f.name, '', '', '', 'sort: not queued: ' + e.message); }
 }
 // A later part goes right under its recording's entry (after any parts already there); if that entry is not in the
 // doc (e.g. the rolling doc dropped it), it goes under its day like any memo.

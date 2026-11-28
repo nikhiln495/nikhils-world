@@ -160,6 +160,7 @@ function makeEnv(opts = {}) {
     Utilities: {
       formatDate: (d, z, p) => fmt(d, z, p), parseDate: (s, z) => parseLocal(s, z), sleep: (ms) => log.sleeps.push(ms),
       base64Encode: (b) => Buffer.from(b).toString('base64'),
+      newBlob: (t) => ({ getBytes: () => Array.from(Buffer.from(String(t))) }),
       computeDigest: (alg, s) => Array.from(require('crypto').createHash('sha256').update(String(s)).digest()).map(b => (b > 127 ? b - 256 : b)),
       DigestAlgorithm: { SHA_256: 'SHA_256' }, Charset: { UTF_8: 'UTF_8' },
     },
@@ -348,6 +349,180 @@ function part1() {
   }
 }
 
+// ── Sorting what a memo says into Nikhil's World (Sort.gs, Nov 27) ──
+// A fake Firestore (appdata docs with updateTime preconditions) and a fake Gemini that answers with env.sortAnswer.
+const FS_RE = /^https:\/\/firestore\.googleapis\.com\/v1\/projects\/nikhils-world\/databases\/\(default\)\/documents\/appdata\/([^?]+)(\?(.*))?$/;
+const GEM_RE = /^https:\/\/aiplatform\.googleapis\.com\/v1\/projects\/nikhils-world\/locations\/global\/publishers\/google\/models\/([^:]+):generateContent$/;
+function sortEnv(opts = {}) {
+  const env = cloudEnv({ now: opts.now || '2026-11-27T02:00:00Z', props: opts.props });
+  env.fs = {}; env.fsWrites = []; env.gemCalls = []; env.fsTick = 0;
+  env.fsPut = (id, value, extra = {}) => { env.fs[id] = { fields: Object.assign({ key: { stringValue: id }, value: { stringValue: JSON.stringify(value) }, updatedAt: { timestampValue: '2026-11-20T00:00:00Z' } }, extra), updateTime: 't' + (++env.fsTick) }; };
+  env.fsVal = (id) => env.fs[id] && JSON.parse(env.fs[id].fields.value.stringValue);
+  const cloud = env.route;
+  env.route = (c) => {
+    let m;
+    if ((m = FS_RE.exec(c.url))) {
+      const id = decodeURIComponent(m[1]), q = new URLSearchParams(m[3] || ''), doc = env.fs[id];
+      if (c.method === 'get') return doc ? { code: 200, body: { name: id, fields: doc.fields, updateTime: doc.updateTime } } : { code: 404, body: { error: { status: 'NOT_FOUND' } } };
+      if (c.method === 'patch') {
+        if (env.fsFail && env.fsFail(id, c)) return { code: 400, body: { error: { status: 'FAILED_PRECONDITION', message: 'changed' } } };
+        if (q.get('currentDocument.exists') === 'false' && doc) return { code: 409, body: { error: { status: 'ALREADY_EXISTS' } } };
+        if (q.get('currentDocument.updateTime') && (!doc || doc.updateTime !== q.get('currentDocument.updateTime'))) return { code: 400, body: { error: { status: 'FAILED_PRECONDITION' } } };
+        env.fs[id] = { fields: Object.assign({}, doc ? doc.fields : {}, c.body.fields), updateTime: 't' + (++env.fsTick) };
+        env.fsWrites.push({ id, mask: q.getAll('updateMask.fieldPaths'), auth: c.headers.Authorization });
+        return { code: 200, body: { name: id, updateTime: env.fs[id].updateTime } };
+      }
+    }
+    if ((m = GEM_RE.exec(c.url))) {
+      env.gemCalls.push(Object.assign({ model: m[1] }, c));
+      if (env.gemReply) { const r = env.gemReply(c); if (r) return r; }
+      return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify(env.sortAnswer || {}) }] } }], usageMetadata: { promptTokenCount: 1234, candidatesTokenCount: 210 } } };
+    }
+    return cloud(c);
+  };
+  env.fsPut('practice_playbook', { version: 'x', practices: [
+    { id: 'pause-contain-return', name: 'Pause, Contain, Return (for a cascade)', status: 'homework' },
+    { id: 'sit-model', name: 'SIT model', status: 'reference' },
+  ] });
+  env.fsPut('practice_log_2026_11_24', { date: '2026-11-24', entries: [
+    { id: 'e_wait1', time: '13:19', practiceId: 'prediction-log', before: 3, prediction: 'might miss the sun window for skiing', tags: ['skiing'], stepNotes: [{ step: 1, text: 'Prediction', note: 'might miss the sun window for skiing' }] },
+    { id: 'e_done1', time: '14:00', practiceId: 'prediction-log', prediction: 'old one', outcome: 'it was fine', result: "didn't" },
+  ] });
+  env.fsPut('practice_joy_2026_11', { month: '2026_11', entries: [{ id: 'joy_old', at: '2026-11-04T09:36:00.000Z', time: '00:36', what: 'cuddles', who: ['Corky', 'Rae'] }] });
+  env.fsPut('dump_captures_2026_11', { month: '2026_11', entries: [{ id: 'd_old', at: '2026-11-20T00:00:00Z', text: 'x', tag: '', status: 'sent', dev: 'Mac Safari lxws' }] });
+  return env;
+}
+const SKI_A = '20261127T004500Z_Ski_p001.m4a', SKI_B = '20261127T004500Z_Ski_p002.m4a'; // Thu Nov 26, 3:45 PM in Anchorage
+const SKI_TEXT_A = 'So I did the cascade thing a few times in the shower, two or three times maybe.\nThe car never actually charged. I will probably avoid it. I won\'t even do it, it\'s so cold.';
+const SKI_TEXT_B = 'And the joys I have to add are making the garlic bread and just laughing together, Porky, Sophie and I in the kitchen.\nAlso I left the bathroom window open and Corky yelled at me about it.\nOh and I did make the sun window for skiing yesterday, I skied and enjoyed it.';
+const SKI_ANSWER = {
+  joys: [
+    { what: 'making the garlic bread and just laughing together, Corky, Sophie and I in the kitchen', who: ['Corky', 'Sophie'], quote: 'making the garlic bread and just laughing together, Porky, Sophie and I in the kitchen' },
+    { what: 'we flew to the moon', who: [], quote: 'we flew to the moon together on a rocket ship' },
+  ],
+  predictions: [{ prediction: "The car never actually charged. I will probably avoid it. I won't even do it, it's so cold.", before: null, tags: ['car'], quote: "I will probably avoid it. I won't even do it" }],
+  outcomes: [
+    { prediction_id: 'e_wait1', outcome: 'I skied and enjoyed it', result: "didn't", after: null, quote: 'I did make the sun window for skiing yesterday, I skied and enjoyed it' },
+    { prediction_id: 'e_unknown', outcome: 'x', result: '', after: null, quote: 'I skied and enjoyed it' },
+  ],
+  wrong: [{ what: 'I left the bathroom window open and Corky yelled at me about it', did: '', who: ['Corky'], quote: 'I left the bathroom window open and Corky yelled at me about it' }],
+  reps: [
+    { practice_id: 'pause-contain-return', count: 2, note: 'a few times in the shower', quote: 'I did the cascade thing a few times in the shower' },
+    { practice_id: 'made-up-practice', count: 1, note: '', quote: 'I did the cascade thing a few times in the shower' },
+  ],
+};
+const sortedLines = (env) => env.auto().filter(x => /^\((not )?sorted into Nikhil's World/.test(x));
+function partSort() {
+  console.log('\n[V7. Sorting a memo into Nikhil\'s World (joys, predictions, outcomes, Went wrong, reps)]');
+  {
+    const env = sortEnv();
+    env.sortAnswer = SKI_ANSWER;
+    env.addAudio(SKI_A, SKI_TEXT_A, 300);
+    env.addAudio(SKI_B, SKI_TEXT_B, 120);
+    env.twoRuns();
+    const q = JSON.parse(env.props.SORT_QUEUE);
+    eq(Object.keys(q), ['20261127T004500Z_Ski'], 'both parts wait as one recording');
+    ok(q['20261127T004500Z_Ski'].ids.length === 2 && env.gemCalls.length === 0, '...and nothing is sorted while it settles (20 minutes after its last part)');
+    // 21 minutes pass.
+    q['20261127T004500Z_Ski'].last -= 21 * 60000; env.props.SORT_QUEUE = JSON.stringify(q);
+    env.run('runVoiceInbox');
+    ok(env.gemCalls.length === 1, 'once settled, the next voice run sorts it, with one Gemini call');
+    const g = env.gemCalls[0], user = g.body.contents[0].parts[0].text;
+    ok(g.model === 'gemini-3.5-flash-lite' && g.headers.Authorization === 'Bearer gas-token' && g.body.generationConfig.responseMimeType === 'application/json' && g.body.generationConfig.temperature === 0, 'Gemini on Vertex (global, VERTEX_MODEL), as his account, JSON answer, temperature 0');
+    ok(user.includes(SKI_TEXT_A.split('\n')[0]) && user.includes('the bathroom window') && !/Source audio|\(voice memo,|\(continued, part/.test(user), 'it gets the spoken words of both parts, without header and source lines');
+    ok(/e_wait1/.test(user) && !/e_done1/.test(user) && /pause-contain-return/.test(user) && !/sit-model/.test(user) && /"Rae"/.test(user) && /"skiing"/.test(user), 'with the waiting predictions (not answered ones), the practices in use, his names and his prediction tags');
+    ok(/Never file another person's story/.test(g.body.systemInstruction.parts[0].text), 'the rules say whose words count');
+
+    const joys = env.fsVal('practice_joy_2026_11').entries;
+    const joy = joys.find(e => e.source === 'voice');
+    ok(joys.length === 2 && joys[0].id === 'joy_old', 'Joys: the old joy is kept and one is added (the one whose words are not in the memo is left out)');
+    ok(joy && /^joy_v[0-9a-f]{10}$/.test(joy.id) && joy.what === SKI_ANSWER.joys[0].what && JSON.stringify(joy.who) === '["Corky","Sophie"]' && joy.time === '15:45' && joy.at === '2026-11-27T00:45:00.000Z' && joy.approx === true && joy.device === 'NW Inbox (voice memo)' && joy.u > 0, 'the joy looks like one entered in the app: what, who, time (15:45), at, approx, device, u');
+    ok(joy.voice.file && joy.voice.quote.includes('Porky, Sophie'), '...and says which memo and words it came from');
+    const log = env.fsVal('practice_log_2026_11_26').entries;
+    const pred = log.find(e => e.practiceId === 'prediction-log');
+    ok(pred && pred.prediction === SKI_ANSWER.predictions[0].prediction && pred.before === undefined && JSON.stringify(pred.tags) === '["car"]' && pred.stepNotes[0].note === pred.prediction && pred.time === '15:45', 'Predictions: a prediction-log entry for Thursday with its step 1 note, tags, and no 0-10 he did not say');
+    const reps = log.filter(e => e.practiceId === 'pause-contain-return');
+    ok(reps.length === 2 && reps[0].id !== reps[1].id && reps[0].note === 'a few times in the shower', 'reps: two Pause, Contain, Return entries; a practice not in the playbook is not logged');
+    const wrong = env.fsVal('practice_wrong_2026_11').entries[0];
+    ok(wrong && wrong.what === SKI_ANSWER.wrong[0].what && JSON.stringify(wrong.who) === '["Corky"]' && wrong.did === '' && wrong.part === '' && env.fsVal('practice_wrong_2026_11').month === '2026_11', 'Went wrong: a new month doc with the entry');
+    const old = env.fsVal('practice_log_2026_11_24').entries.find(e => e.id === 'e_wait1');
+    ok(old.outcome === 'I skied and enjoyed it' && old.result === "didn't" && old.edits.length === 2 && old.stepNotes.map(s => s.step).join() === '1,3,4' && old.before === 3, 'outcome: the waiting prediction gets what happened and the result, with edits, like "Add what happened"');
+    const caps = env.fsVal('dump_captures_2026_11').entries.filter(c => c.id !== 'd_old');
+    eq(caps.map(c => c.tag), ['joy:', 'wrong:', 'predict:', 'predict outcome:'], 'Brain Dump lines: one capture each for the joy, Went wrong, prediction and outcome');
+    ok(caps.every(c => c.status === 'device' && !('dev' in c) && c.day === '2026-11-26' && c.at === '2026-11-27T00:45:00.000Z'), '...waiting to be written by whichever device opens the app next, under Thursday');
+    eq(caps.map(c => c.text), ['making the garlic bread and just laughing together, Corky, Sophie and I in the kitchen · with Corky, Sophie', 'I left the bathroom window open and Corky yelled at me about it · with: Corky', SKI_ANSWER.predictions[0].prediction, "I skied and enjoyed it (didn't)"], "...in the app's own line shapes");
+    ok(joy.bd === caps[0].id && pred.bd === caps[2].id && wrong.bd === caps[1].id, 'each entry points to its line (bd), as in the app');
+    eq(sortedLines(env), ["(sorted into Nikhil's World: Joys 1 · Predictions 1 · Prediction outcomes 1 · Went wrong 1 · Pause, Contain, Return (for a cascade) ×2; left out 1 (its words were not in the memo))"], 'one line under the memo says what was filed and what was left out (a joy whose words are not in the memo)');
+    const auto = env.auto(), at = auto.findIndex(x => /^\(sorted into/.test(x));
+    ok(auto[at - 1].startsWith('(continued, part 2'), '...right under its last part');
+    ok(!env.props.SORT_QUEUE || JSON.parse(env.props.SORT_QUEUE)['20261127T004500Z_Ski'] === undefined, 'it leaves the queue');
+    ok(env.logRows().some(r => /^sort: \(sorted into/.test(r[5]) && r[3] === 1234 && r[4] === 210), 'the log sheet has the line and the tokens');
+    ok(env.fsWrites.every(w => w.auth === 'Bearer gas-token' && w.mask.join() === 'key,value,updatedAt'), 'Firestore writes go as his account and change only key, value and updatedAt');
+
+    // Running again adds nothing.
+    const before = JSON.stringify(env.fs);
+    env.run('sortVoiceNow'); env.twoRuns();
+    ok(JSON.stringify(env.fs) === before && env.gemCalls.length === 1 && sortedLines(env).length === 1, 'running again files nothing twice');
+    // The same recording asked again (a retry) adds nothing either: the ids come from the recording.
+    env.run(`(function () { nwiSortFile_(${JSON.stringify(SKI_ANSWER)}, ${JSON.stringify(SKI_TEXT_A + '\n' + SKI_TEXT_B)}, new Date('2026-11-27T00:45:00Z'), nwiSortContext_(new Date('2026-11-27T00:45:00Z')), '20261127T004500Z_Ski', 'x'); })`);
+    ok(env.fsVal('practice_joy_2026_11').entries.length === 2 && env.fsVal('practice_log_2026_11_26').entries.length === 3 && env.fsVal('dump_captures_2026_11').entries.length === 5, 'filing the same answer again adds no entry and no line');
+  }
+  {
+    const env = sortEnv();
+    env.addAudio('20261126 101500-W1.m4a', 'Work, send the survey reminder to the mentors.', 6);
+    env.addAudio('20261126 101600-P1.m4a', 'Private, something only for me.', 6);
+    env.twoRuns();
+    ok(!env.props.SORT_QUEUE || Object.keys(JSON.parse(env.props.SORT_QUEUE)).length === 0, 'a work memo and a private memo are not sorted');
+    ok(env.logRows().filter(r => /^sort: not sorted \((work|private) memo\)$/.test(r[5])).length === 2, '...and the log says so');
+  }
+  {
+    const env = sortEnv();
+    env.sortAnswer = SKI_ANSWER;
+    env.addAudio(SKI_A, SKI_TEXT_A + '\n' + SKI_TEXT_B, 300);
+    env.twoRuns();
+    let n = 0; env.fsFail = (id) => id === 'practice_joy_2026_11' && n++ === 0; // another device saved a joy in between
+    env.fsPut('practice_wrong_2026_11', { month: '2026_11', entries: [] }, { parts: { arrayValue: { values: [] } } });
+    env.run('sortVoiceNow');
+    ok(env.fsVal('practice_joy_2026_11').entries.length === 2, 'a joy doc that changed while writing is read again and written');
+    ok(env.fsVal('practice_wrong_2026_11').entries.length === 0 && env.fsVal('practice_log_2026_11_26').entries.length === 3, 'a doc with parts is never written; the rest is still filed');
+    ok(/not filed: Went wrong: practice:wrong:2026_11 is not a plain doc \(parts\); add these in the app\)$/.test(sortedLines(env)[0] || ''), '...and the line under the memo says which one to add in the app → ' + sortedLines(env)[0]);
+    ok(!env.fsVal('dump_captures_2026_11').entries.some(c => c.tag === 'wrong:'), 'no Brain Dump line for what was not filed');
+  }
+  {
+    const env = sortEnv();
+    env.addAudio(SKI_A, SKI_TEXT_A, 300);
+    env.twoRuns();
+    env.gemReply = () => ({ code: 429, body: 'quota' });
+    env.run('sortVoiceNow');
+    ok(JSON.parse(env.props.SORT_QUEUE)['20261127T004500Z_Ski'].tries === 1 && env.logRows().some(r => /sort: try 1 failed: Gemini busy \(429\)/.test(r[5])), 'Gemini busy: it waits and tries again next run');
+    env.run('sortVoiceNow'); env.run('sortVoiceNow');
+    ok(!JSON.parse(env.props.SORT_QUEUE)['20261127T004500Z_Ski'] && /^\(not sorted into Nikhil's World: Gemini busy/.test(sortedLines(env)[0] || ''), 'after three tries it stops, and the line under the memo says it was not sorted');
+    env.gemReply = null; env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
+    const e2 = sortEnv(); e2.sortAnswer = env.sortAnswer;
+    e2.addAudio('20261126 101500-N1.m4a', 'Just thinking about what to cook tonight, maybe soup.', 6);
+    e2.twoRuns(); e2.run('sortVoiceNow');
+    eq(sortedLines(e2), ["(sorted into Nikhil's World: nothing to file)"], 'nothing to file: it says so');
+  }
+  {
+    const env = sortEnv();
+    const live = '(voice memo, 3:45 PM, auto-transcribed from Recording 274.m4a)\nAutomatic draft — audio coverage and speaker labels not verified.\nAutomatic draft — every decoded audio interval processed.\nSection times refer to this source file.\n[Section 1/4 · 00:00:00–00:01:51]\nSpeaker 1: So, I think I like realized a few things.\nSource audio: https://drive.google.com/file/d/abc/view';
+    eq(env.run(`(function () { return nwiSortText_([${JSON.stringify(live)}]); })`), 'Speaker 1: So, I think I like realized a few things.', 'the older transcript format: only the spoken lines are sent');
+    ok(env.run(`(function () { return nwiSortQuoted_("I'll probably avoid it, I won't even do it", "so cold. I’ll probably avoid it. I won’t even do it. And even if"); })`), "quotes match across punctuation and curly apostrophes");
+    ok(!env.run(`(function () { return nwiSortQuoted_("we went to the moon", "I went to the store"); })`), 'words that are not in the memo do not match');
+  }
+  {
+    const env = sortEnv(); env.sortAnswer = { joys: [{ what: 'x', who: [], quote: 'x' }], predictions: [], outcomes: [], wrong: [], reps: [] };
+    const rep = env.run('checkVoiceSorting');
+    ok(/1 practices, 1 predictions waiting/.test(rep[0]) && /Gemini \(gemini-3\.5-flash-lite, global\) answered/.test(rep[1]) && env.fsWrites.length === 0, 'checkVoiceSorting reads the app, asks Gemini once and writes nothing');
+  }
+  {
+    const env = sortEnv({ props: { SORT_ENABLED: 'false' } });
+    env.addAudio(SKI_A, SKI_TEXT_A, 300);
+    env.twoRuns(); env.run('sortVoiceNow');
+    ok(!env.props.SORT_QUEUE && env.gemCalls.length === 0, 'SORT_ENABLED false turns it off');
+  }
+}
+
 // ── Part 2 ──
 const ID1 = '01M645GYVS32HBSTPRKCN34EWA', ID2 = '01AAAAAAAAAAAAAAAAAAAAAAA2', ID3 = '01AAAAAAAAAAAAAAAAAAAAAAA3', ID4 = '01AAAAAAAAAAAAAAAAAAAAAAA4', ID5 = '01AAAAAAAAAAAAAAAAAAAAAAA5';
 function sentencesB() {
@@ -496,6 +671,7 @@ function part3() {
 }
 
 part1();
+partSort();
 part3();
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);
