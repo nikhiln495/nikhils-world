@@ -633,3 +633,62 @@ another doc.
 bytes. Never write a part, piece or conflict doc, and never remove `parts`, `split` or `deleted` from a doc
 that has them; if a value you need to write is bigger, write it through the app instead.
 `tools/drive-backup.gs` never writes to Firestore.
+
+## Entry dates and edits
+
+Editable entries can carry an optional `happenedAt` ISO timestamp. Keep the original document and
+entry ID when editing across days or months. History uses the device-local day and time from
+`happenedAt`. Older entries continue to use their recorded day and time or their existing `at`
+value. New entries that have both timestamps use `at` for when they were saved. The merge-by-ID
+paths still stamp `u` when a changed entry is written.
+
+- Practice reps and their count attempts can each have `happenedAt`. Prediction outcomes use
+  `outcomeAt` on the prediction entry. `outcomeBd` links a new outcome to its Brain Dump capture.
+- `practice:joy:<YYYY_MM>`, `practice:wrong:<YYYY_MM>`, `practice:three:<YYYY_MM>`,
+  `practice:asks:<day>`, `practice:ramp:<day>` and `notes:<day>` keep their existing shapes.
+- `dump:captures:<YYYY_MM>` and the device-only capture queue use `happenedAt` for display and
+  the Brain Dump time stamp. A capture with `cascade: true` keeps mixed notes and tasks together
+  in the app and supplies each `task:` line as a separate paragraph when sent. An already-sent
+  direct capture stays as written in the Google Doc. Its app copy remains editable.
+- `creative-log-v2`, `creative-log` and `creative-catch` keep `date` as the stored entry stamp.
+  `transition-log`, Kaizen Ta-da items and Fuel meals can carry `happenedAt` on the entry.
+  Ta-da items and meals keep their original day for existing totals. Arc session notes in
+  `session-summaries` use `happenedAt` for sorting and keep their original `date`.
+- `med-log-daily` keeps the original day and medication booleans. The optional `__timing` map
+  on that day stores `at`, `happenedAt` and `u` by medication. The check-in list uses the
+  occurrence time and existing adherence uses the original day.
+
+An edit form starts from the entry's own time, else the day it is stored under (shown at 12:00 PM),
+never the current time. `happenedAt` (and `time` on Practice entries) is written only when the date
+in the form was changed, so an entry with no stored time keeps none.
+
+Feedback keeps its original text and status. Saving an edit appends a revision with `at`, `text`
+and, only when the date was changed, `happenedAt` to the same entry's `revisions` array. Readers
+show the entry with every revision's fields applied in order. Undo appends a revision with the
+previous values.
+
+### Moved entries (practice:moved:<YYYY_MM>)
+
+An entry stays in the doc it was saved in. When its `happenedAt` (or a prediction's `outcomeAt`)
+falls on another day than its daily doc (`practice:log|asks|ramp:<day>`, `notes:<day>`), or in
+another month than its month doc (`practice:joy|three|wrong:<month>`, `dump:captures:<month>`),
+the app keeps one pointer in the doc for the month of that day:
+
+```json
+{ "month": "2026_11", "entries": [
+  { "id": "practice:log:2026_11_10#e_abc#happenedAt", "key": "practice:log:2026_11_10",
+    "entryId": "e_abc", "field": "happenedAt", "day": "2026-11-20", "u": 1795932014444 } ] }
+```
+
+The pointers are worked out from the doc before and after each save, so any save keeps them
+right. A pointer no longer needed stays as `{ id, deleted: true, u }`. The doc is merged by `id`
+across devices like the other entry docs. History reads a day's own docs, its month docs and this
+one doc, then only the docs its pointers name (8 reads for one day, where #36's first version
+listed every doc of each kind). An outside writer that puts each entry in the doc of its own day
+(NW Inbox does) needs no pointer.
+
+A Ledger completion remembers the previous values of the cells it changed under
+`__nw_ledger_undo` on the device. An undo checks the sheet and row identity again and refuses
+to overwrite a cell changed since Done. A completion waiting to send can be taken out of
+`__nw_ledger_pending` with Undone. Today's three appends an `undone` event and retains the
+original `done` event.
