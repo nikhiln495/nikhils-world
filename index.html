@@ -218,7 +218,7 @@
       // never overwrite each other. Entries are joined by id and none is dropped: the newer `u` (else `at`)
       // wins per id. A removed entry is left as { id, deleted: true, u } so another device cannot bring it back.
       // An entry saved before ids gets one from its own text (the same on every device).
-      const ENTRIES_KEY = /^(practice:(asks|log|ramp):\d{4}_\d\d_\d\d|practice:(joy|three|wrong):\d{4}_\d\d|dump:captures:\d{4}_\d\d|feedback:app)$/;
+      const ENTRIES_KEY = /^(practice:(asks|log|ramp):\d{4}_\d\d_\d\d|practice:(joy|three|wrong|moved):\d{4}_\d\d|dump:captures:\d{4}_\d\d|feedback:app)$/;
       const hasId = (e) => e.id !== undefined && e.id !== null && e.id !== '';
       const entryIdOf = (e) => (hasId(e) ? String(e.id) : 'h_' + hashOf(JSON.stringify(e)));
       const entryU = (e) => Number(e.u) || Date.parse(e.at) || 0;
@@ -2452,6 +2452,65 @@ const nwSerial = (key, fn) => {
   return run;
 };
 
+// ── Moved entries: practice:moved:<YYYY_MM> (Dec 2026, edits with a date) ──────────────
+// An entry lives in the doc it was saved in (practice:log:<day>, notes:<day>, practice:joy:<month>, …). When its
+// happenedAt (or a prediction's outcomeAt) falls on another day (another month for a month doc), one pointer
+// { id, key, entryId, field, day, u } goes in the doc for the month of that day, so History reads that day's own docs
+// plus one index doc, never the whole archive. Pointers are worked out from the doc before and after each save, merged
+// by id across devices like other entry docs; a pointer no longer needed stays as { id, deleted: true, u }.
+const NW_MOVED_SRC = /^(?:practice:(?:log|asks|ramp):(\d{4}_\d\d_\d\d)|notes:(\d{4}_\d\d_\d\d)|practice:(?:joy|three|wrong):(\d{4}_\d\d)|dump:captures:(\d{4}_\d\d))$/;
+const nwMovedKey = (mk) => `practice:moved:${mk}`;
+const nwMovedMonth = (day) => String(day).slice(0, 7).replace('-', '_');
+const nwMovedList = (doc) => (doc && Array.isArray(doc.entries) ? doc.entries : doc && Array.isArray(doc.notes) ? doc.notes : []);
+function nwMovedPointers(key, list) {
+  const m = NW_MOVED_SRC.exec(String(key));
+  if (!m) return [];
+  const storeDay = (m[1] || m[2] || '').replace(/_/g, '-'), storeMonth = m[3] || m[4] || '';
+  const out = [];
+  (list || []).forEach(e => {
+    if (!e || typeof e !== 'object' || e.deleted || e.status === 'removed' || e.id == null) return;
+    const add = (field, stamp) => {
+      const d = new Date(stamp);
+      if (!stamp || !Number.isFinite(d.getTime())) return;
+      const day = nwISODate(d);
+      if (storeDay ? day !== storeDay : nwMovedMonth(day) !== storeMonth) out.push({ id: `${key}#${e.id}#${field}`, key, entryId: String(e.id), field, day });
+    };
+    add('happenedAt', e.happenedAt);
+    add('outcomeAt', e.outcomeAt);
+  });
+  return out;
+}
+// After a save of `key`: adds, moves or removes its pointers. Never throws (the entry itself is already saved).
+function nwMovedSync(key, beforeList, afterList) {
+  if (!NW_MOVED_SRC.test(String(key)) || !window.storage) return Promise.resolve(true);
+  const before = new Map(nwMovedPointers(key, beforeList).map(p => [p.id, p]));
+  const after = new Map(nwMovedPointers(key, afterList).map(p => [p.id, p]));
+  const byMonth = new Map();
+  const op = (mk) => { if (!byMonth.has(mk)) byMonth.set(mk, { put: [], drop: [] }); return byMonth.get(mk); };
+  after.forEach((p, id) => { const b = before.get(id); if (!b || b.day !== p.day) op(nwMovedMonth(p.day)).put.push(p); if (b && nwMovedMonth(b.day) !== nwMovedMonth(p.day)) op(nwMovedMonth(b.day)).drop.push(id); });
+  before.forEach((b, id) => { if (!after.has(id)) op(nwMovedMonth(b.day)).drop.push(id); });
+  if (!byMonth.size) return Promise.resolve(true);
+  return Promise.all([...byMonth].map(([mk, { put, drop }]) => nwSerial(nwMovedKey(mk), async () => {
+    try {
+      const r = await window.storage.get(nwMovedKey(mk));
+      const doc = r && r.value ? JSON.parse(r.value) : { month: mk, entries: [] };
+      const u = Date.now();
+      let entries = (Array.isArray(doc.entries) ? doc.entries : []).map(x => (x && drop.includes(x.id) && !x.deleted ? { id: x.id, deleted: true, u } : x));
+      put.forEach(p => { entries = entries.filter(x => x && x.id !== p.id).concat([{ ...p, u }]); });
+      return !!(await window.storage.set(nwMovedKey(mk), JSON.stringify({ ...doc, month: mk, entries })));
+    } catch (_) { return false; }
+  }))).then(all => all.every(Boolean));
+}
+// The pointers to entries that happened on `iso` (YYYY-MM-DD) but live in another day's (or month's) doc. One read.
+async function nwMovedFor(iso) {
+  try {
+    const r = await window.storage.get(nwMovedKey(nwMovedMonth(iso)));
+    const doc = r && r.value ? JSON.parse(r.value) : null;
+    return (doc && Array.isArray(doc.entries) ? doc.entries : []).filter(p => p && !p.deleted && p.day === iso && p.key);
+  } catch (_) { return []; }
+}
+window.nwMovedSync = nwMovedSync; window.nwMovedFor = nwMovedFor;
+
 // ── Drafts ─────────────────────────────────────────────────────
 const NW_DRAFT_SAVE_MS = 1000;     // saved about 1 second after typing stops
 const NW_DRAFT_MAX_CHARS = 20000;  // a single draft bigger than this isn't kept (the doc stays under 50 KB)
@@ -2589,6 +2648,7 @@ function nwAddNote({ tab, screen, practice, step, text, ref, happenedAt }) {
     const next = Object.assign({}, doc, { date: nwISODate(now), notes: (Array.isArray(doc.notes) ? doc.notes : []).concat([note]) });
     let where = false;
     try { where = await window.storage.set(key, JSON.stringify(next)); } catch (_) {}
+    if (where) await nwMovedSync(key, doc.notes, next.notes);
     return { where, note, key };
   });
 }
@@ -2598,7 +2658,10 @@ function nwRemoveNote(key, id) {
     const doc = await nwReadNotes(key);
     if (!doc || !Array.isArray(doc.notes)) return false;
     const notes = doc.notes.map(n => (n && n.id === id ? { id, deleted: true, u: Date.now() } : n));
-    try { return await window.storage.set(key, JSON.stringify(Object.assign({}, doc, { notes }))); } catch (_) { return false; }
+    let where = false;
+    try { where = await window.storage.set(key, JSON.stringify(Object.assign({}, doc, { notes }))); } catch (_) { return false; }
+    if (where) await nwMovedSync(key, doc.notes, notes);
+    return where;
   });
 }
 function nwEditNote(key, id, patch) {
@@ -2606,7 +2669,10 @@ function nwEditNote(key, id, patch) {
     const doc = await nwReadNotes(key);
     if (!doc?.notes?.some(n => n?.id === id && !n.deleted)) return false;
     const notes = doc.notes.map(n => n?.id === id ? { ...n, ...patch, u: Date.now() } : n);
-    try { return await window.storage.set(key, JSON.stringify({ ...doc, notes })); } catch (_) { return false; }
+    let where = false;
+    try { where = await window.storage.set(key, JSON.stringify({ ...doc, notes })); } catch (_) { return false; }
+    if (where) await nwMovedSync(key, doc.notes, notes);
+    return where;
   });
 }
 window.nwEditNote = nwEditNote;
@@ -2643,16 +2709,15 @@ async function nwListNotes(days = 2) {
     const doc = await nwReadNotes(key);
     (doc && Array.isArray(doc.notes) ? doc.notes : []).forEach(n => { if (n && !n.deleted && n.text) out.push(Object.assign({ key }, n)); });
   }
-  const rows = await window.storage.listPrefix?.('notes:').catch(() => null);
   const first = new Date(); first.setHours(0, 0, 0, 0); first.setDate(first.getDate() - days + 1);
   const last = new Date(); last.setHours(0, 0, 0, 0); last.setDate(last.getDate() + 1);
   const known = new Set(out.map(n => n.id));
-  for (const row of rows || []) {
-    try {
-      for (const n of JSON.parse(row.value).notes || []) if (n?.happenedAt && !n.deleted && n.text && !known.has(n.id)) {
-        out.push({ ...n, key: row.key }); known.add(n.id);
-      }
-    } catch (_) {}
+  // Notes dated to these days but kept in another day's doc: only the docs the moved-entry index points to.
+  const isos = []; for (let i = 0; i < days; i++) { const d = new Date(); d.setDate(d.getDate() - i); isos.push(nwISODate(d)); }
+  const pointed = (await Promise.all(isos.map(nwMovedFor))).flat().filter(p => p.key.startsWith('notes:'));
+  for (const key of [...new Set(pointed.map(p => p.key))]) {
+    const doc = await nwReadNotes(key);
+    (doc && Array.isArray(doc.notes) ? doc.notes : []).forEach(n => { if (n?.happenedAt && !n.deleted && n.text && !known.has(n.id)) { out.push({ ...n, key }); known.add(n.id); } });
   }
   return out.filter(n => !n.happenedAt || (new Date(n.happenedAt) >= first && new Date(n.happenedAt) < last))
     .sort((a, b) => String(b.happenedAt || b.at).localeCompare(String(a.happenedAt || a.at)) || String(b.at).localeCompare(String(a.at)));
@@ -4692,6 +4757,10 @@ const DOMAINS = [
 // ─────────────────────────────────────────────────────
 
 const SESSIONS_KEY = 'session-summaries';
+// When a session (or a session catch) happened: happenedAt once he set it, else its date. For sorting, and as a day.
+const kzSessionWhen = (s) => (s && (s.happenedAt || s.date || s.at)) || '';
+const kzSessionDay = (s) => (s && s.happenedAt ? window.nwEntryDateTime(new Date(s.happenedAt)).slice(0, 10) : String((s && s.date) || '').slice(0, 10));
+const kzByWhen = (a, b) => (Date.parse(kzSessionWhen(b)) || 0) - (Date.parse(kzSessionWhen(a)) || 0);
 const FOCI_KEY     = 'trajectory-foci';
 
 function SessionsPanel() {
@@ -4777,8 +4846,8 @@ function SessionsPanel() {
     setAnalyzing(true);
     setSyncStatus('Analyzing patterns across sessions…');
     try {
-      const sessionDump = summaries.slice(0, 20).map(s => `
-[${s.date} — ${s.type}]
+      const sessionDump = [...summaries].sort(kzByWhen).slice(0, 20).map(s => `
+[${kzSessionDay(s)} — ${s.type}]
 Themes: ${(s.key_themes||[]).join(', ') || 'none noted'}
 Key insight: ${s.key_insight || ''}
 Assignment: ${s.assignment || 'none'}
@@ -4835,7 +4904,7 @@ Return 3-5 foci. Focus on what's genuinely active, not historical.`,
   };
 
   const TRAJ_COLORS = { emerging:'#60a5fa', active:'#f59e0b', deepening:'#a78bfa', integrating:'#22c55e' };
-  const sorted = [...summaries].sort((a,b) => String(b.happenedAt || b.date || '').localeCompare(String(a.happenedAt || a.date || '')));
+  const sorted = [...summaries].sort(kzByWhen);
 
   return (
     <div style={{ display:'flex', flexDirection:'column', gap:14 }}>
@@ -5062,7 +5131,7 @@ function TrajectoryView({ logs, updateLog, tasks }) {
   // ── Session catches (Shobha / Brighton) ────────────
   const sessionCatches = catchEntries
     .filter(c => c.kind === 'session')
-    .sort((a,b) => new Date(b.date) - new Date(a.date))
+    .sort(kzByWhen)
     .slice(0, 5);
 
   // ── Recent brain dump / reflection snippets ────────
@@ -5234,7 +5303,7 @@ function TrajectoryView({ logs, updateLog, tasks }) {
                     🧘 {sessionType}
                   </span>
                   <span style={{ fontSize:10, color:'#9ca3af' }}>
-                    {new Date(occurrence(c)).toLocaleDateString('en-US',{month:'short',day:'numeric'})}
+                    {new Date(kzSessionWhen(c)).toLocaleDateString('en-US',{month:'short',day:'numeric'})}
                   </span>
                 </div>
                 {emotion && (
@@ -10250,6 +10319,7 @@ const P_KEYS = {
   seeds: 'practice:seeds',                          // which one-time seeds are done
   three: (monthKey) => `practice:three:${monthKey}`, // Today's three (Dr. Shobha's 21 days), one doc per month (append-only)
   threeStart: 'practice:three-start',               // { start: 'YYYY-MM-DD' }: the date Day 1 was
+  moved: (monthKey) => `practice:moved:${monthKey}`, // pointers to entries that happened on a day of this month but live elsewhere
 };
 const P_STATUSES = ['homework','active','learning','reference','in-session','pending','open','setup','restart','new','not-working','paused'];
 const P_BY = 'Nikhil (app)';
@@ -10337,6 +10407,7 @@ const pSerial = (fn) => {
 // makeEmpty: () => fresh doc if missing, or null to refuse when missing.
 function pUpdate(key, makeEmpty, mutate) {
   if (P_ENTRIES_KEY.test(key) && typeof window.storage.entryIdOf === 'function') return pUpdateEntries(key, makeEmpty, mutate);
+  let beforeList = [];
   return pSerial(async () => {
     const cur = await pRead(key);
     if (cur.error) throw new Error(`${key} is ${cur.error}; not saving so nothing gets overwritten.`);
@@ -10345,11 +10416,12 @@ function pUpdate(key, makeEmpty, mutate) {
       base = makeEmpty ? makeEmpty() : null;
       if (!base) throw new Error(`${key} doesn't exist yet; not creating it from the app.`);
     }
+    beforeList = nwMovedList(base).slice();
     const next = mutate(JSON.parse(JSON.stringify(base)));
     const where = await pWrite(key, next);
     if (next && typeof next === 'object') pWhere.set(next, where);
     return next;
-  });
+  }).then(async (next) => { await nwMovedSync(key, beforeList, nwMovedList(next)); return next; });
 }
 
 // pUpdate for practice:log:<day> and practice:asks:<day>. The storage layer merges every save of these docs
@@ -10360,6 +10432,7 @@ function pUpdate(key, makeEmpty, mutate) {
 // `mutate` and the caller see only live entries. The doc returned is read back, so it shows the other
 // devices' entries too.
 function pUpdateEntries(key, makeEmpty, mutate) {
+  let beforeList = [], afterList = [];
   return pSerial(async () => {
     const cur = await pRead(key, { withRemoved: true });
     if (cur.error) throw new Error(`${key} is ${cur.error}; not saving so nothing gets overwritten.`);
@@ -10386,11 +10459,12 @@ function pUpdateEntries(key, makeEmpty, mutate) {
     const stones = gone.filter(g => !kept.has(g.id) && !removed.some(r => r.id === g.id));
     const next = { ...doc, entries: after.concat(stones, removed) };
     const where = await pWrite(key, next);
+    beforeList = before; afterList = after;
     const back = await pRead(key);
     const shown = back.data && !back.error ? back.data : { ...next, entries: after };
     pWhere.set(shown, where);
     return shown;
-  });
+  }).then(async (shown) => { await nwMovedSync(key, beforeList, afterList); return shown; });
 }
 
 // What an entry says, without when it was logged (for "Already logged").
@@ -12920,16 +12994,18 @@ function pRepLines(e) {
   (e.stepNotes || []).forEach(sn => lines.push(`Step ${sn.step}${sn.text ? ` (${sn.text})` : ''}: ${sn.note}`));
   return lines;
 }
-async function pHistoryDocs(prefix, direct) {
-  const exact = await pRead(direct);
-  const rows = await window.storage.listPrefix?.(prefix).catch(() => null);
-  const docs = [{ key: direct, data: exact.data }];
-  for (const r of rows || []) {
-    if (r.key === direct || !/^\d{4}_\d{2}(?:_\d{2})?$/.test(r.key.slice(prefix.length))) continue;
-    try { docs.push({ key: r.key, data: JSON.parse(r.value) }); } catch (_) {}
-  }
-  return { docs, error: exact.error };
+// The docs History reads for one day: the day's (or month's) own doc, plus only the docs the moved-entry index
+// (practice:moved:<YYYY_MM>) points to for that day. Never a scan of every doc with the prefix.
+async function pHistoryDocs(prefix, direct, moved = []) {
+  const keys = [direct, ...new Set(moved.filter(p => p.key.startsWith(prefix) && p.key !== direct).map(p => p.key))];
+  const reads = await Promise.all(keys.map(k => pRead(k)));
+  return { docs: keys.map((key, i) => ({ key, data: reads[i].data })), error: reads[0].error };
 }
+// Joys as the Joys screen lists them, from one month's doc.
+const pJoyRows = (mk, doc) => pLive(Array.isArray(doc?.entries) ? doc.entries : []).filter(e => e && e.what).map(e => {
+  const d = e.happenedAt || e.at ? new Date(e.happenedAt || e.at) : null;
+  return { ...e, mk, iso: d && !isNaN(d) ? pLocalISO(d) : '', time: pTimeOf(e) || (d && !isNaN(d) ? pTimeHM(d) : '') };
+});
 const pHistoryDay = (key) => key.slice(key.lastIndexOf(':') + 1).replace(/_/g, '-');
 const pHistoryText = (e, field) => String(e[field] || '');
 async function pSaveHistoryRep(dayKey, ref, patch, original, onChange) {
@@ -12954,16 +13030,20 @@ async function pSaveHistoryRep(dayKey, ref, patch, original, onChange) {
 async function pDayItems(iso, playbook) {
   const dk = iso.replace(/-/g, '_');
   const items = [];
-  const [lg, ak, nt, rp, th, joys, wrongs, caps] = await Promise.all([
-    pHistoryDocs('practice:log:', P_KEYS.log(dk)),
-    pHistoryDocs('practice:asks:', P_KEYS.asks(dk)),
-    pHistoryDocs('notes:', `notes:${dk}`),
-    pHistoryDocs('practice:ramp:', P_KEYS.ramp(dk)),
-    pHistoryDocs('practice:three:', P_KEYS.three(dk.slice(0, 7))),
-    pReadJoys().catch(() => []),
-    pReadWrongs(iso).catch(() => []),
-    window.nwBrainDump.capturesFor(iso),
+  const mk = dk.slice(0, 7);
+  const moved = await nwMovedFor(iso);
+  const movedMonths = (prefix) => [...new Set(moved.filter(p => p.key.startsWith(prefix)).map(p => p.key.slice(prefix.length)))].filter(m => m !== mk);
+  const [lg, ak, nt, rp, th, jy, wrongs, caps] = await Promise.all([
+    pHistoryDocs('practice:log:', P_KEYS.log(dk), moved),
+    pHistoryDocs('practice:asks:', P_KEYS.asks(dk), moved),
+    pHistoryDocs('notes:', `notes:${dk}`, moved),
+    pHistoryDocs('practice:ramp:', P_KEYS.ramp(dk), moved),
+    pHistoryDocs('practice:three:', P_KEYS.three(mk), moved),
+    pHistoryDocs('practice:joy:', P_KEYS.joy(mk), moved),
+    pReadWrongs(iso, movedMonths('practice:wrong:')).catch(() => []),
+    window.nwBrainDump.capturesFor(iso, movedMonths('dump:captures:')),
   ]);
+  const joys = jy.docs.flatMap(({ key, data }) => pJoyRows(key.slice(-7), data));
   const each = (set, field, fn) => set.docs.forEach(({ key, data }) => (data?.[field] || []).forEach((e, index) => {
     if (e && !e.deleted) fn(e, index, key, pHistoryDay(key));
   }));
@@ -12989,7 +13069,7 @@ async function pDayItems(iso, playbook) {
   joys.filter(j => j.iso === iso).forEach(j => items.push({ t: j.time || null, kind: 'Joy', title: (j.who || []).join(', ') || 'Joy', lines: [j.what], editor: { type: 'joy', entry: j, key: P_KEYS.joy(j.mk) } }));
   wrongs.forEach(w => items.push({ t: w.time || null, kind: 'Went wrong', title: w.what, lines: [w.did ? `What I did next: ${w.did}` : '', (w.who || []).length ? `Who was there: ${w.who.join(', ')}` : '', w.part ? `Which part: ${w.part}` : ''].filter(Boolean), editor: { type: 'wrong', entry: w, key: P_KEYS.wrong(w.mk) } }));
   caps.forEach(c => items.push({ t: pHM(c.happenedAt || c.at) || null, kind: 'Brain Dump', title: c.status === 'sent' ? 'sent' : 'waiting', lines: [`${c.tag ? c.tag + ' ' : ''}${c.text}`], editor: { type: 'dump', entry: c, key: c.storageMonth || 'device' } }));
-  return { items: window.nwByTime(items, (x) => x.t), errors: [lg, ak, nt, rp, th].filter(r => r.error).length };
+  return { items: window.nwByTime(items, (x) => x.t), errors: [lg, ak, nt, rp, th, jy].filter(r => r.error).length };
 }
 const P_THREE_KIND = { checkin: 'Check-in', pick: 'Picked', done: 'Done', undone: 'Undone', appreciate: 'I appreciate that I', park: 'Parked', ack: 'Acknowledged' };
 const nwThreeTitle = (e) => `${P_THREE_KIND[e.kind] || e.kind}${e.slot ? ` · ${(P_SLOTS.find(s => s.id === e.slot) || {}).label || e.slot}` : ''}: ${String(e.text || '').slice(0, 200)}`;
@@ -14343,6 +14423,7 @@ function nwCapUpdate(mk, mutate) {
     const out = { ...doc, month: mk, entries: next };
     const where = await window.storage.set(key, JSON.stringify(out));
     if (!where) throw new Error('nothing was stored');
+    await nwMovedSync(key, list.map(e => (e && snap.has(e.id) ? JSON.parse(snap.get(e.id)) : e)), next);
     NWC.cloud[mk] = next;
     nwCapEmit();
     return where;
@@ -14467,10 +14548,12 @@ function nwCapAdd(text, tag, extra) {
 }
 window.nwBrainDump = {
   captures: nwCaptures,
-  capturesFor: async (iso) => {
+  // One day's captures: its month's doc and any month the moved-entry index points to (never every month).
+  capturesFor: async (iso, extraMonths = []) => {
     const mk = pMonthKey(new Date(`${iso}T12:00:00`));
-    if (!NWC.cloud[mk]) { try { const r = await window.storage.get(nwCapKey(mk)); NWC.cloud[mk] = r && r.value ? (JSON.parse(r.value).entries || []) : []; } catch (_) {} }
-    await nwCapLoadAll();
+    for (const m of [mk, ...extraMonths]) {
+      if (!NWC.cloud[m]) { try { const r = await window.storage.get(nwCapKey(m)); NWC.cloud[m] = r && r.value ? (JSON.parse(r.value).entries || []) : []; } catch (_) {} }
+    }
     return nwCaptures().filter(c => pLocalISO(new Date(c.happenedAt || c.at)) === iso);
   },
   add: nwCapAdd,
@@ -16054,11 +16137,12 @@ function nwWrongMoveWork() {
   })().finally(() => { nwWrongMoving = null; });
   return nwWrongMoving;
 }
-async function pReadWrongs(iso) {
+async function pReadWrongs(iso, extraMonths = []) {
   try { await nwWrongMoveWork(); } catch (_) {}
   const out = [];
-  const rows = await window.storage.listPrefix?.('practice:wrong:').catch(() => null);
-  const months = iso ? [pMonthKey(new Date(`${iso}T12:00:00`))] : [0, 1, 2].map(k => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - k); return pMonthKey(d); });
+  // One day (History): its month's doc and any month the moved-entry index points to. The list: every month.
+  const rows = iso ? null : await window.storage.listPrefix?.('practice:wrong:').catch(() => null);
+  const months = iso ? [pMonthKey(new Date(`${iso}T12:00:00`)), ...extraMonths] : [0, 1, 2].map(k => { const d = new Date(); d.setDate(1); d.setMonth(d.getMonth() - k); return pMonthKey(d); });
   const add = (mk, doc) => pLive(doc?.entries || []).forEach(e => e?.what && out.push({ ...e, mk }));
   if (rows) rows.forEach(r => { try { add(r.key.slice(-7), JSON.parse(r.value)); } catch (_) {} });
   else for (const mk of months) add(mk, (await pRead(P_KEYS.wrong(mk))).data);

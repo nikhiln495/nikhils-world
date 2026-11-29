@@ -75,6 +75,8 @@ function pageInit({ seed, now, offline, noList, fakeFirestore }) {
         return null;
       };
       const ID = '__name__';
+      // Reads as Firestore bills them: 1 per doc get, 1 per doc a query returns (1 for an empty query).
+      window.__fakeReads = 0;
       const snapOf = (list) => ({ docs: list, forEach: (fn) => list.forEach(fn) });
       const docSnap = (id) => ({ id, exists: docs.has(id), data: () => docs.get(id) });
       const query = (conds) => ({
@@ -82,13 +84,15 @@ function pageInit({ seed, now, offline, noList, fakeFirestore }) {
         get: async () => {
           calls.push(['query', conds.map(c => c.slice(1))]);
           const ok = (id) => conds.every(([f, op, v]) => f !== ID || (op === '>=' ? id >= v : op === '<' ? id < v : false));
-          return snapOf([...docs.keys()].filter(ok).sort().map(docSnap));
+          const hits = [...docs.keys()].filter(ok).sort().map(docSnap);
+          window.__fakeReads += Math.max(1, hits.length);
+          return snapOf(hits);
         },
       });
       const coll = {
         doc: (id) => ({
           id,
-          get: () => { calls.push(['get', id]); return gate('get', id) || Promise.resolve(docSnap(id)); },
+          get: () => { calls.push(['get', id]); window.__fakeReads++; return gate('get', id) || Promise.resolve(docSnap(id)); },
           // Stored as given (Dates stay Dates), like the SDK; merge isn't used by the app.
           set: (v) => {
             calls.push(['set', id]);
@@ -105,7 +109,7 @@ function pageInit({ seed, now, offline, noList, fakeFirestore }) {
           },
         }),
         where: (f, op, v) => query([[f, op, v]]),
-        get: async () => { calls.push(['getAll']); return snapOf([...docs.keys()].map(docSnap)); },
+        get: async () => { calls.push(['getAll']); window.__fakeReads += Math.max(1, docs.size); return snapOf([...docs.keys()].map(docSnap)); },
       };
       // runTransaction like the SDK's: tx.get remembers which version of the doc was read, tx.set is applied
       // only if the doc is still that version (else the function runs again, up to 5 times). A test can set
@@ -117,7 +121,7 @@ function pageInit({ seed, now, offline, noList, fakeFirestore }) {
           window.__fakeTx.runs++;
           const read = new Map(), pending = [];
           const tx = {
-            get: async (r) => { calls.push(['tx.get', r.id]); const g = gate('get', r.id); if (g) await g; read.set(r.id, docs.get(r.id)); return docSnap(r.id); },
+            get: async (r) => { calls.push(['tx.get', r.id]); window.__fakeReads++; const g = gate('get', r.id); if (g) await g; read.set(r.id, docs.get(r.id)); return docSnap(r.id); },
             set: (r, v) => { pending.push([r.id, v]); return tx; },
           };
           await fn(tx);

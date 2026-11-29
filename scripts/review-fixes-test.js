@@ -291,6 +291,113 @@ const checks = {
     ok(await page.locator('[data-pr-ledger] [data-nw-google-ended]').count() === 1 && await page.locator('[data-pr-ledger]').getByRole('button', { name: 'Connect Google', exact: true }).count() === 1, 'Practice: the Ledger strip shows the same line and Connect Google');
     await finish(ctx, 'google expiry');
   },
+
+  async 'history reads'() {
+    console.log('\n[P2 History: opening one day reads that day, not the whole archive]');
+    const docs = { ...F.base() };
+    const iso = (d) => d.toISOString().slice(0, 10);
+    for (let d = new Date('2026-10-01T12:00:00Z'); d <= new Date('2026-11-28T12:00:00Z'); d.setUTCDate(d.getUTCDate() + 1)) {
+      const day = iso(d), k = day.replace(/-/g, '_'), at = `${day}T18:00:00.000Z`;
+      docs[`practice:log:${k}`] = JSON.stringify({ date: day, entries: [{ id: `l${k}`, practiceId: 'countdown', source: 'app', note: `Log ${day}`, time: '09:00', at }] });
+      docs[`practice:asks:${k}`] = JSON.stringify({ date: day, entries: [{ id: `a${k}`, at, time: '09:00', kind: 'coach-me', words: `Ask ${day}`, text: 'answer' }] });
+      docs[`notes:${k}`] = JSON.stringify({ date: day, notes: [{ id: `n${k}`, at, u: 1, tab: 'practice', text: `Note ${day}` }] });
+      docs[`practice:ramp:${k}`] = JSON.stringify({ date: day, entries: [{ id: `r${k}`, at, time: '09:00', kind: 'what-now', words: `Ramp ${day}`, result: { patterns: [], options: [], parked: [], new_tasks: [] } }] });
+    }
+    for (const mk of ['2026_06', '2026_07', '2026_08', '2026_09', '2026_10', '2026_11']) {
+      const at = `${mk.replace('_', '-')}-15T18:00:00.000Z`;
+      docs[`practice:three:${mk}`] = JSON.stringify({ month: mk, entries: [{ id: `t${mk}`, at, date: at.slice(0, 10), kind: 'checkin', text: `Check ${mk}` }] });
+      docs[`practice:joy:${mk}`] = JSON.stringify({ month: mk, entries: [{ id: `j${mk}`, at, time: '09:00', what: `Joy ${mk}`, who: [] }] });
+      docs[`practice:wrong:${mk}`] = JSON.stringify({ month: mk, entries: [{ id: `w${mk}`, at, time: '09:00', what: `Wrong ${mk}`, who: [] }] });
+      docs[`dump:captures:${mk}`] = JSON.stringify({ entries: [{ id: `d${mk}`, at, text: `Dump ${mk}`, tag: 'note:', status: 'sent', dev: 'x' }] });
+    }
+    const asDocs = (o) => Object.fromEntries(Object.entries(o).map(([key, value]) => [key.replace(/[:/.#$[\]]/g, '_'), { key, value, updatedAt: new Date(1000) }]));
+    const ctx = await openPractice({ fakeFirestore: asDocs(docs), now: '2026-11-28T21:00:00' });
+    const { page } = ctx;
+    await page.getByRole('tab', { name: 'History' }).click();
+    await wait(page, 1500);
+    const loaded = () => page.waitForFunction(() => !document.querySelector('[data-pr-history]')?.innerText.includes('Reading the day'), null, { timeout: 15000 }).catch(() => {});
+    const openDay = async (day) => {
+      await page.evaluate(() => { window.__fakeReads = 0; });
+      await page.locator('#pr-hist-date').fill(day);
+      await wait(page, 200); await loaded(); await wait(page, 600);
+      return page.evaluate(() => window.__fakeReads);
+    };
+    const r1 = await openDay('2026-11-20');
+    console.log(`    reads to open one History day (59 days, 6 months of data): ${r1}`);
+    ok(r1 <= 15, `opening one History day takes at most 15 Firestore reads → ${r1}`);
+    ok(await page.locator('[data-pr-hist-item]').filter({ hasText: 'Log 2026-11-20' }).count() === 1, "the day's entries are listed");
+    await openDay('2026-11-10');
+    const row = page.locator('[data-pr-hist-item]').filter({ hasText: 'Log 2026-11-10' });
+    await btn(row, 'Edit').click();
+    await row.getByLabel('Entry date and time', { exact: true }).fill('2026-11-20T08:00');
+    await page.evaluate(() => { window.__fakeReads = 0; });
+    await btn(row, 'Save').click();
+    await wait(page, 300); await loaded(); await wait(page, 1200);
+    const r2 = await page.evaluate(() => window.__fakeReads);
+    console.log(`    reads for saving an edit and refreshing the day: ${r2}`);
+    ok(r2 <= 25, `saving an edit and refreshing takes at most 25 reads → ${r2}`);
+    ok(await page.locator('[data-pr-hist-item]').filter({ hasText: 'Log 2026-11-10' }).count() === 0, 'the moved entry leaves Nov 10');
+    const r3 = await openDay('2026-11-20');
+    ok(await page.locator('[data-pr-hist-item]').filter({ hasText: 'Log 2026-11-10' }).count() === 1, 'and shows on Nov 20');
+    ok(r3 <= 16, `the day with a moved entry still takes few reads → ${r3}`);
+    // Moved back to its own day: listed there again, gone from Nov 20, and its pointer is removed.
+    const back = page.locator('[data-pr-hist-item]').filter({ hasText: 'Log 2026-11-10' });
+    await btn(back, 'Edit').click();
+    await back.getByLabel('Entry date and time', { exact: true }).fill('2026-11-10T09:30');
+    await btn(back, 'Save').click();
+    await wait(page, 300); await loaded(); await wait(page, 1000);
+    ok(await page.locator('[data-pr-hist-item]').filter({ hasText: 'Log 2026-11-10' }).count() === 0, 'moved back: gone from Nov 20');
+    await openDay('2026-11-10');
+    ok(await page.locator('[data-pr-hist-item]').filter({ hasText: 'Log 2026-11-10' }).count() === 1, 'and listed on Nov 10 again');
+    const idx = await page.evaluate(async () => JSON.parse((await window.storage.get('practice:moved:2026_11')).value).entries);
+    ok(idx.length === 1 && idx[0].deleted === true, 'its pointer is left as a deleted marker → ' + JSON.stringify(idx));
+    // A joy (a month doc) moved to a day in another month.
+    await openDay('2026-11-15');
+    const joy = page.locator('[data-pr-hist-item]').filter({ hasText: 'Joy 2026_11' });
+    await btn(joy, 'Edit').click();
+    await joy.getByLabel('Edit joy date and time', { exact: true }).fill('2026-10-03T10:00');
+    await btn(joy, 'Save edit').click();
+    await wait(page, 300); await loaded(); await wait(page, 1000);
+    const r4 = await openDay('2026-10-03');
+    ok(await page.locator('[data-pr-hist-item]').filter({ hasText: 'Joy 2026_11' }).count() === 1, `a joy moved to Oct 3 shows there (its doc is November's) → ${r4} reads`);
+    await openDay('2026-11-15');
+    ok(await page.locator('[data-pr-hist-item]').filter({ hasText: 'Joy 2026_11' }).count() === 0, 'and not on Nov 15');
+    await finish(ctx, 'history reads');
+  },
+
+  async 'arc session date'() {
+    console.log('\n[P2 Arc: a session\'s date is happenedAt, else its date, in the list, the foci analysis and Session direction]');
+    const sessions = [
+      { id: 's_old', date: '2026-11-01', happenedAt: '2026-11-25T18:00:00.000Z', type: 'Brighton', title: 'Brighton session — 2026-11-01', key_themes: [], key_insight: 'Moved to Nov 25', raw_notes: 'Moved to Nov 25', manual: true },
+      { id: 's_mid', date: '2026-11-20', type: 'Shobha', title: 'Shobha session — 2026-11-20', key_themes: [], key_insight: 'Nov 20 only', raw_notes: 'Nov 20 only', manual: true },
+    ];
+    const catches = [
+      { id: 'c_s1', kind: 'session', date: '2026-11-02T18:00:00.000Z', happenedAt: '2026-11-26T18:00:00.000Z', text: 'Session catch moved to Nov 26', fileLink: '{"_sessionType":"Brighton"}' },
+      { id: 'c_s2', kind: 'session', date: '2026-11-21T18:00:00.000Z', text: 'Session catch on Nov 21', fileLink: '{"_sessionType":"Shobha"}' },
+    ];
+    const foci = { foci: [{ theme: 'Ease', description: 'x', domain: 'physical', sessions_count: 2, trajectory: 'active', latest_assignment: 'y' }], cross_pattern: 'p', nervous_system_note: 'n', next_edge: 'e' };
+    const proxy = async () => ({ status: 200, json: { model: 'claude-sonnet-5-5', usage: { input_tokens: 9, output_tokens: 3 }, content: [{ type: 'text', text: JSON.stringify(foci) }] } });
+    const ctx = await openPage({ seed: { ...F.base(), 'session-summaries': JSON.stringify(sessions), 'creative-catch': JSON.stringify(catches) }, now: '2026-11-28T21:00:00', proxy });
+    const { page } = ctx;
+    await wait(page, 2500);
+    await btn(page, 'Kaizen').first().click();
+    await btn(page, 'Arc').first().click();
+    await wait(page, 800);
+    const arc = await page.locator('body').innerText();
+    const a = arc.indexOf('Session catch moved to Nov 26'), b = arc.indexOf('Session catch on Nov 21');
+    ok(a >= 0 && b >= 0 && a < b && /Nov 26/.test(arc), 'Session direction: sorted and dated by happenedAt (Nov 26 before Nov 21)');
+    await page.getByRole('button', { name: /Sessions & Foci/ }).click();
+    await wait(page, 600);
+    const rows = await page.locator('[data-nw-session]').allInnerTexts();
+    ok(rows.length === 2 && rows[0].includes('Nov 25') && rows[1].includes('2026-11-20'), 'the stored sessions list: newest by happenedAt, else date → ' + JSON.stringify(rows.map(r => r.split('\n').slice(0, 3).join(' | '))));
+    await page.getByRole('button', { name: /Update foci/ }).click();
+    await wait(page, 1200);
+    const call = ctx.proxyCalls[ctx.proxyCalls.length - 1];
+    const text = call ? JSON.stringify(call.messages) : '';
+    const x = text.indexOf('[2026-11-25 — Brighton]'), y = text.indexOf('[2026-11-20 — Shobha]');
+    ok(x >= 0 && y >= 0 && x < y, 'the foci analysis sends each session with its happenedAt day (else its date), newest first');
+    await finish(ctx, 'arc session date');
+  },
 };
 
 async function main() {
