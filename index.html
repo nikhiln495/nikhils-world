@@ -13757,10 +13757,37 @@ function ConnectGoogle({ onDone, play = false }) {
   );
 }
 
+// Whether Google is signed in right now, read again when the token runs out, when the app comes back to the front,
+// on focus, and every 30 s (the app can stay open for days). Returns { connected, ended, recheck }.
+function useGoogleConnected() {
+  const [, setTick] = useState(0);
+  const recheck = useCallback(() => setTick(t => t + 1), []);
+  const g = window.nwGoogle;
+  const connected = !!g?.token();
+  const ends = connected ? g?.endsAt?.() : null;
+  useEffect(() => {
+    if (!ends) return undefined;
+    const t = setTimeout(recheck, Math.max(0, ends - Date.now()) + 250);
+    return () => clearTimeout(t);
+  }, [ends, recheck]);
+  useEffect(() => {
+    const vis = () => { if (document.visibilityState !== 'hidden') recheck(); };
+    document.addEventListener('visibilitychange', vis);
+    window.addEventListener('focus', recheck);
+    window.addEventListener('pageshow', recheck);
+    const iv = setInterval(recheck, 30000);
+    return () => { document.removeEventListener('visibilitychange', vis); window.removeEventListener('focus', recheck); window.removeEventListener('pageshow', recheck); clearInterval(iv); };
+  }, [recheck]);
+  return { connected, ended: !connected && !!g?.ended?.(), recheck };
+}
+const NW_GOOGLE_ENDED = 'Your Google sign-in ended. Tap Connect Google to sign in again.';
 function PlayGoogle() {
-  const [connected, setConnected] = useState(() => !!window.nwGoogle?.token());
-  if (connected) return null;
-  return <div style={{ padding: '8px 20px' }}><ConnectGoogle play onDone={() => setConnected(true)} /></div>;
+  const g = useGoogleConnected();
+  if (g.connected) return null;
+  return <div style={{ padding: '8px 20px' }}>
+    {g.ended && <div data-nw-google-ended style={{ fontSize: 13, color: '#fbbf24', marginBottom: 6 }}>{NW_GOOGLE_ENDED}</div>}
+    <ConnectGoogle play onDone={g.recheck} />
+  </div>;
 }
 window.NwPlayGoogle = PlayGoogle;
 
@@ -14018,7 +14045,9 @@ function LedgerStrip() {
     setSendMsg(failed ? `Sent ${sent}. ${failed}` : `Sent ${sent} to the Ledger.`);
     await nwLedgerLoad();
   }));
-  const need = (L.error && /Not signed in/.test(L.error)) || (!L.linked && !(window.nwGoogle && window.nwGoogle.token()));
+  const gConn = useGoogleConnected();
+  // Also when a sign-in this device had has ended (the token ran out while the app was open or in the background).
+  const need = (L.error && /Not signed in/.test(L.error)) || (!L.linked && !gConn.connected) || gConn.ended;
   const total = g.spark.length + g.week.length + g.soon.length;
   const sec = (title, list) => !list.length ? null : (
     <div style={{ marginBottom: 8 }}>
@@ -14043,7 +14072,7 @@ function LedgerStrip() {
         <button style={pBtn('ghost', { fontSize: 12, minHeight: 32, padding: '2px 10px' })} onClick={() => setAdding(a => !a)}>Add task</button>
       </div>
       {L.error && <div data-pr-ledger-error role="status" style={{ fontSize: 13, color: PC.warn, marginBottom: 6 }}>{L.error}</div>}
-      {need && <div style={{ marginBottom: 8 }}><ConnectGoogle onDone={() => nwLedgerLoad({ force: true })} /></div>}
+      {need && <div style={{ marginBottom: 8 }}>{gConn.ended && <div data-nw-google-ended style={{ fontSize: 13, color: PC.warn, marginBottom: 6 }}>{NW_GOOGLE_ENDED}</div>}<ConnectGoogle onDone={() => { gConn.recheck(); nwLedgerLoad({ force: true }); }} /></div>}
       <LedgerFind />
       {!L.linked && !need && !L.finding && !L.pick && window.nwGoogle && window.nwGoogle.token() && <div style={{ marginBottom: 8 }}><button data-pr-ledger-findbtn style={pBtn('solid', { width: '100%' })} onClick={() => nwLedgerAutoFind()}>Find the Ledger in my Drive</button></div>}
       {L.readAt && <div style={{ fontSize: 12, color: PC.muted, marginBottom: 6 }}>{L.fromCache ? 'From this device, read' : 'Read'} {pTimeHM(new Date(L.readAt))}{L.hidden ? ` · ${L.hidden} work rows not listed here (What now? uses them)` : ''}</div>}
@@ -14532,7 +14561,8 @@ function DumpPanel({ tab, onDone }) {
   const [shown, setShown] = useState(20);
   const [, tick] = useState(0);
   useEffect(() => { const on = () => tick(x => x + 1); window.addEventListener('online', on); return () => window.removeEventListener('online', on); }, []);
-  const signedIn = !!(window.nwGoogle && window.nwGoogle.token());
+  const gConn = useGoogleConnected();
+  const signedIn = gConn.connected;
   // Send writes at once (his Nov 6 note): no preview step. The Saved bar says where the capture is kept.
   const send = wrap(async () => {
     if (!when || !nwDumpParas(text, tag).length) return;
@@ -14573,8 +14603,9 @@ function DumpPanel({ tab, onDone }) {
       <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center' }}>
         <button style={{ ...nwQuickBtn, ...nwQuickBtnOn }} disabled={busy || !text.trim() || !when} onClick={send}>Send</button>
         {waiting > 0 && <button style={nwQuickBtn} disabled={busy || !nwGoogleOnline() || !signedIn} onClick={sendWaiting}>Send waiting ({waiting})</button>}
-        {!signedIn && <ConnectGoogle onDone={() => tick(x => x + 1)} />}
+        {!signedIn && <ConnectGoogle onDone={() => { gConn.recheck(); tick(x => x + 1); }} />}
       </div>
+      {gConn.ended && <div data-nw-google-ended style={{ fontSize: 13, color: '#fbbf24', marginTop: 6 }}>{NW_GOOGLE_ENDED}</div>}
       {msg && <div role="status" style={{ fontSize: 13, color: '#fbbf24', marginTop: 6 }}>{msg}</div>}
       {lastSent && window.NwKeepWayBack && <window.NwKeepWayBack key={lastSent} text={lastSent} from="dump" target={{ type: 'quick', id: 'dump' }} />}
       <div style={{ ...nwQuickLabel, margin: '10px 0 4px' }}>CAPTURES</div>
@@ -17698,10 +17729,17 @@ function App() {
   const clearCachedToken = () => {
     try { localStorage.removeItem(TOKEN_KEY); } catch {}
   };
+  // When the cached token stops being used (its expiry less the 60 s margin), or null when there is none.
+  const tokenEndsAt = () => {
+    try { const raw = localStorage.getItem(TOKEN_KEY); if (!raw) return null; const { expiresAt } = JSON.parse(raw); return Number.isFinite(expiresAt) ? expiresAt - 60_000 : null; } catch { return null; }
+  };
   // The same Drive sign-in is used for the Ledger (Sheets) and the Brain Dump (Docs, Drive): scope auth/drive covers them.
   window.nwGoogle = {
     token: getCachedToken,
     clear: clearCachedToken,
+    endsAt: tokenEndsAt,
+    // A sign-in this device had, now ended (so the screen can say to sign in again).
+    ended: () => !getCachedToken() && tokenEndsAt() != null,
     connect: async () => {
       const response = await nwGsiToken({ client_id: DRIVE_CLIENT_ID, scope: DRIVE_SCOPE });
       cacheToken(response.access_token, response.expires_in);

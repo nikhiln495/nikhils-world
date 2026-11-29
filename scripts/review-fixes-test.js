@@ -258,6 +258,39 @@ const checks = {
     }
     await finish(ctx, 'undo capture');
   },
+
+  async 'google expiry'() {
+    console.log('\n[P2 Google sign-in: after the token expires, the button shows again with one plain line]');
+    const ctx = await openPage({ seed: F.base(), now: '2026-11-28T21:00:00' });
+    const { page } = ctx;
+    await page.evaluate(() => localStorage.setItem('gdrive_token_v1', JSON.stringify({ token: 'TEST-TOKEN', expiresAt: Date.now() + 3600000 })));
+    await page.reload();
+    await wait(page, 2500);
+    const connect = page.getByRole('button', { name: 'Connect Google', exact: true });
+    ok(await connect.count() === 0, 'Play, signed in: no Connect Google button');
+    // The token runs out while Play is open (4 s left before the 60 s safety margin).
+    // (No reload here: the page's fixed test clock starts again on each load.) A focus reads the new token's end time.
+    await page.evaluate(() => { localStorage.setItem('gdrive_token_v1', JSON.stringify({ token: 'TEST-TOKEN', expiresAt: Date.now() + 64000 })); window.dispatchEvent(new Event('focus')); });
+    await wait(page, 1500);
+    ok(await connect.count() === 0, 'a token with a few seconds left: still signed in');
+    await wait(page, 4000);
+    ok(await connect.count() >= 1, 'when the token expires, Connect Google shows again');
+    const text = await page.locator('body').innerText();
+    ok(text.includes('Your Google sign-in ended. Tap Connect Google to sign in again.'), 'with one plain line saying to sign in');
+    // Signed in again, then the app goes to the background and the token runs out there.
+    await page.evaluate(() => localStorage.setItem('gdrive_token_v1', JSON.stringify({ token: 'TEST-TOKEN', expiresAt: Date.now() + 3600000 })));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await wait(page, 400);
+    ok(await connect.count() === 0, 'a fresh token: the button goes away when Play comes back');
+    await page.evaluate(() => localStorage.setItem('gdrive_token_v1', JSON.stringify({ token: 'TEST-TOKEN', expiresAt: Date.now() - 1000 })));
+    await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+    await wait(page, 400);
+    ok(await connect.count() >= 1 && (await page.locator('body').innerText()).includes('Your Google sign-in ended.'), 'expired while in the background: Play coming back to the front shows the button and the line');
+    await page.getByRole('button', { name: 'Practice', exact: true }).click();
+    await wait(page, 1200);
+    ok(await page.locator('[data-pr-ledger] [data-nw-google-ended]').count() === 1 && await page.locator('[data-pr-ledger]').getByRole('button', { name: 'Connect Google', exact: true }).count() === 1, 'Practice: the Ledger strip shows the same line and Connect Google');
+    await finish(ctx, 'google expiry');
+  },
 };
 
 async function main() {
