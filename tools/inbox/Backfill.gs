@@ -1,0 +1,274 @@
+// Backfill.gs (Nov 29, 2026): puts the voice memos that were transcribed before Sort.gs was installed into the Brain Dump
+// and into the sort queue. Until Nov 28, 2026 the live script was the version from before Sort.gs, so the memos from Nov 16
+// on were written into the transcript docs but never copied to the Brain Dump and never sorted.
+//
+// Run by hand, once: backfillVoiceMemos(). It does four things, in this order:
+//   1. Adds the Drive file in NWI_BACKFILL_SORT_DONE to SORT_DONE. Its items were filed by hand, so sorting it again would
+//      make duplicates. Its Brain Dump line is still added.
+//   2. Reads every transcript doc in TRANSCRIPTS_DOC_IDS and makes a list of the recordings from BACKFILL_FROM on (Script
+//      Property, default 2026-11-16), oldest first, saved as BACKFILL_INDEX. A recording's parts are one recording: Recly
+//      "..._p001", "..._p002" (several "(voice memo" entries with the file name in the older format, "(continued, part n"
+//      lines under one entry in the newer). A memo that starts with "work" or "private" is left out.
+//   3. Handles the first recordings (see 4).
+//   4. Every voice run after that (runVoiceInbox calls nwiBackfillStep_) handles the next ones, until the list is used up.
+//      BACKFILL_CURSOR holds how far it got. The last log line is "backfill done".
+// For each recording that still needs it:
+//   (a) its Brain Dump line goes under that day's heading in that month's "Brain Dump <Mon yyyy>", in time order among the
+//       voice lines of that day (the memo in full, or one pointer line when it is long: nwiBrainDumpText_ in Voice.gs),
+//       and its file ids are added to VOICE_BD_WRITTEN;
+//   (b) it is put in SORT_QUEUE, ready to be sorted at once (Sort.gs).
+// A step is skipped when it was done already: (a) when every file of the recording is in VOICE_BD_WRITTEN, (b) when the
+// recording (its key or any of its files) is in SORT_DONE or SORT_QUEUE. A recording with both done is skipped whole. So
+// running it again, or starting the whole backfill again (delete BACKFILL_CURSOR), adds nothing twice.
+// SORT_QUEUE must stay under about 8,000 characters (nwiSortSave_ drops the oldest over that), so a step never takes the
+// queue past 8 recordings or NWI_BACKFILL_QUEUE_CHARS characters.
+//
+// Script Properties (all optional): BACKFILL_FROM (default 2026-11-16). Written by the script: BACKFILL_INDEX_0.. (the list),
+// BACKFILL_CURSOR (how far it got).
+
+var NWI_BACKFILL_FROM = '2026-11-16';
+var NWI_BACKFILL_SORT_DONE = ['1aHGONsGrOGFR8DZ4egWr8YMQHDCgqyYj']; // Nov 26, 3:45 PM: its items were filed by hand with other ids
+var NWI_BACKFILL_QUEUE_MAX = 8;       // recordings waiting in SORT_QUEUE, at most
+var NWI_BACKFILL_QUEUE_CHARS = 7000;  // SORT_QUEUE stays under this
+var NWI_BD_NEARLY_FULL = 950000;      // characters; a Brain Dump past this gets pointer lines only
+
+// Run by hand from the editor. Safe to run twice (it carries on from where it was; when it is done it says so).
+function backfillVoiceMemos() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { Logger.log('A voice run is going; try again in a minute.'); return; }
+  var cur;
+  try {
+    NWI_DEADLINE = Date.now() + NWI_RUN_BUDGET_MS;
+    nwiBackfillStart_();
+    nwiBackfillStep_();
+    cur = nwiJson_('BACKFILL_CURSOR', null);
+  } finally { lock.releaseLock(); }
+  Logger.log(cur && cur.done ? 'backfill done' :
+    'Backfill: ' + (cur ? cur.n + ' of ' + cur.total : '0') + ' recordings handled. The voice timer (every 15 minutes) carries on until the log says "backfill done".');
+  return cur;
+}
+
+function nwiBackfillStart_() {
+  if (nwiJson_('BACKFILL_CURSOR', null)) return; // started: carry on
+  var done = nwiGetList_('SORT_DONE'), added = 0;
+  NWI_BACKFILL_SORT_DONE.forEach(function (id) { if (done.indexOf(id) < 0) { done.push(id); added++; } });
+  if (added) nwiSetList_('SORT_DONE', done.slice(-NWI_LIST_KEEP));
+  var from = nwiProp_('BACKFILL_FROM') || NWI_BACKFILL_FROM;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(from)) throw new Error('BACKFILL_FROM must look like 2026-11-16, not "' + from + '".');
+  nwiLog_('backfill', '', '', '', 'backfill: reading the transcript docs from ' + from + (nwiSortCfg_('SORT_ENABLED') === 'false' ? ' (SORT_ENABLED is false: Brain Dump lines only, nothing is queued for sorting)' : ''));
+  var scan = nwiBackfillScan_(from);
+  nwiSetText_('BACKFILL_INDEX', JSON.stringify(scan.list));
+  nwiSet_('BACKFILL_CURSOR', JSON.stringify({ n: 0, total: scan.list.length, from: from, startedAt: new Date().toISOString() }));
+  nwiLog_('backfill', '', '', '', 'backfill: ' + scan.list.length + ' recordings found in ' + scan.docs + ' transcript doc(s) from ' + from +
+    ' (left out: ' + scan.work + ' work, ' + scan.priv + ' private, ' + scan.empty + ' with no words)');
+}
+
+// ── Reading the transcript docs ──
+// The spoken lines of one saved entry: no header, "Automatic draft", "[Section …]" or Source lines, and nothing from the
+// "Acoustic observations" line up to the Source line (those are AI estimates, not words).
+function nwiBackfillLines_(text) {
+  var keep = [], skipping = false;
+  String(text || '').split(/[\r\n\u000b]+/).forEach(function (l) {
+    l = l.trim();
+    if (/^Acoustic observations/.test(l)) { skipping = true; return; }
+    if (/^Source audio:/.test(l)) { skipping = false; return; }
+    if (!skipping) keep.push(l);
+  });
+  var spoken = nwiSortText_([keep.join('\n')]);
+  return spoken ? spoken.split('\n') : [];
+}
+// A recording's key, the one the live script uses for SORT_QUEUE and SORT_DONE: the Recly base name ("<stamp>_<title>" without
+// _p001), or the file id for any other file. Newer entries do not say the file name, so Drive is asked for it.
+function nwiBackfillKey_(id, name) {
+  if (!name) { try { name = DriveApp.getFileById(id).getName(); } catch (e) { name = ''; } }
+  var part = nwiPartOf_(name);
+  return part ? part.base : id;
+}
+function nwiBackfillAt_(day, hhmm) {
+  return Utilities.parseDate(day + ' ' + hhmm + ':00', nwiTz_(), 'yyyy-MM-dd HH:mm:ss').toISOString();
+}
+// { list: [{ k: key, at: ISO recorded, ids: [file ids, in order] }, …] oldest first, docs, work, priv, empty }
+function nwiBackfillScan_(from) {
+  var recs = {}, order = [], docs = 0;
+  nwiTranscriptIds_().forEach(function (docId) {
+    var doc;
+    try { doc = DocumentApp.openById(docId); } catch (e) { nwiLog_('backfill', '', '', '', 'backfill: transcript doc ' + docId + ' not opened: ' + e.message); return; }
+    docs++;
+    var paras = doc.getBody().getParagraphs(), day = null, cur = null;
+    for (var i = 0; i < paras.length; i++) {
+      var t = paras[i].getText(), head = t.indexOf('(voice memo, ') === 0, cont = t.indexOf('(continued, part ') === 0;
+      if (!head && !cont) {
+        if (t.length < 40 && /^\w{3}, \w{3} \d{1,2}, \d{4}$/.test(t.trim()) && nwiIsH1_(paras[i])) { day = nwiHeadingDateKey_(t); cur = null; }
+        continue;
+      }
+      var m = /Source audio: https:\/\/drive\.google\.com\/file\/d\/([^\/\s]+)\/view\s*$/.exec(t);
+      if (!m || !day || day < from) { cur = null; continue; }
+      var id = m[1], rec;
+      if (head) {
+        var tm = /^\(voice memo, (\d{1,2}):(\d{2}) ([AP]M)/.exec(t), nm = /auto-transcribed from ([^)\n]+)\)/.exec(t);
+        var key = nwiBackfillKey_(id, nm ? nm[1].trim() : null);
+        rec = recs[key];
+        if (!rec) {
+          var hh = tm ? (Number(tm[1]) % 12) + (tm[3] === 'PM' ? 12 : 0) : 12;
+          rec = recs[key] = { k: key, ids: [], day: day, hhmm: ('0' + hh).slice(-2) + ':' + (tm ? tm[2] : '00'), skip: '' };
+          order.push(key);
+          var lines = nwiBackfillLines_(t);
+          if (!lines.length) rec.skip = 'empty';
+          else if (/^work\b/i.test(lines[0].replace(NWI_LABEL_RE, ''))) rec.skip = 'work';
+          else if (nwiSpokenTag_(lines) === 'private') rec.skip = 'private';
+        }
+      } else if (cur) rec = cur;
+      else {
+        // A part with no entry above it (the first part is in an earlier doc, or it was written under its own day): its recording.
+        var okey = nwiBackfillKey_(id, null);
+        rec = recs[okey];
+        if (!rec) {
+          var when; try { var fl = DriveApp.getFileById(id); when = nwiRecordedDate_(fl.getName(), fl.getLastUpdated()); } catch (e) { when = null; }
+          rec = recs[okey] = { k: okey, ids: [], day: day, hhmm: when ? nwiFmt_(when, 'HH:mm') : '12:00', skip: '' };
+          order.push(okey);
+        }
+      }
+      if (rec.ids.indexOf(id) < 0) rec.ids.push(id);
+      cur = rec;
+    }
+  });
+  var out = { list: [], docs: docs, work: 0, priv: 0, empty: 0 };
+  order.forEach(function (k) {
+    var r = recs[k];
+    if (r.skip === 'work') out.work++; else if (r.skip === 'private') out.priv++; else if (r.skip === 'empty') out.empty++;
+    else out.list.push({ k: r.k, at: nwiBackfillAt_(r.day, r.hhmm), ids: r.ids });
+  });
+  out.list.sort(function (a, b) { return a.at < b.at ? -1 : a.at > b.at ? 1 : (a.k < b.k ? -1 : a.k > b.k ? 1 : 0); });
+  return out;
+}
+
+// ── One step: the next recordings (called by every voice run, and by backfillVoiceMemos) ──
+function nwiBackfillStep_() {
+  var cur = nwiJson_('BACKFILL_CURSOR', null);
+  if (!cur || cur.done) return 0;
+  if (NWI_DEADLINE && NWI_DEADLINE - Date.now() < 120000) return 0; // less than 2 minutes of this run left: the next run does it
+  var text = nwiGetText_('BACKFILL_INDEX'), list;
+  try { list = JSON.parse(text); } catch (e) { list = null; }
+  if (!Array.isArray(list)) throw new Error('BACKFILL_INDEX cannot be read. Delete BACKFILL_CURSOR and BACKFILL_INDEX_0 (and any BACKFILL_INDEX_1, 2, …) and run backfillVoiceMemos again.');
+  var set = function (arr) { var o = {}; arr.forEach(function (x) { o[x] = 1; }); return o; };
+  var written = set(nwiGetList_('VOICE_BD_WRITTEN')), done = set(nwiGetList_('SORT_DONE'));
+  var q = nwiJson_('SORT_QUEUE', {}), queued = {};
+  Object.keys(q).forEach(function (k) { queued[k] = 1; ((q[k] && q[k].ids) || []).forEach(function (id) { queued[id] = 1; }); });
+  var sortOn = nwiSortCfg_('SORT_ENABLED') !== 'false';
+  var settle = Number(nwiSortCfg_('SORT_SETTLE_MINUTES')) * 60000, now = Date.now();
+  var room = NWI_BACKFILL_QUEUE_MAX - Object.keys(q).length, qSize = JSON.stringify(q).length;
+  var take = [], i = cur.n, already = 0;
+  for (; i < list.length && take.length < NWI_BACKFILL_QUEUE_MAX; i++) {
+    var r = list[i];
+    var needBd = r.ids.some(function (id) { return !written[id]; });
+    var needSort = sortOn && !(done[r.k] || queued[r.k] || r.ids.some(function (id) { return done[id] || queued[id]; }));
+    if (!needBd && !needSort) { already++; continue; }
+    var item = { ids: r.ids, at: r.at, first: now, last: now - settle - 1000 };
+    var size = JSON.stringify(item).length + r.k.length + 10;
+    if (needSort) {
+      if (size > NWI_BACKFILL_QUEUE_CHARS) { // can never fit: its Brain Dump line still goes in
+        nwiLog_(r.k, '', '', '', 'backfill: too many parts to queue for sorting; not sorted');
+        needSort = false;
+      } else if (room <= 0 || qSize + size > NWI_BACKFILL_QUEUE_CHARS) break; // the queue is full: the rest waits for the next run
+    }
+    if (!needBd && !needSort) { already++; continue; }
+    if (needSort) { room--; qSize += size; }
+    take.push({ r: r, needBd: needBd, needSort: needSort, item: item });
+  }
+  var addedBd = 0, queuedN = 0;
+  if (take.length) {
+    var ids = [];
+    take.forEach(function (t) { t.r.ids.forEach(function (id) { ids.push(id); }); });
+    var found = nwiFindMemoBlocks_(ids);
+    var jobs = [];
+    take.forEach(function (t) {
+      var r = t.r, hits = r.ids.filter(function (id) { return found[id]; });
+      if (!hits.length) { nwiLog_(r.k, '', '', '', 'backfill: its transcript is not in the transcript docs; skipped'); t.needSort = false; return; }
+      if (!t.needBd) return;
+      var need = r.ids.filter(function (id) { return !written[id]; }), lines = [], docId = '';
+      need.forEach(function (id) { if (found[id]) { docId = docId || found[id].docId; lines = lines.concat(nwiBackfillLines_(found[id].text)); } });
+      if (!lines.length) { nwiLog_(r.k, '', '', '', 'backfill: no spoken words; no Brain Dump line'); return; }
+      var later = need.length < r.ids.length; // the first part has its line already: this is the rest, "(continued)"
+      var tag = later ? '' : (nwiSpokenTag_(lines) || '');
+      if (!later && tag) lines = nwiApplyLabels_(lines, nwiNikhilMap_(lines));
+      jobs.push({ r: r, when: new Date(r.at), tag: tag, lines: lines, later: later, docId: docId, ids: need });
+    });
+    addedBd = nwiBackfillWriteLines_(jobs, written);
+    // The queue is read again: it may have changed while the Brain Dump was written.
+    q = nwiJson_('SORT_QUEUE', {});
+    take.forEach(function (t) { if (t.needSort) { q[t.r.k] = t.item; queuedN++; } });
+    if (queuedN) nwiSortSave_(q);
+  }
+  cur.n = i;
+  if (i >= list.length) cur.done = true;
+  nwiSet_('BACKFILL_CURSOR', JSON.stringify(cur));
+  if (take.length || already) {
+    nwiLog_('backfill', '', '', '', 'backfill: ' + cur.n + ' of ' + cur.total + ' recordings handled (' + addedBd + ' Brain Dump lines added, ' + queuedN + ' queued for sorting, ' + already + ' already done)');
+  }
+  if (cur.done) nwiLog_('backfill', '', '', '', 'backfill done');
+  return take.length;
+}
+
+// ── Brain Dump lines, in time order within the day ──
+// jobs are oldest first. One Brain Dump doc per month is opened once, written, saved, and only then are the file ids put
+// in VOICE_BD_WRITTEN. Returns how many lines were added.
+function nwiBackfillWriteLines_(jobs, written) {
+  var byMonth = {}, months = [], added = 0;
+  jobs.forEach(function (j) { var m = nwiFmt_(j.when, 'MMM yyyy'); if (!byMonth[m]) { byMonth[m] = []; months.push(m); } byMonth[m].push(j); });
+  months.forEach(function (m) {
+    var doc = nwiBrainDumpDoc_(byMonth[m][0].when);
+    if (!doc) { byMonth[m].forEach(function (j) { nwiLog_(j.r.k, '', '', '', 'Brain Dump not updated: no doc named "Brain Dump ' + m + '"'); }); return; }
+    var body = doc.getBody(), paras = body.getParagraphs(), texts = paras.map(function (p) { return p.getText(); }), size = body.getText().length;
+    var okIds = [], n = 0;
+    byMonth[m].forEach(function (j) {
+      var line = nwiBrainDumpText_(j.when, j.tag, j.lines, j.later, j.docId, size > NWI_BD_NEARLY_FULL);
+      if (size + line.length > NWI_DOC_FULL) { nwiLog_(j.r.k, '', '', '', 'Brain Dump not updated: "Brain Dump ' + m + '" is full (' + size + ' characters)'); return; }
+      nwiBackfillInsert_(doc, paras, texts, j.when, line);
+      size += line.length + 1;
+      j.ids.forEach(function (id) { okIds.push(id); });
+      n++;
+      nwiLog_(j.r.k, '', '', '', 'backfill: Brain Dump ' + (j.tag || 'untagged') + ' line added' + (/ voice memo, \d[\d,]* lines, /.test(line) ? ' (pointer line: long memo)' : ''));
+    });
+    if (!n) return;
+    doc.saveAndClose();
+    var list = nwiGetList_('VOICE_BD_WRITTEN');
+    okIds.forEach(function (id) { if (list.indexOf(id) < 0) list.push(id); written[id] = 1; });
+    nwiSetList_('VOICE_BD_WRITTEN', list.slice(-NWI_LIST_KEEP));
+    added += n;
+  });
+  return added;
+}
+// Puts one line under its day's heading, after the last voice line of that day that is not later than it (so the voice lines
+// of a day read in time order, also when they are added in several steps); a day with no voice line yet gets it right under
+// the heading. A day with no heading gets one, placed by date (the doc has the newest day first). paras and texts are the
+// doc's paragraphs read once and kept up to date here, so a step does not read the whole doc for every line.
+function nwiBackfillInsert_(doc, paras, texts, when, line) {
+  var body = doc.getBody(), tz = nwiTz_();
+  var heading = Utilities.formatDate(when, tz, 'EEEE, MMM d, yyyy'), dayKey = Utilities.formatDate(when, tz, 'yyyy-MM-dd');
+  var mins = Number(Utilities.formatDate(when, tz, 'HH')) * 60 + Number(Utilities.formatDate(when, tz, 'mm'));
+  var isHead = function (j) { return /^[A-Za-z]{3,9}, [A-Za-z]{3} \d{1,2}, \d{4}$/.test(texts[j].trim()) && nwiIsH1_(paras[j]); };
+  var childAt = function (pos) { return pos < paras.length ? body.getChildIndex(paras[pos]) : body.getNumChildren(); };
+  var put = function (pos, t, h) {
+    var idx = childAt(pos), p = idx >= body.getNumChildren() ? body.appendParagraph(t) : body.insertParagraph(idx, t);
+    p.setHeading(h);
+    paras.splice(pos, 0, p); texts.splice(pos, 0, t);
+  };
+  var hi = -1, j;
+  for (j = 0; j < paras.length; j++) if (texts[j].trim() === heading && isHead(j)) { hi = j; break; }
+  var at;
+  if (hi < 0) {
+    at = paras.length;
+    for (j = 0; j < paras.length; j++) {
+      if (isHead(j)) { var k = nwiHeadingDateKey_(texts[j]); if (k && k < dayKey) { at = j; break; } }
+    }
+    put(at, heading, DocumentApp.ParagraphHeading.HEADING1);
+    hi = at;
+  }
+  at = hi + 1;
+  for (j = hi + 1; j < paras.length; j++) {
+    if (isHead(j)) break;
+    var m = /\(voice, (\d{1,2}):(\d{2}) ([AP]M)\)\s*$/.exec(texts[j]);
+    if (m && (Number(m[1]) % 12) * 60 + (m[3] === 'PM' ? 720 : 0) + Number(m[2]) <= mins) at = j + 1;
+  }
+  put(at, line, DocumentApp.ParagraphHeading.NORMAL);
+}

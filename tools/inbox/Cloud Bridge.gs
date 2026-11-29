@@ -91,7 +91,7 @@ function nwiCloudPendingFiles_(files) {
 function nwiCloudVoiceOne_(f, folders, docRef) {
   nwiCloudPreflight_();
   var prop = 'NWI_CLOUD_' + f.id, state = nwiJson_(prop, null);
-  var block = nwiSavedMemoBlock_(docRef, f.id);
+  var found = nwiFindMemoBlock_(f.id, docRef), block = found ? found.text : null; // this transcript doc, else an earlier one
   if (block || nwiVoiceWritten_().indexOf(f.id) >= 0) {
     if (block) nwiStoreMemoBlock_(f, block, docRef);
     return nwiCloudFinalize_(f, folders, state || {}, prop);

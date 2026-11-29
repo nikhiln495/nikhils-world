@@ -1,6 +1,6 @@
 // NW Inbox — a separate Apps Script project ("NW Inbox"), not part of tools/drive-backup.gs.
 // Code.gs: settings, helpers, setupInbox(). Voice.gs: voice memos to text. Fireflies.gs: Fireflies to Drive.
-// Secrets are Script Properties. The dedicated transcript destination is pinned below. See INSTALL.md.
+// Secrets are Script Properties. The transcript destinations are the docs listed in TRANSCRIPTS_DOC_IDS (Voice.gs). See INSTALL.md.
 // No Anthropic / Claude API is called anywhere here. Transcription is Gemini on Vertex AI only.
 
 var NWI_DEFAULTS = {
@@ -16,6 +16,8 @@ var NWI_DEFAULTS = {
   FIREFLIES_DOC_NAME: 'Fireflies Transcript {date} {context}'
 };
 var NWI_TRANSCRIPTS_TITLE = 'NW Inbox — Automatic Voice Memo Transcripts';
+// The first transcript doc. Since Nov 29, 2026 it is no longer the only allowed one: the docs that may be written are the
+// ones in TRANSCRIPTS_DOC_IDS (Voice.gs, nwiTranscriptIds_), which starts with this one.
 var NWI_AUTO_DOC_ID = '18IPx6CCBQF9otXvNJt7fbMQ5bNfDSFwcuvey_II6Rxs';
 var NWI_ROLLING_TITLE = "Nikhil's World \u2014 Voice, last 7 days";
 var NWI_LOG_TITLE = 'NW Inbox log';
@@ -41,18 +43,28 @@ function nwiJson_(name, fallback) {
   if (!v) return fallback;
   try { return JSON.parse(v); } catch (e) { return fallback; }
 }
-// Script Properties hold 9 KB per value: long id lists are stored in pieces of 8,000 characters.
-function nwiGetList_(name) {
-  var out = [], i = 0, v;
-  while ((v = nwiProp_(name + '_' + i)) !== null) { out = out.concat(v.split(',')); i++; }
-  return out.filter(function (x) { return x; });
+// Script Properties hold 9 KB per value: long text and long id lists are stored in pieces of 8,000 characters
+// (<name>_0, <name>_1, …). The pieces are joined BEFORE the text is split, because a piece boundary can cut an id in two
+// (until Nov 29, 2026 each piece was split on its own, which lost the id at every boundary of a long list).
+// The pieces are read as stored (not trimmed), so a space at the end of a piece is kept.
+function nwiGetText_(name) {
+  var props = PropertiesService.getScriptProperties(), text = '', i = 0, v;
+  while ((v = props.getProperty(name + '_' + i)) !== null && v !== undefined) { text += v; i++; }
+  return text;
 }
-function nwiSetList_(name, arr) {
-  var props = PropertiesService.getScriptProperties();
-  var text = arr.join(','), i = 0;
+function nwiSetText_(name, text) {
+  var props = PropertiesService.getScriptProperties(), i = 0;
+  text = String(text);
   for (; text.length > 0; i++) { props.setProperty(name + '_' + i, text.slice(0, 8000)); text = text.slice(8000); }
   while (props.getProperty(name + '_' + i) !== null) { props.deleteProperty(name + '_' + i); i++; }
 }
+function nwiGetList_(name) {
+  return nwiGetText_(name).split(',').map(function (x) { return x.trim(); }).filter(function (x) { return x; });
+}
+function nwiSetList_(name, arr) { nwiSetText_(name, arr.join(',')); }
+// How many ids VOICE_BD_WRITTEN and SORT_DONE keep (the oldest go first). It was 300; the backfill of Nov 16 to 28 memos
+// needs all of its recordings to stay in the lists, so that running it again adds nothing twice.
+var NWI_LIST_KEEP = 3000;
 // Time zone by date (Nov 15): Script Property TZ_SCHEDULE, e.g.
 // [{"from":"2026-12-16","tz":"Asia/Kolkata"},{"from":"2027-03-06","tz":"America/Anchorage"}].
 // The latest entry whose date is not after today wins; with none (or an unreadable list) it is TIME_ZONE.

@@ -1,4 +1,4 @@
-// NW Inbox cloud pipeline. Destination is pinned to the dedicated automatic-transcript Doc.
+// NW Inbox cloud pipeline. Destinations are the dedicated automatic-transcript Docs listed in TRANSCRIPTS_DOC_IDS.
 var NWI_AUDIO_EXT = { m4a: 'audio/mp4', mp3: 'audio/mpeg', wav: 'audio/wav', aac: 'audio/x-aac', webm: 'audio/webm', mp4: 'audio/mp4' };
 var NWI_CHUNK = 8 * 1024 * 1024; // multiple of 256 KiB, as Cloud Storage resumable uploads need
 var NWI_RUN_BUDGET_MS = 270000;  // stop starting new files after 4.5 of the 6 minutes
@@ -48,6 +48,8 @@ function runVoiceInbox() {
   try {
     nwiPilotPreflight_(); nwiCloudPreflight_(); nwiVoiceRun_();
     if (!NWI_DEADLINE) NWI_DEADLINE = Date.now() + NWI_RUN_BUDGET_MS;
+    // Nov 29: while the backfill of old voice memos is running, each voice run tops the sort queue up (Backfill.gs).
+    try { nwiBackfillStep_(); } catch (e) { nwiLog_('backfill', '', '', '', 'backfill stopped: ' + e.message); }
     try { nwiSortRun_(); } catch (e) { nwiLog_('', '', '', '', 'sort run stopped: ' + e.message); }
   } finally { lock.releaseLock(); }
 }
@@ -92,10 +94,11 @@ function nwiVoiceRun_() {
   if (!files.length) return;
   files.sort(function (a, b) { return (a.recorded - b.recorded) || a.name.localeCompare(b.name); }); // process recording parts in ascending order
   var docRef;
-  try { docRef = nwiTranscriptsDoc_(); } catch (e) { nwiLog_('', '', '', '', 'stopped: ' + e.message); return; }
+  try { docRef = nwiRolloverTranscripts_(); } catch (e) { nwiLog_('', '', '', '', 'stopped: ' + e.message); return; }
   for (var i = 0; i < files.length; i++) {
     if (Date.now() - started > NWI_RUN_BUDGET_MS) break;
-    try { nwiVoiceOne_(files[i], folders, nwiTranscriptsDoc_()); }
+    // Checked before every file: a run of several long memos can pass the limit part way through.
+    try { nwiVoiceOne_(files[i], folders, nwiRolloverTranscripts_()); }
     catch (e) { nwiLog_(files[i].name, '', '', '', 'processing interrupted: ' + e.message); }
     // A file that cannot fit today's remaining allowance must not block smaller files.
   }
@@ -236,12 +239,84 @@ function nwiGcsUpload_(f, bucket, objName) {
 }
 
 // ── Writing into the Docs ──
+// The automatic transcripts go to one Doc at a time (TRANSCRIPTS_DOC_ID). A Google Doc holds about 1.02 million characters,
+// so when the current one passes NWI_TRANSCRIPT_LIMIT characters a new one is made in the same folder (nwiRolloverTranscripts_).
+// TRANSCRIPTS_DOC_IDS lists every transcript Doc, oldest first, comma-separated: the only Docs this script writes to or reads
+// memos from. Written once, the first time it is needed: the first Doc below, then the current TRANSCRIPTS_DOC_ID.
+var NWI_FIRST_TRANSCRIPTS_DOC_ID = '18IPx6CCBQF9otXvNJt7fbMQ5bNfDSFwcuvey_II6Rxs';
+var NWI_TRANSCRIPT_LIMIT = 900000;   // characters; past this the next memo goes into a new Doc
+var NWI_DOC_FULL = 1000000;          // characters; a line is not added to a Doc that would pass this (the Doc itself stops near 1.02 million)
+function nwiTranscriptIds_() {
+  var list = (nwiProp_('TRANSCRIPTS_DOC_IDS') || '').split(',').map(function (x) { return x.trim(); }).filter(function (x) { return x; });
+  if (!list.length) {
+    var cur = nwiProp_('TRANSCRIPTS_DOC_ID');
+    list = [NWI_FIRST_TRANSCRIPTS_DOC_ID];
+    if (cur && cur !== NWI_FIRST_TRANSCRIPTS_DOC_ID) list.push(cur);
+    nwiSet_('TRANSCRIPTS_DOC_IDS', list.join(','));
+  }
+  return list;
+}
+// The current transcript Doc (TRANSCRIPTS_DOC_ID), which must be one of the known ones.
 function nwiTranscriptsDoc_() {
   var id = nwiProp_('TRANSCRIPTS_DOC_ID');
-  if (id !== NWI_AUTO_DOC_ID) throw new Error('Set TRANSCRIPTS_DOC_ID to the dedicated automatic-transcript Doc ID: ' + NWI_AUTO_DOC_ID + '. Legacy Docs are blocked.');
+  if (!id) throw new Error('Set TRANSCRIPTS_DOC_ID to the id of the dedicated automatic-transcript Doc.');
+  if (nwiTranscriptIds_().indexOf(id) < 0) throw new Error('TRANSCRIPTS_DOC_ID ' + id + ' is not in TRANSCRIPTS_DOC_IDS. Add it at the end of that list, or set TRANSCRIPTS_DOC_ID to a Doc in it. Legacy Docs are blocked.');
   if (nwiProp_('ROLLING_DOC_ID') === id) throw new Error('ROLLING_DOC_ID must differ from TRANSCRIPTS_DOC_ID.');
   return DocumentApp.openById(id);
 }
+// The current transcript Doc, after making a new one when it has passed NWI_TRANSCRIPT_LIMIT characters.
+// "NW Inbox — Automatic Voice Memo Transcripts (n)", n = how many transcript Docs there are, counting the new one.
+function nwiRolloverTranscripts_() {
+  var doc = nwiTranscriptsDoc_(), size = doc.getBody().getText().length;
+  if (size <= NWI_TRANSCRIPT_LIMIT) return doc;
+  var ids = nwiTranscriptIds_(), title = NWI_TRANSCRIPTS_TITLE + ' (' + (ids.length + 1) + ')';
+  var fresh = DocumentApp.create(title), id = fresh.getId();
+  ids.push(id);
+  nwiSet_('TRANSCRIPTS_DOC_IDS', ids.join(','));
+  nwiSet_('TRANSCRIPTS_DOC_ID', id);
+  try { DriveApp.getFileById(id).moveTo(DriveApp.getFileById(doc.getId()).getParents().next()); }
+  catch (e) { nwiLog_('', '', '', '', 'new transcript doc stays in My Drive: ' + e.message); }
+  nwiLog_('', '', '', '', 'transcript doc passed ' + NWI_TRANSCRIPT_LIMIT + ' characters (' + size + '); new memos go to "' + title + '" (' + id + ')');
+  return DocumentApp.openById(id);
+}
+// Calls visit(doc) for the current transcript Doc (docRef when given), then the earlier ones, newest first; stops at the
+// first visit that returns something. An earlier Doc that cannot be opened is skipped.
+function nwiEachTranscriptDoc_(docRef, visit) {
+  var cur = nwiProp_('TRANSCRIPTS_DOC_ID'), ids = nwiTranscriptIds_().filter(function (x) { return x !== cur; }).reverse();
+  var hit = visit(docRef || nwiTranscriptsDoc_());
+  if (hit) return hit;
+  for (var i = 0; i < ids.length; i++) {
+    var doc;
+    try { doc = DocumentApp.openById(ids[i]); } catch (e) { nwiLog_('', '', '', '', 'transcript doc ' + ids[i] + ' not opened: ' + e.message); continue; }
+    hit = visit(doc);
+    if (hit) return hit;
+  }
+  return null;
+}
+// A saved memo (see nwiSavedMemoBlock_) in the current transcript Doc, else in an earlier one: { text, doc } or null.
+function nwiFindMemoBlock_(id, docRef) {
+  return nwiEachTranscriptDoc_(docRef, function (doc) { var t = nwiSavedMemoBlock_(doc, id); return t ? { text: t, doc: doc } : null; });
+}
+// A memo's paragraph, current Doc first: { p, doc } or null.
+function nwiFindMemoPara_(id, docRef) {
+  return nwiEachTranscriptDoc_(docRef, function (doc) { var p = nwiMemoPara_(doc, id); return p ? { p: p, doc: doc } : null; });
+}
+// Several memos at once, each transcript Doc opened once (current first), stopping when all are found:
+// { "<file id>": { text, docId } } for the ones found.
+function nwiFindMemoBlocks_(ids) {
+  var found = {};
+  nwiEachTranscriptDoc_(null, function (doc) {
+    ids.forEach(function (id) {
+      if (found[id]) return;
+      var t = nwiSavedMemoBlock_(doc, id);
+      if (t) found[id] = { text: t, docId: doc.getId() };
+    });
+    return ids.every(function (id) { return found[id]; }) ? true : null;
+  });
+  return found;
+}
+// True when the Doc can take about n more characters.
+function nwiDocHasRoom_(doc, n) { return doc.getBody().getText().length + n <= NWI_DOC_FULL; }
 function nwiRollingDoc_() {
   var id = nwiProp_('ROLLING_DOC_ID');
   if (id) {
@@ -322,7 +397,7 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds) {
   if (later) nwiStoreContinuation_(f, lines.join('\n'), docRef, first.id);
   else nwiStoreMemoBlock_(f, lines.join('\n'), docRef);
   if (!work) {
-    try { nwiToBrainDump_(f, tag || '', body, later); }
+    try { nwiToBrainDump_(f, tag || '', body, later, docRef.getId()); }
     catch (e) { nwiLog_(f.name, '', '', '', 'Brain Dump not updated: ' + e.message); }
   }
   // Nov 27: what it says goes into Nikhil's World too (joys, predictions, Went wrong, practice reps; Sort.gs), once the
@@ -334,14 +409,24 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds) {
 // doc (e.g. the rolling doc dropped it), it goes under its day like any memo.
 function nwiStoreContinuation_(f, block, docRef, firstId) {
   [docRef].concat((function () { try { return [nwiRollingDoc_()]; } catch (e) { return []; } })()).forEach(function (doc, k) {
-    if (nwiSavedMemoBlock_(doc, f.id)) return;
-    var p = nwiMemoPara_(doc, firstId);
+    var p, target = doc;
+    if (k === 0) {
+      // The current transcript Doc first, then the earlier ones (a rollover may have come between the parts).
+      if (nwiFindMemoBlock_(f.id, doc)) return;
+      var hit = nwiFindMemoPara_(firstId, doc);
+      // The first part is in an earlier Doc: the part goes under it only if that Doc has room, else under its day here.
+      if (hit && hit.doc !== doc && !nwiDocHasRoom_(hit.doc, block.length + 200)) hit = null;
+      p = hit ? hit.p : null; target = hit ? hit.doc : doc;
+    } else {
+      if (nwiSavedMemoBlock_(doc, f.id)) return;
+      p = nwiMemoPara_(doc, firstId);
+    }
     if (!p) { if (k === 0) nwiStoreMemoBlock_(f, block, doc); return; }
-    var body = doc.getBody(), at = body.getChildIndex(p) + 1, paras = body.getParagraphs();
+    var body = target.getBody(), at = body.getChildIndex(p) + 1, paras = body.getParagraphs();
     while (at < paras.length && !nwiIsH1_(paras[at]) && paras[at].getText().indexOf('(continued, part ') === 0) at++;
     var np = at >= body.getNumChildren() ? body.appendParagraph(block) : body.insertParagraph(at, block);
     np.setHeading(DocumentApp.ParagraphHeading.NORMAL);
-    doc.saveAndClose();
+    target.saveAndClose();
   });
 }
 
@@ -358,20 +443,14 @@ function nwiBrainDumpDoc_(when) {
 }
 // One paragraph, under the day heading in the app's format ("Sunday, Nov 15, 2026"), at the top of that day like the
 // app's own captures. The spoken tag becomes "task:" in front; speaker labels stay on their own lines; it ends
-// "(voice, 2:39 AM)". Written once per audio file.
-function nwiToBrainDump_(f, tag, lines, later) {
+// "(voice, 2:39 AM)". Written once per audio file. A memo over 1,500 characters or 12 lines (the app's own limit for long
+// text, D_PASTE_CHARS and D_PASTE_LINES in index.html) is one pointer line instead (nwiBrainDumpText_).
+function nwiToBrainDump_(f, tag, lines, later, docId) {
   var written = nwiGetList_('VOICE_BD_WRITTEN');
   if (written.indexOf(f.id) >= 0 || !lines.length) return;
   var doc = nwiBrainDumpDoc_(f.recorded);
   if (!doc) { nwiLog_(f.name, '', '', '', 'Brain Dump not updated: no doc named "Brain Dump ' + nwiFmt_(f.recorded, 'MMM yyyy') + '"'); return; }
-  var out = lines.slice();
-  var label = (NWI_LABEL_RE.exec(out[0]) || [''])[0];
-  if (tag && !later) out[0] = label + out[0].slice(label.length).replace(/^[A-Za-z]+\b[\s,.:;!-]*/, '');
-  if (!out[0].slice(label.length).trim()) out.shift(); // the memo was only the tag word on its first line
-  var multi = out.some(function (l) { return NWI_LABEL_RE.test(l); });
-  // Tagged: "task: …". Untagged: the text as said (Nov 16). Either way speaker labels stay on their own lines.
-  var head = tag ? tag + ':' + (later ? ' (continued)' : '') : (later ? '(continued)' : '');
-  var text = (head ? head + (multi ? '\n' : ' ') : '') + out.join('\n') + ' (voice, ' + nwiFmt_(f.recorded, 'h:mm a') + ')';
+  var text = nwiBrainDumpText_(f.recorded, tag, lines, later, docId || nwiProp_('TRANSCRIPTS_DOC_ID'));
   var heading = Utilities.formatDate(f.recorded, nwiTz_(), 'EEEE, MMM d, yyyy');
   var body = doc.getBody(), paras = body.getParagraphs(), at = -1;
   for (var i = 0; i < paras.length; i++) if (nwiIsH1_(paras[i]) && paras[i].getText().trim() === heading) { at = body.getChildIndex(paras[i]) + 1; break; }
@@ -380,12 +459,35 @@ function nwiToBrainDump_(f, tag, lines, later) {
   p.setHeading(DocumentApp.ParagraphHeading.NORMAL);
   doc.saveAndClose();
   written.push(f.id);
-  nwiSetList_('VOICE_BD_WRITTEN', written.slice(-300));
-  nwiLog_(f.name, '', '', '', 'Brain Dump: ' + (tag || 'untagged') + ' line added');
+  nwiSetList_('VOICE_BD_WRITTEN', written.slice(-NWI_LIST_KEEP));
+  nwiLog_(f.name, '', '', '', 'Brain Dump: ' + (tag || 'untagged') + ' line added' + (/ voice memo, \d[\d,]* lines, /.test(text) ? ' (pointer line: long memo)' : ''));
+}
+// The text of one Brain Dump paragraph for a memo: the memo in full, or, when it is over NWI_BD_MAX_CHARS characters or
+// NWI_BD_MAX_LINES lines, one pointer line in the app's own shape (nwDumpShape):
+//   "<tag: >voice memo, <N> lines, <C> characters, starts '<first 60 characters>…', full text: <link> (voice, 2:39 AM)"
+// lines: the memo's spoken lines, speaker labels already applied. docId: the transcript Doc that holds the memo (the link).
+// forcePointer: write the pointer line even for a short memo (a Brain Dump that is nearly full).
+var NWI_BD_MAX_CHARS = 1500, NWI_BD_MAX_LINES = 12;
+function nwiBrainDumpText_(when, tag, lines, later, docId, forcePointer) {
+  var out = lines.slice();
+  var label = (NWI_LABEL_RE.exec(out[0]) || [''])[0];
+  if (tag && !later) out[0] = label + out[0].slice(label.length).replace(/^[A-Za-z]+\b[\s,.:;!-]*/, '');
+  if (!out[0].slice(label.length).trim()) out.shift(); // the memo was only the tag word on its first line
+  var multi = out.some(function (l) { return NWI_LABEL_RE.test(l); });
+  // Tagged: "task: …". Untagged: the text as said (Nov 16). Either way speaker labels stay on their own lines.
+  var head = tag ? tag + ':' + (later ? ' (continued)' : '') : (later ? '(continued)' : '');
+  var stamp = ' (voice, ' + nwiFmt_(when, 'h:mm a') + ')';
+  var chars = out.join('\n').length;
+  if (forcePointer || out.length > NWI_BD_MAX_LINES || chars > NWI_BD_MAX_CHARS) {
+    var first = String(out[0] || '').trim(), start = first.length > 60 ? first.slice(0, 60) + '…' : first;
+    return (head ? head + ' ' : '') + 'voice memo, ' + out.length + ' lines, ' + String(chars).replace(/\B(?=(\d{3})+(?!\d))/g, ',') +
+      " characters, starts '" + start + "', full text: https://docs.google.com/document/d/" + docId + '/edit' + stamp;
+  }
+  return (head ? head + (multi ? '\n' : ' ') : '') + out.join('\n') + stamp;
 }
 function nwiStoreMemoBlock_(f, block, docRef) {
   var heading = nwiFmt_(f.recorded, 'EEE, MMM d, yyyy');
-  if (!nwiSavedMemoBlock_(docRef, f.id)) nwiInsertEntry_(docRef, heading, [block]);
+  if (!nwiFindMemoBlock_(f.id, docRef)) nwiInsertEntry_(docRef, heading, [block]); // saved before in this Doc or an earlier one: not again
   docRef.saveAndClose(); // persist main text before any processed marker/file move
   try {
     var rolling = nwiRollingDoc_();
@@ -396,7 +498,7 @@ function nwiStoreMemoBlock_(f, block, docRef) {
 }
 function nwiIsH1_(p) { return p.getHeading() === DocumentApp.ParagraphHeading.HEADING1; }
 function nwiHeadingDateKey_(heading) {
-  var m = /^\w{3}, (\w{3}) (\d{1,2}), (\d{4})$/.exec(heading.trim());
+  var m = /^[A-Za-z]{3,9}, (\w{3}) (\d{1,2}), (\d{4})$/.exec(heading.trim()); // "Sun, Nov 15, 2026" (transcript docs) or "Sunday, Nov 15, 2026" (Brain Dump)
   var months = { Jan: '01', Feb: '02', Mar: '03', Apr: '04', May: '05', Jun: '06', Jul: '07', Aug: '08', Sep: '09', Oct: '10', Nov: '11', Dec: '12' };
   return m && months[m[1]] ? m[3] + '-' + months[m[1]] + '-' + ('0' + m[2]).slice(-2) : null;
 }

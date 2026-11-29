@@ -83,7 +83,7 @@ function nwiSortRun_(settleMs) {
     nwiSortSave_(q);
     var done = nwiGetList_('SORT_DONE');
     done.push(key);
-    nwiSetList_('SORT_DONE', done.slice(-300));
+    nwiSetList_('SORT_DONE', done.slice(-NWI_LIST_KEEP));
   }
 }
 // Run by hand from the editor: sorts every waiting recording now, without waiting for it to settle.
@@ -109,8 +109,8 @@ function checkVoiceSorting() {
 
 // ── One recording ──
 function nwiSortOne_(key, it) {
-  var doc = nwiTranscriptsDoc_(), blocks = [], missing = 0;
-  it.ids.forEach(function (id) { var b = nwiSavedMemoBlock_(doc, id); if (b) blocks.push(b); else missing++; });
+  var blocks = [], missing = 0, found = nwiFindMemoBlocks_(it.ids); // the current transcript doc first, then the earlier ones
+  it.ids.forEach(function (id) { if (found[id]) blocks.push(found[id].text); else missing++; });
   if (missing && Date.now() - it.first < 6 * 3600000) return { wait: true };
   if (!blocks.length) return { error: 'its transcript is not in the transcript doc' };
   var text = nwiSortText_(blocks);
@@ -402,11 +402,14 @@ function nwiSortSummary_(f) {
   if (f.problems && f.problems.length) s += '; not filed: ' + f.problems.join('; ');
   return s + ')';
 }
-// One line under the recording's last part in the transcript doc.
+// One line under the recording's last part in the transcript doc (the current one, else the earlier one that holds it).
+// A doc that has no room for the line is left as it is; the log sheet has the same line.
 function nwiSortNote_(it, line) {
-  var doc = nwiTranscriptsDoc_(), p = null;
-  for (var i = it.ids.length - 1; i >= 0 && !p; i--) p = nwiMemoPara_(doc, it.ids[i]);
-  if (!p) return;
+  var hit = null;
+  for (var i = it.ids.length - 1; i >= 0 && !hit; i--) hit = nwiFindMemoPara_(it.ids[i]);
+  if (!hit) return;
+  var doc = hit.doc, p = hit.p;
+  if (!nwiDocHasRoom_(doc, line.length + 10)) { nwiLog_('', '', '', '', 'sort: line not written under the memo, its transcript doc is full'); return; }
   var body = doc.getBody(), at = body.getChildIndex(p) + 1;
   var np = at >= body.getNumChildren() ? body.appendParagraph(line) : body.insertParagraph(at, line);
   np.setHeading(DocumentApp.ParagraphHeading.NORMAL);
