@@ -167,6 +167,58 @@ const checks = {
     ok(await page.locator('[data-pr-now-run]').count() === 0, 'then the step form closes');
     await finish(ctx, 'what now partial');
   },
+
+  async 'no timestamp'() {
+    console.log('\n[P2 Entries with no stored time stay on their own day]');
+    const seed = { ...F.base(),
+      'practice:log:2026_11_20': JSON.stringify({ date: '2026-11-20', entries: [{ id: 'old1', practiceId: 'countdown', source: 'voice', note: 'Counted in the car' }] }),
+      'kaizen4:logs': JSON.stringify({ '2026-11-20': { brainDump: '', highlight: '', micro: '', reflection: '', done: [{ id: 'tada1', text: 'Old win with no time' }] } }),
+    };
+    let ctx = await openPractice({ seed, now: '2026-11-28T21:00:00' });
+    let { page } = ctx;
+    await page.getByRole('tab', { name: 'History' }).click();
+    await page.locator('#pr-hist-date').fill('2026-11-20');
+    await wait(page, 800);
+    const row = page.locator('[data-pr-hist-item]').filter({ hasText: 'Counted in the car' });
+    await btn(row, 'Edit').click();
+    const start = await row.getByLabel('Entry date and time', { exact: true }).inputValue();
+    ok(start.startsWith('2026-11-20T'), 'Practice: the date starts on the day it is stored under, not today → ' + start);
+    await row.getByLabel('Entry note').fill('Edited note only');
+    await btn(row, 'Save').click();
+    await wait(page, 800);
+    const e = (await memJSON(page, 'practice:log:2026_11_20')).entries[0];
+    ok(e.myNote === 'Edited note only' && e.happenedAt === undefined && e.time === undefined, 'saving a note edit leaves the date and time unset → ' + JSON.stringify({ happenedAt: e.happenedAt, time: e.time }));
+    ok(await page.locator('[data-pr-hist-item]').filter({ hasText: 'Counted in the car' }).count() === 1, 'it is still listed on Nov 20');
+    await page.locator('#pr-hist-date').fill('2026-11-28');
+    await wait(page, 800);
+    ok(await page.locator('[data-pr-hist-item]').filter({ hasText: 'Counted in the car' }).count() === 0, 'and not on today');
+    // Editing the date moves it, and only then.
+    await page.locator('#pr-hist-date').fill('2026-11-20');
+    await wait(page, 800);
+    await btn(page.locator('[data-pr-hist-item]').filter({ hasText: 'Counted in the car' }), 'Edit').click();
+    await page.locator('[data-pr-hist-item]').filter({ hasText: 'Counted in the car' }).getByLabel('Entry date and time', { exact: true }).fill('2026-11-19T07:30');
+    await btn(page.locator('[data-pr-hist-item]').filter({ hasText: 'Counted in the car' }), 'Save').click();
+    await wait(page, 800);
+    const e2 = (await memJSON(page, 'practice:log:2026_11_20')).entries[0];
+    ok(e2.time === '07:30' && /^2026-11-19T/.test(new Date(Date.parse(e2.happenedAt) - 9 * 3600e3).toISOString()), 'editing the date sets it → ' + e2.happenedAt);
+    await finish(ctx, 'no timestamp practice');
+
+    ctx = await openPage({ seed, now: '2026-11-28T21:00:00' });
+    page = ctx.page;
+    await wait(page, 2500);
+    await btn(page, 'Kaizen').first().click();
+    await btn(page, 'Reflect').first().click();
+    await page.getByText('1 wins', { exact: true }).first().click();
+    await page.getByText('Old win with no time', { exact: true }).click();
+    const tada = await page.getByLabel('Edit Ta-da date and time').inputValue();
+    ok(tada.startsWith('2026-11-20T'), 'Kaizen Ta-da: the date starts on its day, not today → ' + tada);
+    await page.getByLabel('Edit Ta-da text').fill('Old win, edited');
+    await btn(page, 'Save edit').click();
+    await wait(page, 900);
+    const k = JSON.parse(await mem(page, 'kaizen4:logs'))['2026-11-20'].done[0];
+    ok(k.text === 'Old win, edited' && k.happenedAt === undefined, 'saving a text edit leaves its date unset → ' + JSON.stringify(k));
+    await finish(ctx, 'no timestamp kaizen');
+  },
 };
 
 async function main() {

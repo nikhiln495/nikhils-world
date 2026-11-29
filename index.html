@@ -2611,14 +2611,16 @@ function nwEditNote(key, id, patch) {
 }
 window.nwEditNote = nwEditNote;
 function NwNoteEdit({ note, tab, onClose, onChanged }) {
-  const [form, setForm, clear] = useDraft(tab, `edit-note:${note.id}`, { text: note.text, when: window.nwEntryDateTime(new Date(note.happenedAt || note.at)) });
+  const start = window.nwEditStart(note.happenedAt || note.at, String(note.key || '').replace(/^notes:/, '').replace(/_/g, '-'));
+  const [form, setForm, clear] = useDraft(tab, `edit-note:${note.id}`, { text: note.text, when: start });
   const [busy, wrap] = useBusy();
   const DateTime = window.NwEntryDateTime;
   const f = form || {};
   const save = wrap(async () => {
-    const where = await nwEditNote(note.key, note.id, { text: f.text.trim(), happenedAt: new Date(f.when).toISOString() });
+    const moved = window.nwWhenChanged(f.when, start);
+    const where = await nwEditNote(note.key, note.id, { text: f.text.trim(), ...(moved ? { happenedAt: new Date(f.when).toISOString() } : {}) });
     window.nwShowBar({ tab, mode: 'saved', what: 'Note edited', where, undo: async () => {
-      const restored = await nwEditNote(note.key, note.id, { text: note.text, happenedAt: note.happenedAt || note.at });
+      const restored = await nwEditNote(note.key, note.id, { text: note.text, ...(moved ? { happenedAt: note.happenedAt } : {}) });
       if (restored) onChanged();
       return restored;
     } });
@@ -3484,14 +3486,15 @@ function kzWithDoneAt(before, after) {
 // TODAY VIEW
 // ─────────────────────────────────────────────────────
 
-function TadaEdit({ entry, updateLog, onClose }) {
+function TadaEdit({ entry, updateLog, onClose, date }) {
+  const start = window.nwEditStart(entry.happenedAt || entry.at, date);
   const [form, field, clear] = window.useDraftForm('kaizen', `tada-edit:${entry.id}`, {
-    text: entry.text, domain: entry.domain || '', when: window.nwEntryDateTime(new Date(entry.happenedAt || entry.at || Date.now())),
+    text: entry.text, domain: entry.domain || '', when: start,
   });
   const [busy, wrap] = window.useBusy();
   const put = (value) => new Promise(resolve => updateLog(current => ({ done: (current.done || []).map(x => x.id === entry.id ? value : x) }), resolve));
   const save = wrap(async () => {
-    const where = await put({ ...entry, text: form.text.trim(), domain: form.domain, happenedAt: new Date(form.when).toISOString() });
+    const where = await put({ ...entry, text: form.text.trim(), domain: form.domain, ...(window.nwWhenChanged(form.when, start) ? { happenedAt: new Date(form.when).toISOString() } : {}) });
     window.nwShowBar({ tab: 'kaizen', mode: 'saved', what: 'Ta-da entry edited', where, undo: () => put(entry) });
     if (where) { clear(); onClose(); }
   });
@@ -3501,7 +3504,7 @@ function TadaEdit({ entry, updateLog, onClose }) {
       <option value="">No category</option>
       {DOMAINS.map(d => <option key={d.id} value={d.id}>{d.label}</option>)}
     </select>
-    <window.NwEntryDateTime label="Edit Ta-da date and time" value={form.when} onChange={field('when')} style={ghostInput} />
+    <window.NwEntryDateTime label="Edit Ta-da date and time" value={form.when} onChange={field('when')} style={ghostInput} noTime={!(entry.happenedAt || entry.at) && form.when === start} />
     <button style={solidBtn} disabled={busy || !form.text.trim() || !form.when} onClick={save}>Save edit</button>{' '}
     <button style={ghostBtn} onClick={() => { clear(); onClose(); }}>Cancel</button>
   </div>;
@@ -3509,6 +3512,7 @@ function TadaEdit({ entry, updateLog, onClose }) {
 const kaizenTadaNewest = (items) => [...(items || [])].reverse().sort((a, b) => String(b.happenedAt || b.at || '').localeCompare(String(a.happenedAt || a.at || '')));
 const kaizenTadaTime = (entry) => entry.happenedAt ? new Date(entry.happenedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
 function TodayView({ log, updateLog, tasks, allTasks, setTasks, projects, toggleDone, addTada }) {
+  const date = todayISO();
   const [tada, setTada, clearTada] = window.useDraft('kaizen', 'tada', { text: '', domain: '' });
   const when = tada?.when || window.nwEntryDateTime();
   const doneInput = tada?.text || '', doneDomain = tada?.domain || '';
@@ -3632,7 +3636,7 @@ function TodayView({ log, updateLog, tasks, allTasks, setTasks, projects, toggle
             <li key={d.id} style={{display:'flex',alignItems:'flex-start',gap:8}}>
               <CheckCircle2 size={15} style={{color:'#3d5a3d',flexShrink:0,marginTop:2}}/>
                {editingDoneId===d.id ? (
-                <TadaEdit entry={d} updateLog={updateLog} onClose={() => setEditingDoneId(null)} />
+                <TadaEdit entry={d} date={date} updateLog={updateLog} onClose={() => setEditingDoneId(null)} />
               ) : (
                 <span
                   onClick={()=>setEditingDoneId(d.id)}
@@ -3832,7 +3836,7 @@ function TransitionTimer() {
       if (where) setAllEntries(next);
       return where;
     };
-    const where = await put({ ...entry, from: edit.from.trim(), to: edit.to.trim(), whatMoved: edit.whatMoved.trim(), happenedAt: new Date(edit.when).toISOString() });
+    const where = await put({ ...entry, from: edit.from.trim(), to: edit.to.trim(), whatMoved: edit.whatMoved.trim(), ...(window.nwWhenChanged(edit.when, edit.start) ? { happenedAt: new Date(edit.when).toISOString() } : {}) });
     window.nwShowBar({ tab: 'kaizen', mode: 'saved', what: 'Transition edited', where, undo: () => put(entry) });
     if (where) { clearEdit(); setEditingAt(null); }
   });
@@ -4068,7 +4072,7 @@ function TransitionTimer() {
                 {lv && <span style={{fontSize:8,background:'#eef2ff',color:'#4338ca',padding:'1px 4px',borderRadius:3}}>{lv}</span>}
                 <span style={{fontSize:9,color:'#9ca3af'}}>{dateStr}</span>
                 <span className="fm" style={{minWidth:45,textAlign:'right'}}>{fmt(e.secs)}</span>
-                <button style={ghostBtn} onClick={() => { setEditingAt(i); setEdit({ from: e.from, to: e.to, whatMoved: e.whatMoved || '', when: window.nwEntryDateTime(d) }); }}>Edit</button>
+                <button style={ghostBtn} onClick={() => { setEditingAt(i); const when = window.nwEditStart(e.happenedAt || e.at); setEdit({ from: e.from, to: e.to, whatMoved: e.whatMoved || '', when, start: when }); }}>Edit</button>
                 </div>
                 {editingAt === i && edit && <div style={{ display: 'grid', gap: 4 }}>
                   <input aria-label="Edit activity before" value={edit.from} onChange={ev => setEdit({ ...edit, from: ev.target.value })} style={inputS} />
@@ -4762,7 +4766,7 @@ function SessionsPanel() {
     const put = (value) => saveSummaries(summariesRef.current.map(s => s.id === before.id ? value : s));
     const where = await put({ ...before, title: f.title.trim(), type: f.type, raw_notes: f.notes,
       key_insight: f.insight, body_sensations: f.body, assignment: f.assignment,
-      key_themes: f.themes.split(',').map(t => t.trim()).filter(Boolean), happenedAt: new Date(f.when).toISOString() });
+      key_themes: f.themes.split(',').map(t => t.trim()).filter(Boolean), ...(window.nwWhenChanged(f.when, f.start) ? { happenedAt: new Date(f.when).toISOString() } : {}) });
     window.nwShowBar({ tab: 'kaizen', mode: 'saved', what: 'Session edited', where, undo: () => put(before) });
     if (where) { clearEdit(); setEditing(null); }
   });
@@ -4952,7 +4956,8 @@ Return 3-5 foci. Focus on what's genuinely active, not historical.`,
                   {s.assignment && <div style={{ fontSize:11, background:'#fef9c3', padding:'5px 9px', borderRadius:6, marginBottom:4 }}>📌 {s.assignment}</div>}
                   {s.raw_notes && <div style={{ fontSize:11, color:'#9ca3af', fontStyle:'italic', marginTop:6, lineHeight:1.5 }}>{s.raw_notes.slice(0,400)}{s.raw_notes.length>400?'…':''}</div>}
                   {editing?.id === s.id ? (() => {
-                    const f = { title: s.title || '', type: s.type || 'Other', notes: s.raw_notes || '', insight: s.key_insight || '', body: s.body_sensations || '', assignment: s.assignment || '', themes: (s.key_themes || []).join(', '), when: s.happenedAt ? window.nwEntryDateTime(new Date(s.happenedAt)) : s.date ? `${s.date}T${localNow.slice(11)}` : localNow, ...edit };
+                    const start = window.nwEditStart(s.happenedAt, String(s.date || '').slice(0, 10));
+                    const f = { title: s.title || '', type: s.type || 'Other', notes: s.raw_notes || '', insight: s.key_insight || '', body: s.body_sensations || '', assignment: s.assignment || '', themes: (s.key_themes || []).join(', '), when: start, start, ...edit };
                     return <div style={{ display: 'grid', gap: 6, marginTop: 8 }}>
                       <DateTime label="Edit session date and time" value={f.when} onChange={field('when')} style={ghostInput} />
                       <input aria-label="Edit session title" value={f.title} onChange={e => field('title')(e.target.value)} style={ghostInput} />
@@ -5515,7 +5520,7 @@ function DayLogEditor({ log, updateLog, addTada, date }) {
             <li key={d.id} style={{display:'flex',alignItems:'flex-start',gap:8}}>
               <CheckCircle2 size={14} style={{color:'#3d5a3d',flexShrink:0,marginTop:2}}/>
                {editingDoneId===d.id ? (
-                <TadaEdit entry={d} updateLog={updateLog} onClose={() => setEditingDoneId(null)} />
+                <TadaEdit entry={d} date={date} updateLog={updateLog} onClose={() => setEditingDoneId(null)} />
               ) : (
                 <span onClick={()=>setEditingDoneId(d.id)} title="Click to edit" style={{flex:1,fontSize:13,lineHeight:1.4,cursor:'text'}}>
                   {d.text}{kaizenTadaTime(d) && <small> · {kaizenTadaTime(d)}</small>}
@@ -9401,7 +9406,7 @@ function CreativeRoulette() {
     const before = logRef.current.find(e => e.date === editDraft?.date);
     if (!before) return;
     const next = { ...before, notes: editText, fileLink: editFileLink, prompt: editDraft.prompt ?? before.prompt,
-      happenedAt: editDraft.when ? new Date(editDraft.when).toISOString() : occurrence(before) };
+      happenedAt: window.nwWhenChanged(editDraft.when, editDraft.start) ? new Date(editDraft.when).toISOString() : before.happenedAt };
     const put = (value) => saveLog(logRef.current.map(e => e.date === before.date ? value : e));
     const where = await put(next);
     window.nwShowBar({ tab: 'roulette', mode: 'saved', what: 'Play entry edited', where, undo: () => put(before) });
@@ -9452,7 +9457,7 @@ function CreativeRoulette() {
     const before = catchRef.current.find(c => c.id === catchEdit?.id);
     if (!before || !catchEdit.when) return;
     const put = (value) => saveCatchEntries(list => list.map(c => c.id === before.id ? value : c));
-    const where = await put({ ...before, text: catchEdit.text, fileLink: catchEdit.link, happenedAt: new Date(catchEdit.when).toISOString() });
+    const where = await put({ ...before, text: catchEdit.text, fileLink: catchEdit.link, ...(window.nwWhenChanged(catchEdit.when, catchEdit.start) ? { happenedAt: new Date(catchEdit.when).toISOString() } : {}) });
     window.nwShowBar({ tab: 'roulette', mode: 'saved', what: 'Catch edited', where, undo: () => put(before) });
     if (where) clearCatchEdit();
   });
@@ -10010,7 +10015,7 @@ function CreativeRoulette() {
                     }}>📎 {c.fileLink.length > 50 ? c.fileLink.slice(0, 50) + "…" : c.fileLink}</a>
                   )}
                   <div style={{ display: "flex", gap: 6 }}>
-                    <button onClick={() => setCatchEdit({ id: c.id, text: c.text || '', link: c.fileLink || '', when: playDateTime(new Date(occurrence(c))) })} style={{ padding: 6 }}>Edit</button>
+                    <button onClick={() => setCatchEdit({ id: c.id, text: c.text || '', link: c.fileLink || '', when: playDateTime(new Date(occurrence(c))), start: playDateTime(new Date(occurrence(c))) })} style={{ padding: 6 }}>Edit</button>
                     <button onClick={() => removeCatch(c.id)} style={{
                       padding: "4px 10px", background: "transparent", border: "1px solid #7f1d1d",
                       borderRadius: 4, color: "#ef4444", fontSize: 10, cursor: "pointer", fontFamily: "inherit"
@@ -10172,7 +10177,7 @@ function CreativeRoulette() {
                       }}>📋 COPY</button>
                       <button onClick={(e) => {
                         e.stopPropagation();
-                        setEditDraft({ date: entry.date, text: entry.notes || "", link: entry.fileLink || "", prompt: entry.prompt || "", when: playDateTime(new Date(occurrence(entry))) });
+                        setEditDraft({ date: entry.date, text: entry.notes || "", link: entry.fileLink || "", prompt: entry.prompt || "", when: playDateTime(new Date(occurrence(entry))), start: playDateTime(new Date(occurrence(entry))) });
                       }} style={{
                         padding: "4px 12px", background: "transparent",
                         border: "1px solid #555", borderRadius: 4, color: "#888",
@@ -10258,13 +10263,25 @@ const pDateTime = (d = new Date()) => Number.isFinite(d.getTime()) ? `${pLocalIS
 const pWhen = (e, day) => e.happenedAt || (day && pTimeOf(e) ? `${day}T${pTimeOf(e)}` : e.at);
 const pWhenDay = (e, day) => e.happenedAt ? pLocalISO(new Date(e.happenedAt)) : day;
 const pAMPM = (time) => time ? new Date(`2000-01-01T${time}`).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
-function EntryDateTime({ value, onChange, label = 'Date and time', style = pInput }) {
+function EntryDateTime({ value, onChange, label = 'Date and time', style = pInput, noTime = false }) {
   return <label style={{ display: 'block', fontSize: 13, margin: '6px 0' }}>{label}
     <input type="datetime-local" aria-label={label} value={value} onChange={e => onChange(e.target.value)} style={{ ...style, boxSizing: 'border-box', maxWidth: '100%', display: 'block', marginTop: 4 }} />
+    {noTime && <span style={{ display: 'block', fontSize: 12, opacity: 0.75, marginTop: 2 }}>No time was stored for this entry. It stays on its day unless you change the date.</span>}
   </label>;
 }
+// Where an edit form's date and time start: the entry's own stored time, else the day it is stored under (shown at
+// 12:00 PM), never now. `day` is YYYY-MM-DD.
+const pEditStart = (stamp, day) => {
+  const d = stamp ? new Date(stamp) : null;
+  if (d && Number.isFinite(d.getTime())) return pDateTime(d);
+  return /^\d{4}-\d{2}-\d{2}$/.test(day || '') ? `${day}T12:00` : '';
+};
+// A form's date counts as edited only when he changed it from where it started.
+const pWhenChanged = (value, start) => !!value && value !== start;
 window.NwEntryDateTime = EntryDateTime;
 window.nwEntryDateTime = pDateTime;
+window.nwEditStart = pEditStart;
+window.nwWhenChanged = pWhenChanged;
 const pDaysAgo = (n, from = new Date()) => { const d = new Date(from.getFullYear(), from.getMonth(), from.getDate()); d.setDate(d.getDate() - n); return d; };
 
 const pCheckKey = (key) => {
@@ -10649,17 +10666,20 @@ function PracticeEntryEdit({ e, dayKey, index, onSave, onClose }) {
   const ref = e.id ? { id: e.id } : { index };
   const pred = pIsPrediction(e);
   const textKey = !e.note && typeof e.text === 'string' ? 'text' : 'note';
+  const day = dayKey.replace(/_/g, '-');
+  const start = pEditStart(pWhen(e, day), day);
+  const countStart = (c) => pEditStart(c.happenedAt || c.at || pWhen(e, day), day);
   const [form, setForm, clear] = window.useDraft('practice', `edit:${dayKey}:${e.id || index}`, {
-    when: pDateTime(new Date(pWhen(e, dayKey.replace(/_/g, '-')) || Date.now())),
+    when: start,
     note: e[textKey] || '', myNote: e.myNote || '', words: e.words || '',
     prediction: e.prediction || pStepNote(e, 1) || '', tags: (e.tags || []).join(', '),
     stepNotes: e.stepNotes || [],
-    counts: (e.counts || []).map(c => ({ ...c, when: pDateTime(new Date(c.happenedAt || c.at || pWhen(e, dayKey.replace(/_/g, '-')) || Date.now())) })),
+    counts: (e.counts || []).map(c => ({ ...c, when: countStart(c) })),
   });
   const [busy, wrap] = window.useBusy();
   const f = form || {};
   return <div>
-    <EntryDateTime label="Entry date and time" value={f.when || ''} onChange={when => setForm({ ...f, when })} />
+    <EntryDateTime label="Entry date and time" value={f.when || ''} onChange={when => setForm({ ...f, when })} noTime={!pWhen(e, day) && f.when === start} />
     <textarea aria-label="Entry text" value={pred ? f.prediction || '' : f.note || ''} onChange={ev => setForm({ ...f, [pred ? 'prediction' : 'note']: ev.target.value })} style={pInput} />
     {(pred || Array.isArray(e.tags)) && <input aria-label="Edit entry tags" value={f.tags || ''} onChange={ev => setForm({ ...f, tags: ev.target.value })} style={pInput} />}
     {typeof e.words === 'string' && <input aria-label="Whose words" value={f.words || ''} onChange={ev => setForm({ ...f, words: ev.target.value })} style={pInput} />}
@@ -10682,7 +10702,8 @@ function PracticeEntryEdit({ e, dayKey, index, onSave, onClose }) {
     <div style={{ display: 'flex', gap: 8 }}>
       <button style={pBtn('solid', { flex: 1 })} disabled={busy || !f.when || (f.counts || []).some(c => !c.when || c.seconds === '' || Number(c.seconds) < 0)} onClick={wrap(async () => {
         const when = new Date(f.when);
-        const patch = { happenedAt: when.toISOString(), time: pTimeHM(when), [textKey]: (f.note || '').trim(), myNote: (f.myNote || '').trim() };
+        // The date and time are saved only when he changed them (an entry with no stored time keeps none).
+        const patch = { ...(pWhenChanged(f.when, start) ? { happenedAt: when.toISOString(), time: pTimeHM(when) } : {}), [textKey]: (f.note || '').trim(), myNote: (f.myNote || '').trim() };
         if (pred) patch.prediction = (f.prediction || '').trim();
         if (pred || Array.isArray(e.tags)) patch.tags = (f.tags || '').split(',').map(x => x.trim()).filter(Boolean);
         if (typeof e.words === 'string') patch.words = (f.words || '').trim();
@@ -10690,9 +10711,8 @@ function PracticeEntryEdit({ e, dayKey, index, onSave, onClose }) {
         if (JSON.stringify(steps) !== JSON.stringify(e.stepNotes || [])) patch.stepNotes = steps;
         if (f.counts?.length) {
           const counts = f.counts.map(({ when, seconds, ...count }, i) => {
-            const original = e.counts[i];
-            const initial = pDateTime(new Date(original.happenedAt || original.at || pWhen(e, dayKey.replace(/_/g, '-')) || Date.now()));
-            return { ...count, seconds: Number(seconds), ...(when !== initial ? { happenedAt: new Date(when).toISOString() } : {}) };
+            const initial = countStart(e.counts[i]);
+            return { ...count, seconds: Number(seconds), ...(pWhenChanged(when, initial) ? { happenedAt: new Date(when).toISOString() } : {}) };
           });
           if (JSON.stringify(counts) !== JSON.stringify(e.counts || [])) patch.counts = counts;
         }
@@ -12916,7 +12936,7 @@ async function pSaveHistoryRep(dayKey, ref, patch, original, onChange) {
   try {
     const doc = await pEditEntry(dayKey, ref, patch);
     onChange?.(doc);
-    if (original.bd && patch.prediction !== undefined) nwDumpLineEdit(original.bd, 'predict:', patch.prediction, pLocalISO(new Date(patch.happenedAt)), patch.happenedAt);
+    if (original.bd && patch.prediction !== undefined) nwDumpLineEdit(original.bd, 'predict:', patch.prediction, patch.happenedAt ? pLocalISO(new Date(patch.happenedAt)) : pWhenDay(original, dayKey.replace(/_/g, '-')), patch.happenedAt);
     const previous = Object.fromEntries(Object.keys(patch).map(field => [field, original[field] ?? null]));
     window.nwShowBar({ tab: 'practice', mode: 'saved', what: 'Entry edited', where: pWhere.get(doc), undo: async () => {
       const restored = await pEditEntry(dayKey, ref, previous);
@@ -12984,8 +13004,9 @@ const pRampLines = (r) => {
 
 function HistoryTextEdit({ editor, onClose }) {
   const { key, entry, field, index } = editor;
+  const start = pEditStart(entry.happenedAt || entry.at, entry.date || pHistoryDay(key));
   const [form, setForm, clear] = window.useDraft('practice', `history-edit:${key}:${entry.id || index}`, {
-    text: pHistoryText(entry, field), when: pDateTime(new Date(entry.happenedAt || entry.at || Date.now())),
+    text: pHistoryText(entry, field), when: start,
   });
   const [busy, wrap] = window.useBusy();
   const [err, setErr] = useState('');
@@ -13002,14 +13023,15 @@ function HistoryTextEdit({ editor, onClose }) {
   };
   const save = wrap(async () => {
     try {
-      const where = await update({ [field]: f.text.trim(), happenedAt: new Date(f.when).toISOString() });
-      window.nwShowBar({ tab: 'practice', mode: 'saved', what: 'Entry edited', where, undo: () => update({ [field]: entry[field], happenedAt: entry.happenedAt || null }) });
+      const moved = pWhenChanged(f.when, start);
+      const where = await update({ [field]: f.text.trim(), ...(moved ? { happenedAt: new Date(f.when).toISOString() } : {}) });
+      window.nwShowBar({ tab: 'practice', mode: 'saved', what: 'Entry edited', where, undo: () => update({ [field]: entry[field], ...(moved ? { happenedAt: entry.happenedAt } : {}) }) });
       clear(); onClose();
     } catch (e) { setErr(e.message); }
   });
   return <div>
     <textarea aria-label="Entry text" value={f.text || ''} onChange={e => setForm({ ...f, text: e.target.value })} style={pInput} />
-    <EntryDateTime value={f.when || ''} onChange={when => setForm({ ...f, when })} />
+    <EntryDateTime value={f.when || ''} onChange={when => setForm({ ...f, when })} noTime={!(entry.happenedAt || entry.at) && f.when === start} />
     <button style={pBtn('solid')} disabled={busy || !f.when} onClick={save}>Save</button>{' '}
     <button style={pBtn('ghost')} onClick={() => { clear(); onClose(); }}>Cancel</button>
     {err && <div role="alert" style={{ color: PC.bad }}>{err}</div>}
@@ -14461,14 +14483,16 @@ function DumpWhose({ words, setWords }) {
 }
 
 function DumpEdit({ capture, tab, onClose }) {
+  const start = pEditStart(capture.happenedAt || capture.at, capture.day);
   const [form, setForm, clear] = useDeviceDraft(`dump-edit:${capture.id}`, {
-    text: capture.text, tag: capture.tag || '', words: capture.words || '', when: pDateTime(new Date(capture.happenedAt || capture.at)),
+    text: capture.text, tag: capture.tag || '', words: capture.words || '', when: start,
   });
   const [busy, wrap] = window.useBusy();
   const [error, setError] = useState('');
   const f = form || {};
   const save = wrap(async () => {
-    const next = { text: f.text.trim(), tag: f.tag.trim(), words: f.words.trim(), happenedAt: new Date(f.when).toISOString(), day: pLocalISO(new Date(f.when)) };
+    const moved = pWhenChanged(f.when, start);
+    const next = { text: f.text.trim(), tag: f.tag.trim(), words: f.words.trim(), ...(moved ? { happenedAt: new Date(f.when).toISOString(), day: pLocalISO(new Date(f.when)) } : {}) };
     if (nwCapIsConf(next) !== nwCapIsConf(capture)) {
       setError('Keep the confidential tag as it was. This keeps the capture in its original storage.');
       return;
@@ -14477,7 +14501,7 @@ function DumpEdit({ capture, tab, onClose }) {
       if (nwDumpSending) await nwDumpSending;
       const where = await nwCapMark(capture, next);
       window.nwShowBar({ tab, mode: 'saved', what: 'Brain Dump capture edited', where, undo: () => nwCapMark(capture, {
-        text: capture.text, tag: capture.tag || '', words: capture.words || '', happenedAt: capture.happenedAt || capture.at, day: capture.day || pLocalISO(new Date(capture.happenedAt || capture.at)),
+        text: capture.text, tag: capture.tag || '', words: capture.words || '', ...(moved ? { happenedAt: capture.happenedAt, day: capture.day } : {}),
       }) });
       clear(); onClose();
     } catch (e) { setError(e.message); }
@@ -15436,7 +15460,10 @@ function PredRatings({ value, onChange, label }) {
 // Adds the outcome to an existing prediction (an edit of that entry, merged by id).
 function PredOutcome({ p, onSaved, onCancel }) {
   const [text, setText, clearText] = window.useDraft('practice', `pred-outcome:${p.storageDay}:${p.id || p.index}`, p.outcome || '');
-  const [when, setWhen, clearWhen] = window.useDraft('practice', `pred-outcome-when:${p.storageDay}:${p.id || p.index}`, pDateTime(p.outcomeAt ? new Date(p.outcomeAt) : new Date()));
+  // A new outcome happens now; an outcome already written starts from its own time, else the prediction's day.
+  const outcomeStart = pPredWaiting(p) ? '' : pEditStart(p.outcomeAt, p.iso);
+  const [whenDraft, setWhen, clearWhen] = window.useDraft('practice', `pred-outcome-when:${p.storageDay}:${p.id || p.index}`, outcomeStart);
+  const when = whenDraft || pDateTime();
   const [after, setAfter] = useState(p.after);
   const [result, setResult] = useState(p.result);
   const [busy, wrap] = window.useBusy();
@@ -15456,7 +15483,8 @@ function PredOutcome({ p, onSaved, onCancel }) {
         else if (note) steps.push({ step, text: label, note });
       };
       put(3, 'What happened', text.trim()); put(4, 'Did it come true?', result);
-      const patch = { outcome: text.trim(), after, result, outcomeAt: date.toISOString(), stepNotes: steps.sort((a, b) => a.step - b.step), ...(lineId ? { outcomeBd: lineId } : {}) };
+      const setsTime = newOutcome || pWhenChanged(when, outcomeStart);
+      const patch = { outcome: text.trim(), after, result, ...(setsTime ? { outcomeAt: date.toISOString() } : {}), stepNotes: steps.sort((a, b) => a.step - b.step), ...(lineId ? { outcomeBd: lineId } : {}) };
       const doc = await pEditEntry(dayKey, ref, patch);
       const previous = Object.fromEntries(Object.keys(patch).map(field => [field, p.entry[field] ?? null]));
       const line = `${patch.outcome || '–'}${result ? ` (${result})` : ''}`;
@@ -15644,7 +15672,8 @@ function AskAboutStep({ practiceName, stepText, situation }) {
 
 // ── Feedback for the app: append-only feedback:app { entries: [{ id, at, date, screen, text, status }] } ──
 const NW_FEEDBACK_KEY = 'feedback:app';
-const nwFeedbackLatest = (entry) => entry.revisions?.[entry.revisions.length - 1] || entry;
+// The entry as it reads now: the original with each revision's fields applied in order (a revision that kept the date has none).
+const nwFeedbackLatest = (entry) => Object.assign({}, entry, ...(entry.revisions || []).map(({ at, ...fields }) => fields));
 async function nwFeedbackRead() {
   try {
     const r = await (window.storage.getAll || window.storage.get)(NW_FEEDBACK_KEY);
@@ -15676,8 +15705,9 @@ function nwFeedbackRevise(id, revision) {
 }
 function FeedbackEdit({ entry, onDone }) {
   const current = nwFeedbackLatest(entry);
+  const start = pEditStart(current.happenedAt || entry.at, entry.date);
   const [form, field, clear] = window.useDraftForm('system', `feedback-edit:${entry.id}`, {
-    text: current.text, when: pDateTime(new Date(current.happenedAt || entry.happenedAt || entry.at || Date.now())),
+    text: current.text, when: start,
   });
   const [busy, wrap] = window.useBusy();
   const save = wrap(async () => {
@@ -15687,9 +15717,10 @@ function FeedbackEdit({ entry, onDone }) {
       return where;
     };
     let where = false;
-    try { where = await put({ text: form.text.trim(), happenedAt: new Date(form.when).toISOString() }); } catch (_) {}
+    const moved = pWhenChanged(form.when, start);
+    try { where = await put({ text: form.text.trim(), ...(moved ? { happenedAt: new Date(form.when).toISOString() } : {}) }); } catch (_) {}
     window.nwShowBar({ tab: 'system', mode: 'saved', what: 'Feedback edited', where, undo: () => put({
-      text: current.text, happenedAt: current.happenedAt || entry.happenedAt || entry.at,
+      text: current.text, ...(moved ? { happenedAt: current.happenedAt || entry.at } : {}),
     }) });
     if (where) { clear(); onDone(); }
   });
@@ -16145,7 +16176,8 @@ function WrongTurn({ t, onWays, busy }) {
 // and typed reply is answered with everything said before, and the whole conversation is kept on the entry as thread.
 function WrongRow({ e, tab, onChanged, startOpen = false }) {
   const [open, setOpen, clearOpen] = window.useDraft(tab, `wrong-edit-open:${e.id}`, startOpen);
-  const [form, setForm, clearForm] = window.useDraft(tab, open ? `wrong-edit:${e.id}` : null, { what: e.what, did: e.did || '', part: e.part || '', who: (e.who || []).join(', '), when: pDateTime(new Date(pWhen(e, e.iso))) });
+  const [form, setForm, clearForm] = window.useDraft(tab, open ? `wrong-edit:${e.id}` : null, { what: e.what, did: e.did || '', part: e.part || '', who: (e.who || []).join(', '), when: pEditStart(pWhen(e, e.iso), e.iso) });
+  const start = pEditStart(pWhen(e, e.iso), e.iso);
   const [cmp, setCmp] = useState(false);
   const mt = usePMyTry(`wrong:${e.id}`);
   const [reply, setReply, clearReply] = window.useDraft('practice', `wrong-reply:${e.id}`, '');
@@ -16182,9 +16214,10 @@ function WrongRow({ e, tab, onChanged, startOpen = false }) {
   };
   const f = form || {};
   const saveEdit = wrap(async () => {
-    if (!(f.what || '').trim() || !f.when) return;
-    const date = new Date(f.when);
-    const next = { what: f.what.trim(), did: (f.did || '').trim(), part: (f.part || '').trim(), who: (f.who || '').split(',').map(w => w.trim()).filter(Boolean), happenedAt: date.toISOString(), time: pTimeHM(date) };
+    if (!(f.what || '').trim()) return;
+    const moved = pWhenChanged(f.when, start);
+    const date = moved ? new Date(f.when) : null;
+    const next = { what: f.what.trim(), did: (f.did || '').trim(), part: (f.part || '').trim(), who: String(f.who || '').split(',').map(w => w.trim()).filter(Boolean), ...(moved ? { happenedAt: date.toISOString(), time: pTimeHM(date) } : {}) };
     try {
       const update = (patch) => pWrongWrite(e, list => {
         if (!list.some(x => x?.id === e.id)) throw new Error('That entry is no longer there.');
@@ -16195,9 +16228,9 @@ function WrongRow({ e, tab, onChanged, startOpen = false }) {
         });
       });
       const where = await update(next);
-      if (e.bd) nwDumpLineEdit(e.bd, 'wrong:', nwWrongLine({ ...e, ...next }), pLocalISO(date), next.happenedAt);
+      if (e.bd) nwDumpLineEdit(e.bd, 'wrong:', nwWrongLine({ ...e, ...next }), moved ? pLocalISO(date) : e.iso, next.happenedAt);
       window.nwShowBar({ tab, mode: 'saved', what: 'Went wrong edited', where, ref: { id: e.id, what: 'Went wrong' }, undo: async () => {
-        const restored = await update({ what: e.what, did: e.did, part: e.part, who: e.who, happenedAt: e.happenedAt || null, time: e.time });
+        const restored = await update({ what: e.what, did: e.did, part: e.part, who: e.who, ...(moved ? { happenedAt: e.happenedAt, time: e.time } : {}) });
         if (e.bd) nwDumpLineEdit(e.bd, 'wrong:', nwWrongLine(e), e.iso);
         onChanged();
         return restored;
@@ -16285,7 +16318,8 @@ NW_QUICK.push({ id: 'wrong', label: 'Went wrong', Panel: WrongPanel });
 // ── Joys: edit and remove (with Undo), and "More like this" ──
 function JoyRow({ j, onChanged, startOpen = false }) {
   const [open, setOpen, clearOpen] = window.useDraft('practice', `joy-edit-open:${j.id}`, startOpen);
-  const [form, setForm, clearForm] = window.useDraft('practice', open ? `joy-edit:${j.id}` : null, { what: j.what, when: pDateTime(new Date(pWhen(j, j.iso))), who: (j.who || []).join(', ') });
+  const start = pEditStart(pWhen(j, j.iso), j.iso);
+  const [form, setForm, clearForm] = window.useDraft('practice', open ? `joy-edit:${j.id}` : null, { what: j.what, when: start, who: (j.who || []).join(', ') });
   const [more, setMore] = useState(false);
   const mt = usePMyTry(`joy:${j.id}`);
   const [busy, wrap] = window.useBusy();
@@ -16301,14 +16335,15 @@ function JoyRow({ j, onChanged, startOpen = false }) {
     return d;
   });
   const saveEdit = wrap(async () => {
-    if (!(f.what || '').trim() || !f.when) return;
-    const when = new Date(f.when);
-    const next = { what: f.what.trim(), who: f.who.split(',').map(w => w.trim()).filter(Boolean), happenedAt: when.toISOString(), time: pTimeHM(when) };
+    if (!(f.what || '').trim()) return;
+    const moved = pWhenChanged(f.when, start);
+    const when = moved ? new Date(f.when) : null;
+    const next = { what: f.what.trim(), who: String(f.who || '').split(',').map(w => w.trim()).filter(Boolean), ...(moved ? { happenedAt: when.toISOString(), time: pTimeHM(when) } : {}) };
     try {
       const d = await update(next);
-      if (j.bd) nwDumpLineEdit(j.bd, 'joy:', nwJoyLine(next), pLocalISO(when), next.happenedAt);
+      if (j.bd) nwDumpLineEdit(j.bd, 'joy:', nwJoyLine(next), moved ? pLocalISO(when) : j.iso, next.happenedAt);
       window.nwShowBar({ tab: 'practice', mode: 'saved', what: 'Joy edited', where: pWhere.get(d), ref: { id: j.id, what: 'Joy' }, undo: async () => {
-        const restored = await update({ what: j.what, who: j.who || [], happenedAt: j.happenedAt || null, time: j.time });
+        const restored = await update({ what: j.what, who: j.who || [], ...(moved ? { happenedAt: j.happenedAt, time: j.time } : {}) });
         if (j.bd) nwDumpLineEdit(j.bd, 'joy:', nwJoyLine(j), j.iso);
         onChanged();
         return pWhere.get(restored);
