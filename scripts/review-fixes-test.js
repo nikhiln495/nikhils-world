@@ -455,6 +455,52 @@ const checks = {
     ok(e && e.date === '2026-11-28' && /^2026-11-29T06:/.test(e.happenedAt), "a check-in is dated when it is saved, today → " + (e && `${e.date} ${e.happenedAt}`));
     await finish(ctx, 'three keeps now');
   },
+
+  async 'queued done already done'() {
+    console.log('\n[My review P2: a Done waiting on this device for a step the sheet already shows done does not block Send to Ledger]');
+    const fake = newFake();
+    const ctx = await openLedger(fake);
+    const { page } = ctx;
+    await page.waitForSelector('[data-pr-ledger-open]');
+    await page.locator('[data-pr-ledger-open]').first().click();
+    await goOffline(page);
+    await btn(step(page, 'Put the tax folder'), 'Done').click();
+    await btn(step(page, 'Fill in page one'), 'Done').click();
+    await wait(page, 600);
+    // Meanwhile he ticks the first step in the sheet itself.
+    fake.sheets.Ledger[1][0] = true;
+    const n = writes(fake, 'update').length;
+    await goOnline(page);
+    await wait(page, 500);
+    await page.locator('[data-pr-ledger-sendpending]').click();
+    await wait(page, 1500);
+    const t = await page.locator('[data-pr-ledger]').innerText();
+    ok(!t.includes('kept on this device'), 'both waiting changes leave the list');
+    ok(fake.sheets.Ledger[2][0] === true, 'the second step is written');
+    ok(!writes(fake, 'update').slice(n).some(w => w.range === 'Ledger!A2' || w.range === 'Ledger!M2'), 'the step the sheet already shows done is not written again');
+    await finish(ctx, 'queued done');
+  },
+
+  async 'note panel reads'() {
+    console.log('\n[My review P2: the Note panel reads today and yesterday, not every notes doc]');
+    const docs = { ...F.base() };
+    for (let d = new Date('2026-09-01T12:00:00Z'); d <= new Date('2026-11-28T12:00:00Z'); d.setUTCDate(d.getUTCDate() + 1)) {
+      const day = d.toISOString().slice(0, 10), k = day.replace(/-/g, '_');
+      docs[`notes:${k}`] = JSON.stringify({ date: day, notes: [{ id: `n${k}`, at: `${day}T18:00:00.000Z`, u: 1, tab: 'practice', text: `Note ${day}` }] });
+    }
+    const asDocs = (o) => Object.fromEntries(Object.entries(o).map(([key, value]) => [key.replace(/[:/.#$[\]]/g, '_'), { key, value, updatedAt: new Date(1000) }]));
+    const ctx = await openPage({ fakeFirestore: asDocs(docs), now: '2026-11-28T21:00:00' });
+    const { page } = ctx;
+    await wait(page, 2500);
+    await page.evaluate(() => { window.__fakeReads = 0; });
+    await page.locator('[data-nw-notebtn]').click();
+    await wait(page, 1500);
+    const reads = await page.evaluate(() => window.__fakeReads);
+    const list = await page.$$eval('[data-nw-note-text]', els => els.map(e => e.innerText));
+    ok(JSON.stringify(list) === JSON.stringify(['Note 2026-11-28', 'Note 2026-11-27']), "the panel lists today's and yesterday's notes → " + JSON.stringify(list));
+    ok(reads <= 6, `opening the Note panel with 89 days of notes takes at most 6 reads → ${reads}`);
+    await finish(ctx, 'note panel reads');
+  },
 };
 
 async function main() {
