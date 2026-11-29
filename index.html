@@ -4695,8 +4695,14 @@ function SessionsPanel() {
   const [foci,        setFoci]        = useState(null);
   const [analyzing,   setAnalyzing]   = useState(false);
   const [syncStatus,  setSyncStatus]  = useState('');
-  const [paste, pField, clearPaste] = window.useDraftForm('kaizen', 'session-paste', { open: false, text: '', meta: { type: 'Brighton', date: new Date().toISOString().slice(0,10) } });
-  const pasteOpen = !!paste.open, pasteText = paste.text || '', pasteMeta = paste.meta || { type: 'Brighton', date: new Date().toISOString().slice(0,10) };
+  const DateTime = window.NwEntryDateTime;
+  const localNow = window.nwEntryDateTime();
+  const [busy, wrap] = window.useBusy();
+  const [editing, setEditing] = useState(null);
+  const [edit, field, clearEdit] = window.useDraftForm('kaizen', editing ? `session-edit:${editing.id}` : null, {});
+  const [paste, pField, clearPaste] = window.useDraftForm('kaizen', 'session-paste', { open: false, text: '', meta: { type: 'Brighton' } });
+  const pasteOpen = !!paste.open, pasteText = paste.text || '', pasteMeta = paste.meta || { type: 'Brighton' };
+  const when = pasteMeta.when || (pasteMeta.date ? `${pasteMeta.date}T${localNow.slice(11)}` : localNow);
   const setPasteOpen = (v) => { if (!v && !pasteText.trim()) clearPaste(); else pField('open')(v); };
   const setPasteText = pField('text'), setPasteMeta = pField('meta');
   const [expanded,    setExpanded]    = useState(null);
@@ -4723,13 +4729,14 @@ function SessionsPanel() {
   };
 
   // ── Manual paste (unrecorded Brighton or notes) ──
-  const addManual = async () => {
-    if (!pasteText.trim()) return;
+  const addManual = wrap(async () => {
+    if (!pasteText.trim() || !when) return;
+    const date = when.slice(0, 10);
     const entry = {
       id: `manual-${Date.now()}`,
-      date: pasteMeta.date,
+      date, at: new Date().toISOString(), happenedAt: new Date(when).toISOString(),
       type: pasteMeta.type,
-      title: `${pasteMeta.type} session — ${pasteMeta.date}`,
+      title: `${pasteMeta.type} session — ${date}`,
       key_themes: [],
       body_sensations: '',
       key_insight: pasteText.slice(0, 300),
@@ -4738,7 +4745,7 @@ function SessionsPanel() {
       raw_notes: pasteText,
       manual: true,
     };
-    const next = [entry, ...summaries].slice(0, 50);
+    const next = [entry, ...summariesRef.current];
     const where = await saveSummaries(next);
     if (!where) { setSyncStatus("❌ Session notes weren't saved. Nothing was stored; try again."); return; }
     clearPaste();
@@ -4746,7 +4753,19 @@ function SessionsPanel() {
       undo: async () => { const left = summariesRef.current.filter(x => x.id !== entry.id); return saveSummaries(left); } });
     setSyncStatus(where === 'cloud' ? '✅ Session notes saved.' : '⚠️ Session notes saved on this device only, not in the cloud yet.');
     setTimeout(() => setSyncStatus(''), 3000);
+  });
+  const beginEdit = (entry) => {
+    setEditing(entry);
+    // A form keyed by the session lets its saved draft take precedence on mount.
   };
+  const saveEdit = wrap(async (before, f) => {
+    const put = (value) => saveSummaries(summariesRef.current.map(s => s.id === before.id ? value : s));
+    const where = await put({ ...before, title: f.title.trim(), type: f.type, raw_notes: f.notes,
+      key_insight: f.insight, body_sensations: f.body, assignment: f.assignment,
+      key_themes: f.themes.split(',').map(t => t.trim()).filter(Boolean), happenedAt: new Date(f.when).toISOString() });
+    window.nwShowBar({ tab: 'kaizen', mode: 'saved', what: 'Session edited', where, undo: () => put(before) });
+    if (where) { clearEdit(); setEditing(null); }
+  });
 
   // ── Multi-session foci analysis ──
   const analyzeFoci = async () => {
@@ -4812,7 +4831,7 @@ Return 3-5 foci. Focus on what's genuinely active, not historical.`,
   };
 
   const TRAJ_COLORS = { emerging:'#60a5fa', active:'#f59e0b', deepening:'#a78bfa', integrating:'#22c55e' };
-  const sorted = [...summaries].sort((a,b) => (b.date||'').localeCompare(a.date||''));
+  const sorted = [...summaries].sort((a,b) => String(b.happenedAt || b.date || '').localeCompare(String(a.happenedAt || a.date || '')));
 
   return (
     <div style={{ display:'flex', flexDirection:'column', gap:14 }}>
@@ -4883,14 +4902,14 @@ Return 3-5 foci. Focus on what's genuinely active, not historical.`,
       {/* Manual paste form */}
       {pasteOpen && (
         <div className="card" style={{ padding:14 }}>
-          <div style={{ display:'grid', gridTemplateColumns:'1fr 1fr', gap:8, marginBottom:8 }}>
-            <select value={pasteMeta.type} onChange={e => setPasteMeta(m => ({...m, type: e.target.value}))} style={{...selectStyle}}>
+          <div style={{ display:'grid', gap:8, marginBottom:8 }}>
+            <select aria-label="Session type" value={pasteMeta.type} onChange={e => setPasteMeta(m => ({...m, type: e.target.value}))} style={{...selectStyle}}>
               {['Brighton','Shobha','Self-reflection','Other'].map(t => <option key={t}>{t}</option>)}
             </select>
-            <input type="date" value={pasteMeta.date} onChange={e => setPasteMeta(m => ({...m, date: e.target.value}))}
-              style={{ padding:'8px 10px', fontSize:12, border:'1px solid #e8e0d0', borderRadius:8 }}/>
+            <DateTime label="Session date and time" value={when} onChange={when => setPasteMeta(m => ({ ...m, when }))} style={ghostInput} />
           </div>
           <textarea
+            aria-label="Session notes"
             value={pasteText}
             onChange={e => setPasteText(e.target.value)}
             placeholder="Paste transcript, notes, or your own observations. Anything — structured or stream of consciousness. The analysis handles it."
@@ -4898,7 +4917,7 @@ Return 3-5 foci. Focus on what's genuinely active, not historical.`,
             style={{ ...textArea, marginBottom:8 }}
           />
           <div style={{ display:'flex', gap:8 }}>
-            <button onClick={addManual} style={{...solidBtn, padding:'7px 14px', borderRadius:8, flex:1}}>Save session</button>
+            <button onClick={addManual} disabled={busy || !when || !pasteText.trim()} style={{...solidBtn, padding:'7px 14px', borderRadius:8, flex:1}}>Save session</button>
             <button onClick={() => setPasteOpen(false)} style={{...ghostBtn, padding:'7px 12px', borderRadius:8}}>Cancel</button>
           </div>
         </div>
@@ -4911,7 +4930,7 @@ Return 3-5 foci. Focus on what's genuinely active, not historical.`,
             Stored sessions ({sorted.length})
           </div>
           {sorted.map(s => (
-            <div key={s.id} className="card" style={{ padding:12, marginBottom:6 }}>
+            <div key={s.id} data-nw-session className="card" style={{ padding:12, marginBottom:6 }}>
               <div onClick={() => setExpanded(expanded === s.id ? null : s.id)}
                 style={{ display:'flex', justifyContent:'space-between', alignItems:'center', cursor:'pointer' }}>
                 <div>
@@ -4921,7 +4940,7 @@ Return 3-5 foci. Focus on what's genuinely active, not historical.`,
                   {s.manual && <span style={{ fontSize:9, color:'#9ca3af', marginLeft:6 }}>manual</span>}
                 </div>
                 <div style={{ display:'flex', gap:8, alignItems:'center' }}>
-                  <span style={{ fontSize:10, color:'#9ca3af' }}>{s.date}</span>
+                  <span style={{ fontSize:10, color:'#9ca3af' }}>{s.happenedAt ? new Date(s.happenedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : s.date}</span>
                   <span style={{ fontSize:10, color:'#9ca3af' }}>{expanded===s.id ? '▲' : '▼'}</span>
                 </div>
               </div>
@@ -4932,6 +4951,19 @@ Return 3-5 foci. Focus on what's genuinely active, not historical.`,
                   {s.body_sensations && <div style={{ fontSize:11, color:'#6b6660', marginBottom:4 }}><strong>Body:</strong> {s.body_sensations}</div>}
                   {s.assignment && <div style={{ fontSize:11, background:'#fef9c3', padding:'5px 9px', borderRadius:6, marginBottom:4 }}>📌 {s.assignment}</div>}
                   {s.raw_notes && <div style={{ fontSize:11, color:'#9ca3af', fontStyle:'italic', marginTop:6, lineHeight:1.5 }}>{s.raw_notes.slice(0,400)}{s.raw_notes.length>400?'…':''}</div>}
+                  {editing?.id === s.id ? (() => {
+                    const f = { title: s.title || '', type: s.type || 'Other', notes: s.raw_notes || '', insight: s.key_insight || '', body: s.body_sensations || '', assignment: s.assignment || '', themes: (s.key_themes || []).join(', '), when: s.happenedAt ? window.nwEntryDateTime(new Date(s.happenedAt)) : s.date ? `${s.date}T${localNow.slice(11)}` : localNow, ...edit };
+                    return <div style={{ display: 'grid', gap: 6, marginTop: 8 }}>
+                      <DateTime label="Edit session date and time" value={f.when} onChange={field('when')} style={ghostInput} />
+                      <input aria-label="Edit session title" value={f.title} onChange={e => field('title')(e.target.value)} style={ghostInput} />
+                      <select aria-label="Edit session type" value={f.type} onChange={e => field('type')(e.target.value)} style={selectStyle}>
+                        {[...new Set([f.type, 'Brighton', 'Shobha', 'Self-reflection', 'Other'])].map(t => <option key={t}>{t}</option>)}
+                      </select>
+                      <textarea aria-label="Edit session notes" value={f.notes} onChange={e => field('notes')(e.target.value)} style={textArea} />
+                      {[[ 'insight', 'Insight'], ['body', 'Body sensations'], ['assignment', 'Assignment'], ['themes', 'Themes']].map(([key, label]) => <input key={key} aria-label={label} value={f[key]} onChange={e => field(key)(e.target.value)} style={ghostInput} />)}
+                      <div><button style={solidBtn} disabled={busy || !f.when} onClick={() => saveEdit(s, f)}>Save edit</button>{' '}<button style={ghostBtn} onClick={() => { clearEdit(); setEditing(null); }}>Cancel</button></div>
+                    </div>;
+                  })() : <button style={ghostBtn} onClick={() => beginEdit(s)}>Edit session</button>}
                 </div>
               )}
             </div>
@@ -15544,39 +15576,79 @@ function AskAboutStep({ practiceName, stepText, situation }) {
 
 // ── Feedback for the app: append-only feedback:app { entries: [{ id, at, date, screen, text, status }] } ──
 const NW_FEEDBACK_KEY = 'feedback:app';
+const nwFeedbackLatest = (entry) => entry.revisions?.[entry.revisions.length - 1] || entry;
 async function nwFeedbackRead() {
   try {
     const r = await (window.storage.getAll || window.storage.get)(NW_FEEDBACK_KEY);
     if (!r || !r.value) return [];
     const d = JSON.parse(r.value);
-    return (Array.isArray(d.entries) ? d.entries : []).filter(e => e && !e.deleted && e.text).sort((a, b) => String(b.at || '').localeCompare(String(a.at || '')));
+    return (Array.isArray(d.entries) ? d.entries : []).filter(e => e && !e.deleted && e.text)
+      .sort((a, b) => String(nwFeedbackLatest(b).happenedAt || b.at || '').localeCompare(String(nwFeedbackLatest(a).happenedAt || a.at || '')));
   } catch (_) { return []; }
 }
 // Adds one entry. The storage layer joins entries by id with the cloud copy, so another device's feedback is never lost.
-async function nwFeedbackAdd(text, tab) {
+async function nwFeedbackAdd(text, tab, when) {
   const ctx = (window.nwContext && window.nwContext[tab]) || {};
   const now = new Date();
-  const entry = { id: `f_${now.getTime().toString(36)}${Math.random().toString(36).slice(2, 6)}`, at: now.toISOString(), u: now.getTime(), date: pLocalISO(now), screen: `${tab}${ctx.screen ? ` · ${ctx.screen}` : ''}${ctx.practice ? ` · ${ctx.practice}` : ''}`, text: String(text).trim(), status: 'new' };
+  const entry = { id: `f_${now.getTime().toString(36)}${Math.random().toString(36).slice(2, 6)}`, at: now.toISOString(), happenedAt: when ? new Date(when).toISOString() : now.toISOString(), u: now.getTime(), date: pLocalISO(now), screen: `${tab}${ctx.screen ? ` · ${ctx.screen}` : ''}${ctx.practice ? ` · ${ctx.practice}` : ''}`, text: String(text).trim(), status: 'new' };
   let cur = [];
   try { const r = await (window.storage.getAll || window.storage.get)(NW_FEEDBACK_KEY); cur = r && r.value ? (JSON.parse(r.value).entries || []) : []; } catch (_) { cur = []; }
   const where = await window.storage.set(NW_FEEDBACK_KEY, JSON.stringify({ entries: [...cur, entry] }));
   return { where, entry };
 }
+function nwFeedbackRevise(id, revision) {
+  return pSerial(async () => {
+    const r = await (window.storage.getAll || window.storage.get)(NW_FEEDBACK_KEY);
+    const doc = r?.value ? JSON.parse(r.value) : null;
+    if (!doc?.entries?.some(e => e?.id === id && !e.deleted)) return false;
+    const u = Date.now();
+    const entries = doc.entries.map(e => e?.id === id ? { ...e, u, revisions: [...(e.revisions || []), { ...revision, at: new Date(u).toISOString() }] } : e);
+    return window.storage.set(NW_FEEDBACK_KEY, JSON.stringify({ ...doc, entries }));
+  });
+}
+function FeedbackEdit({ entry, onDone }) {
+  const current = nwFeedbackLatest(entry);
+  const [form, field, clear] = window.useDraftForm('system', `feedback-edit:${entry.id}`, {
+    text: current.text, when: pDateTime(new Date(current.happenedAt || entry.happenedAt || entry.at || Date.now())),
+  });
+  const [busy, wrap] = window.useBusy();
+  const save = wrap(async () => {
+    const put = async revision => {
+      const where = await nwFeedbackRevise(entry.id, revision);
+      if (where) window.dispatchEvent(new Event('nw-feedback-changed'));
+      return where;
+    };
+    let where = false;
+    try { where = await put({ text: form.text.trim(), happenedAt: new Date(form.when).toISOString() }); } catch (_) {}
+    window.nwShowBar({ tab: 'system', mode: 'saved', what: 'Feedback edited', where, undo: () => put({
+      text: current.text, happenedAt: current.happenedAt || entry.happenedAt || entry.at,
+    }) });
+    if (where) { clear(); onDone(); }
+  });
+  return <div>
+    <textarea aria-label="Edit feedback text" value={form.text} onChange={e => field('text')(e.target.value)} style={nwQuickInput} />
+    <EntryDateTime label="Edit feedback date and time" value={form.when} onChange={field('when')} style={nwQuickInput} />
+    <button style={nwQuickBtn} disabled={busy || !form.text.trim() || !form.when} onClick={save}>Save edit</button>{' '}
+    <button style={nwQuickBtn} onClick={() => { clear(); onDone(); }}>Cancel</button>
+  </div>;
+}
 function FeedbackPanel({ tab, onDone }) {
   const [text, setText, clearText] = window.useDraft(tab, 'feedback-app', '');
+  const [when, setWhen, clearWhen] = window.useDraft(tab, 'feedback-when', '');
   const [busy, wrap] = window.useBusy();
   const save = wrap(async () => {
     if (!text.trim()) return;
     const r = await window.nwLog({ tab, what: 'Feedback for the app', scope: 'feedback', sig: text.trim(), run: async () => {
-      try { const { where, entry } = await nwFeedbackAdd(text, tab); return { where, ref: { id: entry.id, what: 'Feedback for the app' } }; }
+      try { const { where, entry } = await nwFeedbackAdd(text, tab, when); return { where, ref: { id: entry.id, what: 'Feedback for the app' } }; }
       catch (e) { return { where: false, error: e.message }; }
     } });
-    if (r && r.where) { clearText(); window.dispatchEvent(new Event('nw-feedback-changed')); onDone && onDone(); }
+    if (r && r.where) { clearText(); clearWhen(); window.dispatchEvent(new Event('nw-feedback-changed')); onDone && onDone(); }
   });
   return (
     <div data-nw-feedback>
       <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6 }}>Feedback for the app</div>
-      <textarea aria-label="Feedback for the app" rows={3} value={text} onChange={e => setText(e.target.value)} placeholder="What should change" style={nwQuickInput} />
+      <textarea aria-label="Feedback for the app" rows={3} value={text} onChange={e => setText(e.target.value)} placeholder="What do you want to change?" style={nwQuickInput} />
+      <EntryDateTime label="Feedback date and time" value={when || pDateTime()} onChange={setWhen} style={nwQuickInput} />
       <div style={{ marginTop: 8 }}><button style={{ ...nwQuickBtn, ...nwQuickBtnOn }} disabled={busy || !text.trim()} onClick={save}>Save feedback</button></div>
     </div>
   );
@@ -16315,29 +16387,36 @@ function NwFeedbackList({ active }) {
   useEffect(() => { if (active) load(); }, [active]);
   useEffect(() => { window.addEventListener('nw-feedback-changed', load); return () => window.removeEventListener('nw-feedback-changed', load); }, []);
   const [text, setText, clearText] = window.useDraft('system', 'feedback-app', '');
+  const [when, setWhen, clearWhen] = window.useDraft('system', 'feedback-when', '');
+  const [editing, setEditing] = useState(null);
   const [busy, wrap] = window.useBusy();
   const [msg, setMsg] = useState('');
   const save = wrap(async () => {
     if (!text.trim()) return;
     try {
-      const { where } = await nwFeedbackAdd(text, 'system');
+      const { where } = await window.nwLog({ tab: 'system', what: 'Feedback for the app', run: () => nwFeedbackAdd(text, 'system', when) });
       setMsg(where === 'cloud' ? 'Feedback saved' : where === 'device-only' ? 'Feedback is on this device only, not in the cloud yet' : 'Feedback not saved. Nothing was stored.');
-      if (where) { clearText(); load(); }
+      if (where) { clearText(); clearWhen(); load(); }
     } catch (e) { setMsg(`Feedback not saved: ${e.message}`); }
   });
   const lab = { fontSize: 11, color: '#aaa', letterSpacing: 1, marginBottom: 8 };
   return (
     <div data-nw-feedback-list style={{ background: '#1a1a1a', padding: 16, borderRadius: 12, border: '1px solid #333', marginBottom: 16 }}>
       <div style={lab}>FEEDBACK FOR THE APP</div>
-      <textarea aria-label="Feedback for the app (System tab)" rows={3} value={text} onChange={e => { setText(e.target.value); setMsg(''); }} placeholder="What should change" style={{ width: '100%', boxSizing: 'border-box', padding: 10, background: '#0a0a0a', color: '#eee', border: '1px solid #444', borderRadius: 6, fontFamily: 'inherit', fontSize: 13, marginBottom: 8 }} />
+      <textarea aria-label="Feedback for the app (System tab)" rows={3} value={text} onChange={e => { setText(e.target.value); setMsg(''); }} placeholder="What do you want to change?" style={{ width: '100%', boxSizing: 'border-box', padding: 10, background: '#0a0a0a', color: '#eee', border: '1px solid #444', borderRadius: 6, fontFamily: 'inherit', fontSize: 13, marginBottom: 8 }} />
+      <EntryDateTime label="Feedback date and time" value={when || pDateTime()} onChange={setWhen} style={nwQuickInput} />
       <button onClick={save} disabled={busy || !text.trim()} style={{ width: '100%', padding: 12, background: '#4ECDC4', color: '#0f0f0f', border: 'none', borderRadius: 8, fontWeight: 700, fontFamily: 'inherit', cursor: 'pointer', marginBottom: 8 }}>Save feedback</button>
       {msg && <div role="status" style={{ fontSize: 13, color: /^Feedback saved/.test(msg) ? '#86efac' : '#fbbf24', marginBottom: 8 }}>{msg}</div>}
-      {list === null ? <div style={{ fontSize: 13, color: '#9ca3af' }}>Loading…</div> : !list.length ? <div style={{ fontSize: 13, color: '#9ca3af' }}>No feedback yet.</div> : list.map(f => (
+      {list === null ? <div style={{ fontSize: 13, color: '#9ca3af' }}>Loading…</div> : !list.length ? <div style={{ fontSize: 13, color: '#9ca3af' }}>No feedback yet.</div> : list.map(f => {
+        const current = nwFeedbackLatest(f);
+        const date = current.happenedAt ? new Date(current.happenedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : f.date;
+        return (
         <div key={f.id} data-nw-feedback-item style={{ padding: '8px 0', borderTop: '1px solid #262626', fontSize: 13, lineHeight: 1.5 }}>
-          <div style={{ fontSize: 11, color: '#9ca3af' }}>{f.date} · {f.screen} · <span style={{ color: f.status === 'done' ? '#86efac' : f.status === 'planned' ? '#fbbf24' : '#4ECDC4' }}>{f.status || 'new'}</span></div>
-          <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{f.text}</div>
+          <div style={{ fontSize: 11, color: '#9ca3af' }}>{date} · {f.screen} · <span style={{ color: f.status === 'done' ? '#86efac' : f.status === 'planned' ? '#fbbf24' : '#4ECDC4' }}>{f.status || 'new'}</span></div>
+          <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{current.text}</div>
+          {editing === f.id ? <FeedbackEdit entry={f} onDone={() => setEditing(null)} /> : <button style={nwQuickBtn} onClick={() => setEditing(f.id)}>Edit</button>}
         </div>
-      ))}
+      ); })}
     </div>
   );
 }
@@ -16349,6 +16428,7 @@ function IdeaDump({ tab = 'practice', onLine, onFinish, onClose }) {
   const [phase, setPhase] = useState('ready');     // ready | running | done
   const [left, setLeft] = useState(nwDumpSeconds());
   const [line, setLine, clearLine] = window.useDraft(tab, 'idea-dump-line', '');
+  const [when, setWhen, clearWhen] = window.useDraft(tab, 'idea-dump-when', '');
   const [count, setCount] = useState(0);
   const [lost, setLost] = useState(0);
   const endRef = useRef(0);
@@ -16373,7 +16453,10 @@ function IdeaDump({ tab = 'practice', onLine, onFinish, onClose }) {
     if (!t) { clearLine(); return; }
     clearLine();
     countRef.current += 1; setCount(countRef.current);
-    try { const where = await onLine(t); if (!where) setLost(x => x + 1); } catch (_) { setLost(x => x + 1); }
+    try {
+      const where = await onLine(t, when ? new Date(when).toISOString() : new Date().toISOString());
+      if (where) clearWhen(); else setLost(x => x + 1);
+    } catch (_) { setLost(x => x + 1); }
   };
   const start = () => { endRef.current = Date.now() + nwDumpSeconds() * 1000; setLeft(nwDumpSeconds()); setPhase('running'); };
   return (
@@ -16388,6 +16471,7 @@ function IdeaDump({ tab = 'practice', onLine, onFinish, onClose }) {
       {phase === 'running' && (
         <>
           <div data-pr-dump-clock aria-live="off" style={{ fontSize: 44, fontFamily: pMono, color: PC.text, textAlign: 'center', marginBottom: 8 }}>{pFmt(left)}</div>
+          <EntryDateTime label="Idea date and time" value={when || pDateTime()} onChange={setWhen} />
           <textarea aria-label="Idea line" autoFocus rows={5} value={line} onChange={e => setLine(e.target.value)}
             onKeyDown={e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); keep(); } }}
             style={{ ...pInput, minHeight: 140, fontSize: 18, resize: 'none' }} />

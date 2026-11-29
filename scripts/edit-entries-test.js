@@ -68,6 +68,42 @@ const checks = {
     const edited = Object.values(stored).flatMap(d => d.done || []).find(e => e.text === 'Invented completed entry');
     assert.equal(edited.happenedAt, '2026-11-26T19:00:00.000Z');
   },
+  async 'Arc session date'(page) {
+    await click(page, 'Kaizen');
+    await click(page, 'Arc');
+    await page.getByRole('button', { name: /Sessions & Foci/ }).click();
+    await page.getByRole('button', { name: /Add manually/ }).click();
+    await page.getByLabel('Session date and time').fill(when, { timeout: 3500 });
+    await page.getByLabel('Session notes').fill('Invented session notes');
+    await click(page, 'Save session');
+    const row = page.locator('[data-nw-session]');
+    await row.getByText('Brighton session', { exact: false }).click();
+    await click(row, 'Edit session');
+    await row.getByLabel('Edit session notes').fill('Edited session notes');
+    await row.getByLabel('Edit session date and time').fill('2026-11-26T10:00');
+    await click(row, 'Save edit');
+    await row.getByRole('button', { name: 'Edit session' }).waitFor();
+    const [hit] = await page.evaluate(async () => JSON.parse((await window.storage.get('session-summaries')).value));
+    assert.equal(hit.raw_notes, 'Edited session notes');
+    assert.equal(hit.happenedAt, '2026-11-26T19:00:00.000Z');
+  },
+  async 'Feedback append-only edit'(page) {
+    await click(page, 'System');
+    const list = page.locator('[data-nw-feedback-list]');
+    await list.getByLabel('Feedback date and time').fill(when, { timeout: 3500 });
+    await list.getByLabel('Feedback for the app (System tab)').fill('Invented feedback');
+    await click(list, 'Save feedback');
+    const row = list.locator('[data-nw-feedback-item]');
+    await click(row, 'Edit');
+    await row.getByLabel('Edit feedback text').fill('Updated invented feedback');
+    await click(row, 'Save edit');
+    await row.getByRole('button', { name: 'Edit', exact: true }).waitFor();
+    await row.getByText('Updated invented feedback', { exact: true }).waitFor();
+    const { entries: [hit] } = await page.evaluate(async () => JSON.parse((await window.storage.get('feedback:app')).value));
+    assert.equal(hit.text, 'Invented feedback');
+    assert.equal(hit.status, 'new');
+    assert.equal(hit.revisions[0].text, 'Updated invented feedback');
+  },
   async 'Witness history edit'(page) {
     await click(page, 'Kaizen');
     await page.getByRole('button', { name: 'History (1)', exact: true }).click();

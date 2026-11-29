@@ -643,10 +643,15 @@ paths still stamp `u` when a changed entry is written.
   direct capture stays as written in the Google Doc. Its app copy remains editable.
 - `creative-log-v2`, `creative-log` and `creative-catch` keep `date` as the stored entry stamp.
   `transition-log`, Kaizen Ta-da items and Fuel meals can carry `happenedAt` on the entry.
-  Ta-da items and meals keep their original day for existing totals.
+  Ta-da items and meals keep their original day for existing totals. Arc session notes in
+  `session-summaries` use `happenedAt` for sorting and keep their original `date`.
 - `med-log-daily` keeps the original day and medication booleans. The optional `__timing` map
   on that day stores `at`, `happenedAt` and `u` by medication. The check-in list uses the
   occurrence time and existing adherence uses the original day.
+
+Feedback keeps its original text and status. Saving an edit appends a revision with `at`, `text`
+and `happenedAt` to the same entry's `revisions` array. Readers display the last revision when
+present. Undo appends a revision with the previous values.
 
 A Ledger completion remembers the previous values of the cells it changed under
 `__nw_ledger_undo` on the device. An undo checks the sheet and row identity again and refuses
