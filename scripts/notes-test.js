@@ -301,7 +301,7 @@ async function part4() {
   const [a, b] = doc.notes;
   ok(doc.notes.length === 2 && a.tab === 'practice' && a.screen === 'Guided flow' && a.practice === 'countdown' && a.step === 1 && a.text === 'Counting out loud felt silly' && typeof a.id === 'string' && !isNaN(Date.parse(a.at)), 'the Practice note has the tab, screen, current practice and step → ' + JSON.stringify(a));
   ok(b.tab === 'kaizen' && b.screen === 'Today' && b.text === 'Kaizen thought', 'the Kaizen note has its tab and screen');
-  const list = await page.$$eval('[data-nw-note]', els => els.map(e => e.innerText.split('\n').pop()));
+  const list = await page.$$eval('[data-nw-note-text]', els => els.map(e => e.innerText));
   ok(JSON.stringify(list) === JSON.stringify(['Kaizen thought', 'Counting out loud felt silly', 'From yesterday']), "the panel lists today's and yesterday's notes, newest first → " + JSON.stringify(list));
   ok((await page.locator('[data-nw-quicknote]').innerText()).includes('Note saved'), 'it says "Note saved"');
   await reload(ctx);
@@ -324,7 +324,7 @@ async function part5() {
   const { page } = ctx;
   await practice(page);
   let rows = await page.$$eval('[data-pr-entry]', els => els.map(e => e.innerText));
-  ok(rows.length === 3 && rows[0].startsWith('06:10 Waking ladder') && rows[1].startsWith('08:30 Countdown') && rows[2].startsWith('Self-compassion break'), "today's entries shown in time order, no time last → " + JSON.stringify(rows));
+  ok(rows.length === 3 && rows[0].startsWith('6:10 AM Waking ladder') && rows[1].startsWith('8:30 AM Countdown') && rows[2].startsWith('Self-compassion break'), "today's entries shown in time order, no time last → " + JSON.stringify(rows));
   let stored = await cloud(page, `practice_log_${DAY}`);
   ok(stored.entries[0].practiceId === 'countdown' && stored.entries[1].practiceId === 'sc-break', 'what is stored is not reordered');
   await page.getByRole('button', { name: 'Level 4', exact: true }).dblclick();
@@ -348,16 +348,16 @@ async function part5() {
   stored = await cloud(page, `practice_log_${DAY}`);
   ok(stored.entries.filter(e => e.level === 4).length === 2 && /^Already logged/.test(await bar(page).innerText()), 'after a reload, an entry identical to the stored previous one within 60 s is also caught');
   // Edit an entry's time.
-  await page.locator('[data-pr-entry]', { hasText: '08:30 Countdown' }).click();
-  await page.getByLabel('Entry time').fill('08:05');
+  await page.locator('[data-pr-entry]', { hasText: '8:30 AM Countdown' }).click();
+  await page.getByLabel('Entry date and time', { exact: true }).fill('2026-10-04T08:05');
   await page.getByLabel('Entry note').fill('Before coffee');
   await click(page, 'Save');
   await page.waitForTimeout(800);
   stored = await cloud(page, `practice_log_${DAY}`);
   const cd = stored.entries.find(e => e.practiceId === 'countdown');
-  ok(cd.time === '08:05' && cd.myNote === 'Before coffee' && cd.edits.length === 2 && cd.edits[0].field === 'time' && cd.edits[0].from === '08:30' && cd.edits[1].field === 'myNote' && cd.edits[1].from === null && !isNaN(Date.parse(cd.edits[0].at)), 'editing the time keeps the original in edits [{ at, field, from }] → ' + JSON.stringify(cd.edits));
+  ok(cd.time === '08:05' && cd.myNote === 'Before coffee' && cd.edits.some(e => e.field === 'time' && e.from === '08:30') && cd.edits.some(e => e.field === 'myNote' && e.from === null) && cd.happenedAt && !isNaN(Date.parse(cd.edits[0].at)), 'editing the time keeps the original in edits [{ at, field, from }] → ' + JSON.stringify(cd.edits));
   rows = await page.$$eval('[data-pr-entry]', els => els.map(e => e.innerText));
-  ok(rows[1].startsWith('08:05 Countdown') && rows[1].includes('Before coffee') && rows[1].includes('edited'), 'the list shows the new time, the note and "edited"');
+  ok(rows[1].startsWith('8:05 AM Countdown') && rows[1].includes('Before coffee') && rows[1].includes('edited'), 'the list shows the new time, the note and "edited"');
   // Buttons are disabled while a save is in progress.
   await page.evaluate(() => { window.__hold = new Promise(r => { window.__release = r; }); window.__fakeFail = (op, id) => (op === 'set' && id === 'practice_log_2026_10_04' ? window.__hold : null); });
   await page.getByRole('button', { name: 'Level 1', exact: true }).click();

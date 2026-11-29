@@ -590,20 +590,15 @@ async function part8() {
   });
   ok(t.edited === 'Task 0007 edited' && t.gone && t.n === 199, 'a task edited and a task deleted in the Tasks view are saved (199 left)');
   ok(t.split && t.parts.length === 0, 'kaizen3:tasks is stored as split pieces, with no __part_ docs');
-  // creative-catch: edit (prompt) and delete (confirm) in the Catch list.
+  // Edit and delete captures through the normal list controls.
   await nav(page, 'Play');
   await page.getByRole('button', { name: /^Catch \(/ }).click();
-  await page.waitForTimeout(500);
-  // The card's own buttons (the text box's parent holds "edit" and "delete").
-  const press = (n, label) => page.evaluate(({ n, label }) => {
-    const text = [...document.querySelectorAll('div')].find(d => d.offsetParent !== null && d.textContent.startsWith(`Catch ${n} `) && !d.querySelector('div'));
-    const b = [...text.parentElement.querySelectorAll('button')].find(x => x.textContent.trim() === label);
-    setTimeout(() => b.click(), 0);
-    return !!b;
-  }, { n, label });
-  ok(await press('0003', 'edit'), 'the Catch list has an edit button on each catch');
+  const catchRow = page.locator('[data-play-catch-entry]').filter({ hasText: 'Catch 0003 ' });
+  await catchRow.getByRole('button', { name: 'Edit', exact: true }).click();
+  await catchRow.getByLabel('Edit catch text').fill('Edited catch text');
+  await catchRow.getByRole('button', { name: 'Save edit', exact: true }).click();
   await page.waitForTimeout(1500);
-  await press('0004', 'delete');
+  await page.locator('[data-play-catch-entry]').filter({ hasText: 'Catch 0004 ' }).getByRole('button', { name: 'delete', exact: true }).click();
   await page.waitForTimeout(1500);
   const c = await page.evaluate(async () => {
     const v = JSON.parse((await window.storage.get('creative-catch')).value);

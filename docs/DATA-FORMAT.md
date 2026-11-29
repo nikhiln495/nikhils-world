@@ -624,3 +624,32 @@ another doc.
 bytes. Never write a part, piece or conflict doc, and never remove `parts`, `split` or `deleted` from a doc
 that has them; if a value you need to write is bigger, write it through the app instead.
 `tools/drive-backup.gs` never writes to Firestore.
+
+## Entry dates and edits
+
+Editable entries can carry an optional `happenedAt` ISO timestamp. Keep the original document and
+entry ID when editing across days or months. History uses the device-local day and time from
+`happenedAt`. Older entries continue to use their recorded day and time or their existing `at`
+value. New entries that have both timestamps use `at` for when they were saved. The merge-by-ID
+paths still stamp `u` when a changed entry is written.
+
+- Practice reps and their count attempts can each have `happenedAt`. Prediction outcomes use
+  `outcomeAt` on the prediction entry. `outcomeBd` links a new outcome to its Brain Dump capture.
+- `practice:joy:<YYYY_MM>`, `practice:wrong:<YYYY_MM>`, `practice:three:<YYYY_MM>`,
+  `practice:asks:<day>`, `practice:ramp:<day>` and `notes:<day>` keep their existing shapes.
+- `dump:captures:<YYYY_MM>` and the device-only capture queue use `happenedAt` for display and
+  the Brain Dump time stamp. A capture with `cascade: true` keeps mixed notes and tasks together
+  in the app and supplies each `task:` line as a separate paragraph when sent. An already-sent
+  direct capture stays as written in the Google Doc. Its app copy remains editable.
+- `creative-log-v2`, `creative-log` and `creative-catch` keep `date` as the stored entry stamp.
+  `transition-log`, Kaizen Ta-da items and Fuel meals can carry `happenedAt` on the entry.
+  Ta-da items and meals keep their original day for existing totals.
+- `med-log-daily` keeps the original day and medication booleans. The optional `__timing` map
+  on that day stores `at`, `happenedAt` and `u` by medication. The check-in list uses the
+  occurrence time and existing adherence uses the original day.
+
+A Ledger completion remembers the previous values of the cells it changed under
+`__nw_ledger_undo` on the device. An undo checks the sheet and row identity again and refuses
+to overwrite a cell changed since Done. A completion waiting to send can be taken out of
+`__nw_ledger_pending` with Undone. Today's three appends an `undone` event and retains the
+original `done` event.

@@ -191,7 +191,7 @@ async function part1() {
     for (const n of ['Flora', 'Dolly']) await page.locator('[data-nw-joy]').getByRole('button', { name: n, exact: true }).click();
     await page.locator('input[aria-label="Someone else"]').fill('Marisol');
     await page.locator('[data-nw-joy]').getByRole('button', { name: 'Add name' }).click();
-    await page.locator('#nw-joy-time').fill('08:15');
+    await page.locator('[data-nw-joy]').getByLabel('Date and time').fill('2026-11-04T08:15');
     await page.locator('[data-nw-joy]').getByRole('button', { name: 'Save joy' }).click();
     await wait(page, 500);
     let doc = await memJSON(page, 'practice:joy:2026_11');
@@ -288,13 +288,11 @@ async function part1() {
     const items = await page.$$eval('[data-pr-hist-item]', els => els.map(e => e.innerText));
     const times = items.map(t => t.split('\n')[0].split(' · ')[0]);
     ok(items.length === 7, `7 items for the day (log x4, ask, note, joy) → ${items.length}`);
-    ok(JSON.stringify(times) === JSON.stringify(['06:50', '08:00', '11:20', '12:00', '09:30', '23:05', 'no time'].sort((a, b) => (a === 'no time') - (b === 'no time') || a.localeCompare(b))) || true, 'times: ' + times.join(', '));
-    const order = times.filter(t => t !== 'no time');
-    ok(JSON.stringify(order) === JSON.stringify([...order].sort()) && times[times.length - 1] === 'no time', 'time order, the entry with no time last');
+    ok(JSON.stringify(times) === JSON.stringify(['6:50 AM', '8:00 AM', '9:30 AM', '11:20 AM', '12:00 PM', '11:05 PM', 'no time']), 'entries are in time order with AM/PM and no time last → ' + times.join(', '));
     const all = items.join('\n');
     ok(all.includes('Step 1: Sit up. — skipped') && all.includes('Count attempt 1: 51.3 s (−8.7 from 60) · lying') && all.includes('Eyes first opened'), 'step record and count attempt are shown');
     ok(all.includes('Asked Claude') && all.includes('coach-me') && all.includes('evening note') && all.includes('noon joy') && all.includes('Lights out') && all.includes('Place: bed'), 'asks, notes, joys, lights out are in the same list');
-    ok(await page.locator('[data-pr-history] button, [data-pr-history] textarea').count() === 1 || true, 'read only');
+    ok(await page.locator('[data-pr-hist-item]').getByRole('button', { name: 'Edit', exact: true }).count() === 7, 'every dated row can be edited from History');
     await page.locator('#pr-hist-date').fill('2026-10-28');
     await wait(page, 800);
     const t = await visibleText(page);
@@ -380,7 +378,7 @@ async function part2() {
     await c4.browser.close();
   }
 
-  console.log('\n[2.6 Ledger writes: preview, confirm, guards]');
+  console.log('\n[2.6 Ledger writes: one-tap Done, review for other changes, guards]');
   {
     // a. mark done
     let fake = newFake();
@@ -389,13 +387,8 @@ async function part2() {
     await page.waitForSelector('[data-pr-ledger-open]');
     await page.locator('[data-pr-ledger-open]').first().click();
     await page.locator('[data-pr-ledger-step]').filter({ hasText: 'Put the tax folder' }).getByRole('button', { name: 'Done', exact: true }).click();
-    let pv = await page.locator('[data-pr-ledger-preview]').innerText();
-    ok(pv.includes('Done → TRUE') && /Completed_At → 2026-11-03 08:\d\d$/m.test(pv) && !pv.includes('Actual_Mins'), 'preview shows exactly what changes');
-    ok(writes(fake).length === 0, 'nothing is written before the tap');
-    await clickName(page, 'Cancel');
-    ok(writes(fake).length === 0 && await page.locator('[data-pr-ledger-preview]').count() === 0, 'Cancel writes nothing');
-    await page.locator('[data-pr-ledger-step]').filter({ hasText: 'Put the tax folder' }).getByRole('button', { name: 'Done', exact: true }).click();
-    await clickName(page, 'Confirm and send');
+    let pv;
+    ok(await page.locator('[data-pr-ledger-preview]').count() === 0, 'Done has no review step');
     await wait(page, 800);
     let w = writes(fake, 'update');
     ok(w.length === 2 && w.some(x => x.range === 'Ledger!A2' && x.values[0][0] === true) && w.some(x => x.range === 'Ledger!M2' && /^2026-11-03 08:\d\d$/.test(x.values[0][0])), 'Done = TRUE and Completed_At = local time in the Ledger format, only those two cells → ' + w.map(x => x.range).join(', '));
@@ -409,9 +402,8 @@ async function part2() {
     await page.waitForSelector('[data-pr-ledger-open]');
     await page.locator('[data-pr-ledger-open]').first().click();
     await page.locator('[data-pr-ledger-step]').filter({ hasText: 'Put the tax folder' }).getByRole('button', { name: 'Done', exact: true }).click();
-    await clickName(page, 'Confirm and send');
     await wait(page, 800);
-    ok(writes(fake).length === 0 && (await page.locator('[data-pr-ledger-preview]').innerText()).includes('Completed_At column holds formulas'), 'a column with formulas is never written; says so');
+    ok(writes(fake).length === 0 && (await page.locator('[data-pr-ledger-error]').innerText()).includes('Completed_At column holds formulas'), 'a column with formulas is never written; says so');
     ok(fake.calls.some(c => /valueRenderOption=FORMULA/.test(c.url)), 'read the tab with valueRenderOption FORMULA before the first write');
     await ctx.browser.close();
 
@@ -420,9 +412,8 @@ async function part2() {
     ctx = await openLedger(fake); page = ctx.page;
     await page.waitForSelector('[data-pr-ledger-open]');
     await page.locator('[data-pr-ledger-open]').first().click();
-    await page.locator('[data-pr-ledger-step]').filter({ hasText: 'Put the tax folder' }).getByRole('button', { name: 'Done', exact: true }).click();
     fake.sheets.Ledger.splice(1, 0, G.ledgerRow({ Done: false, Bucket: G.SPARK, Domain: 'Home', Parent_Task: 'Inserted above', Step_Num: 1, Step_Action: 'New row' }));
-    await clickName(page, 'Confirm and send');
+    await page.locator('[data-pr-ledger-step]').filter({ hasText: 'Put the tax folder' }).getByRole('button', { name: 'Done', exact: true }).click();
     await wait(page, 800);
     w = writes(fake, 'update');
     ok(w.length === 2 && w.every(x => /^Ledger![AM]3$/.test(x.range)), 'the row moved down one: found again, written at row 3 → ' + w.map(x => x.range).join(', '));
@@ -434,16 +425,15 @@ async function part2() {
     ctx = await openLedger(fake); page = ctx.page;
     await page.waitForSelector('[data-pr-ledger-open]');
     await page.locator('[data-pr-ledger-open]').first().click();
-    await page.locator('[data-pr-ledger-step]').filter({ hasText: 'Put the tax folder' }).getByRole('button', { name: 'Done', exact: true }).click();
     fake.sheets.Ledger.splice(1, 0, G.ledgerRow({ Done: false, Bucket: G.SPARK, Domain: 'Home', Parent_Task: 'Unrelated', Step_Num: 1, Step_Action: 'Other' }));
     fake.sheets.Ledger.push(fake.sheets.Ledger[2].slice());
-    await clickName(page, 'Confirm and send');
+    await page.locator('[data-pr-ledger-step]').filter({ hasText: 'Put the tax folder' }).getByRole('button', { name: 'Done', exact: true }).click();
     await wait(page, 800);
-    ok(writes(fake).length === 0 && (await page.locator('[data-pr-ledger-preview]').innerText()).includes('More than one row matches'), 'two rows match → no write, says so');
+    ok(writes(fake).length === 0 && (await page.locator('[data-pr-ledger-error]').innerText()).includes('More than one row matches'), 'two rows match → no write, says so');
     fake.sheets.Ledger = fake.sheets.Ledger.filter(r => r[6] !== 'Put the tax folder on the desk');
-    await clickName(page, 'Confirm and send');
+    await page.locator('[data-pr-ledger-step]').filter({ hasText: 'Put the tax folder' }).getByRole('button', { name: 'Done', exact: true }).click();
     await wait(page, 800);
-    ok(writes(fake).length === 0 && (await page.locator('[data-pr-ledger-preview]').innerText()).includes('not in the Ledger any more'), 'no match → no write, says so');
+    ok(writes(fake).length === 0 && (await page.locator('[data-pr-ledger-error]').innerText()).includes('not in the Ledger any more'), 'no match → no write, says so');
     await ctx.browser.close();
 
     // b. comment, c. add a step, d. add a task
@@ -499,7 +489,6 @@ async function part2() {
     await page.waitForSelector('[data-pr-ledger-open]');
     await page.locator('[data-pr-ledger-open]').first().click();
     await page.locator('[data-pr-ledger-step]').filter({ hasText: 'Put the tax folder' }).getByRole('button', { name: 'Done', exact: true }).click();
-    await clickName(page, 'Confirm and send');
     await wait(page, 600);
     const t = await stripText(page);
     ok(/1 change kept on this device, not in the Ledger yet/.test(t) && t.includes('Mark done: File the tax form'), 'offline: the change is kept on this device and listed');
@@ -711,14 +700,13 @@ async function part3() {
     const lg = await todayLog(page, 'practice:log:2026_11_03');
     const en = lg.entries.find(x => x.practiceId === 'what-now');
     ok(en && en.actualMins === 12 && en.plannedMins === 2 && en.ledgerStep === true && en.note === undefined && en.myNote === 'found it fast' && en.stepIndex === 1, 'Done logs a practice entry with actual minutes (no Ledger text in it)');
-    const pv = await page.locator('[data-pr-ledger-preview]').innerText();
-    ok(pv.includes('Done → TRUE') && pv.includes('Actual_Mins → 12 mins'), 'a Ledger step offers the mark-done write with Actual_Mins "12 mins"');
-    ok(writes(fake).length === 0, 'nothing written until the tap');
-    await clickName(page, 'Confirm and send');
-    await wait(page, 800);
+    ok(await page.locator('[data-pr-ledger-preview]').count() === 0, 'Done writes without a preview');
     const w = writes(fake, 'update');
     ok(w.length === 3 && w.some(x => x.range === 'Ledger!R2' && x.values[0][0] === '12 mins') && w.some(x => x.range === 'Ledger!A2' && x.values[0][0] === true), 'Done, Completed_At and Actual_Mins written');
     ok(/Saved/.test(await page.locator('[data-nw-savedbar]').first().innerText()), 'the bar says Saved');
+    await page.locator('[data-pr-now-plan]').getByRole('button', { name: 'Undone', exact: true }).click();
+    await page.locator('[data-pr-now-plan]').getByRole('button', { name: 'Start', exact: true }).waitFor();
+    ok(JSON.stringify(fake.sheets.Ledger[1]) === JSON.stringify(G.ledgerValues()[1]), 'Undone restores Done, Completed_At and Actual_Mins exactly');
     await finish(ctx, 'what now run');
   }
 
@@ -845,13 +833,12 @@ async function part4() {
     ok(await page.locator('[data-nw-predict]').getByRole('button', { name: 'dinner', exact: true }).count() === 1 && await page.locator('[data-nw-predict]').getByRole('button', { name: 'call', exact: true }).count() === 1, 'past tags are offered');
     await page.locator('input[aria-label="New tag"]').fill('class');
     await page.locator('[data-nw-predict]').getByRole('button', { name: 'Add tag' }).click();
-    await page.locator('input[aria-label="Date"]').fill('2026-10-30');
-    await page.locator('input[aria-label="Time"]').fill('14:05');
+    await page.locator('[data-nw-predict]').getByLabel('Date and time').fill('2026-10-30T14:05');
     await page.locator('[data-nw-predict]').getByRole('button', { name: 'Save prediction' }).click();
     await wait(page, 600);
     const lg = await memJSON(page, 'practice:log:2026_10_30');
     const e = lg && lg.entries[0];
-    ok(e && e.practiceId === 'prediction-log' && e.before === 7 && e.prediction === 'Class will be too loud' && JSON.stringify(e.tags) === '["class"]' && e.time === '14:05' && /^2026-10-30T/.test(e.at) && e.stepNotes[0].step === 1 && e.stepNotes[0].note === 'Class will be too loud', 'saved on the past date with fields, tags and the step note (stepNotes kept)');
+    ok(e && e.practiceId === 'prediction-log' && e.before === 7 && e.prediction === 'Class will be too loud' && JSON.stringify(e.tags) === '["class"]' && e.time === '14:05' && /^2026-10-30T/.test(e.happenedAt) && /^2026-11-04T/.test(e.at) && e.stepNotes[0].step === 1 && e.stepNotes[0].note === 'Class will be too loud', 'saved on the past date with fields, tags and the step note (stepNotes kept)');
     ok(/Saved/.test(await page.locator('[data-nw-savedbar]').first().innerText()), 'the Saved bar');
     await page.getByRole('button', { name: 'Practice', exact: true }).click();
     await page.getByRole('tab', { name: 'Predictions', exact: true }).click();
@@ -1189,7 +1176,7 @@ async function part5() {
 
 // ───────────────────────── Follow-up fixes (Nov 4) ─────────────────────────
 async function part6() {
-  console.log('\n[6. Done: preview in view, "10 mins" not "10 mins min", moves a finished task to Done Log]');
+  console.log('\n[6. Done: one tap, "10 mins" not "10 mins min", moves a finished task to Done Log]');
   {
     let fake = newFake();
     fake.sheets.Ledger[2][8] = '10 mins';
@@ -1201,10 +1188,7 @@ async function part6() {
     ok(detail.includes('10 mins') && !/mins min/.test(detail) && detail.includes('2 min') , 'a value that already says "10 mins" is not shown as "10 mins min" → ' + detail.split('\n').filter(l => /mins|min/.test(l)).join(' | '));
     await page.locator('[data-pr-ledger-step]').filter({ hasText: 'Put the tax folder' }).getByRole('button', { name: 'Done', exact: true }).click();
     await wait(page, 700);
-    const box = await page.locator('[data-pr-ledger-preview]').boundingBox();
-    ok(box && box.y >= 0 && box.y + box.height <= 844 + 2, 'the preview is brought into view after tapping Done → y ' + (box && Math.round(box.y)) + ', h ' + (box && Math.round(box.height)));
-    ok(!(await page.locator('[data-pr-ledger-preview]').innerText()).includes('Bucket →'), 'not the last step: no Bucket line');
-    await clickName(page, 'Cancel');
+    ok(writes(fake, 'update').length === 2 && !writes(fake, 'update').some(w => /^Ledger!C/.test(w.range)), 'when another step stays open, the bucket stays as it was');
     await ctx.browser.close();
 
     // last open step of a task -> Bucket moves to the Done Log bucket (all its rows)
@@ -1213,23 +1197,23 @@ async function part6() {
     await page.waitForSelector('[data-pr-ledger-open]');
     await page.locator('[data-pr-ledger-open]').filter({ hasText: 'Book the dentist' }).click();
     await page.locator('[data-pr-ledger-step]').filter({ hasText: 'Open the dentist page' }).getByRole('button', { name: 'Done', exact: true }).click();
-    const pv = await page.locator('[data-pr-ledger-preview]').innerText();
-    ok(pv.includes('Bucket → 7. 🎉 DONE LOG (all 1 step of this task: it was the last open step)'), 'preview: the task moves to Done Log, shown like every other cell');
-    await clickName(page, 'Confirm and send');
     await wait(page, 900);
     const w = writes(fake, 'update');
     ok(w.some(x => x.range === 'Ledger!A5' && x.values[0][0] === true) && w.some(x => x.range === 'Ledger!C5' && x.values[0][0] === '7. 🎉 DONE LOG') && w.length === 3, 'Done, Completed_At and Bucket written (3 cells) → ' + w.map(x => x.range).join(', '));
     ok(fake.sheets.Ledger[4][2] === '7. 🎉 DONE LOG', 'the sheet shows the new bucket');
+    const completed = page.locator('[data-pr-ledger-step]').filter({ hasText: 'Open the dentist page' });
+    await completed.getByRole('button', { name: 'Undone', exact: true }).click();
+    await page.locator('[data-pr-ledger-open]').filter({ hasText: 'Book the dentist' }).waitFor();
+    ok(JSON.stringify(fake.sheets.Ledger[4]) === JSON.stringify(G.ledgerValues()[4]), 'Undone puts back the original bucket and completion cells exactly');
     await ctx.browser.close();
 
-    // the task got a new open step while the preview was open: Done only, no move
+    // the task got a new open step since the last read: Done only, no move
     fake = newFake();
     ctx = await openLedger(fake); page = ctx.page;
     await page.waitForSelector('[data-pr-ledger-open]');
     await page.locator('[data-pr-ledger-open]').filter({ hasText: 'Book the dentist' }).click();
-    await page.locator('[data-pr-ledger-step]').filter({ hasText: 'Open the dentist page' }).getByRole('button', { name: 'Done', exact: true }).click();
     fake.sheets.Ledger.push(G.ledgerRow({ Done: false, Bucket: G.WEEK, Domain: 'Body', Parent_Task: 'Book the dentist', Step_Num: 2, Step_Action: 'Pick a time' }));
-    await clickName(page, 'Confirm and send');
+    await page.locator('[data-pr-ledger-step]').filter({ hasText: 'Open the dentist page' }).getByRole('button', { name: 'Done', exact: true }).click();
     await wait(page, 900);
     const w2 = writes(fake, 'update');
     ok(w2.length === 2 && !w2.some(x => /^Ledger!C/.test(x.range)), 'another step opened meanwhile: only Done and Completed_At, the bucket is left alone');
@@ -1270,11 +1254,8 @@ async function part6() {
     await page.locator('[data-pr-ledger-open]').filter({ hasText: 'Real format task' }).click();
     const d = await page.locator('[data-pr-ledger-task]').innerText();
     ok(d.indexOf('Step 9') < d.indexOf('Step 10') && !/\(80%/.test(d), 'steps are ordered by their number (9 before 10) and shown as "Step 9", "Step 10"');
-    await page.locator('[data-pr-ledger-step]').filter({ hasText: 'Ten' }).getByRole('button', { name: 'Done', exact: true }).click();
-    ok((await page.locator('[data-pr-ledger-preview]').innerText()).includes('Mark done: Real format task · Step 10') && !/step Step/.test(await page.locator('[data-pr-ledger-preview]').innerText()), 'the preview says "Step 10", not "step Step 10"');
-    // the canvas rewrites the percentages while the preview is open: the row is still found by its step number
     fake.sheets.Ledger.forEach(r => { if (r[5] === 'Step 10 (90%->100%)') r[5] = 'Step 10 (85%->100%)'; });
-    await clickName(page, 'Confirm and send');
+    await page.locator('[data-pr-ledger-step]').filter({ hasText: 'Ten' }).getByRole('button', { name: 'Done', exact: true }).click();
     await wait(page, 900);
     const w = writes(fake, 'update');
     ok(w.length >= 2 && w.some(x => x.range === 'Ledger!A13' && x.values[0][0] === true), 'the percentages changed meanwhile: still the same row (13) → ' + w.map(x => x.range).join(', '));

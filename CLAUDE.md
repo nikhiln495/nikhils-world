@@ -129,6 +129,8 @@ as Nikhil's own Google account.
 
 ## Screens
 
+Every entry the app records can be edited later, including the date and time it happened. A new entry type gets a date-and-time control and an edit path when it is added.
+
 - Sized for a 390-px phone screen; plain, literal words; fewest taps.
 - **Every text input uses the drafts hook** (`window.useDraft(tab, id, initial)`, or `window.useDraftForm`
   for a form; a flow in progress is one draft object). It saves about 1 s after typing stops into one small
