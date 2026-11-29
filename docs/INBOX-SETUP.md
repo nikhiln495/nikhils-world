@@ -1,7 +1,7 @@
 # NW Inbox setup (voice memos to text, Fireflies to Drive)
 
 This is a separate Google Apps Script project named **NW Inbox**. It is not part of the app and not part of the Drive backup script.
-Code: `tools/inbox/` (`Code.gs`, `Voice.gs`, `Fireflies.gs`, `appsscript.json`). It makes no Claude or Anthropic calls. It never touches Firestore.
+Code: `tools/inbox/` (`Code.gs`, `Voice.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Fireflies.gs`, `reque-held.gs`, `appsscript.json`). It makes no Claude or Anthropic calls. Since Nov 27, 2026 it writes to Firestore in one place only: `Sort.gs` (see the last section).
 Transcription is Gemini on Vertex AI, billed to the Google Cloud project `nikhils-world` (Blaze plan, your cloud credits). Google does not train on Vertex AI data. The free Gemini API tier is never used.
 
 ## 1. Create the project
@@ -90,3 +90,30 @@ Run worker bridge) and `appsscript.json`. No keys are in these files. The worker
   each job (`prompt` in `request.json`); the worker's own prompt should say the same.
 - **`installCloudInbox()`** no longer switches `ENABLE_FIREFLIES` or `ENABLE_ACOUSTIC_NOTES` off: it sets them only when they
   are not set yet.
+
+## Nov 27, 2026: what a memo says goes into Nikhil's World (Sort.gs)
+
+His ask (voice memo, Nov 26, 3:45 PM): "a system where it files it away ... under joys, ... things I did wrong ... literally all
+the right places in Nikhil's world, and logs like two or three reps of me doing the cascade thing ... in the practice tab
+without me having to go in and do it all over again manually." And Nov 27: "it just should behave like I entered it."
+
+- **When:** each finished recording (all its Recly parts) is sorted once, `SORT_SETTLE_MINUTES` (default 20) after its last
+  part was written, by the same voice timer. `sortVoiceNow()` sorts everything waiting at once.
+- **Who reads it:** Gemini on Vertex AI (`SORT_MODEL`, default `VERTEX_MODEL`; `SORT_REGION`, default `VERTEX_REGION`), text
+  only: the finished transcript, never the audio, so it does not count against the transcription minutes. A few thousand
+  tokens per memo.
+- **What it files, like the app:** joys → `practice:joy:<YYYY_MM>`; predictions → `practice:log:<day>` (`prediction-log`,
+  step 1 note, tags, a 0-10 only if he said one); what happened to a prediction still waiting (last 14 days) → that entry's
+  `outcome`, `result`, `after`, with `edits`; Went wrong → `practice:wrong:<YYYY_MM>`; practice reps he says he did →
+  `practice:log:<day>`, one entry per rep (a range like "two or three" logs the smaller number). Each joy, prediction, outcome
+  and Went wrong entry gets its Brain Dump line through `dump:captures` (status `device`, no `dev`), so the next device that
+  opens the app writes it under the memo's day, exactly as for something typed in the app. Tasks, questions and other notes
+  are not filed: the memo is already in the Brain Dump.
+- **Safeguards:** every item must quote the memo's own words (checked in the script; otherwise it is left out and counted).
+  In a memo with several speakers only what Nikhil plainly says about himself is filed. A memo starting with "work" or
+  "private" is not sorted. Ids come from the recording, so nothing is filed twice. Only plain docs are written, never over
+  900,000 bytes; a doc that changed while writing is read again. A doc it can't write is named in the line under the memo.
+- **Where to see it:** in the app (Joys, Predictions, Went wrong, Practice, Day history), and one line under the memo in
+  "NW Inbox — Automatic Voice Memo Transcripts": `(sorted into Nikhil's World: Joys 1 · Predictions 2 · …)`.
+- **Turn off:** Script Property `SORT_ENABLED` = `false`.
+- **Check after installing:** run `checkVoiceSorting()` (reads the app and asks Gemini one made-up line; writes nothing).
