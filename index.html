@@ -12160,14 +12160,15 @@ function CascadeScreen({ onLog, onClose }) {
   const [stage, setStage] = useState('pause'); // pause | contain | return
   const [text, setText, clearText] = useDeviceDraft('cascade', '');
   const [next, setNext, clearNext] = window.useDraft('practice', 'cascade-return', '');
-  const [when, setWhen, clearWhen] = useDeviceDraft('cascade-when', pDateTime());
+  const [whenPicked, setWhen, clearWhen] = useDeviceDraft('cascade-when', '');
+  const when = whenPicked || pDateTime();
   const [msg, setMsg] = useState('');
   const [parked, setParked] = useState(false);
   const [busy, wrap] = window.useBusy();
   const park = wrap(async () => {
     const t = text.trim();
     if (t && window.nwBrainDump && window.nwBrainDump.add) {
-      const c = window.nwBrainDump.add(/^\s*task:/im.test(t) ? `Cascade:\n${t}` : `Cascade: ${t}`, 'note:', { cascade: true, happenedAt: new Date(when).toISOString(), day: pLocalISO(new Date(when)) });
+      const c = window.nwBrainDump.add(/^\s*task:/im.test(t) ? `Cascade:\n${t}` : `Cascade: ${t}`, 'note:', { cascade: true, happenedAt: (whenPicked ? new Date(whenPicked) : new Date()).toISOString(), day: pLocalISO(whenPicked ? new Date(whenPicked) : new Date()) });
       const where = await c.saved;
       if (where === false) { setMsg('Nothing was stored: this device is full. Copy the text somewhere safe.'); return; }
       if (pOnline() && window.nwGoogle && window.nwGoogle.token()) { try { await window.nwBrainDump.sendWaiting(); } catch (_) {} }
@@ -12871,7 +12872,9 @@ function JoyPanel({ tab, onDone }) {
   const [what, setWhat, clearWhat] = window.useDraft(tab, 'joy-what', '');
   const [who, setWho, clearWho] = window.useDraft(tab, 'joy-who', []);
   const [typed, setTyped, clearTyped] = window.useDraft(tab, 'joy-newname', '');
-  const [when, setWhen, clearWhen] = window.useDraft(tab, 'joy-when', pDateTime());
+  // Empty = the time of the save (shown as now); only a date he picks is kept.
+  const [whenPicked, setWhen, clearWhen] = window.useDraft(tab, 'joy-when', '');
+  const when = whenPicked || pDateTime();
   const names = pUseJoyNames();
   const [busy, wrap] = window.useBusy();
   const [msg, setMsg] = useState('');
@@ -12887,9 +12890,10 @@ function JoyPanel({ tab, onDone }) {
       run: async () => {
         try {
           const bd = nwDumpLineId();
-          const { doc, entry } = await pAddJoy({ what, who: names2, date: new Date(when), bd });
-          const mk = pMonthKey(new Date(when));
-          nwDumpLine('joy:', nwJoyLine(entry), { id: bd, happenedAt: entry.happenedAt, day: pLocalISO(new Date(when)) });
+          const at = whenPicked ? new Date(whenPicked) : new Date();
+          const { doc, entry } = await pAddJoy({ what, who: names2, date: at, bd });
+          const mk = pMonthKey(at);
+          nwDumpLine('joy:', nwJoyLine(entry), { id: bd, happenedAt: entry.happenedAt, day: pLocalISO(at) });
           return {
             where: pWhere.get(doc) || 'cloud', ref: { id: entry.id, what: summary },
             undo: async () => { const d = await pUpdate(P_KEYS.joy(mk), null, (x) => { x.entries = (x.entries || []).filter(e => e.id !== entry.id); return x; }); await nwDumpLineTakeBack(bd); return pWhere.get(d) || 'cloud'; },
@@ -14631,7 +14635,8 @@ function DumpEdit({ capture, tab, onClose }) {
 }
 function DumpPanel({ tab, onDone }) {
   const [text, setText, clearText] = useDeviceDraft('dump-text', '');
-  const [when, setWhen, clearWhen] = useDeviceDraft('dump-when', pDateTime());
+  const [whenPicked, setWhen, clearWhen] = useDeviceDraft('dump-when', '');
+  const when = whenPicked || pDateTime();
   const [editing, setEditing] = useState(null);
   const [tags, setTags] = useState([]);
   const tag = D_TAGS.filter(t => tags.includes(t)).join(' ');
@@ -14650,7 +14655,7 @@ function DumpPanel({ tab, onDone }) {
   const send = wrap(async () => {
     if (!when || !nwDumpParas(text, tag).length) return;
     setMsg('');
-    const date = new Date(when);
+    const date = whenPicked ? new Date(whenPicked) : new Date();
     const c = window.nwBrainDump.add(text, tag, { ...(words && words !== 'mine' ? { words } : {}), happenedAt: date.toISOString(), day: pLocalISO(date) });
     const where = await c.saved;
     if (where) { clearText(); clearWhen(); setTags([]); setWordsSel(['mine']); setLastSent(c.text.split('\n')[0]); }
@@ -15699,7 +15704,8 @@ function PredictPanel({ tab, onDone }) {
   const [tags, setTags, clearTags] = window.useDraft(tab, 'predict-tags', []);
   const [typed, setTyped, clearTyped] = window.useDraft(tab, 'predict-newtag', '');
   const [before, setBefore] = useState(null);
-  const [whenValue, setWhen, clearWhen] = window.useDraft(tab, 'predict-when', pDateTime());
+  const [whenPicked, setWhen, clearWhen] = window.useDraft(tab, 'predict-when', '');
+  const whenValue = whenPicked || pDateTime();
   const [known, setKnown] = useState([]);
   const [busy, wrap] = window.useBusy();
   const [msg, setMsg] = useState('');
@@ -15708,7 +15714,7 @@ function PredictPanel({ tab, onDone }) {
   const addTag = () => { const t = typed.trim(); if (t && !tags.includes(t)) setTags([...tags, t]); clearTyped(); };
   const save = wrap(async () => {
     if (!text.trim() || before == null || !whenValue) return;
-    const when = new Date(whenValue);
+    const when = whenPicked ? new Date(whenPicked) : new Date();
     const tg = typed.trim() && !tags.includes(typed.trim()) ? [...tags, typed.trim()] : tags;
     const entry = { practiceId: 'prediction-log', before, prediction: text.trim(), tags: tg, source: 'app-predict', stepNotes: [{ step: 1, text: 'Prediction', note: text.trim() }] };
     const what = `Prediction: ${text.trim().slice(0, 40)}${text.trim().length > 40 ? '…' : ''}`;
@@ -16171,7 +16177,8 @@ function WrongPanel({ tab, onDone }) {
   const [who, setWho, clearWho] = window.useDraft(tab, 'wrong-who', []);
   const [typed, setTyped, clearTyped] = window.useDraft(tab, 'wrong-newname', '');
   const [part, setPart, clearPart] = window.useDraft(tab, 'wrong-part', '');
-  const [when, setWhen, clearWhen] = window.useDraft(tab, 'wrong-when', pDateTime());
+  const [whenPicked, setWhen, clearWhen] = window.useDraft(tab, 'wrong-when', '');
+  const when = whenPicked || pDateTime();
   const names = pUseJoyNames();
   const [busy, wrap] = window.useBusy();
   const [msg, setMsg] = useState('');
@@ -16185,7 +16192,7 @@ function WrongPanel({ tab, onDone }) {
     if (!what.trim() || !when) return;
     const names2 = typed.trim() && !who.includes(typed.trim()) ? [...who, typed.trim()] : who;
     const now = new Date();
-    const date = new Date(when);
+    const date = whenPicked ? new Date(whenPicked) : now;
     const entry = { id: `w_${now.getTime().toString(36)}${Math.random().toString(36).slice(2, 6)}`, at: now.toISOString(), happenedAt: date.toISOString(), time: pTimeHM(date), what: what.trim(), did: did.trim(), who: names2, part: part.trim(), myTry: '', compare: null };
     const summary = `Went wrong: ${entry.what.slice(0, 40)}${entry.what.length > 40 ? '…' : ''}`;
     const r = await window.nwLog({

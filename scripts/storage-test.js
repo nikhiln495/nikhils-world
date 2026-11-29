@@ -594,6 +594,7 @@ async function part8() {
   await nav(page, 'Play');
   await page.getByRole('button', { name: /^Catch \(/ }).click();
   const catchRow = page.locator('[data-play-catch-entry]').filter({ hasText: 'Catch 0003 ' });
+  ok(await catchRow.getByRole('button', { name: 'Edit', exact: true }).count() === 1, 'the Catch list has an edit button on each catch');
   await catchRow.getByRole('button', { name: 'Edit', exact: true }).click();
   await catchRow.getByLabel('Edit catch text').fill('Edited catch text');
   await catchRow.getByRole('button', { name: 'Save edit', exact: true }).click();

@@ -502,10 +502,13 @@ async function part4() {
     await slot(page, 'academic').getByRole('button', { name: 'Pick', exact: true }).click();
     await page.locator('[data-pr-three-ledger]').first().click();
     await wait(page, 700);
+    ok((await slot(page, 'academic').innerText()).includes('I appreciate that I… (optional)'), 'the optional line is "I appreciate that I…"');
+    await slot(page, 'academic').getByLabel(/appreciation$/).fill('opened the folder');
     await slot(page, 'academic').getByRole('button', { name: 'Done', exact: true }).click();
     await slot(page, 'academic').getByRole('button', { name: 'Undone', exact: true }).waitFor();
     const doc = await threeDoc(page);
     ok(doc.entries.some(e => e.kind === 'done' && e.slot === 'academic' && e.ledger), 'one tap saves a done entry');
+    ok(doc.entries.some(e => e.kind === 'appreciate' && e.slot === 'academic' && e.text === 'opened the folder'), 'a done entry and an appreciate entry are saved');
     ok(await page.locator('[data-pr-ledger-preview]').count() === 0, 'one tap writes without a preview');
     const w = fake.writes.filter(w => w.api === 'sheets' && w.kind === 'update');
     ok(w.some(x => x.values[0][0] === true) && w.some(x => /^2026-11-03 08:\d\d$/.test(String(x.values[0][0]))), 'Done and Completed_At are set');

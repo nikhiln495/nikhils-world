@@ -398,6 +398,45 @@ const checks = {
     ok(x >= 0 && y >= 0 && x < y, 'the foci analysis sends each session with its happenedAt day (else its date), newest first');
     await finish(ctx, 'arc session date');
   },
+
+  async 'panel time'() {
+    console.log('\n[My review P2: a quick panel left open saves the time of the save, not the time it opened]');
+    const ctx = await openPractice({ seed: F.base(), now: '2026-11-28T21:00:00' });
+    const { page } = ctx;
+    const later = (h) => page.evaluate((h) => {
+      const D = window.Date, add = h * 3600e3;
+      window.Date = class extends D { constructor(...a) { if (a.length === 0) super(D.now() + add); else super(...a); } static now() { return D.now() + add; } };
+    }, h);
+    const quick = (id) => page.locator(`[data-nw-quick="${id}"]`).click();
+    // Joy
+    await quick('joy');
+    await page.locator('[data-nw-joy] textarea').first().fill('Late joy');
+    await later(3);
+    await btn(page.locator('[data-nw-joy]'), 'Save joy').click();
+    await wait(page, 700);
+    const joys = (await memJSON(page, 'practice:joy:2026_11'))?.entries || [];
+    const joy = joys.find(e => e.what === 'Late joy');
+    ok(joy && /^2026-11-29T09:/.test(joy.happenedAt), 'Joy: opened at 9 PM, saved 3 hours later → dated at the save → ' + (joy && joy.happenedAt));
+    // Went wrong
+    await quick('wrong');
+    await page.locator('[data-nw-wrong] input[aria-label="What went wrong"]').fill('Late wrong');
+    await later(2);
+    await btn(page.locator('[data-nw-wrong]'), 'Save').click();
+    await wait(page, 700);
+    const wrongs = (await memJSON(page, 'practice:wrong:2026_11'))?.entries || [];
+    const w = wrongs.find(e => e.what === 'Late wrong');
+    ok(w && /^2026-11-29T11:/.test(w.happenedAt), 'Went wrong: dated at the save → ' + (w && w.happenedAt));
+    // A date he picked is kept as picked.
+    await quick('joy');
+    await page.locator('[data-nw-joy] textarea').first().fill('Picked joy');
+    await page.locator('[data-nw-joy]').getByLabel('Date and time').fill('2026-11-27T08:15');
+    await later(1);
+    await btn(page.locator('[data-nw-joy]'), 'Save joy').click();
+    await wait(page, 700);
+    const picked = ((await memJSON(page, 'practice:joy:2026_11'))?.entries || []).find(e => e.what === 'Picked joy');
+    ok(picked && picked.happenedAt === '2026-11-27T17:15:00.000Z', 'a date he picked is saved as picked → ' + (picked && picked.happenedAt));
+    await finish(ctx, 'panel time');
+  },
 };
 
 async function main() {
