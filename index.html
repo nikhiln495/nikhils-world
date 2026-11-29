@@ -15207,21 +15207,32 @@ function WhatNow({ todayLog, onLog, feedbackWords, recordWhen }) {
   const move = (k, d) => setPlan(p => { const q = p.slice(); const t = k + d; if (t < 0 || t >= q.length) return q; [q[k], q[t]] = [q[t], q[k]]; return q; });
   const clocks = plan.map((s, k) => pAddMin(planStart, plan.slice(0, k).reduce((a, x) => a + (+x.minutes || 0), 0)) || s.start);
   const startStep = (i) => { setRun({ i, startedAt: Date.now(), note: '', mins: '' }); setDoneOp(null); if (plan[i] && window.nwReturnKeep) window.nwReturnKeep(plan[i].work ? 'a work step from What now?' : plan[i].text, 'what-now', { type: 'practice' }); }; // the card syncs, so a work step's text stays off it
+  // Done on a step: the Ledger first (a Ledger step), then the Practice log. When the Ledger write worked and the log
+  // write did not, the step stays open with what was and wasn't saved, and the next tap retries only the log write.
   const finishStep = wrap(async () => {
     const s = plan[run.i];
-    const actual = Math.max(1, Math.round((run.mins !== '' ? +run.mins * 60000 : Date.now() - run.startedAt) / 60000));
-    let ledgerDone = null;
-    if (s.ledger) {
+    const actual = run.actual ?? Math.max(1, Math.round((run.mins !== '' ? +run.mins * 60000 : Date.now() - run.startedAt) / 60000));
+    let ledgerDone = run.ledgerDone || null;
+    if (s.ledger && !ledgerDone) {
       const lg = s.ledger;
       const row = nwThreeRow(L.rows, lg);
-      ledgerDone = row ? nwMakeDoneOp(L.rows, row, { actualMins: `${actual} mins` }) : { kind: 'done', parent: lg.task, stepNum: lg.stepNum, stepAction: lg.stepAction, row: lg.row, completedAt: nwLedgerStamp(), actualMins: `${actual} mins` };
-      if (!(await nwLedgerToggleDone(ledgerDone, false, setOpErr))) return;
+      const op = row ? nwMakeDoneOp(L.rows, row, { actualMins: `${actual} mins` }) : { kind: 'done', parent: lg.task, stepNum: lg.stepNum, stepAction: lg.stepAction, row: lg.row, completedAt: nwLedgerStamp(), actualMins: `${actual} mins` };
+      if (!(await nwLedgerToggleDone(op, false, setOpErr))) return;
+      ledgerDone = op;
     }
     const ok = await onLog({ practiceId: 'what-now', source: 'app', rampId: st.rampId || undefined, stepIndex: run.i + 1, actualMins: actual, plannedMins: s.minutes, ...(s.ledger ? { ledgerStep: true } : { note: s.text }), ...(run.note.trim() ? { myNote: run.note.trim() } : {}) }, { force: !!ledgerDone });
-    if (!ok && !ledgerDone) return;
+    if (!ok) {
+      if (ledgerDone) setRun(r => ({ ...r, actual, ledgerDone, logFailed: true }));
+      return;
+    }
     setRun(null);
     setPlan(p => p.map((x, j) => (j === run.i ? { ...x, done: true, ledgerDone } : x)));
   });
+  // Stop after the Ledger write already went through: the plan shows the step done (with Undone), the log entry is not saved.
+  const stopStep = () => {
+    if (run?.ledgerDone) { const { i, ledgerDone } = run; setPlan(p => p.map((x, j) => (j === i ? { ...x, done: true, ledgerDone } : x))); }
+    setRun(null);
+  };
   const undoStep = wrap(async (step, k) => {
     if (await nwLedgerToggleDone(step.ledgerDone, true, setOpErr)) setPlan(p => p.map((x, j) => j === k ? { ...x, done: false, ledgerDone: null } : x));
   });
@@ -15308,11 +15319,14 @@ function WhatNow({ todayLog, onLog, feedbackWords, recordWhen }) {
               <window.NwStepNote key={`ns${run.i}`} value={run.note} onChange={v => setRun(r => ({ ...r, note: v }))} />
               <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 10 }}>
                 <label htmlFor="pr-now-mins" style={{ fontSize: 13, color: PC.muted }}>Minutes it took</label>
-                <input id="pr-now-mins" type="number" min="1" value={run.mins} placeholder="auto" onChange={e => setRun(r => ({ ...r, mins: e.target.value }))} style={{ ...pInput, width: 90, minHeight: 36 }} />
+                <input id="pr-now-mins" type="number" min="1" value={run.ledgerDone ? run.actual : run.mins} disabled={!!run.ledgerDone} placeholder="auto" onChange={e => setRun(r => ({ ...r, mins: e.target.value }))} style={{ ...pInput, width: 90, minHeight: 36 }} />
               </div>
+              {run.logFailed && <div data-pr-now-partial role="alert" style={{ fontSize: 14, color: PC.warn, marginTop: 10, lineHeight: 1.5 }}>
+                This step is marked done in the Ledger. The Practice log entry was not saved ({run.actual} min). Tap "Save the log entry again" to try again; the Ledger is not written again.
+              </div>}
               <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
-                <button style={pBtn('solid', { flex: 2, minHeight: 56 })} disabled={busy2} onClick={finishStep}>Done</button>
-                <button style={pBtn('ghost', { flex: 1 })} onClick={() => setRun(null)}>Stop</button>
+                <button style={pBtn('solid', { flex: 2, minHeight: 56 })} disabled={busy2} onClick={finishStep}>{run.ledgerDone ? 'Save the log entry again' : 'Done'}</button>
+                <button style={pBtn('ghost', { flex: 1 })} onClick={stopStep}>Stop</button>
               </div>
             </div>
           )}

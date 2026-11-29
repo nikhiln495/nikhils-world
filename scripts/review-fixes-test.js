@@ -128,6 +128,45 @@ const checks = {
     ok(fake2.sheets.Ledger[1][0] === true, 'and Done writes TRUE');
     await finish(ctx2, 'stale undo on open');
   },
+
+  async 'what now partial save'() {
+    console.log('\n[P2 What now?: the Ledger write worked, the Practice log write did not]');
+    const plan = { patterns: ['The tax folder keeps coming up'], options: [{ title: 'Short start', steps: [
+      { text: 'Put the tax folder on the desk', ledger_row: 2, minutes: 2, start: '08:15', kind: 'academic' },
+      { text: 'Walk to the mailbox', ledger_row: null, minutes: 10, start: '08:17', kind: 'nourishment' },
+    ] }], parked: [], new_tasks: [], question: '' };
+    const proxy = async () => ({ status: 200, json: { model: 'claude-sonnet-5-5', usage: { input_tokens: 9, output_tokens: 3 }, content: [{ type: 'text', text: JSON.stringify(plan) }] } });
+    const fake = newFake();
+    const ctx = await openLedger(fake, { proxy });
+    const { page } = ctx;
+    await page.waitForSelector('[data-pr-ledger-open]');
+    await page.locator('textarea[aria-label="What is in your head"]').fill('The tax folder is on my mind.');
+    await btn(page, 'What now?').first().click();
+    await page.waitForSelector('[data-pr-now-option]');
+    await page.locator('[data-pr-now-option]').first().click();
+    await btn(page.locator('[data-pr-now-plan]'), 'Start').click();
+    await page.locator('#pr-now-mins').fill('7');
+    // The Practice log write fails (nothing stored); everything else saves.
+    await page.evaluate(() => { const real = window.storage.set; window.__failLog = true; window.storage.set = async (k, v) => (window.__failLog && k.startsWith('practice:log:') ? false : real(k, v)); });
+    await btn(page.locator('[data-pr-now-run]'), 'Done').click();
+    await wait(page, 1000);
+    ok(fake.sheets.Ledger[1][0] === true, 'the Ledger write went through');
+    ok(await page.locator('[data-pr-now-run]').count() === 1, 'the step form stays open');
+    const t = await page.locator('[data-pr-now-run]').innerText().catch(() => '');
+    ok(/marked done in the Ledger/i.test(t) && /log entry was not saved/i.test(t), 'it says plainly what was saved and what was not → ' + JSON.stringify((t.match(/[^\n]*Ledger[^\n]*/) || [''])[0]));
+    const retry = btn(page.locator('[data-pr-now-run]'), 'Save the log entry again');
+    ok(await retry.count() === 1, 'a button retries only the log entry');
+    await page.evaluate(() => { window.__failLog = false; });
+    const n = writes(fake, 'update').length;
+    await retry.click();
+    await wait(page, 900);
+    const log = await memJSON(page, 'practice:log:2026_11_03');
+    const en = log && log.entries.find(x => x.practiceId === 'what-now');
+    ok(en && en.actualMins === 7 && en.ledgerStep === true, 'the retry saves the log entry with the same minutes');
+    ok(writes(fake, 'update').length === n, 'the retry writes nothing to the Ledger');
+    ok(await page.locator('[data-pr-now-run]').count() === 0, 'then the step form closes');
+    await finish(ctx, 'what now partial');
+  },
 };
 
 async function main() {
