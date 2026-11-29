@@ -9293,7 +9293,11 @@ function CreativeRoulette() {
       } catch(e) {}
       try {
         const c = await window.storage.getAll("creative-catch");
-        if (c?.value) setCatchEntries(JSON.parse(c.value));
+        if (c?.value && !catchChanged.current) {
+          const stored = JSON.parse(c.value);
+          catchRef.current = stored;
+          setCatchEntries(stored);
+        }
       } catch(e) {}
       setSaveStatus('idle');
     })();
@@ -9313,7 +9317,9 @@ function CreativeRoulette() {
     return st === 'saved' ? 'cloud' : st === 'device' ? 'device-only' : false;
   }, []);
   const logRef = useRef(log); logRef.current = log;
-  const catchRef = useRef(catchEntries); catchRef.current = catchEntries;
+  const catchRef = useRef(catchEntries);
+  const catchChanged = useRef(false);
+  const catchWrites = useRef(Promise.resolve());
   // The shared bar for one new log entry; Undo removes that entry (by its date stamp).
   const logWithBar = (entry, what) => window.nwLog({ tab: 'roulette', what, scope: 'play-log', sig: JSON.stringify({ ...entry, date: null, happenedAt: entryWhen || null }), run: async () => {
     const where = await saveLog([entry, ...logRef.current]);
@@ -9321,17 +9327,27 @@ function CreativeRoulette() {
     return { where, ref: { time: entry.date, what }, undo: () => saveLog(logRef.current.filter(e => e.date !== entry.date)) };
   } });
 
-  const saveCatchEntries = useCallback(async (newEntries) => {
-    setCatchEntries(newEntries);
-    setSaveStatus('saving');
-    let st = 'error', where = false;
-    try {
-      where = await window.storage.set("creative-catch", JSON.stringify(newEntries));
-      st = where === 'cloud' ? 'saved' : where ? 'device' : 'error';
-    } catch { st = 'error'; }
-    setSaveStatus(st);
-    if (st === 'saved') setTimeout(() => setSaveStatus('idle'), 1500);
-    return where;
+  const saveCatchEntries = useCallback((mutate) => {
+    const write = catchWrites.current.then(async () => {
+      setSaveStatus('saving');
+      let where = false;
+      try {
+        // The initial view may still be loading when someone records the first catch.
+        if (!catchChanged.current) {
+          const saved = await window.storage.getAll('creative-catch');
+          catchRef.current = saved?.value ? JSON.parse(saved.value) : [];
+          catchChanged.current = true;
+        }
+        const next = mutate(catchRef.current);
+        where = await window.storage.set('creative-catch', JSON.stringify(next));
+        if (where) { catchRef.current = next; setCatchEntries(next); }
+      } catch (_) {}
+      setSaveStatus(where === 'cloud' ? 'saved' : where ? 'device' : 'error');
+      if (where === 'cloud') setTimeout(() => setSaveStatus('idle'), 1500);
+      return where;
+    });
+    catchWrites.current = write.catch(() => {});
+    return write;
   }, []);
 
   const today = new Date();
@@ -9367,8 +9383,7 @@ function CreativeRoulette() {
   // 10-minute idea dump: each line is its own creative-catch entry (kind "dump"). Also used by the Waking up screen.
   const dumpLine = async (text, occurred = happenedAt()) => {
     const entry = { id: 'c_' + Math.random().toString(36).slice(2, 9), date: new Date().toISOString(), happenedAt: occurred, kind: 'dump', text: String(text).trim(), fileLink: '', blobURL: '', hasAudio: false };
-    catchRef.current = [entry, ...catchRef.current];
-    const where = await saveCatchEntries(catchRef.current);
+    const where = await saveCatchEntries(list => [entry, ...list]);
     if (where) clearEntryWhen();
     return where;
   };
@@ -9414,7 +9429,7 @@ function CreativeRoulette() {
   };
 
   // ── Catch inbox: spontaneous creative work, not generated ──
-  const addCatch = (kind, text, fileLink, blob) => {
+  const addCatch = async (kind, text, fileLink, blob) => {
     if (!text?.trim() && !fileLink && !blob) return;
     const entry = {
       id: 'c_' + Math.random().toString(36).slice(2,9),
@@ -9426,27 +9441,24 @@ function CreativeRoulette() {
       blobURL: blob ? URL.createObjectURL(blob) : '',
       hasAudio: !!blob,
     };
-    window.nwLog({ tab: 'roulette', what: 'Creative catch', scope: 'play-catch', sig: JSON.stringify([kind, entry.text, entry.fileLink]), run: async () => {
-      catchRef.current = [entry, ...catchRef.current];
-      const where = await saveCatchEntries(catchRef.current);
+    const result = await window.nwLog({ tab: 'roulette', what: 'Creative catch', scope: 'play-catch', sig: JSON.stringify([kind, entry.text, entry.fileLink]), run: async () => {
+      const where = await saveCatchEntries(list => [entry, ...list]);
       if (where) clearEntryWhen();
-      return { where, ref: { id: entry.id, what: 'Creative catch' }, undo: () => { catchRef.current = catchRef.current.filter(c => c.id !== entry.id); return saveCatchEntries(catchRef.current); } };
+      return { where, ref: { id: entry.id, what: 'Creative catch' }, undo: () => saveCatchEntries(list => list.filter(c => c.id !== entry.id)) };
     } });
-    setCatchInput("");
-    setCatchFileLink("");
-    setRecordedBlob(null);
+    if (result?.where) { setCatchInput(""); setCatchFileLink(""); setRecordedBlob(null); }
   };
   const updateCatch = editWrap(async () => {
     const before = catchRef.current.find(c => c.id === catchEdit?.id);
     if (!before || !catchEdit.when) return;
-    const put = (value) => saveCatchEntries(catchRef.current.map(c => c.id === before.id ? value : c));
+    const put = (value) => saveCatchEntries(list => list.map(c => c.id === before.id ? value : c));
     const where = await put({ ...before, text: catchEdit.text, fileLink: catchEdit.link, happenedAt: new Date(catchEdit.when).toISOString() });
     window.nwShowBar({ tab: 'roulette', mode: 'saved', what: 'Catch edited', where, undo: () => put(before) });
     if (where) clearCatchEdit();
   });
   const removeCatch = (id) => {
     if (!confirm('Delete this catch?')) return;
-    saveCatchEntries(catchEntries.filter(c => c.id !== id));
+    saveCatchEntries(list => list.filter(c => c.id !== id));
   };
 
   // ── Voice memo recording ──

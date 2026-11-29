@@ -36,7 +36,8 @@ const checks = {
     await row.getByLabel('Edit catch text').fill('Changed catch');
     await row.getByLabel('Edit date and time').fill('2026-11-26T10:00');
     await click(row, 'Save edit');
-    await pane.locator('[data-play-catch-entry]').filter({ hasText: 'Changed catch' }).getByRole('button', { name: 'Edit', exact: true }).waitFor();
+    await pane.getByLabel('Edit catch text').waitFor({ state: 'hidden' });
+    await pane.locator('[data-play-catch-entry]').getByText('Changed catch', { exact: true }).waitFor();
     const [hit] = await page.evaluate(async () => JSON.parse((await window.storage.get('creative-catch')).value));
     assert.equal(hit.text, 'Changed catch');
     assert.equal(hit.happenedAt, '2026-11-26T19:00:00.000Z');
