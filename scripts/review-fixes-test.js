@@ -219,6 +219,45 @@ const checks = {
     ok(k.text === 'Old win, edited' && k.happenedAt === undefined, 'saving a text edit leaves its date unset → ' + JSON.stringify(k));
     await finish(ctx, 'no timestamp kaizen');
   },
+
+  async 'undo restores capture'() {
+    console.log('\n[P2 Undo puts a linked Brain Dump capture back on its day and time]');
+    const at = '2026-11-27T17:00:00.000Z', outAt = '2026-11-27T20:00:00.000Z';
+    const cap = (id, tag, text, when) => ({ id, at: when, happenedAt: when, day: '2026-11-27', text, tag, status: 'device', dev: 'other-device' });
+    const seed = { ...F.base(),
+      'practice:joy:2026_11': JSON.stringify({ month: '2026_11', entries: [{ id: 'joy1', at, happenedAt: at, time: '08:00', what: 'Sunny walk', who: [], bd: 'd_joy1' }] }),
+      'practice:wrong:2026_11': JSON.stringify({ month: '2026_11', entries: [{ id: 'w1', at, happenedAt: at, time: '08:00', what: 'Spilled tea', did: '', who: [], part: '', bd: 'd_w1' }] }),
+      'practice:log:2026_11_27': JSON.stringify({ date: '2026-11-27', entries: [{ id: 'pr1', practiceId: 'prediction-log', source: 'app-predict', before: 6, prediction: 'Class will be loud', tags: [], time: '08:00', at, happenedAt: at, bd: 'd_pr1',
+        outcome: 'It was fine', result: "didn't", outcomeAt: outAt, outcomeBd: 'd_po1', stepNotes: [{ step: 1, text: 'Prediction', note: 'Class will be loud' }] }] }),
+      'dump:captures:2026_11': JSON.stringify({ entries: [cap('d_joy1', 'joy:', 'Sunny walk', at), cap('d_w1', 'wrong:', 'Spilled tea', at), cap('d_pr1', 'predict:', 'Class will be loud', at), cap('d_po1', 'predict outcome:', "It was fine (didn't)", outAt)] }),
+    };
+    const ctx = await openPractice({ seed, now: '2026-11-28T21:00:00' });
+    const { page } = ctx;
+    const capOf = async (id) => (await memJSON(page, 'dump:captures:2026_11')).entries.find(c => c.id === id);
+    await page.getByRole('tab', { name: 'History' }).click();
+    const day = async () => { await page.locator('#pr-hist-date').fill('2026-11-26'); await wait(page, 300); await page.locator('#pr-hist-date').fill('2026-11-27'); await wait(page, 900); };
+    const cases = [
+      ['Joy', 'Sunny walk', 'd_joy1', 'Edit joy date and time', 'Save edit', at],
+      ['Went wrong', 'Spilled tea', 'd_w1', 'Edit date and time', 'Save edit', at],
+      ['prediction', 'Class will be loud', 'd_pr1', 'Entry date and time', 'Save', at],
+      ['outcome', 'It was fine', 'd_po1', 'Outcome date and time', 'Save what happened', outAt],
+    ];
+    for (const [label, text, id, dateLabel, save, orig] of cases) {
+      await day();
+      const row = page.locator('[data-pr-hist-item]').filter({ hasText: text }).filter({ hasText: label === 'outcome' ? 'Prediction outcome' : label === 'prediction' ? 'Practice' : label }).first();
+      await btn(row, 'Edit').click();
+      await row.getByLabel(dateLabel, { exact: true }).fill('2026-11-25T09:00');
+      await btn(row, save).click();
+      await wait(page, 900);
+      const moved = await capOf(id);
+      ok(moved.day === '2026-11-25' && /^2026-11-25T18:00/.test(moved.happenedAt), `${label}: the edit moves its capture to Nov 25 9:00 AM → ${moved.day} ${moved.happenedAt}`);
+      await page.locator('[data-nw-savedbar]').getByRole('button', { name: 'Undo', exact: true }).first().click();
+      await wait(page, 900);
+      const back = await capOf(id);
+      ok(back.day === '2026-11-27' && back.happenedAt === orig, `${label}: Undo puts the capture back on its day and time → ${back.day} ${back.happenedAt}`);
+    }
+    await finish(ctx, 'undo capture');
+  },
 };
 
 async function main() {

@@ -12936,12 +12936,13 @@ async function pSaveHistoryRep(dayKey, ref, patch, original, onChange) {
   try {
     const doc = await pEditEntry(dayKey, ref, patch);
     onChange?.(doc);
+    const capBefore = original.bd && patch.prediction !== undefined ? nwDumpLineSnap(original.bd) : null;
     if (original.bd && patch.prediction !== undefined) nwDumpLineEdit(original.bd, 'predict:', patch.prediction, patch.happenedAt ? pLocalISO(new Date(patch.happenedAt)) : pWhenDay(original, dayKey.replace(/_/g, '-')), patch.happenedAt);
     const previous = Object.fromEntries(Object.keys(patch).map(field => [field, original[field] ?? null]));
     window.nwShowBar({ tab: 'practice', mode: 'saved', what: 'Entry edited', where: pWhere.get(doc), undo: async () => {
       const restored = await pEditEntry(dayKey, ref, previous);
       onChange?.(restored);
-      if (original.bd && patch.prediction !== undefined) nwDumpLineEdit(original.bd, 'predict:', original.prediction || pStepNote(original, 1), pWhenDay(original, dayKey.replace(/_/g, '-')));
+      if (original.bd && patch.prediction !== undefined) await nwDumpLineUndo(original.bd, capBefore, 'predict:', original.prediction || pStepNote(original, 1), pWhenDay(original, dayKey.replace(/_/g, '-')), original.happenedAt || original.at);
       return pWhere.get(restored);
     } });
     return true;
@@ -15476,6 +15477,7 @@ function PredOutcome({ p, onSaved, onCancel }) {
       const date = new Date(when);
       const newOutcome = pPredWaiting(p);
       const lineId = newOutcome ? nwDumpLineId() : p.entry.outcomeBd;
+      const capBefore = !newOutcome && lineId ? nwDumpLineSnap(lineId) : null;
       const steps = [...(p.entry.stepNotes || [])];
       const put = (step, label, note) => {
         const index = steps.findIndex(s => Number(s.step) === step);
@@ -15494,7 +15496,7 @@ function PredOutcome({ p, onSaved, onCancel }) {
       window.nwShowBar({ tab: 'practice', mode: 'saved', what: 'Prediction outcome', where: pWhere.get(doc), ref: { what: `Prediction: ${p.prediction.slice(0, 40)}` }, undo: async () => {
         const restored = await pEditEntry(dayKey, ref, previous);
         if (newOutcome) await nwDumpLineTakeBack(lineId);
-        else if (lineId) nwDumpLineEdit(lineId, 'predict outcome:', `${p.outcome || '–'}${p.result ? ` (${p.result})` : ''}`, p.outcomeAt ? pLocalISO(new Date(p.outcomeAt)) : p.iso);
+        else if (lineId) await nwDumpLineUndo(lineId, capBefore, 'predict outcome:', `${p.outcome || '–'}${p.result ? ` (${p.result})` : ''}`, p.outcomeAt ? pLocalISO(new Date(p.outcomeAt)) : p.iso, p.outcomeAt);
         onSaved?.();
         return pWhere.get(restored);
       } });
@@ -15774,6 +15776,20 @@ function nwDumpLineTakeBack(id) {
   return false;
 }
 // An edit: a line not sent yet is changed; a line already sent gets "edit: <new text>" under that entry's day.
+// The linked capture as it is before an edit (its words, day and time), so Undo can put it back exactly.
+function nwDumpLineSnap(id) {
+  const c = id && nwCaptures().find(x => x.id === id);
+  return c ? { text: c.text, day: c.day, happenedAt: c.happenedAt, at: c.at } : null;
+}
+// Undo of an edit: a capture not sent yet gets back its words, day and time; one already sent gets an "edit:" line
+// with the original words, on the original day and time.
+function nwDumpLineUndo(id, snap, tag, text, iso, happenedAt) {
+  const c = id && nwCaptures().find(x => x.id === id);
+  if (c?.status === 'device' && snap) return nwCapMark(c, { text: snap.text, day: snap.day, happenedAt: snap.happenedAt }).catch(() => false);
+  const when = snap?.happenedAt || happenedAt;
+  nwDumpLine('edit:', `${tag} ${text}`, { ...(snap?.day || iso ? { day: snap?.day || iso } : {}), ...(when ? { happenedAt: when } : {}) });
+  return Promise.resolve(true);
+}
 function nwDumpLineEdit(id, tag, text, iso, happenedAt) {
   const c = id && nwCaptures().find(x => x.id === id);
   const date = { ...(iso ? { day: iso } : {}), ...(happenedAt ? { happenedAt } : {}) };
@@ -16228,10 +16244,11 @@ function WrongRow({ e, tab, onChanged, startOpen = false }) {
         });
       });
       const where = await update(next);
+      const capBefore = e.bd ? nwDumpLineSnap(e.bd) : null;
       if (e.bd) nwDumpLineEdit(e.bd, 'wrong:', nwWrongLine({ ...e, ...next }), moved ? pLocalISO(date) : e.iso, next.happenedAt);
       window.nwShowBar({ tab, mode: 'saved', what: 'Went wrong edited', where, ref: { id: e.id, what: 'Went wrong' }, undo: async () => {
         const restored = await update({ what: e.what, did: e.did, part: e.part, who: e.who, ...(moved ? { happenedAt: e.happenedAt, time: e.time } : {}) });
-        if (e.bd) nwDumpLineEdit(e.bd, 'wrong:', nwWrongLine(e), e.iso);
+        if (e.bd) await nwDumpLineUndo(e.bd, capBefore, 'wrong:', nwWrongLine(e), e.iso, e.happenedAt || e.at);
         onChanged();
         return restored;
       } });
@@ -16341,10 +16358,11 @@ function JoyRow({ j, onChanged, startOpen = false }) {
     const next = { what: f.what.trim(), who: String(f.who || '').split(',').map(w => w.trim()).filter(Boolean), ...(moved ? { happenedAt: when.toISOString(), time: pTimeHM(when) } : {}) };
     try {
       const d = await update(next);
+      const capBefore = j.bd ? nwDumpLineSnap(j.bd) : null;
       if (j.bd) nwDumpLineEdit(j.bd, 'joy:', nwJoyLine(next), moved ? pLocalISO(when) : j.iso, next.happenedAt);
       window.nwShowBar({ tab: 'practice', mode: 'saved', what: 'Joy edited', where: pWhere.get(d), ref: { id: j.id, what: 'Joy' }, undo: async () => {
         const restored = await update({ what: j.what, who: j.who || [], ...(moved ? { happenedAt: j.happenedAt, time: j.time } : {}) });
-        if (j.bd) nwDumpLineEdit(j.bd, 'joy:', nwJoyLine(j), j.iso);
+        if (j.bd) await nwDumpLineUndo(j.bd, capBefore, 'joy:', nwJoyLine(j), j.iso, j.happenedAt || j.at);
         onChanged();
         return pWhere.get(restored);
       } });
