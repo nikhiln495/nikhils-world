@@ -39,7 +39,7 @@ function parseLocal(str, tz) { // 'yyyy-MM-dd HH:mm:ss' or 'yyyy-MM-dd' in tz
 
 // ── the sandbox ──
 function makeEnv(opts = {}) {
-  const log = { fetches: [], sleeps: [], triggers: [], logs: [] };
+  const log = { fetches: [], sleeps: [], triggers: [], logs: [], skew: 0 };  // skew: a test moves the scripts' clock forward with env.advance(ms)
   const props = Object.assign({}, opts.props || {});
   let n = 1;
   const drive = { files: {}, folders: { root: { id: 'root', name: 'My Drive', parent: null } } };
@@ -49,6 +49,7 @@ function makeEnv(opts = {}) {
   function folderObj(rec) {
     return {
       getId: () => rec.id, getName: () => rec.name, isTrashed: () => false,
+      getParents: () => mkIter(rec.parent && drive.folders[rec.parent] ? [folderObj(drive.folders[rec.parent])] : []),
       getFiles: () => mkIter(Object.values(drive.files).filter(f => f.parent === rec.id).map(fileObj)),
       getFolders: () => mkIter(Object.values(drive.folders).filter(f => f.parent === rec.id).map(folderObj)),
       getFoldersByName: (nm) => mkIter(Object.values(drive.folders).filter(f => f.parent === rec.id && f.name === nm).map(folderObj)),
@@ -63,7 +64,8 @@ function makeEnv(opts = {}) {
       setDescription: (d) => { rec.desc = d; }, moveTo: (fo) => { rec.parent = fo.getId(); },
       getOwner: () => ({ getEmail: () => rec.owner || 'me@x.com' }),
       getParents: () => mkIter(rec.parent && drive.folders[rec.parent] ? [folderObj(drive.folders[rec.parent])] : []),
-      getBlob: () => ({ getBytes: () => Array.from(Buffer.alloc(rec.size || 0)) }),
+      getBlob: () => ({ getBytes: () => Array.from(Buffer.alloc(rec.size || 0)), getDataAsString: () => String(rec.text || '') }),
+      getUrl: () => 'https://drive.google.com/file/d/' + rec.id + '/view',
       _rec: rec,
     };
   }
@@ -85,6 +87,8 @@ function makeEnv(opts = {}) {
       getHeading: () => r.heading, setHeading: (h) => { r.heading = h; return p; },
       getAttributes: () => Object.assign({}, r.attrs), setAttributes: (a) => { r.attrs = Object.assign({}, a); return p; },
       removeFromParent: () => { const d = r.doc; d.children = d.children.filter(c => c !== r); },
+      // Text editing in place (appendText keeps what is there; used by Consolidate.gs to add " - DONE").
+      editAsText: () => { const t = { getText: () => r.text, appendText: (x) => { r.text += x; return t; }, setLinkUrl: () => t }; return t; },
     };
     return p;
   }
@@ -143,7 +147,7 @@ function makeEnv(opts = {}) {
   let SDate = Date;
   if (opts.now) {
     const fixed = Date.parse(opts.now), start = Date.now();
-    SDate = class extends Date { constructor(...a) { if (a.length === 0) super(fixed + (Date.now() - start)); else super(...a); } static now() { return fixed + (Date.now() - start); } };
+    SDate = class extends Date { constructor(...a) { if (a.length === 0) super(fixed + (Date.now() - start) + log.skew); else super(...a); } static now() { return fixed + (Date.now() - start) + log.skew; } };
   }
   const ctx = {
     console, Date: SDate, JSON, isFinite, Buffer, Math, Object, Array, String, Number, Error, RegExp, Promise,
@@ -171,6 +175,7 @@ function makeEnv(opts = {}) {
   SRC.forEach(({ f, s }) => vm.runInContext(s, ctx, { filename: f }));
   Object.assign(env, { ctx, props, drive, docs, sheets, addFile, newDoc, DriveApp, fmt: (d, p) => fmt(d, tz(), p) });
   env.run = (fn) => vm.runInContext(fn + '()', ctx);
+  env.advance = (ms) => { log.skew += ms; };
   env.logRows = () => Object.values(sheets).flatMap(s => s.rows);
   env.paras = (d) => d.children.map(c => c.text);
   return env;
@@ -1030,10 +1035,15 @@ function part3() {
   }
 }
 
-part1();
-partSort();
-partRoll();
-partBackfill();
-part3();
-console.log(`\n${passes} passed, ${failures} failed`);
-process.exit(failures ? 1 : 0);
+// scripts/consolidate-test.js loads this file for the sandbox and the fakes below; the checks run only when it is started directly.
+if (require.main === module) {
+  part1();
+  partSort();
+  partRoll();
+  partBackfill();
+  part3();
+  console.log(`\n${passes} passed, ${failures} failed`);
+  process.exit(failures ? 1 : 0);
+} else {
+  module.exports = { makeEnv, cloudEnv, sortEnv, fmt, parseLocal, DOC, SHEET, DAY, FS_RE, GEM_RE, AUTO_DOC };
+}
