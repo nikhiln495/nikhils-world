@@ -1,0 +1,486 @@
+// Sort.gs (Nov 27, 2026): files what a voice memo says into Nikhil's World, the way the app does when he enters it himself.
+//   joys          → practice:joy:<YYYY_MM>             (the Joys list and Day history)
+//   predictions   → practice:log:<YYYY_MM_DD>          (practiceId prediction-log: Practice, Predictions)
+//   outcomes      → the waiting prediction's own entry (outcome, result, after, like "Add what happened")
+//   Went wrong    → practice:wrong:<YYYY_MM>
+//   practice reps → practice:log:<YYYY_MM_DD>          (one entry per rep, e.g. pause-contain-return for a cascade)
+// Each joy, prediction, outcome and Went wrong entry also gets its Brain Dump line the way the app makes one: a capture in
+// dump:captures:<YYYY_MM> with status "device" and no dev, so the next device that opens the app writes it into the Brain
+// Dump under the memo's day (docs/DATA-FORMAT.md, "Brain Dump captures"). The memo itself is already in the Brain Dump.
+// Tasks, questions and other notes are not filed here: they are in the Brain Dump with the memo, where the Ledger sorter reads.
+//
+// Who reads the memo: Gemini on Vertex AI (text only, the finished transcript; no audio, so it does not count against the
+// transcription minutes). Every item must quote the memo's own words; an item whose words are not in the memo is left out.
+// A memo that begins with "work" or "private" is not sorted. A recording in parts is sorted once, SORT_SETTLE_MINUTES
+// after its last part was written. Writes follow docs/DATA-FORMAT.md "Writing from outside the app": plain docs only,
+// merged by id (ids come from the recording, so running again adds nothing twice), never over 900,000 bytes, and a doc
+// that changed while writing is read again (up to 3 tries). Under the memo in the transcript doc one line says what was filed.
+//
+// Script Properties (all optional): SORT_ENABLED (default true), SORT_MODEL (default VERTEX_MODEL), SORT_REGION (default
+// VERTEX_REGION), SORT_SETTLE_MINUTES (default 20).
+
+var NWI_SORT_DEFAULTS = { SORT_ENABLED: 'true', SORT_SETTLE_MINUTES: '20' };
+var NWI_SORT_DEVICE = 'NW Inbox (voice memo)';
+var NWI_SORT_MAX_REPS = 5;
+var NWI_JOY_WHO = ['Corky', 'Bubbess', 'Flora', 'Dolly', 'Diah', 'Rob', 'Kristy']; // the app's Joy names (P_JOY_WHO)
+
+function nwiSortCfg_(name) {
+  var v = nwiProp_(name);
+  if (v !== null) return v;
+  if (name === 'SORT_MODEL') return nwiCfg_('VERTEX_MODEL');
+  if (name === 'SORT_REGION') return nwiCfg_('VERTEX_REGION');
+  return NWI_SORT_DEFAULTS[name] || '';
+}
+
+// ── The queue: one item per recording (its parts together), sorted once it has settled ──
+// SORT_QUEUE = { "<recording>": { ids: [file ids, in order], at: ISO recorded, first: ms, last: ms, tries? } }
+function nwiSortQueue_(f, part, skip) {
+  if (nwiSortCfg_('SORT_ENABLED') === 'false') return;
+  if (skip) { nwiLog_(f.name, '', '', '', 'sort: not sorted (' + skip + ' memo)'); return; }
+  var done = nwiGetList_('SORT_DONE'), base = part ? part.base : f.id;
+  // A part that arrives after its recording was sorted is sorted on its own.
+  var key = done.indexOf(base) >= 0 ? base + '#' + f.id : base;
+  if (done.indexOf(key) >= 0) return;
+  var q = nwiJson_('SORT_QUEUE', {});
+  var it = q[key] || { ids: [], at: (f.recorded || new Date()).toISOString(), first: Date.now() };
+  if (it.ids.indexOf(f.id) < 0) it.ids.push(f.id);
+  it.last = Date.now();
+  q[key] = it;
+  nwiSortSave_(q);
+}
+function nwiSortSave_(q) {
+  var keys = Object.keys(q).sort(function (a, b) { return q[a].last - q[b].last; });
+  while (keys.length && JSON.stringify(q).length > 8000) {
+    var k = keys.shift();
+    nwiLog_(k, '', '', '', 'sort: queue full; this recording was not sorted');
+    delete q[k];
+  }
+  nwiSet_('SORT_QUEUE', JSON.stringify(q));
+}
+
+// Called by runVoiceInbox after the voice run, inside its lock and time budget.
+function nwiSortRun_(settleMs) {
+  if (nwiSortCfg_('SORT_ENABLED') === 'false') return;
+  var q = nwiJson_('SORT_QUEUE', {});
+  var settle = settleMs !== undefined ? settleMs : Number(nwiSortCfg_('SORT_SETTLE_MINUTES')) * 60000;
+  var keys = Object.keys(q).sort(function (a, b) { return q[a].last - q[b].last; });
+  for (var i = 0; i < keys.length; i++) {
+    if (NWI_DEADLINE && Date.now() > NWI_DEADLINE) break;
+    var key = keys[i], it = q[key];
+    if (!it || Date.now() - it.last < settle) continue;
+    var res;
+    try { res = nwiSortOne_(key, it); }
+    catch (e) { res = { error: e.message }; }
+    q = nwiJson_('SORT_QUEUE', {});
+    if (res.wait) continue;
+    if (res.error) {
+      it.tries = (it.tries || 0) + 1;
+      nwiLog_(key, '', '', '', 'sort: try ' + it.tries + ' failed: ' + res.error);
+      if (it.tries < 3) { q[key] = it; nwiSortSave_(q); continue; }
+      try { nwiSortNote_(it, '(not sorted into Nikhil\'s World: ' + res.error + ')'); } catch (e) { /* the log has it */ }
+    }
+    delete q[key];
+    nwiSortSave_(q);
+    var done = nwiGetList_('SORT_DONE');
+    done.push(key);
+    nwiSetList_('SORT_DONE', done.slice(-300));
+  }
+}
+// Run by hand from the editor: sorts every waiting recording now, without waiting for it to settle.
+function sortVoiceNow() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { Logger.log('A voice run is going; try again in a minute.'); return; }
+  try { NWI_DEADLINE = Date.now() + NWI_RUN_BUDGET_MS; nwiSortRun_(0); } finally { lock.releaseLock(); }
+  Logger.log('Waiting to be sorted: ' + Object.keys(nwiJson_('SORT_QUEUE', {})).length);
+}
+
+// Run by hand once after installing: reads Nikhil's World and asks Gemini about one made-up line. Writes nothing.
+function checkVoiceSorting() {
+  var ctx = nwiSortContext_(new Date());
+  var asked = nwiSortAsk_('Joy: I laughed with Corky while making garlic bread.', new Date(), ctx, 'check:' + Date.now());
+  var report = [
+    'Nikhil\'s World read: ' + ctx.practices.length + ' practices, ' + ctx.waiting.length + ' predictions waiting, ' + ctx.names.length + ' names.',
+    'Gemini (' + nwiSortCfg_('SORT_MODEL') + ', ' + nwiSortCfg_('SORT_REGION') + ') answered: ' + JSON.stringify(asked.out).slice(0, 300),
+    'Sorting is ' + (nwiSortCfg_('SORT_ENABLED') === 'false' ? 'OFF (SORT_ENABLED is false).' : 'on. Nothing was written by this check.')
+  ];
+  Logger.log(report.join('\n'));
+  return report;
+}
+
+// ── One recording ──
+function nwiSortOne_(key, it) {
+  var doc = nwiTranscriptsDoc_(), blocks = [], missing = 0;
+  it.ids.forEach(function (id) { var b = nwiSavedMemoBlock_(doc, id); if (b) blocks.push(b); else missing++; });
+  if (missing && Date.now() - it.first < 6 * 3600000) return { wait: true };
+  if (!blocks.length) return { error: 'its transcript is not in the transcript doc' };
+  var text = nwiSortText_(blocks);
+  if (!text) { nwiSortNote_(it, '(sorted into Nikhil\'s World: nothing to file)'); return { done: true }; }
+  var when = new Date(it.at);
+  var ctx = nwiSortContext_(when);
+  var asked = nwiSortAsk_(text, when, ctx, key);
+  var filed = nwiSortFile_(asked.out, text, when, ctx, key, it.ids[0]);
+  var note = nwiSortSummary_(filed);
+  nwiSortNote_(it, note);
+  var u = asked.usage || {};
+  nwiLog_(key, '', u.promptTokenCount || '', u.candidatesTokenCount || '', 'sort: ' + note);
+  return { done: true };
+}
+
+// The spoken words only: no header, source, "Automatic draft" or "[Section …]" lines.
+function nwiSortText_(blocks) {
+  var out = [];
+  blocks.forEach(function (b) {
+    String(b).split(/[\r\n\u000b]+/).forEach(function (l) {
+      l = l.trim();
+      if (!l || /^\((voice memo|continued, part)\b/.test(l) || /^Source audio:/.test(l) || /^Automatic draft/.test(l) ||
+          /^Section times refer/.test(l) || /^Acoustic observations/.test(l) || /^\[Section \d+\/\d+/.test(l) || /^\[No intelligible speech\]$/.test(l)) return;
+      out.push(l);
+    });
+  });
+  return out.join('\n');
+}
+function nwiSortSpeakers_(text) {
+  var seen = {};
+  text.split('\n').forEach(function (l) { var m = NWI_LABEL_RE.exec(l); if (m) seen[m[1]] = 1; });
+  return Object.keys(seen).length;
+}
+
+// What the model needs to know: the practices (id and name), the predictions still waiting for what happened (last 14
+// days), the names he uses for people and the prediction tags he has used.
+function nwiSortContext_(when) {
+  var pb = nwiFsValue_('practice:playbook'), practices = [];
+  ((pb && pb.practices) || []).forEach(function (p) {
+    if (p && p.id && p.name && !/^(reference|retired|not-working)$/.test(p.status || '')) practices.push({ id: String(p.id), name: String(p.name) });
+  });
+  var waiting = [], tags = [];
+  for (var k = 0; k < 14; k++) {
+    var day = nwiFmt_(new Date(when.getTime() - k * 86400000), 'yyyy_MM_dd');
+    var v = nwiFsValue_('practice:log:' + day);
+    ((v && v.entries) || []).forEach(function (e) {
+      if (!e || e.deleted || !/prediction/i.test(String(e.practiceId || ''))) return;
+      (e.tags || []).forEach(function (t) { if (tags.indexOf(t) < 0) tags.push(t); });
+      var said = e.prediction || nwiSortStepNote_(e, 1) || e.note || '';
+      if (e.id && said && !e.outcome && !e.result && !nwiSortStepNote_(e, 3)) waiting.push({ id: String(e.id), day: day, text: String(said).slice(0, 200) });
+    });
+  }
+  var names = NWI_JOY_WHO.slice();
+  [0, 1].forEach(function (m) {
+    var mk = nwiFmt_(new Date(when.getTime() - m * 31 * 86400000), 'yyyy_MM');
+    var v = nwiFsValue_('practice:joy:' + mk);
+    ((v && v.entries) || []).forEach(function (j) { ((j && j.who) || []).forEach(function (n) { if (n && names.indexOf(n) < 0) names.push(n); }); });
+  });
+  return { practices: practices, waiting: waiting, tags: tags.slice(0, 40), names: names.slice(0, 60) };
+}
+function nwiSortStepNote_(e, n) {
+  var hit = (e.stepNotes || []).filter(function (s) { return s && Number(s.step) === n; })[0];
+  return hit ? String(hit.note || '') : '';
+}
+
+// ── Asking Gemini (text only) ──
+var NWI_SORT_RULES = [
+  'You sort one voice memo by Nikhil into the parts of his app, Nikhil\'s World. Answer with JSON that matches the schema.',
+  'Never invent anything. Every item has "quote": words copied exactly from the transcript, one continuous stretch of 6 to 40 words, that the item comes from.',
+  '',
+  'Whose words: Nikhil records these memos himself. If the transcript has no speaker labels or only one speaker, every word is his.',
+  'If several people speak, file only what Nikhil says about himself, and only when it is plainly him: the memo starts with a tag word he says, someone names him, or he speaks to the memo or to Claude ("add this", "log this", "the joys I have to add are"). Never file another person\'s story, joke or feelings as his. When you are not sure who said it, leave it out.',
+  '',
+  'File only these kinds. Everything else (tasks, plans, questions, ideas, other notes) stays out: the whole memo is already in his Brain Dump.',
+  '- joys: moments he names as joys or plainly enjoyed (laughing with someone, something that felt good). "what" in his own words.',
+  '- predictions: what he expects will happen, often a worry about how something will go ("I\'ll probably...", "I\'m sure I\'ll...", "what if... I won\'t be able to"). "prediction" in his own words. "before": a 0 to 10 number only if he says one, else null. "tags": 0 to 2 short tags, reusing his earlier tags when they fit.',
+  '- outcomes: he says what actually happened for one of the waiting predictions listed below. "prediction_id" from that list only. "outcome" in his words. "result": "came true", "partly", "didn\'t", or "" when it is not clear. "after": a 0 to 10 number only if he says one, else null.',
+  '- wrong: something he says he did wrong, that went wrong, or that he wishes he had done differently (the app\'s Went wrong). "what" in his words. "did": what he did about it if he says so, else "". "who": the people involved.',
+  '- reps: practices from the list below that he says he did. "practice_id" from that list only. "count": the number of times he says; for a range ("two or three") the smaller number; without a number, 1. "note": one line in his words about how it went; for Pause, Contain, Return (a cascade) write "Return: " and the small action he names, when he names one.',
+  '',
+  'Wording: keep his words and order. Only drop filler ("um", "uh", "you know", "like" used as filler) and fix a name the transcript clearly misheard when the right name is in the names list (for example "Porky" for Corky). No summaries of your own, no praise, no metaphors, no interpretation.',
+  '"who": names from the names list when they fit, else the name as said; [] when no one else was part of it.',
+  'If nothing fits a kind, return an empty list for it.'
+].join('\n');
+
+var NWI_SORT_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    joys: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
+      what: { type: 'STRING' }, who: { type: 'ARRAY', items: { type: 'STRING' } }, quote: { type: 'STRING' } }, required: ['what', 'who', 'quote'] } },
+    predictions: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
+      prediction: { type: 'STRING' }, before: { type: 'INTEGER', nullable: true }, tags: { type: 'ARRAY', items: { type: 'STRING' } }, quote: { type: 'STRING' } }, required: ['prediction', 'quote'] } },
+    outcomes: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
+      prediction_id: { type: 'STRING' }, outcome: { type: 'STRING' }, result: { type: 'STRING' }, after: { type: 'INTEGER', nullable: true }, quote: { type: 'STRING' } }, required: ['prediction_id', 'outcome', 'quote'] } },
+    wrong: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
+      what: { type: 'STRING' }, did: { type: 'STRING' }, who: { type: 'ARRAY', items: { type: 'STRING' } }, quote: { type: 'STRING' } }, required: ['what', 'quote'] } },
+    reps: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
+      practice_id: { type: 'STRING' }, count: { type: 'INTEGER' }, note: { type: 'STRING' }, quote: { type: 'STRING' } }, required: ['practice_id', 'count', 'quote'] } }
+  },
+  required: ['joys', 'predictions', 'outcomes', 'wrong', 'reps']
+};
+
+function nwiSortAsk_(text, when, ctx, key) {
+  var cache = null, ck = 'sort:' + nwiSortHash_(key).slice(0, 40);
+  try { cache = CacheService.getScriptCache(); } catch (e) { cache = null; } // a retry within 6 hours reuses the answer
+  var hit = cache && cache.get(ck);
+  if (hit) return { out: JSON.parse(hit), usage: {} };
+  var region = nwiSortCfg_('SORT_REGION'), model = nwiSortCfg_('SORT_MODEL');
+  var host = region === 'global' ? 'aiplatform.googleapis.com' : region + '-aiplatform.googleapis.com';
+  var url = 'https://' + host + '/v1/projects/' + encodeURIComponent(nwiCfg_('GCP_PROJECT')) + '/locations/' + encodeURIComponent(region) +
+    '/publishers/google/models/' + encodeURIComponent(model) + ':generateContent';
+  var user = [
+    'Memo recorded ' + nwiFmt_(when, 'EEEE, MMM d, yyyy, h:mm a') + '. Speakers labeled in it: ' + nwiSortSpeakers_(text) + '.',
+    'Names list: ' + JSON.stringify(ctx.names),
+    'His earlier prediction tags: ' + JSON.stringify(ctx.tags),
+    'Waiting predictions (id, day, what he predicted): ' + JSON.stringify(ctx.waiting),
+    'Practices (id, name): ' + JSON.stringify(ctx.practices.map(function (p) { return [p.id, p.name]; })),
+    '',
+    'Transcript:',
+    text
+  ].join('\n');
+  var r = UrlFetchApp.fetch(url, {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() },
+    payload: JSON.stringify({
+      systemInstruction: { parts: [{ text: NWI_SORT_RULES }] },
+      contents: [{ role: 'user', parts: [{ text: user }] }],
+      generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: NWI_SORT_SCHEMA, maxOutputTokens: 8192 }
+    })
+  });
+  var code = r.getResponseCode();
+  if (code === 429 || code >= 500) throw new Error('Gemini busy (' + code + '); tried again next run');
+  if (code >= 300) throw new Error('Gemini ' + code + ': ' + r.getContentText().slice(0, 200));
+  var d = JSON.parse(r.getContentText());
+  var cand = d.candidates && d.candidates[0];
+  var parts = (cand && cand.content && cand.content.parts) || [];
+  var t = parts.map(function (p) { return p.text || ''; }).join('');
+  if (!t) throw new Error('Gemini gave no answer' + (cand && cand.finishReason ? ' (' + cand.finishReason + ')' : ''));
+  var out;
+  try { out = JSON.parse(t); } catch (e) { throw new Error('Gemini\'s answer was not JSON'); }
+  if (cache) { try { cache.put(ck, JSON.stringify(out), 21600); } catch (e) { /* too big to cache: asked again on a retry */ } }
+  return { out: out, usage: d.usageMetadata || {} };
+}
+
+// ── Checking and filing ──
+function nwiSortNorm_(s) { return String(s || '').toLowerCase().replace(/[‘’]/g, "'").replace(/[^a-z0-9']+/g, ' ').replace(/\s+/g, ' ').trim(); }
+// The item's quote must be the memo's own words (its first and last four words at least, in the memo).
+function nwiSortQuoted_(quote, text) {
+  var q = nwiSortNorm_(quote), t = nwiSortNorm_(text), w = q ? q.split(' ') : [];
+  if (w.length < 3) return false;
+  if (t.indexOf(q) >= 0) return true;
+  var head = w.slice(0, 4).join(' '), tail = w.slice(-4).join(' ');
+  var hi = t.indexOf(head);
+  return hi >= 0 && t.indexOf(tail, hi) >= 0 && t.indexOf(tail, hi) - hi < q.length * 2;
+}
+function nwiSortHash_(s) {
+  return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(s), Utilities.Charset.UTF_8)
+    .map(function (b) { return ('0' + ((b + 256) % 256).toString(16)).slice(-2); }).join('');
+}
+function nwiSortId_(prefix, key, kind, i) { return prefix + 'v' + nwiSortHash_(key + ':' + kind + ':' + i).slice(0, 10); }
+function nwiSortClip_(s, n) { s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
+function nwiSortScore_(n) { if (n === null || n === undefined || n === '') return null; n = Number(n); return n >= 0 && n <= 10 && Math.round(n) === n ? n : null; }
+function nwiSortNames_(list) {
+  var out = [];
+  (Array.isArray(list) ? list : []).forEach(function (n) { n = nwiSortClip_(n, 60); if (n && out.indexOf(n) < 0) out.push(n); });
+  return out.slice(0, 8);
+}
+
+function nwiSortFile_(out, text, when, ctx, key, firstId) {
+  out = out || {};
+  var now = Date.now(), atIso = when.toISOString(), time = nwiFmt_(when, 'HH:mm');
+  var dayKey = nwiFmt_(when, 'yyyy_MM_dd'), dayIso = nwiFmt_(when, 'yyyy-MM-dd'), mk = nwiFmt_(when, 'yyyy_MM');
+  var src = function (quote) { return { file: firstId, memoAt: atIso, quote: nwiSortClip_(quote, 400) }; };
+  var practiceName = {}; ctx.practices.forEach(function (p) { practiceName[p.id] = p.name; });
+  var waiting = {}; ctx.waiting.forEach(function (w) { waiting[w.id] = w; });
+  var filed = { joys: 0, predictions: 0, outcomes: 0, wrong: 0, reps: {}, left: 0, problems: [] };
+  var joys = [], wrongs = [], preds = [], reps = [], outcomes = [];
+  // Its Brain Dump line, the way the app writes one (nwJoyLine, nwWrongLine, "predict:", "predict outcome:").
+  var cap = function (tag, line, idSeed) {
+    return { id: 'd_v' + nwiSortHash_(idSeed + ':bd').slice(0, 10), at: atIso, u: now, text: line, tag: tag, status: 'device', day: dayIso };
+  };
+  var ok = function (item) { if (item && nwiSortQuoted_(item.quote, text)) return true; filed.left++; return false; };
+
+  (out.joys || []).forEach(function (j, i) {
+    var what = nwiSortClip_(j && j.what, 1500);
+    if (!what || !ok(j)) return;
+    var who = nwiSortNames_(j.who), id = nwiSortId_('joy_', key, 'joy', i);
+    var c = cap('joy:', what + (who.length ? ' · with ' + who.join(', ') : ''), id);
+    joys.push({ e: { id: id, at: atIso, time: time, what: what, who: who, approx: true, source: 'voice', voice: src(j.quote), device: NWI_SORT_DEVICE, u: now, bd: c.id }, c: c });
+  });
+  (out.predictions || []).forEach(function (p, i) {
+    var said = nwiSortClip_(p && p.prediction, 1500);
+    if (!said || !ok(p)) return;
+    var id = nwiSortId_('e_', key, 'predict', i), c = cap('predict:', said, id);
+    var e = { id: id, time: time, at: atIso, practiceId: 'prediction-log', prediction: said, source: 'voice',
+      stepNotes: [{ step: 1, text: 'Prediction', note: said }], voice: src(p.quote), device: NWI_SORT_DEVICE, u: now, bd: c.id };
+    var before = nwiSortScore_(p.before); if (before !== null) e.before = before;
+    var tags = nwiSortNames_(p.tags).slice(0, 2); if (tags.length) e.tags = tags;
+    preds.push({ e: e, c: c });
+  });
+  (out.wrong || []).forEach(function (w, i) {
+    var what = nwiSortClip_(w && w.what, 1500);
+    if (!what || !ok(w)) return;
+    var did = nwiSortClip_(w.did, 600), who = nwiSortNames_(w.who), id = nwiSortId_('w_', key, 'wrong', i);
+    var c = cap('wrong:', what + (did ? ' · did: ' + did : '') + (who.length ? ' · with: ' + who.join(', ') : ''), id);
+    wrongs.push({ e: { id: id, at: atIso, time: time, what: what, did: did, who: who, part: '', source: 'voice', voice: src(w.quote), device: NWI_SORT_DEVICE, u: now, bd: c.id }, c: c });
+  });
+  (out.reps || []).forEach(function (r, i) {
+    if (!r || !practiceName[r.practice_id] || !ok(r)) return;
+    var n = Math.max(1, Math.min(NWI_SORT_MAX_REPS, Math.round(Number(r.count) || 1))), note = nwiSortClip_(r.note, 600);
+    for (var k = 0; k < n; k++) {
+      var e = { id: nwiSortId_('e_', key, 'rep:' + r.practice_id + ':' + i, k), time: time, at: atIso, practiceId: r.practice_id, source: 'voice',
+        voice: src(r.quote), device: NWI_SORT_DEVICE, u: now };
+      if (note) e.note = note;
+      reps.push({ e: e, name: practiceName[r.practice_id] });
+    }
+  });
+  (out.outcomes || []).forEach(function (o) {
+    var w = o && waiting[o.prediction_id], said = nwiSortClip_(o && o.outcome, 1500);
+    if (!w || !said || !ok(o)) return;
+    var result = /^(came true|partly|didn't)$/.test(o.result || '') ? o.result : '';
+    outcomes.push({ w: w, said: said, result: result, after: nwiSortScore_(o.after), quote: o.quote,
+      c: cap('predict outcome:', said + (result ? ' (' + result + ')' : ''), w.id + ':outcome') });
+  });
+
+  // Each doc is written on its own. A doc that can't take it (not plain, too big) is named in the line under the memo and
+  // the rest is still filed; anything else (Firestore busy, the doc kept changing) is tried again next run, and ids keep
+  // that from adding anything twice. Brain Dump lines go only for entries that are now in their doc.
+  var transient = null, caps = [];
+  var write = function (label, docKey, skeleton, change) {
+    try { nwiFsUpdate_(docKey, skeleton, change); return true; }
+    catch (e) { if (e.permanent) filed.problems.push(label + ': ' + e.message); else transient = transient || e; return false; }
+  };
+  var addNew = function (list) { return function (v) {
+    v.entries = Array.isArray(v.entries) ? v.entries : [];
+    var have = {}; v.entries.forEach(function (x) { if (x && x.id) have[x.id] = 1; });
+    var n = 0;
+    list.forEach(function (x) { if (!have[x.e.id]) { v.entries.push(x.e); n++; } });
+    return n;
+  }; };
+  if (joys.length && write('Joys', 'practice:joy:' + mk, { month: mk, entries: [] }, addNew(joys))) {
+    filed.joys = joys.length; joys.forEach(function (x) { caps.push(x.c); });
+  }
+  if (wrongs.length && write('Went wrong', 'practice:wrong:' + mk, { month: mk, entries: [] }, addNew(wrongs))) {
+    filed.wrong = wrongs.length; wrongs.forEach(function (x) { caps.push(x.c); });
+  }
+  if ((preds.length || reps.length) && write('Practice log', 'practice:log:' + dayKey, { date: dayIso, entries: [] }, addNew(preds.concat(reps)))) {
+    filed.predictions = preds.length; preds.forEach(function (x) { caps.push(x.c); });
+    reps.forEach(function (x) { filed.reps[x.name] = (filed.reps[x.name] || 0) + 1; });
+  }
+  outcomes.forEach(function (o) {
+    var changed = false;
+    write('Prediction outcome', 'practice:log:' + o.w.day, null, function (v) {
+      var hit = ((v && v.entries) || []).filter(function (e) { return e && e.id === o.w.id; })[0];
+      if (!hit || hit.outcome || hit.result) return 0;
+      var at = new Date(now).toISOString();
+      hit.edits = Array.isArray(hit.edits) ? hit.edits : [];
+      var set = function (field, to) { if (to === '' || to === null || to === undefined) return; hit.edits.push({ at: at, field: field, from: hit[field] === undefined ? null : hit[field] }); hit[field] = to; };
+      set('outcome', o.said); set('after', o.after); set('result', o.result);
+      var sn = Array.isArray(hit.stepNotes) ? hit.stepNotes.slice() : [];
+      if (!sn.some(function (s) { return Number(s.step) === 3; })) sn.push({ step: 3, text: 'What happened', note: o.said });
+      if (o.result && !sn.some(function (s) { return Number(s.step) === 4; })) sn.push({ step: 4, text: 'Did it come true?', note: o.result });
+      hit.stepNotes = sn.sort(function (a, b) { return a.step - b.step; });
+      hit.outcomeVoice = { file: firstId, memoAt: atIso, quote: nwiSortClip_(o.quote, 400) };
+      hit.u = now;
+      changed = true;
+      return 1;
+    });
+    if (changed) { filed.outcomes++; caps.push(o.c); }
+  });
+  if (transient) throw transient;
+  if (caps.length) {
+    if (!write('Brain Dump lines', 'dump:captures:' + mk, { month: mk, entries: [] }, addNew(caps.map(function (c) { return { e: c }; })))) {
+      if (transient) throw transient;
+    }
+  }
+  return filed;
+}
+
+// "(sorted into Nikhil's World: Joys 1 · Predictions 2 · Went wrong 1 · Pause, Contain, Return ×2)"
+function nwiSortSummary_(f) {
+  var parts = [];
+  if (f.joys) parts.push('Joys ' + f.joys);
+  if (f.predictions) parts.push('Predictions ' + f.predictions);
+  if (f.outcomes) parts.push('Prediction outcomes ' + f.outcomes);
+  if (f.wrong) parts.push('Went wrong ' + f.wrong);
+  Object.keys(f.reps).forEach(function (name) { parts.push(name + ' ×' + f.reps[name]); });
+  var s = '(sorted into Nikhil\'s World: ' + (parts.length ? parts.join(' · ') : 'nothing to file');
+  if (f.left) s += '; left out ' + f.left + ' (its words were not in the memo)';
+  if (f.problems && f.problems.length) s += '; not filed: ' + f.problems.join('; ');
+  return s + ')';
+}
+// One line under the recording's last part in the transcript doc.
+function nwiSortNote_(it, line) {
+  var doc = nwiTranscriptsDoc_(), p = null;
+  for (var i = it.ids.length - 1; i >= 0 && !p; i--) p = nwiMemoPara_(doc, it.ids[i]);
+  if (!p) return;
+  var body = doc.getBody(), at = body.getChildIndex(p) + 1;
+  var np = at >= body.getNumChildren() ? body.appendParagraph(line) : body.insertParagraph(at, line);
+  np.setHeading(DocumentApp.ParagraphHeading.NORMAL);
+  doc.saveAndClose();
+}
+
+// ── Firestore (REST, as his own Google account: the script's cloud-platform scope) ──
+var NWI_FS_PLAIN = ['key', 'value', 'updatedAt', 'migratedAt', 'restoredAt'];
+function nwiFsId_(key) { return String(key).replace(/[:\/.#$\[\]]/g, '_'); }
+function nwiFsUrl_(id) {
+  return 'https://firestore.googleapis.com/v1/projects/' + encodeURIComponent(nwiCfg_('GCP_PROJECT')) + '/databases/(default)/documents/appdata/' + encodeURIComponent(id);
+}
+function nwiFsGet_(id) {
+  var r = UrlFetchApp.fetch(nwiFsUrl_(id), { headers: { Authorization: 'Bearer ' + nwiToken_() }, muteHttpExceptions: true });
+  if (r.getResponseCode() === 404) return null;
+  if (r.getResponseCode() >= 300) throw new Error('Firestore read ' + r.getResponseCode() + ': ' + r.getContentText().slice(0, 200));
+  return JSON.parse(r.getContentText());
+}
+function nwiFsPlain_(v) {
+  if (!v) return null;
+  if ('stringValue' in v) return v.stringValue;
+  if ('integerValue' in v) return Number(v.integerValue);
+  if ('doubleValue' in v) return v.doubleValue;
+  if ('booleanValue' in v) return v.booleanValue;
+  if ('timestampValue' in v) return v.timestampValue;
+  if ('arrayValue' in v) return (v.arrayValue.values || []).map(nwiFsPlain_);
+  if ('mapValue' in v) { var o = {}, f = v.mapValue.fields || {}; Object.keys(f).forEach(function (k) { o[k] = nwiFsPlain_(f[k]); }); return o; }
+  return null;
+}
+// A key's value for reading (a split value's pieces joined). null when there is none or it can't be read.
+function nwiFsValue_(key) {
+  var id = nwiFsId_(key), d = nwiFsGet_(id);
+  if (!d || !d.fields) return null;
+  var f = d.fields, text;
+  if (f.split) {
+    var split = nwiFsPlain_(f.split) || {}, pieces = split.pieces || [];
+    text = pieces.map(function (pid) { var p = nwiFsGet_(pid); return p && p.fields && p.fields.value ? p.fields.value.stringValue : ''; }).join('');
+  } else text = f.value ? f.value.stringValue : null;
+  if (text == null) return null;
+  try { return JSON.parse(text); } catch (e) { return null; }
+}
+// An error that trying again will not fix (the doc is not plain, or too big).
+function nwiFsStop_(msg) { var e = new Error(msg); e.permanent = true; return e; }
+// Read, change, write back only if the doc is still the version read (else read again, up to 3 tries). `change(value)`
+// returns how many items it changed; 0 writes nothing. Only plain docs are written: a doc with parts, split pieces or
+// deleted markers is written only by the app (docs/DATA-FORMAT.md). `skeleton` null: a missing doc is left alone.
+function nwiFsUpdate_(key, skeleton, change) {
+  var id = nwiFsId_(key);
+  for (var tries = 0; tries < 3; tries++) {
+    var d = nwiFsGet_(id), value, pre;
+    if (!d) {
+      if (!skeleton) return 0;
+      value = JSON.parse(JSON.stringify(skeleton));
+      pre = 'currentDocument.exists=false';
+    } else {
+      var fields = d.fields || {};
+      var odd = Object.keys(fields).filter(function (k) { return NWI_FS_PLAIN.indexOf(k) < 0; });
+      if (odd.length || !fields.value) throw nwiFsStop_(key + ' is not a plain doc (' + (odd.join(', ') || 'no value') + '); add these in the app');
+      try { value = JSON.parse(fields.value.stringValue); } catch (e) { throw nwiFsStop_(key + ' could not be read; nothing written'); }
+      pre = 'currentDocument.updateTime=' + encodeURIComponent(d.updateTime);
+    }
+    var n = change(value);
+    if (!n) return 0;
+    var text = JSON.stringify(value);
+    if (Utilities.newBlob(text).getBytes().length > 900000) throw nwiFsStop_(key + ' would pass 900,000 bytes; add these in the app');
+    var url = nwiFsUrl_(id) + '?updateMask.fieldPaths=key&updateMask.fieldPaths=value&updateMask.fieldPaths=updatedAt&' + pre;
+    var r = UrlFetchApp.fetch(url, {
+      method: 'patch', contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() },
+      payload: JSON.stringify({ fields: { key: { stringValue: key }, value: { stringValue: text }, updatedAt: { timestampValue: new Date().toISOString() } } })
+    });
+    var code = r.getResponseCode();
+    if (code < 300) return n;
+    if ((code === 400 || code === 409 || code === 412) && /FAILED_PRECONDITION|ALREADY_EXISTS|NOT_FOUND/.test(r.getContentText())) continue;
+    throw new Error('Firestore write ' + code + ': ' + r.getContentText().slice(0, 200));
+  }
+  throw new Error(key + ' changed while writing, three times; tried again next run');
+}

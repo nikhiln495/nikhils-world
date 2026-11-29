@@ -331,6 +331,15 @@ capture's id as `bd`. Undo before sending marks the capture `status: "removed"` 
 capture's text; an edit after sending adds `edit: <tag> <new text>` under that entry's day (`day` on the capture). Lines
 already in the Doc are never rewritten.
 
+## Entries filed from voice memos (NW Inbox, Nov 27, 2026)
+
+`tools/inbox/Sort.gs` writes joys, predictions (and outcomes on waiting predictions), Went wrong entries and practice reps
+from a finished voice memo, in the same shapes as the app, with `source: "voice"`, `device: "NW Inbox (voice memo)"`, `u`,
+and `voice: { file (the memo's Drive id), memoAt (ISO), quote (the memo's own words) }` (an outcome adds `outcomeVoice`).
+`at`/`time` are when the memo was recorded; a joy also has `approx: true`. Ids are `joy_v…`, `e_v…`, `w_v…` (from the
+recording, so a retry never adds a second copy). Their Brain Dump lines are captures with `status: "device"`, no `dev`
+(so any device sends them) and `day` set to the memo's day. They follow "Writing from outside the app" below.
+
 ## "Left to myself, I'd ___" (asks)
 
 An answer to his own try is saved in `practice:asks:<day>` like any answer, with `kind: "compare"`, `of` (the screen: `stuck`,
