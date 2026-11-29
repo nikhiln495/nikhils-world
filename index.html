@@ -10874,8 +10874,10 @@ function TodayScreen({ data, onLog, onStart, onWaking, onAddUpdate, onEditEntry,
       )}
 
       <LedgerStrip />
-      <ThreeCard recordWhen={recordWhen} />
-      <WhatNow recordWhen={recordWhen} todayLog={todayLog} onLog={onLog} />
+      {/* Today's three and What now? are dated when they are saved: the "Next Practice entry" field is for the next rep
+          only (it stays set as a draft until a rep is logged, so it could date a pick or a result to an old day). */}
+      <ThreeCard />
+      <WhatNow todayLog={todayLog} onLog={onLog} />
 
       {today && (
         <>

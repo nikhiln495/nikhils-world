@@ -437,6 +437,24 @@ const checks = {
     ok(picked && picked.happenedAt === '2026-11-27T17:15:00.000Z', 'a date he picked is saved as picked → ' + (picked && picked.happenedAt));
     await finish(ctx, 'panel time');
   },
+
+  async 'three keeps now'() {
+    console.log("\n[My review P2: Today's three is not dated by the Practice field left set for the next rep]");
+    const seed = { ...F.base(), 'practice:three-start': JSON.stringify({ start: '2026-11-20' }) };
+    const ctx = await openPractice({ seed, now: '2026-11-28T21:00:00' });
+    const { page } = ctx;
+    // He set the next Practice entry to yesterday morning and has not logged a rep yet.
+    await page.getByLabel('Next Practice entry date and time', { exact: true }).fill('2026-11-27T08:00');
+    await wait(page, 300);
+    await page.locator('[data-pr-three-checkin] summary').click();
+    await page.locator('#pr-three-checkin').fill('Did the reading');
+    await btn(page, 'Save check-in').click();
+    await wait(page, 800);
+    const doc = await memJSON(page, 'practice:three:2026_11');
+    const e = (doc?.entries || []).find(x => x.kind === 'checkin' && x.text === 'Did the reading');
+    ok(e && e.date === '2026-11-28' && /^2026-11-29T06:/.test(e.happenedAt), "a check-in is dated when it is saved, today → " + (e && `${e.date} ${e.happenedAt}`));
+    await finish(ctx, 'three keeps now');
+  },
 };
 
 async function main() {
