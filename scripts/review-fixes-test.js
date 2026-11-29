@@ -75,6 +75,59 @@ const checks = {
     ok(await btn(step(page, 'Put the tax folder'), 'Done').count() === 1 && await btn(step(page, 'Put the tax folder'), 'Undone').count() === 0, 'the step offers Done again, not Undone');
     await finish(ctx, 'offline undone');
   },
+
+  async 'stale undo record'() {
+    console.log('\n[P1 Stale Undo record: the sheet decides whether a step is done]');
+    const fake = newFake();
+    const ctx = await openLedger(fake);
+    const { page } = ctx;
+    const undoList = () => page.evaluate(() => nwDev.get('__nw_ledger_undo', []));
+    await page.waitForSelector('[data-pr-ledger-open]');
+    await page.locator('[data-pr-ledger-open]').first().click();
+    await btn(step(page, 'Put the tax folder'), 'Done').click();
+    await btn(step(page, 'Put the tax folder'), 'Undone').waitFor({ timeout: 4000 }).catch(() => {});
+    ok((await undoList()).length === 1, 'Done keeps one Undo record on this device');
+    // Someone unticks the step in the sheet itself. The app has not read the sheet again yet.
+    fake.sheets.Ledger[1][0] = false; fake.sheets.Ledger[1][12] = '';
+    const n0 = writes(fake, 'update').length;
+    // Marking the same step done again (What now? and Today's three use this path) re-reads the row first.
+    const r1 = await page.evaluate(() => nwLedgerToggleDone({ kind: 'done', parent: 'File the tax form', stepNum: 1, stepAction: 'Put the tax folder on the desk', row: 2, completedAt: nwLedgerStamp() }, false, () => {}));
+    ok(r1 === true && fake.sheets.Ledger[1][0] === true && writes(fake, 'update').length > n0, 'the sheet shows FALSE: Done is written again, not skipped because of the Undo record');
+    // The sheet shows TRUE: a second Done is skipped, nothing written.
+    const n1 = writes(fake, 'update').length;
+    await page.evaluate(() => nwLedgerToggleDone({ kind: 'done', parent: 'File the tax form', stepNum: 1, stepAction: 'Put the tax folder on the desk', row: 2, completedAt: nwLedgerStamp() }, false, () => {}));
+    ok(writes(fake, 'update').length === n1, 'the sheet shows TRUE: nothing written');
+    // Unticked in the sheet again, then Refresh: the record is dropped, the step offers Done.
+    fake.sheets.Ledger[1][0] = false; fake.sheets.Ledger[1][12] = '';
+    await page.locator('[data-pr-ledger]').getByRole('button', { name: 'Refresh', exact: true }).click();
+    await wait(page, 900);
+    ok((await undoList()).length === 0, 'after Refresh, the Undo record for a step the sheet shows not done is dropped');
+    if (!(await step(page, 'Put the tax folder').count())) await page.locator('[data-pr-ledger-open]').first().click();
+    ok(await btn(step(page, 'Put the tax folder'), 'Done').count() === 1 && await btn(step(page, 'Put the tax folder'), 'Undone').count() === 0, 'the step offers Done, not Undone');
+    const modes = await page.evaluate(() => {
+      const rows = nwDev.get('__nw_ledger_cache', {}).rows;
+      const lg = { row: 2, task: 'File the tax form', stepNum: '1', stepAction: 'Put the tax folder on the desk' };
+      const notDone = nwThreeUndoMode(rows, lg);
+      const doneRows = rows.map(r => r.row === 2 ? { ...r, Done: 'TRUE' } : r);
+      return { notDone, doneNoRecord: nwThreeUndoMode(doneRows, lg) };
+    });
+    ok(modes.notDone === 'local' && modes.doneNoRecord === null, "Today's three: Undone changes only Today's three when the sheet shows not done; no Undone when the sheet shows done and no cells were kept → " + JSON.stringify(modes));
+    await finish(ctx, 'stale undo');
+
+    // A record left on this device for a step the sheet shows not done: on open, no Undone, and Done writes.
+    const fake2 = newFake();
+    const id = JSON.stringify([G.SHEET_ID, 'File the tax form', 1, 'Put the tax folder on the desk']);
+    const stale = [{ id, inverse: { kind: 'undone', sheetId: G.SHEET_ID, parent: 'File the tax form', stepNum: 1, stepAction: 'Put the tax folder on the desk', cells: [{ target: { parent: 'File the tax form', stepNum: 1, stepAction: 'Put the tax folder on the desk' }, col: 'Done', before: false, after: true }] } }];
+    const ctx2 = await openLedger(fake2, { device: dev({ __nw_ledger_undo: JSON.stringify(stale) }) });
+    const p2 = ctx2.page;
+    await p2.waitForSelector('[data-pr-ledger-open]');
+    await p2.locator('[data-pr-ledger-open]').first().click();
+    ok(await btn(step(p2, 'Put the tax folder'), 'Undone').count() === 0 && await btn(step(p2, 'Put the tax folder'), 'Done').count() === 1, 'a stale record on open: Done is offered, Undone is not');
+    await btn(step(p2, 'Put the tax folder'), 'Done').click();
+    await wait(p2, 900);
+    ok(fake2.sheets.Ledger[1][0] === true, 'and Done writes TRUE');
+    await finish(ctx2, 'stale undo on open');
+  },
 };
 
 async function main() {

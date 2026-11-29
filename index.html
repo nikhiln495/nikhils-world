@@ -13343,6 +13343,7 @@ async function nwLedgerLoad({ force } = {}) {
     const rules = ((vr[1] && vr[1].values) || []).map(r => (r || []).map(c => String(c == null ? '' : c).trim()).filter(Boolean).join(' — ')).filter(Boolean);
     const at = new Date().toISOString();
     nwDev.set(NW_DEV.cache, { at, rows: parsed.rows, workRows: parsed.workRows, rules, head: parsed.head, idx: parsed.idx, hidden: parsed.hidden });
+    nwLedgerReconcileUndo(id, parsed.rows.concat(parsed.workRows || []));
     nwLSet({ rows: parsed.rows, workRows: parsed.workRows, rules, head: parsed.head, idx: parsed.idx, hidden: parsed.hidden, readAt: at, fromCache: false, error: '', loading: false });
   } catch (e) { nwLSet({ error: nwGErr(e, 'Sheets'), loading: false }); }
 }
@@ -13484,7 +13485,8 @@ async function nwLedgerApply(op) {
     const values = await nwLedgerRaw(id);
     const parsed = nwParseLedger(values);
     const row = nwLedgerMatch(parsed, op);
-    if (nwIsDone(row)) throw Object.assign(new Error('That step is already done.'), { code: 'no-match' });
+    // The sheet itself decides: a step it shows as Done TRUE is not written again.
+    if (nwIsDone(row)) throw Object.assign(new Error('That step is already done in the Ledger.'), { code: 'already-done' });
     const cells = [{ col: 'Done', row: row.row, value: true }, { col: 'Completed_At', row: row.row, value: op.completedAt }];
     if (op.actualMins) cells.push({ col: 'Actual_Mins', row: row.row, value: op.actualMins });
     const all = parsed.rows.concat(parsed.workRows || []);
@@ -13556,7 +13558,7 @@ async function nwLedgerSend(op) {
   try { const done = await nwLedgerApply(op); await nwLedgerLoad(); return { ok: true, where: 'cloud', ...done }; }
   catch (e) {
     if (e.code === 'offline') return nwLedgerQueue(op);
-    return { ok: false, error: e.code === 'no-link' ? nwGErr(e) : (e.code && /formula-col|never|no-col|no-match/.test(e.code) ? e.message : nwGErr(e, 'Sheets')) };
+    return { ok: false, code: e.code, error: e.code === 'no-link' ? nwGErr(e) : (e.code && /formula-col|never|no-col|no-match|already-done/.test(e.code) ? e.message : nwGErr(e, 'Sheets')) };
   }
 }
 // Adding a step is one tap (his Nov 9 note): written at once, with the Saved bar's Undo. Offline it waits like any other change.
@@ -13585,6 +13587,21 @@ const nwLedgerCurrentId = () => nwSheetId(nwDev.get(NW_DEV.link, ''));
 const nwLedgerOpId = (op) => JSON.stringify([op.sheetId || nwLedgerCurrentId(), String(op.parent).trim(), nwStepNo(op.stepNum), String(op.stepAction).trim()]);
 const nwLedgerUndoFor = (op) => nwLedgerUndoList().find(x => x.id === nwLedgerOpId(op));
 const nwLedgerQueuedDone = (op) => nwPending().find(x => x.op.kind === 'done' && nwLedgerOpId(x.op) === nwLedgerOpId(op));
+const nwLedgerQueuedUndone = (op) => nwPending().find(x => x.op.kind === 'undone' && nwLedgerOpId(x.op) === nwLedgerOpId(op));
+// Undone is offered only when it can be sent: a Done still waiting on this device, or the sheet (as last read) shows the step
+// Done TRUE and this device kept the cells Done changed. A local Undo record alone never makes a step look done.
+const nwLedgerCanUndo = (op, row) => !!nwLedgerQueuedDone(op) || (!!row && nwIsDone(row) && !!nwLedgerUndoFor(op) && !nwLedgerQueuedUndone(op));
+// After every read of the sheet: an Undo record whose step the sheet no longer shows as exactly one row with Done TRUE is dropped.
+function nwLedgerReconcileUndo(sheetId, rows) {
+  const list = nwLedgerUndoList();
+  const kept = list.filter(x => {
+    let key; try { key = JSON.parse(x.id); } catch (_) { return false; }
+    if (key[0] !== sheetId) return true; // another Ledger: left for when that one is linked again
+    const hits = rows.filter(r => String(r.Parent_Task || '').trim() === key[1] && nwStepNo(r.Step_Num) === key[2] && String(r.Step_Action || '').trim() === key[3]);
+    return hits.length === 1 && nwIsDone(hits[0]);
+  });
+  if (kept.length !== list.length) nwDev.set(NW_LEDGER_UNDO, kept);
+}
 const nwLedgerRemember = (op, inverse) => {
   const id = nwLedgerOpId(op);
   const kept = nwLedgerUndoList().filter(x => x.id !== id);
@@ -13626,8 +13643,11 @@ async function nwLedgerToggleDoneNow(op, undo, setErr) {
       const where = await nwLedgerUndoDone(op);
       window.nwShowBar({ tab: 'practice', mode: 'saved', what, where });
     } else {
-      if (nwLedgerQueuedDone(op) || nwLedgerUndoFor(op)) return true;
+      // A Done already waiting on this device is not queued twice. Otherwise the row is read again first
+      // (nwLedgerApply): the write is skipped only when the sheet itself shows Done TRUE, never because of a local Undo record.
+      if (nwLedgerQueuedDone(op)) return true;
       const r = await nwLedgerSend(op);
+      if (!r.ok && r.code === 'already-done') { await nwLedgerLoad(); return true; }
       if (!r.ok) throw new Error(r.error);
       if (r.inverse && !nwLedgerRemember(op, r.inverse)) setErr('The Ledger was updated. This device could not keep the previous values.');
       nwLSet({});
@@ -13740,9 +13760,12 @@ function LedgerTask({ task, rows, onOp, onDone, busy }) {
           {r.Comments && <div style={{ fontSize: 12, color: PC.muted, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', marginTop: 2 }}>{r.Comments}</div>}
           {(() => {
             const op = nwMakeDoneOp(rows, r);
-            const undo = nwLedgerUndoFor(op) || nwLedgerQueuedDone(op);
-            return <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
-              {(!nwIsDone(r) || undo) && <button style={pBtn('ghost', { fontSize: 13, minHeight: 36, padding: '4px 10px' })} disabled={busy} onClick={() => onDone(op, !!undo)}>{undo ? 'Undone' : 'Done'}</button>}
+            const queued = !!nwLedgerQueuedDone(op);
+            const undo = nwLedgerCanUndo(op, r);
+            const undoWaiting = !!nwLedgerQueuedUndone(op);
+            return <div style={{ display: 'flex', gap: 6, marginTop: 4, alignItems: 'center' }}>
+              {(undo || (!nwIsDone(r) && !queued)) && <button style={pBtn('ghost', { fontSize: 13, minHeight: 36, padding: '4px 10px' })} disabled={busy} onClick={() => onDone(op, undo)}>{undo ? 'Undone' : 'Done'}</button>}
+              {undoWaiting && <span style={{ fontSize: 13, color: PC.warn }}>Undone: waiting to send</span>}
               {!nwIsDone(r) && <button style={pBtn('ghost', { fontSize: 13, minHeight: 36, padding: '4px 10px' })} onClick={() => setOpen(open === r.row ? null : r.row)}>Comment</button>}
             </div>;
           })()}
@@ -13960,7 +13983,9 @@ function LedgerStrip() {
     const list = nwPending();
     for (const p of list.slice()) {
       try {
-        const result = await nwLedgerApply(p.op);
+        let result = null;
+        // A queued Done for a step the sheet already shows Done TRUE: nothing to write, so it leaves the queue.
+        try { result = await nwLedgerApply(p.op); } catch (e) { if (e.code !== 'already-done') throw e; }
         if (result?.inverse) nwLedgerRemember(p.op, result.inverse);
         if (p.op.kind === 'undone') nwLedgerRemember(p.op, null);
         sent++; nwPendingSet(nwPending().filter(x => x.id !== p.id));
@@ -14018,7 +14043,7 @@ function LedgerStrip() {
           {sendMsg && <div role="status" style={{ fontSize: 13, color: PC.text, marginTop: 4 }}>{sendMsg}</div>}
         </div>
       )}
-      {L.rows.filter(row => nwIsDone(row) && nwLedgerUndoFor(nwLedgerIdentity(row)) && ![...g.spark, ...g.week, ...g.soon].some(x => x.task === row.Parent_Task)).map(row => (
+      {L.rows.filter(row => nwLedgerCanUndo(nwLedgerIdentity(row), row) && ![...g.spark, ...g.week, ...g.soon].some(x => x.task === row.Parent_Task)).map(row => (
         <div key={row.row} data-pr-ledger-step style={{ display: 'flex', gap: 8, alignItems: 'center', margin: '6px 0' }}>
           <span style={{ flex: 1, overflowWrap: 'anywhere' }}>{row.Parent_Task} · {row.Step_Action}</span>
           <button style={pBtn('ghost')} disabled={busy} onClick={() => done(nwLedgerIdentity(row), true)}>Undone</button>
@@ -14820,6 +14845,16 @@ const nwThreePark = (text, setMsg) => nwThreeLog([{ kind: 'park', text: String(t
 // "Pick today's three" on the waking flow's last screen.
 function nwThreeAsk() { nw3Set({ openAsk: true }); }
 window.nwThreeAsk = nwThreeAsk; window.nwThreePark = nwThreePark;
+// The mark-done change for a Ledger pick (the row as last read, else the pick's own copy of it).
+const nwThreeLedgerOp = (rows, lg) => { const row = nwThreeRow(rows, lg); return row ? nwMakeDoneOp(rows, row) : { kind: 'done', parent: lg.task, stepNum: lg.stepNum, stepAction: lg.stepAction, row: lg.row, completedAt: nwLedgerStamp() }; };
+// How Undone works for a Ledger pick: 'ledger' (send the Undone), 'local' (the sheet already shows the step not done:
+// only Today's three changes), or null (the sheet shows it done and this device can't put the cells back: no Undone).
+function nwThreeUndoMode(rows, lg) {
+  const row = nwThreeRow(rows, lg), op = nwThreeLedgerOp(rows, lg);
+  if (nwLedgerCanUndo(op, row)) return 'ledger';
+  if (row && !nwIsDone(row) && !nwLedgerQueuedUndone(op)) return 'local';
+  return null;
+}
 // The row behind a Ledger pick, when it is still open.
 function nwThreeRow(rows, lg) {
   if (!lg) return null;
@@ -14949,8 +14984,12 @@ function ThreeCard({ recordWhen }) {
     const lg = st.pick.ledger;
     if (lg) {
       const row = nwThreeRow(L.rows, lg);
-      const op = row ? nwMakeDoneOp(L.rows, row) : { kind: 'done', parent: lg.task, stepNum: lg.stepNum, stepAction: lg.stepAction, row: lg.row, completedAt: nwLedgerStamp() };
-      if ((undo || !row || !nwIsDone(row)) && !(await nwLedgerToggleDone(op, undo, setOpErr))) return;
+      const op = nwThreeLedgerOp(L.rows, lg);
+      if (undo) {
+        const mode = nwThreeUndoMode(L.rows, lg);
+        if (!mode) { setOpErr("Undone can't be sent: the Ledger shows this step done, and this device doesn't have the cells from before Done. Change it in the Ledger itself."); return; }
+        if (mode === 'ledger' && !(await nwLedgerToggleDone(op, true, setOpErr))) return;
+      } else if ((!row || !nwIsDone(row)) && !(await nwLedgerToggleDone(op, false, setOpErr))) return;
     }
     const list = [{ kind: undo ? 'undone' : 'done', slot, text: st.pick.text, ...(lg ? { ledger: lg } : {}) }];
     const appreciate = (lg ? linkedAppr[slot] || '' : appr).trim();
@@ -15061,7 +15100,7 @@ function ThreeCard({ recordWhen }) {
             <div style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
               <button style={pBtn(st ? 'ghost' : 'solid', { flex: 1, minHeight: 44 })} onClick={() => { setChooser(chooser === sl.id ? null : sl.id); setDoneSlot(null); }}>{st ? 'Change' : 'Pick'}</button>
               {st && !st.done && <button style={pBtn('solid', { flex: 1, minHeight: 44 })} disabled={busy} onClick={() => { if (lg) return saveDone(sl.id); setDoneSlot(doneSlot === sl.id ? null : sl.id); setChooser(null); }}>Done</button>}
-              {st?.done && <button style={pBtn('ghost', { flex: 1, minHeight: 44 })} disabled={busy || (lg && !nwLedgerUndoFor({ parent: lg.task, ...lg }) && !nwLedgerQueuedDone({ parent: lg.task, ...lg }))} onClick={() => saveDone(sl.id, true)}>Undone</button>}
+              {st?.done && <button style={pBtn('ghost', { flex: 1, minHeight: 44 })} disabled={busy || (lg && !nwThreeUndoMode(L.rows, lg))} onClick={() => saveDone(sl.id, true)}>Undone</button>}
             </div>
             {doneSlot === sl.id && (
               <div data-pr-three-done style={{ marginTop: 8 }}>
@@ -15249,7 +15288,7 @@ function WhatNow({ todayLog, onLog, feedbackWords, recordWhen }) {
                     <button style={pBtn('ghost', { minHeight: 36, padding: '4px 10px' })} aria-label={`Move step ${k + 1} down`} onClick={() => move(k, 1)}>↓</button>
                     <button style={pBtn('ghost', { minHeight: 36, padding: '4px 10px' })} aria-label={`Remove step ${k + 1}`} onClick={() => setPlan(p => p.filter((_, j) => j !== k))}>Remove</button>
                   </div>
-                  {s.done && s.ledgerDone && <button style={pBtn('ghost')} disabled={busy2} onClick={() => undoStep(s, k)}>Undone</button>}
+                  {s.done && s.ledgerDone && nwLedgerCanUndo(s.ledgerDone, nwThreeRow(L.rows, s.ledger)) && <button style={pBtn('ghost')} disabled={busy2} onClick={() => undoStep(s, k)}>Undone</button>}
                   {k === plan.findIndex(x => !x.done) && !run && (
                     <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
                       <button style={pBtn('solid', { flex: 1 })} onClick={() => startStep(k)}>Start</button>
