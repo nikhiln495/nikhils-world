@@ -682,6 +682,8 @@ async function part3() {
   console.log('\n[3.4 What now?: Start, timer, note, Done, mark done in the Ledger]');
   {
     const fake = newFake();
+    fake.sheets.Ledger[1][17] = '4 mins';
+    const before = fake.sheets.Ledger[1].slice();
     const ctx = await openLedger(fake, { proxy: nowProxy() });
     const { page } = ctx;
     await page.waitForSelector('[data-pr-ledger-open]');
@@ -704,9 +706,10 @@ async function part3() {
     const w = writes(fake, 'update');
     ok(w.length === 3 && w.some(x => x.range === 'Ledger!R2' && x.values[0][0] === '12 mins') && w.some(x => x.range === 'Ledger!A2' && x.values[0][0] === true), 'Done, Completed_At and Actual_Mins written');
     ok(/Saved/.test(await page.locator('[data-nw-savedbar]').first().innerText()), 'the bar says Saved');
-    await page.locator('[data-pr-now-plan]').getByRole('button', { name: 'Undone', exact: true }).click();
-    await page.locator('[data-pr-now-plan]').getByRole('button', { name: 'Start', exact: true }).waitFor();
-    ok(JSON.stringify(fake.sheets.Ledger[1]) === JSON.stringify(G.ledgerValues()[1]), 'Undone restores Done, Completed_At and Actual_Mins exactly');
+    const undo = page.locator('[data-pr-now-plan]').getByRole('button', { name: 'Undone', exact: true });
+    await undo.click();
+    await undo.waitFor({ state: 'hidden' });
+    ok(JSON.stringify(fake.sheets.Ledger[1]) === JSON.stringify(before), 'Undone restores Done, Completed_At and Actual_Mins exactly');
     await finish(ctx, 'what now run');
   }
 
