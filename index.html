@@ -13390,6 +13390,9 @@ function nwOpPreview(op) {
   if (op.kind === 'comment') return { title: `Add a comment: ${op.parent} · ${nwStepLabel(op.stepNum)}`, lines: [`Comments → add a new line at the end: ${op.line}`] };
   if (op.kind === 'unstep') return { title: `Undo the new step: ${op.parent} · ${nwStepLabel(op.stepNum)}`, lines: [`Empties the cells the app wrote in that row: ${op.cols.join(', ')}`] };
   if (op.kind === 'step') return { title: `Add a step to ${op.parent}`, lines: [`New row at the end: Step_Num ${op.row.Step_Num} · ${op.row.Step_Action}`, `Parent_Task, Bucket, Domain copied from the task`] };
+  // Undone (one tap after Done): puts back the cells Done changed. A queued one has cells, not rows.
+  if (op.kind === 'undone') return { title: `Mark undone: ${op.parent} · ${nwStepLabel(op.stepNum)}`, lines: (op.cells || []).map(c => `${c.col} → ${c.before === '' || c.before == null ? '(empty)' : String(c.before)}`) };
+  if (op.kind !== 'task' || !Array.isArray(op.rows) || !op.rows.length) return { title: `Ledger change: ${op.parent || op.kind || 'unknown'}`, lines: [] };
   return { title: `Add a task: ${op.parent}`, lines: op.rows.map(r => `New row at the end: Step_Num ${r.Step_Num} · ${r.Step_Action}`).concat([`Bucket: ${op.rows[0].Bucket || '(none)'} · Domain: ${op.rows[0].Domain || '(none)'}`]) };
 }
 const nwOpSummary = (op) => nwOpPreview(op).title;

@@ -292,6 +292,8 @@ async function part4() {
   await click(page.locator('[data-nw-quicknote]'), 'Save note');
   await page.waitForTimeout(600);
   await nav(page, 'Kaizen');
+  // The panel closes in an effect after the tab switch renders; give it up to 3 s instead of reading at once.
+  await page.locator('[data-nw-quicknote]').waitFor({ state: 'detached', timeout: 3000 }).catch(() => {});
   ok(!(await page.locator('[data-nw-quicknote]').count()), 'switching tabs closes the note panel');
   await page.locator('[data-nw-notebtn]').click();
   await page.getByLabel('Quick note').fill('Kaizen thought');

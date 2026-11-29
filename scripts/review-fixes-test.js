@@ -1,0 +1,89 @@
+// Fixes for the reviews of PR #36 (edit recorded entries): Ledger Done / Undone, What now? partial saves,
+// dates of entries with no stored time, Brain Dump Undo, Google sign-in expiry, History reads, Arc sessions.
+// Run: NODE_PATH=$(npm root -g) node scripts/review-fixes-test.js [name prefix]
+// In-memory window.storage or the fake Firestore from p1-check.js; every Google request is answered by google-fake.js.
+// The live Firestore, Drive, the Ledger and the Brain Dump are never touched.
+const { openPage } = require('./p1-check');
+const F = require('./p1-fixtures');
+const G = require('./google-fake');
+
+let failures = 0, passes = 0;
+const ok = (cond, label) => { if (cond) { passes++; console.log('  ✓', label); } else { failures++; console.log('  ✗', label); } };
+const wait = (page, ms = 300) => page.waitForTimeout(ms);
+const mem = (page, key) => page.evaluate(k => window.__mem.get(k) ?? null, key);
+const memJSON = async (page, key) => { const v = await mem(page, key); return v == null ? null : JSON.parse(v); };
+const SHEET_URL = `https://docs.google.com/spreadsheets/d/${G.SHEET_ID}/edit#gid=0`;
+const dev = (extra = {}) => ({ __nw_ledger_link: JSON.stringify(SHEET_URL), ...extra });
+const newFake = () => G.makeGoogle({ sheet: { Ledger: G.ledgerValues(), Rules: G.RULES_ROWS }, doc: { title: 'Brain Dump Nov 2026', paras: [] } });
+const writes = (fake, kind) => fake.writes.filter(w => w.api === 'sheets' && (!kind || w.kind === kind));
+const step = (page, text) => page.locator('[data-pr-ledger-step]').filter({ hasText: text });
+const btn = (scope, name) => scope.getByRole('button', { name, exact: true });
+
+async function openPractice(opts) {
+  const ctx = await openPage(opts);
+  await ctx.page.waitForTimeout(3000);
+  await ctx.page.getByRole('button', { name: 'Practice', exact: true }).click();
+  await ctx.page.waitForSelector('.pr-root h1');
+  await wait(ctx.page, 400);
+  return ctx;
+}
+const openLedger = (fake, opts = {}) => openPractice({ seed: F.base(), now: '2026-11-03T08:10:00', token: true, google: fake.handler, device: dev(), ...opts });
+// Go offline after the page opened online (pageInit only fakes navigator.onLine when a test starts offline).
+const goOffline = (page) => page.evaluate(() => {
+  Object.defineProperty(navigator, 'onLine', { get: () => !window.__offline, configurable: true });
+  window.__offline = true; window.dispatchEvent(new Event('offline'));
+});
+const goOnline = (page) => page.evaluate(() => { window.__offline = false; window.dispatchEvent(new Event('online')); });
+async function finish(ctx, label) {
+  ok(ctx.errors.length === 0, `${label}: no console errors${ctx.errors.length ? ' → ' + ctx.errors.join(' | ').slice(0, 600) : ''}`);
+  await ctx.browser.close();
+}
+
+const checks = {
+  async 'offline undone'() {
+    console.log('\n[P1 Offline Undone: Done online, Undone offline, reopen Practice Today, reconnect, send]');
+    const fake = newFake();
+    const before = fake.sheets.Ledger[1].slice();
+    const ctx = await openLedger(fake);
+    const { page } = ctx;
+    await page.waitForSelector('[data-pr-ledger-open]');
+    await page.locator('[data-pr-ledger-open]').first().click();
+    await btn(step(page, 'Put the tax folder'), 'Done').click();
+    await btn(step(page, 'Put the tax folder'), 'Undone').waitFor({ timeout: 4000 }).catch(() => {});
+    ok(fake.sheets.Ledger[1][0] === true, 'online: Done writes TRUE to the sheet');
+    await goOffline(page);
+    await btn(step(page, 'Put the tax folder'), 'Undone').click();
+    await wait(page, 800);
+    const t1 = await page.locator('.pr-root').innerText().catch(() => '');
+    ok(/1 change kept on this device, not in the Ledger yet/.test(t1) && /Mark undone: File the tax form · step 1/i.test(t1), 'offline: the Undone waits on this device and is listed in plain words → ' + (t1.match(/kept on this device[^\n]*\n[^\n]*/) || [''])[0]);
+    ok(fake.sheets.Ledger[1][0] === true, 'offline: nothing sent yet');
+    // Reopen Practice Today.
+    await page.getByRole('button', { name: 'Kaizen', exact: true }).click();
+    await wait(page, 400);
+    await page.getByRole('button', { name: 'Practice', exact: true }).click();
+    await page.waitForSelector('.pr-root h1', { timeout: 4000 }).catch(() => {});
+    await wait(page, 600);
+    ok(await page.locator('[data-pr-ledger]').count() === 1, 'reopened: Practice Today shows the Ledger strip (no crash)');
+    await goOnline(page);
+    await wait(page, 500);
+    await page.locator('[data-pr-ledger-sendpending]').click();
+    await wait(page, 1200);
+    ok(JSON.stringify(fake.sheets.Ledger[1]) === JSON.stringify(before), 'back online, Send to Ledger: the row is exactly as before Done');
+    const t2 = await page.locator('[data-pr-ledger]').innerText();
+    ok(!t2.includes('kept on this device'), 'the waiting list is empty');
+    if (!(await step(page, 'Put the tax folder').count())) await page.locator('[data-pr-ledger-open]').first().click().catch(() => {});
+    ok(await btn(step(page, 'Put the tax folder'), 'Done').count() === 1 && await btn(step(page, 'Put the tax folder'), 'Undone').count() === 0, 'the step offers Done again, not Undone');
+    await finish(ctx, 'offline undone');
+  },
+};
+
+async function main() {
+  const only = process.argv[2];
+  for (const [name, run] of Object.entries(checks)) {
+    if (only && only !== 'all' && !name.startsWith(only)) continue;
+    try { await run(); } catch (e) { failures++; console.log('  ✗', name, 'threw:', e.message.split('\n')[0]); }
+  }
+  console.log(`\n${passes} passed, ${failures} failed`);
+  process.exit(failures ? 1 : 0);
+}
+main();
