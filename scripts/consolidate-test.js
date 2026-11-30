@@ -992,6 +992,70 @@ t('RX2. a Ledger change needs the whole quote, word for word, from the source, a
   ok(env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === false && env.rows().find(r => /qx1/.test(r.Item_Id)).Status !== 'filed', 'a quote with other words in the middle does not mark the task done');
   ok(env.ledgerObjs().find(r => r.Parent_Task === 'Book the dentist').Done === false && env.rows().find(r => /qx2/.test(r.Item_Id)).Status === 'check', 'a source that does not name the task does not mark it done: check');
 });
+// One check per path either review found; every one must leave Firestore untouched. noFs(env) is the Firestore write count before.
+const winOf = (q) => item({ kind: 'win', confidence: 0.95, quote: q, summary: 'w', what: q, is_work: false });
+t('RC4. work and union text never reaches Firestore, by any path either review found', () => {
+  // 1. a Brain Dump line he typed as "work: …" with no listed work word
+  const e1 = cEnv().setup(); const f1 = e1.firestoreWrites();
+  e1.setBd([{ h: TODAY }, "work: the meeting with my PI went really well (from Nikhil's World, 1:00 PM)"]);
+  e1.say(/meeting with my PI/, [winOf('the meeting with my PI went really well')]);
+  e1.go();
+  ok(e1.firestoreWrites() === f1, '1. "work:" typed in the Brain Dump: nothing in Firestore → ' + e1.rows().map(r => r.Went_To).join(' | '));
+  // 2. "union" after the first 3,000 characters of a mail
+  const e2 = cEnv().setup(); const f2 = e2.firestoreWrites();
+  e2.addMail({ id: 'un2', body: 'It went really well at the potluck today. ' + 'More words about the potluck and the food. '.repeat(80) + 'Also the union vote is next week.' });
+  e2.say(/potluck today/, [winOf('It went really well at the potluck today')]);
+  e2.go();
+  ok(e2.firestoreWrites() === f2, '2. "union" past the first 3,000 characters: nothing in Firestore');
+  // 3. "credit union" or "Union Station" in the same mail as the labor union
+  const e3 = cEnv().setup(); const f3 = e3.firestoreWrites();
+  e3.addMail({ id: 'un3', subject: 'Thursday', body: 'The union meeting is at Union Station on Thursday. It went great last time and I loved it.' });
+  e3.addMail({ id: 'un4', subject: 'Money', body: 'I moved my savings to the credit union. Also the union rep says dues go up. Felt good to sort it.', internalDate: Date.parse(NOW) - 300000 });
+  e3.say(/union meeting is at Union Station/, [winOf('It went great last time and I loved it')]);
+  e3.say(/credit union/, [winOf('Felt good to sort it')]);
+  e3.go();
+  ok(e3.firestoreWrites() === f3 && !e3.fsVal('dump_captures_2026_11').entries.some(c => /loved it|sort it/.test(c.text)), '3. a place name or "credit union" no longer turns the union rule off for the whole mail: nothing in Firestore or dump:captures');
+  // 4. the union rule row deleted from Learned_Rules
+  const e4 = cEnv().setup(); const f4 = e4.firestoreWrites();
+  e4.gs[e4.logId()].tabs.Learned_Rules = [['Date', 'Rule', 'Why']];
+  e4.addMail({ id: 'un5', body: 'The union picnic was so much fun, I laughed all day.' });
+  e4.say(/union picnic/, [winOf('The union picnic was so much fun')]);
+  e4.go();
+  ok(e4.firestoreWrites() === f4 && e4.gemCalls.length === 0, '4. the union rule holds when its Learned_Rules row is gone (it is in the code)');
+  // 5. a paste whose full text is work (the pointer line has no work word)
+  const e5 = cEnv().setup(); const f5 = e5.firestoreWrites();
+  const pointer = "paste: 3 lines, 120 characters, starts 'Kim: hi'… (from Nikhil's World, 1:18 PM)";
+  e5.setBd([{ h: TODAY }, pointer]);
+  e5.newDoc('Brain Dump Pastes Nov 2026', [{ text: TODAY, heading: 'HEADING1' }, "paste (from Nikhil's World, 1:18 PM)", 'Kim: the VINE survey is out\nNikhil: that went really well, I am proud of it']);
+  e5.say(/proud of it/, [winOf('that went really well, I am proud of it')]);
+  e5.go();
+  ok(e5.firestoreWrites() === f5, '5. a paste whose full text is about work: nothing in Firestore');
+  // 6. a long paragraph whose work word is in another piece
+  const e6 = cEnv().setup(); const f6 = e6.firestoreWrites();
+  e6.setBd([{ h: TODAY }, 'Today the students in the VINE program met. ' + 'filler words here. '.repeat(400) + 'It went really well and I am proud of how I handled it. (from Nikhil\'s World, 1:05 PM)']);
+  e6.say(/proud of how I handled it/, [winOf('It went really well and I am proud of how I handled it')]);
+  e6.go();
+  ok(e6.firestoreWrites() === f6, '6. a long paragraph read in pieces is classed as a whole: nothing in Firestore');
+  // 7. a Drive doc whose earlier paragraph names the work (the new one does not)
+  const e7 = cEnv(); const doc = e7.newDoc('Notes', ['Meeting notes for the ASMP team.'], { updated: new Date('2026-11-20T10:00:00Z'), owner: 'me@x.com' });
+  e7.run('setupConsolidator'); e7.props.CONSOLIDATE_DRY_RUN = 'false'; e7.go(); const f7 = e7.firestoreWrites();
+  doc.children.push({ text: 'It went really well today and I felt good about it.', heading: 'NORMAL', attrs: {}, doc }); e7.drive.files[doc.id].updated = new Date('2026-11-29T23:00:00Z');
+  e7.say(/went really well today/, [winOf('It went really well today and I felt good about it')]);
+  e7.go();
+  ok(e7.firestoreWrites() === f7, '7. a new paragraph in a work doc: nothing in Firestore');
+  // 8. a dry-run plan of a work item, filed when the dry run is switched off
+  const e8 = cEnv({ dry: true }).setup(); const f8 = e8.firestoreWrites();
+  e8.setBd([{ h: TODAY }, "work: the meeting with my PI went really well (from Nikhil's World, 1:00 PM)"]);
+  e8.say(/meeting with my PI/, [winOf('the meeting with my PI went really well')]);
+  e8.go(); e8.props.CONSOLIDATE_DRY_RUN = 'false'; e8.go();
+  ok(e8.firestoreWrites() === f8, '8. replaying a dry-run plan: still nothing in Firestore');
+  // 9. a work item he corrects to joy
+  const e9 = cEnv().setup(); const f9 = e9.firestoreWrites();
+  e9.addMail({ id: 'wk9', subject: 'VINE', body: 'The VINE kickoff went really well and I loved it.' });
+  e9.say(/kickoff/, [item({ kind: 'event', confidence: 0.9, quote: 'The VINE kickoff went really well', summary: 'kickoff' })]);
+  e9.go(); setCorrect(e9, () => true, 'joy'); e9.go();
+  ok(e9.firestoreWrites() === f9, '9. a work item corrected to joy: still nothing in Firestore');
+});
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
 else {

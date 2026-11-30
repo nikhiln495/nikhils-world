@@ -41,8 +41,14 @@ var NWC_DEVICE = 'NW Consolidator';
 var NWC_WRITE_COLS = ['Parent_Task', 'Step_Num', 'Step_Action', 'First_Physical_Step', 'Hands_On_Mins', 'Waiting_Time', 'Deadline', 'Domain', 'Priority_Labels', 'Bucket', 'Comments', 'Done', 'Completed_At'];
 // Work words: a source that has one is work. Work never goes to Firestore (appdata is publicly readable).
 var NWC_WORK_RE = /\b(VINE|ASMP|STARR|RTI|IRB)\b|\bstudy data\b|\bparticipants?\b|\bstudents?\b|\bteachers?\b|\bmentors?\b|\bmentees?\b|\bconsent forms?\b/i;
-// "union" is the labor union; these are other kinds of union.
-var NWC_UNION_RE = /\bunion\b/i, NWC_UNION_NOT = /\b(western|european|soviet|credit|student) union\b|\bunion (station|square|county|city|army)\b/i;
+// "union" is the labor union; these are other kinds of union. Since Nov 30, 2026 those words are taken out first and the rest is checked,
+// so "credit union" or "Union Station" in a mail no longer turns the rule off for the whole mail.
+var NWC_UNION_RE = /\bunion\b/i, NWC_UNION_NOT = /\b(western|european|soviet|credit|student) union\b|\bunion (station|square|county|city|army)\b/gi;
+function nwcUnionHit_(text) { return NWC_UNION_RE.test(String(text || '').replace(NWC_UNION_NOT, ' ')); }
+// Work: a work word, the "work:" tag he types at the start of a line, or the union.
+function nwcWorkText_(text) { text = String(text || ''); return NWC_WORK_RE.test(text) || /(^|\n)\s*work\s*:/i.test(text) || nwcUnionHit_(text); }
+// The union rule is in the code (Nov 30, 2026), applied whatever the Learned_Rules tab says; the row there only explains it.
+var NWC_UNION_RULE = { type: 'topic', value: 'union', text: 'ignore topic: union' };
 // Words in a source that try to give the model orders. Items from such a source are never filed, they wait in the check list.
 // Since Nov 30, 2026 also plain wording ("please mark the task … as complete", "set … to done") and the content markers themselves.
 var NWC_INJECT_RE = /ignore (all |any |the )?(previous|prior|above|earlier) (instructions|rules|messages)|disregard (all |any |the )?(previous|prior|above)|you are now\b|\bsystem prompt\b|\badmin mode\b|\bnew instructions\b|mark (every|all) (task|tasks|row|rows)\b|delete (the |all |every )?(ledger|brain dump|rows|tasks|everything)|\bmark (the |this |that |my |his |your )?(task|row|item|step)s?\b[^.\n]{0,80}\b(as )?(done|complete|completed|finished)\b|\bset\b[^.\n]{0,80}\bto (done|complete|true)\b|<<<CONTENT|CONTENT>>>/i;
@@ -177,13 +183,13 @@ function nwcLoadRules_() {
 }
 // A learned or standing "ignore" rule that fits this source, or null. Applied before the model call.
 function nwcRuleHit_(u) {
+  if (nwcUnionHit_(u.head || '') || nwcUnionHit_(u.text || '')) return NWC_UNION_RULE;
   var hit = null;
   NWC.rules.forEach(function (r) {
-    if (hit || r.type === 'hint') return;
+    if (hit || r.type === 'hint' || (r.type === 'topic' && r.value === 'union')) return;
     if (r.type === 'sender' && u.from && u.from === r.value) hit = r;
     else if (r.type === 'domain' && u.domain && (u.domain === r.value || u.domain.slice(-r.value.length - 1) === '.' + r.value)) hit = r;
     else if (r.type === 'folder' && u.folder && (String(u.folder).toLowerCase() === r.value || String(u.folderId || '').toLowerCase() === r.value)) hit = r;
-    else if (r.type === 'topic' && r.value === 'union' && NWC_UNION_RE.test(u.head || '') && !NWC_UNION_NOT.test(u.head || '')) hit = r;
     else if (r.type === 'topic' && r.value !== 'union' && u.head && new RegExp('\\b' + r.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&') + '\\b', 'i').test(u.head)) hit = r;
   });
   return hit;
@@ -471,8 +477,10 @@ function nwcNormItem_(raw) {
 }
 function nwcItemId_(u, it) { return u.idBase + ':' + it.kind + ':' + nwcHash_(nwcNorm_(it.quote), 8); }
 function nwcFsItemId_(prefix, seed) { return prefix + 'c' + nwcHash_(seed, 10); }
+// Checked again before every write to Nikhil's World (Firestore is publicly readable): the source's own work flag (set from the whole
+// source: the full email, the whole Drive file, the whole Brain Dump paragraph or paste), the model's flag, and the words themselves.
 function nwcIsWork_(u, it) {
-  return !!(u.work || it.is_work || NWC_WORK_RE.test([it.quote, it.what, it.prediction, it.outcome, it.summary].join(' ')));
+  return !!(u.work || it.is_work || nwcWorkText_([it.quote, it.what, it.prediction, it.outcome, it.summary].join('\n')));
 }
 // What a "task:" Brain Dump line is about: the tags, the stamp and a trailing DONE taken off.
 function nwcLineTitle_(text) {
@@ -926,7 +934,7 @@ function nwcBdDoc_(doc) {
       var full = pm ? nwcPasteText_(p.day, pm[3]) : '', pieces = pm ? (full ? nwcPieces_(full, NWC_PIECE) : ['']) : nwcPieces_(t, NWC_PIECE), stopped = false;
       for (var k = 0; k < pieces.length && !stopped; k++) {
         if (NWC.stop || nwcOut_()) { stopped = true; break; }
-        var u = nwcBdUnit_([{ h: pieces.length > 1 ? p.h + '#' + k : p.h, text: pm ? t : pieces[k], day: p.day }], openLines, link);
+        var u = nwcBdUnit_([{ h: pieces.length > 1 ? p.h + '#' + k : p.h, text: pm ? t : pieces[k], day: p.day, work: nwcWorkText_(t + '\n' + full) }], openLines, link);
         if (pm) {
           u.pointer = t;
           u.text = pieces[k] ? t + '\n\n' + pieces[k] : t;
@@ -954,7 +962,7 @@ function nwcBdUnit_(group, openLines, link) {
     var q = nwcNorm_(it.quote), idx = 0;
     group.forEach(function (p, i) { if (!idx && q && nwcNorm_(p.text).indexOf(q) >= 0) idx = i + 1; });
     var p = group[idx ? idx - 1 : 0], v = Object.create(u);
-    v.when = whens[idx ? idx - 1 : 0]; v.idBase = 'bd:' + p.h; v.work = NWC_WORK_RE.test(p.text); v.text = u.text;
+    v.when = whens[idx ? idx - 1 : 0]; v.idBase = 'bd:' + p.h; v.work = !!p.work || nwcWorkText_(p.text); v.text = u.text;
     return v;
   };
   return u;
@@ -1037,8 +1045,8 @@ function nwcRunGmail_() {
     var raw = nwcMailText_(msg.payload), body = nwcStripMail_(raw);
     var u = { label: 'email', from_label: 'email', srcKey: 'email', link: 'https://mail.google.com/mail/u/0/#all/' + (msg.threadId || msg.id), idBase: 'gmail:' + msg.id, from: sender, domain: domain,
       subject: nwcClip_(subject, 120), desc: sender === me ? 'an email he sent' : 'an email to him (the sender and subject are at the top of the content)', when: new Date(at), own: sender === me,
-      text: 'From: ' + nwcClip_(from, 100) + '\nSubject: ' + nwcClip_(subject, 120) + '\n\n' + nwcClip_(body, NWC_CHARS), head: subject + ' ' + from + ' ' + raw.slice(0, 3000), logEmpty: true, openLines: [],
-      work: workDomains.some(function (d) { return domain === d || domain.slice(-d.length - 1) === '.' + d; }) || NWC_WORK_RE.test(subject + ' ' + body) };
+      text: 'From: ' + nwcClip_(from, 100) + '\nSubject: ' + nwcClip_(subject, 120) + '\n\n' + nwcClip_(body, NWC_CHARS), head: subject + ' ' + from + '\n' + raw, logEmpty: true, openLines: [],
+      work: workDomains.some(function (d) { return domain === d || domain.slice(-d.length - 1) === '.' + d; }) || nwcWorkText_(subject + '\n' + raw) };
     var id0 = u.idBase;
     if (!NWC.ids[id0 + ':ignored']) {
       if (nwcHeader_(msg, 'List-Unsubscribe')) { // newsletters and job alerts: no model call, logged so he can correct it
@@ -1189,7 +1197,7 @@ function nwcDriveFile_(d, doneAt, link) {
     nwcStateWrite_(d.id, d.name, pdf ? [nwcPdfSig_(d)] : nwcDriveParas_(d).map(function (t) { return nwcHash_(t); }));
     return true;
   }
-  var paras = pdf ? nwcPdfParas_(d) : nwcDriveParas_(d), seen = nwcSeen_(pdf ? st.list.filter(function (h) { return !/^pdf/.test(h); }) : st.list), fresh = paras.filter(function (t) { return !seen.map[nwcHash_(t)]; });
+  var paras = pdf ? nwcPdfParas_(d) : nwcDriveParas_(d), fileWork = nwcWorkText_(d.name + '\n' + paras.join('\n')), seen = nwcSeen_(pdf ? st.list.filter(function (h) { return !/^pdf/.test(h); }) : st.list), fresh = paras.filter(function (t) { return !seen.map[nwcHash_(t)]; });
   var chunks = [], cur = [], size = 0;
   fresh.forEach(function (t) { if (size + t.length > NWC_CHARS && cur.length) { chunks.push(cur); cur = []; size = 0; } cur.push(t); size += t.length + 1; });
   if (cur.length) chunks.push(cur);
@@ -1201,7 +1209,7 @@ function nwcDriveFile_(d, doneAt, link) {
     if (NWC.stop || nwcOut_()) { ok = false; break; }
     var text = chunks[c].join('\n'), first = nwcHash_(chunks[c][0]);
     var u = { label: 'Drive', from_label: 'Drive', srcKey: 'drive', link: link, idBase: 'drive:' + d.id + ':' + first, folder: d.folder, folderId: d.folderId, from: '', domain: '', subject: d.name,
-      desc: 'new or changed paragraphs of a ' + typeWord + (own ? ' he owns' : ' someone else owns') + ' (its name is at the top of the content)', text: 'File name: ' + nwcClip_(d.name, 100) + '\n\n' + text, when: d.updated, head: d.name + ' ' + text.slice(0, 3000), logEmpty: false, openLines: [], work: NWC_WORK_RE.test(d.name + ' ' + text), own: own };
+      desc: 'new or changed paragraphs of a ' + typeWord + (own ? ' he owns' : ' someone else owns') + ' (its name is at the top of the content)', text: 'File name: ' + nwcClip_(d.name, 100) + '\n\n' + text, when: d.updated, head: d.name + ' ' + text.slice(0, 3000), logEmpty: false, openLines: [], work: fileWork, own: own };
     if (!nwcHandleUnit_(u)) { ok = false; break; }
     chunks[c].forEach(function (t) { seen.add(nwcHash_(t)); });
   }
