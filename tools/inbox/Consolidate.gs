@@ -149,12 +149,8 @@ function nwcMakeLogSheet_() {
     range: { sheetId: logSheetId, startRowIndex: 1, startColumnIndex: NWC_LOG_HEAD.indexOf('Correct_To'), endColumnIndex: NWC_LOG_HEAD.indexOf('Correct_To') + 1 },
     rule: { condition: { type: 'ONE_OF_LIST', values: NWC_CORRECT_TO.map(function (v) { return { userEnteredValue: v }; }) }, showCustomUi: true, strict: false }
   } }] });
-  // Same folder as the "NW Inbox log" (else the Voice Inbox folder). New files are private to him; nothing is shared.
-  try {
-    var parent = null, it = DriveApp.getFilesByName(NWI_LOG_TITLE);
-    while (it.hasNext() && !parent) { var f = it.next(); var ps = f.getParents(); if (ps.hasNext()) parent = ps.next(); }
-    DriveApp.getFileById(id).moveTo(parent || nwiVoiceFolders_().inbox);
-  } catch (e) { Logger.log('The log sheet stays in My Drive: ' + e.message); }
+  // It stays in the root of My Drive, private to him (Nov 30, 2026). Until then it was moved next to the "NW Inbox log", but a file in a
+  // shared folder takes that folder's sharing, and this log holds email quotes, work wins and filing plans.
   return id;
 }
 
@@ -1461,7 +1457,7 @@ function nwcFix_(label, e) {
 function setupConsolidator() {
   var report = [];
   NWC = nwcFresh_();
-  if (!nwcLogId_()) { var id = nwcMakeLogSheet_(); report.push('Made the private sheet "' + NWC_LOG_TITLE + '".'); } else report.push('The log sheet is already made.');
+  if (!nwcLogId_()) { var id = nwcMakeLogSheet_(); report.push('Made the private sheet "' + NWC_LOG_TITLE + '" in the root of My Drive. Keep it out of shared folders: a file in a shared folder is shared with it.'); } else report.push('The log sheet is already made.');
   Object.keys(NWC_DEFAULTS).forEach(function (k) { if (nwiProp_(k) === null) nwiSet_(k, NWC_DEFAULTS[k]); });
   ScriptApp.getProjectTriggers().forEach(function (t) { if (t.getHandlerFunction() === 'runConsolidator') ScriptApp.deleteTrigger(t); });
   ScriptApp.newTrigger('runConsolidator').timeBased().everyHours(1).create();

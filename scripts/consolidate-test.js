@@ -215,7 +215,7 @@ t('S1. setupConsolidator makes the private log sheet, the hourly trigger and the
   eq(made[1].tabs.Learned_Rules[0], ['Date', 'Rule', 'Why'], 'Learned_Rules columns');
   ok(made[1].tabs.Learned_Rules.some(r => /ignore topic: union/.test(r[1])), 'the standing union rule is seeded as a Learned_Rules row');
   ok(made[1].validations.some(v => /ONE_OF_LIST/.test(JSON.stringify(v)) && /not mine/.test(JSON.stringify(v)) && /wrong task/.test(JSON.stringify(v))), 'Correct_To is a dropdown with the asked-for values');
-  ok(env.drive.files[made[0]].parent === 'foLog', 'the log sheet is in the same folder as the NW Inbox log');
+  ok(env.drive.files[made[0]].parent === 'root', 'the log sheet stays in My Drive (changed on purpose Nov 30: a folder can be shared, RX3)');
   ok(env.log.triggers.filter(x => x.getHandlerFunction() === 'runConsolidator').length === 1 && env.log.triggers.find(x => x.getHandlerFunction() === 'runConsolidator').hours === 1, 'one hourly trigger');
   env.run('setupConsolidator');
   ok(env.log.triggers.filter(x => x.getHandlerFunction() === 'runConsolidator').length === 1 && Object.values(env.gs).filter(s => s.title === 'NW Consolidator log').length === 1, 'running setup again makes no second trigger or sheet');
@@ -1147,6 +1147,17 @@ t('RC8. a run reads the log without the Plan column; a Plan is read only for a r
   ok(r2.filter(r => /^Log!L\d+(:L\d+)?$/.test(r)).length === 4 && env.ledgerObjs().filter(r => /^Plumber \d$/.test(r.Parent_Task)).length === 4, 'going live: the Plan of each of the 4 dry-run rows is read, and they are filed');
   n = env.sheetCalls.length; env.go();
   ok(logReads(n).every(c => !/!L\d/.test(decodeURIComponent(c.url))), 'after that, no Plan is read');
+});
+t('RX3. the private log sheet is never moved into a folder (a shared folder would share it): it stays in My Drive', () => {
+  const env = cEnv();
+  env.addSheet('shINBOX', 'NW Inbox log', { Sheet1: [] });
+  env.drive.folders.foShared = { id: 'foShared', name: 'Shared with the team', parent: 'root' }; env.drive.files.shINBOX.parent = 'foShared';
+  const moves = []; const orig = env.ctx.DriveApp.getFileById;
+  env.ctx.DriveApp.getFileById = (id) => { const f = orig(id); const mv = f.moveTo; f.moveTo = (fo) => { moves.push(fo.getId()); return mv(fo); }; return f; };
+  env.run('setupConsolidator');
+  const id = env.props.CONSOLIDATE_LOG_SHEET_ID;
+  ok(env.drive.files[id].parent === 'root' && moves.length === 0, 'the new log sheet is not moved; it stays in the root of My Drive');
+  ok(/My Drive/.test(env.log.logs.join('\n')), 'setup says where it is');
 });
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
