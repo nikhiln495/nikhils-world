@@ -1050,6 +1050,29 @@ function partVoiceFixes() {
 }
 partVoiceFixes();
 
+// ── Review fixes for PR 40 (Claude's and Codex's reviews, Nov 30, 2026). One block per finding; each was written to fail first. ──
+const spkReply = (env, answers) => { env.spkPrompts = []; env.gemReply = (c) => { if (!/sections, each on its own/.test(c.body.systemInstruction.parts[0].text)) return null; env.spkPrompts.push(c.body.contents[0].parts[0].text); return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify(answers.shift() || { mapping: [] }) }] } }] } }; }; };
+function partReviewFixes40() {
+  console.log('\n[R40-C1. A name the worker writes ("Nikhil:") is a known speaker, and is offered to the carry step]');
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_ENABLED: 'false' } });
+    env.addAudio('20261129 112000-TG.m4a', [SEC(1, 2, '00:00:00', '00:02:00'), 'Nikhil: joy, I laughed with Corky', 'Speaker 2: that was funny', SEC(2, 2, '00:02:00', '00:04:00'), 'Speaker 1: and then I went home'].join('\n'), 240);
+    spkReply(env, [{ mapping: [{ local: 'Speaker 1', global: 'Nikhil', confidence: 0.9 }] }]);
+    env.twoRuns();
+    const out = env.auto().join('\n');
+    ok(/Known speakers: \[[^\]]*"Nikhil"/.test(env.spkPrompts[0] || '') && /Nikhil: joy, I laughed with Corky/.test(env.spkPrompts[0] || ''), 'the known list sent to the model has "Nikhil", and his line is in the last turns → ' + (env.spkPrompts[0] || '').split('\n')[0]);
+    ok(out.includes('Nikhil: and then I went home'), 'section 2\'s "Speaker 1" mapped to Nikhil at 0.9 is written "Nikhil"');
+    ok(!/Speaker 3: and then/.test(out) && !/Speaker unsure: and then/.test(out), '...not "Speaker 3" or "Speaker unsure"');
+    ok(env.bdTexts().some(x => /Nikhil: and then I went home/.test(x)), 'the Brain Dump line has him as Nikhil too');
+    const e2 = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_ENABLED: 'false' } });
+    e2.addAudio('20261129 112000-TG.m4a', [SEC(1, 2, '00:00:00', '00:02:00'), 'Nikhil: joy, I laughed with Corky', 'Speaker 2: that was funny', SEC(2, 2, '00:02:00', '00:04:00'), 'Speaker 1: and then I went home'].join('\n'), 240);
+    spkReply(e2, [{ mapping: [{ local: 'Speaker 1', global: 'Nikhil', confidence: 0.6 }] }]);
+    e2.twoRuns();
+    ok(e2.auto().join('\n').includes('Speaker unsure: and then I went home'), 'below 0.8 it is still "Speaker unsure"');
+  }
+}
+partReviewFixes40();
+
 // ── Part 2 ──
 const ID1 = '01M645GYVS32HBSTPRKCN34EWA', ID2 = '01AAAAAAAAAAAAAAAAAAAAAAA2', ID3 = '01AAAAAAAAAAAAAAAAAAAAAAA3', ID4 = '01AAAAAAAAAAAAAAAAAAAAAAA4', ID5 = '01AAAAAAAAAAAAAAAAAAAAAAA5';
 function sentencesB() {
