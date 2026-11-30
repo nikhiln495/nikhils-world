@@ -1112,6 +1112,26 @@ t('RC6. done: the task name must really match (not a short name inside a longer 
   e4.go(); setCorrect(e4, () => true, 'done'); e4.go();
   ok(e4.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === false && /0\.85|sure/.test(e4.rows()[0].Went_To), 'corrected to done, but the match was 0.5: nothing written, the row says why → ' + e4.rows()[0].Went_To);
 });
+t('RC7. a note line is not added twice when the run stops after writing it (also on a dry-run replay)', () => {
+  const env = cEnv().setup();
+  env.setBd([{ h: TODAY }, 'older line']);
+  env.addMail({ id: 'nt1', body: 'The trail map is at the club site.' });
+  env.say(/trail map/, [item({ kind: 'note', quote: 'The trail map is at the club site', summary: 'Trail map at the club site' })]);
+  const orig = env.ctx.nwcNote_; let cut = true;
+  env.ctx.nwcNote_ = function () { const r = orig.apply(this, arguments); if (cut) { cut = false; throw new Error('Exceeded maximum execution time'); } return r; };
+  env.go(); env.ctx.nwcNote_ = orig; env.advance(5 * 60000); env.go();
+  ok(env.bdText().filter(x => /Trail map at the club site/.test(x)).length === 1, 'one note line after the stopped run and the retry → ' + env.bdText().filter(x => /Trail map/.test(x)).length);
+  ok(env.bd.named.some(n => /^nw-cons:/.test(n.name)), 'the line carries a marker (a named range) for its item');
+  const e2 = cEnv({ dry: true }).setup();
+  e2.setBd([{ h: TODAY }, 'older line']);
+  e2.addMail({ id: 'nt2', body: 'The trail map is at the club site.' });
+  e2.say(/trail map/, [item({ kind: 'note', quote: 'The trail map is at the club site', summary: 'Trail map at the club site' })]);
+  e2.go(); e2.props.CONSOLIDATE_DRY_RUN = 'false';
+  const o2 = e2.ctx.nwcNote_; let c2 = true;
+  e2.ctx.nwcNote_ = function () { const r = o2.apply(this, arguments); if (c2) { c2 = false; throw new Error('Exceeded maximum execution time'); } return r; };
+  e2.go(); e2.ctx.nwcNote_ = o2; e2.go();
+  ok(e2.bdText().filter(x => /Trail map at the club site/.test(x)).length === 1, 'a replayed dry-run note: one line');
+});
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
 else {

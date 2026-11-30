@@ -645,6 +645,13 @@ function nwcNote_(u, it, live) {
   if (!live) return { status: 'dry-run', went: 'would add this line to the Brain Dump: ' + nwcClip_(line, 120) };
   var doc = nwiBrainDumpDoc_(new Date());
   if (!doc) return { status: 'check', went: '', note: 'no Brain Dump doc for this month' };
+  // Already written (a run stopped after the Doc was saved and before the log row and the cursor were): not again (Nov 30, 2026). The
+  // line carries a named range "nw-cons:<item>" that is saved with it; a line with the same words under today's heading counts too.
+  var mark = 'nw-cons:' + nwcHash_(nwcItemId_(u, it), 16);
+  try { if (doc.getNamedRanges(mark).length) return { status: 'ignored', went: 'already in the Brain Dump', note: 'this note line was written before' }; } catch (e) { /* no named ranges: the text check */ }
+  var bare = function (x) { return String(x).replace(/\s*\(consolidator, \d{1,2}:\d{2} [AP]M\)\s*$/, ''); }, todayHead = Utilities.formatDate(new Date(), nwiTz_(), 'EEEE, MMM d, yyyy'), inToday = false;
+  var twin = doc.getBody().getParagraphs().some(function (q) { if (nwiIsH1_(q)) { inToday = q.getText().trim() === todayHead; return false; } return inToday && bare(q.getText()) === bare(line); });
+  if (twin) return { status: 'ignored', went: 'already in the Brain Dump', note: 'the same note line is already under today\'s heading' };
   var body = doc.getBody(), size = body.getText().length;
   if (size > NWI_BD_NEARLY_FULL) line = u.from_label + ': ' + nwcClip_(it.summary || it.quote, 60) + ' — ' + (u.link || '') + ' (consolidator, ' + nwiFmt_(new Date(), 'h:mm a') + ')';
   if (size + line.length > NWI_DOC_FULL) return { status: 'check', went: '', note: 'the Brain Dump is full (' + size + ' characters); nothing added' };
@@ -659,6 +666,7 @@ function nwcNote_(u, it, live) {
   var idx = body.getChildIndex(paras[hi]) + 1;
   var p = idx >= body.getNumChildren() ? body.appendParagraph(line) : body.insertParagraph(idx, line);
   p.setHeading(DocumentApp.ParagraphHeading.NORMAL);
+  try { doc.addNamedRange(mark, doc.newRange().addElement(p).build()); } catch (e) { /* the text check below still holds */ }
   doc.saveAndClose();
   if (NWC.bdSeen && NWC.bdSeen[doc.getId()]) NWC.bdSeen[doc.getId()].add(nwcHash_(day + '|' + line));
   return { status: 'filed', went: 'Brain Dump: one line under "' + heading + '"', where: { bd: { docId: doc.getId(), day: day, text: line } } };

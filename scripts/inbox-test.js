@@ -106,7 +106,14 @@ function makeEnv(opts = {}) {
       findText: (pattern) => { const re = new RegExp(pattern); const r = d.children.find(c => re.test(c.text)); return r ? { getElement: () => ({ getParent: () => wrap(r) }) } : null; },
       setText: (t) => { d.children = t.split('\n').map(x => mk(x)); },
     };
-    return { getId: () => d.id, getName: () => d.name, getBody: () => body, saveAndClose: () => {}, _d: d };
+    // Named ranges (Docs keeps them with the doc; one whose paragraph is deleted goes with it).
+    d.named = d.named || [];
+    const live = () => { d.named = d.named.filter(n => d.children.includes(n.r)); return d.named; };
+    const named = (n) => ({ getName: () => n.name, getRange: () => ({ getRangeElements: () => [{ getElement: () => wrap(n.r) }] }), remove: () => { d.named = d.named.filter(x => x !== n); } });
+    return { getId: () => d.id, getName: () => d.name, getBody: () => body, saveAndClose: () => {}, _d: d,
+      newRange: () => { const els = []; const b = { addElement: (el) => { els.push(el._r); return b; }, build: () => ({ _els: els }) }; return b; },
+      addNamedRange: (name, range) => { const n = { name, r: range._els[0] }; d.named.push(n); return named(n); },
+      getNamedRanges: (name) => live().filter(n => name === undefined || n.name === name).map(named) };
   }
   const newDoc = (name, lines, extra = {}) => {
     const d = { id: 'doc' + n++, name, children: [] };
