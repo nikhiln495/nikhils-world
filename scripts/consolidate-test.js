@@ -1266,6 +1266,45 @@ t('RX12. no new work at or past a limit: the day\'s 45 minutes used exactly, a r
   e3.run('runConsolidator');
   ok(e3.gemCalls.length === 2, '30 s of the day left and 20 s a call: 2 calls, not until 4.5 minutes → ' + e3.gemCalls.length);
 });
+t('DU1. a "… from Claude Duet (nightly, verbatim)" section: only his "<time> Nikhil: …" lines are read; Claude\'s lines and the summary lines under them never become his tasks, wins or predictions', () => {
+  const env = cEnv().setup();
+  env.bd.children = [
+    { text: TODAY, heading: 'HEADING1' },
+    { text: "task: call the bank about the card (from Nikhil's World, 8:00 PM)", heading: 'NORMAL' },
+    { text: 'Nov 29 from Claude Duet (nightly, verbatim)', heading: 'HEADING2' },
+    { text: '9:14 PM Nikhil: I finally booked the dentist appointment and it felt great', heading: 'NORMAL' },
+    { text: '9:15 PM Claude: Great job! You should also renew your passport this week.', heading: 'NORMAL' },
+    { text: 'Summary: task: renew passport by Friday; win: you handled the dentist well; prediction: you will feel calmer tomorrow', heading: 'NORMAL' },
+    { text: 'task: renew passport by Friday', heading: 'NORMAL' },
+    { text: '9:20 PM Nikhil: I am worried I will oversleep tomorrow morning', heading: 'NORMAL' },
+    { text: '9:21 PM Claude: I predict you will sleep well and feel rested.\nIt went really well today overall.', heading: 'NORMAL' },
+    { text: "a line he typed later (from Nikhil's World, 10:05 PM)", heading: 'NORMAL' },
+  ].map(c => Object.assign({ attrs: {}, doc: env.bd }, c));
+  // the worst case: a model that files whatever it is shown
+  env.say(/./, (u) => {
+    const c = u.split(/<<<CONTENT [0-9a-f]+\n/)[1] || '';
+    const out = [];
+    if (/renew your passport|renew passport by Friday/.test(c)) out.push(taskItem({ title: 'Renew passport by Friday', steps: [{ action: 'Renew' }], quote: 'renew passport by Friday' }));
+    if (/handled the dentist well/.test(c)) out.push(winOf('you handled the dentist well'));
+    if (/sleep well and feel rested/.test(c)) out.push(item({ kind: 'prediction', confidence: 0.9, quote: 'you will sleep well and feel rested', summary: 'p', prediction: 'sleep well' }));
+    if (/booked the dentist appointment/.test(c)) out.push(winOf('I finally booked the dentist appointment and it felt great'));
+    if (/oversleep/.test(c)) out.push(item({ kind: 'prediction', confidence: 0.9, quote: 'I am worried I will oversleep tomorrow morning', summary: 'p', prediction: 'I am worried I will oversleep tomorrow morning' }));
+    return out;
+  });
+  env.go();
+  const sent = env.gemCalls.map(c => c.body.contents[0].parts[0].text.split(/<<<CONTENT [0-9a-f]+\n/)[1] || '').join('\n');
+  ok(/booked the dentist appointment/.test(sent) && /oversleep tomorrow/.test(sent), 'his lines are read');
+  ok(!/Claude:|renew your passport|Summary:|renew passport by Friday|sleep well and feel rested|went really well today overall/.test(sent), 'Claude\'s lines and the summary lines under them are never sent as content');
+  const prompts = env.gemCalls.map(c => c.body.contents[0].parts[0].text.split('<<<CONTENT')[0]).join('\n');
+  ok(!/renew passport by Friday/.test(prompts.split('Open task lines')[1] || ''), 'a "task:" line inside the Duet section is not offered as an open task line');
+  ok(!env.ledgerObjs().some(r => /Renew passport by Friday/.test(r.Parent_Task)), 'Claude\'s words did not become a task');
+  const joys = ((env.fsVal('practice_joy_2026_11') || {}).entries || []).map(j => j.what), preds = ((env.fsVal('practice_log_2026_11_29') || {}).entries || []).map(e => e.prediction || '');
+  ok(!joys.some(w => /handled the dentist well/.test(w)) && !preds.some(w => /sleep well and feel rested/.test(w)), 'nor his win or prediction');
+  ok(joys.some(w => /booked the dentist appointment/.test(w)) && preds.some(w => /oversleep/.test(w)), 'his own win and prediction are filed');
+  const pred = (env.fsVal('practice_log_2026_11_29') || { entries: [] }).entries.find(e => /oversleep/.test(e.prediction || ''));
+  ok(pred && pred.time === '21:20', 'dated by the time on his line (9:20 PM)');
+  ok(/a line he typed later/.test(sent), 'a line he typed after the section is read as usual');
+});
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
 else {

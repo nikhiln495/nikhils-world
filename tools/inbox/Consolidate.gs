@@ -2,7 +2,8 @@
 // it belongs, so nothing is missed and he does not have to relay things by hand.
 //
 //   Sources (each has a cursor, so a run reads only what is new since the last run):
-//     1. the Brain Dump (this month's "Brain Dump <Mon yyyy>" doc): paragraphs added or changed since the last run
+//     1. the Brain Dump (this month's "Brain Dump <Mon yyyy>" doc): paragraphs added or changed since the last run; in a section headed
+//        "… from Claude Duet (nightly, verbatim)" only his "<time> Nikhil: …" lines (Claude's lines and summaries are never read)
 //     2. Gmail: every message newer than the cursor (read-only: the Gmail REST API with the gmail.readonly scope)
 //     3. Google Drive: Google Docs, text files and PDFs he owns or that are shared with him, new or changed paragraphs only
 //        (the first pass over Drive is a baseline: it records what is there and files nothing). Sheets: "sheet changed" + a link.
@@ -950,15 +951,48 @@ function nwcRunBrainDump_() {
     if (doc) nwcBdDoc_(doc);
   });
 }
+// ── A "… from Claude Duet (nightly, verbatim)" section (Nov 30, 2026) ──
+// It holds a whole conversation. Only the "<time> Nikhil: …" lines are his words; the "<time> Claude: …" lines and the summary lines
+// under them are Claude's, and are never read (never sent to the model, never offered as open task lines), so they cannot become his
+// tasks, wins or predictions. The section runs from its heading to the next heading, or to a line the app or a script stamped
+// ("(from Nikhil's World, 1:18 PM)", "(voice, …)", "(consolidator, …)").
+var NWC_DUET_HEAD = /from Claude Duet \(nightly, verbatim\)\s*[.:]?\s*$/i;
+var NWC_DUET_LINE = /^\s*\[?(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp]\.?[Mm]\.?)?\]?\s*[-–—]?\s*(Nikhil|Claude)\s*:\s*/;
+function nwcIsHeading_(p) { try { var h = p.getHeading(); return !!h && h !== DocumentApp.ParagraphHeading.NORMAL; } catch (e) { return false; } }
+// His lines of one Duet paragraph: { text, hh, mm } (the last line's time), or null when it holds none of his lines.
+function nwcDuetHis_(text, duet) {
+  var his = [], at = null;
+  String(text || '').split(/[\n\u000b\r]+/).forEach(function (l) {
+    var m = NWC_DUET_LINE.exec(l);
+    if (!m) return;                                   // a line with no "<time> Name:" (a summary line, a note): never his
+    duet.claude = m[4].toLowerCase() === 'claude';
+    if (duet.claude) return;
+    var w = l.slice(m[0].length).trim();
+    if (!w) return;
+    his.push(w);
+    var hh = Number(m[1]) % 12, ap = (m[3] || '').toLowerCase();
+    at = { hh: ap ? hh + (ap.charAt(0) === 'p' ? 12 : 0) : Number(m[1]), mm: Number(m[2]) };
+  });
+  return his.length ? { text: his.join('\n'), at: at } : null;
+}
 function nwcBdDoc_(doc) {
   var id = doc.getId(), paras = doc.getBody().getParagraphs(), st = nwcStateRead_(id), seen = nwcSeen_(st.list);
   NWC.bdSeen = NWC.bdSeen || {}; NWC.bdSeen[id] = seen;
-  var fromKey = nwcDay_(nwcFromStart_()), day = null, fresh = [], openLines = [], link = 'https://docs.google.com/document/d/' + id + '/edit';
+  var fromKey = nwcDay_(nwcFromStart_()), day = null, fresh = [], openLines = [], link = 'https://docs.google.com/document/d/' + id + '/edit', duet = null;
   paras.forEach(function (p) {
     var text = p.getText(), t = text.trim();
-    if (nwiIsH1_(p) && nwiHeadingDateKey_(text)) { day = nwiHeadingDateKey_(text); return; }
+    if (nwiIsH1_(p) && nwiHeadingDateKey_(text)) { day = nwiHeadingDateKey_(text); duet = null; return; }
     if (!t) return;
     var h = nwcHash_((day || '') + '|' + text), finished = /\bDONE\s*$/i.test(t);
+    if (NWC_DUET_HEAD.test(t)) { duet = { claude: false }; if (!seen.map[h]) seen.add(h); return; }
+    if (duet && (nwcIsHeading_(p) || /\((from Nikhil's World|voice|consolidator), \d{1,2}:\d{2} [AP]M[^)]*\)\s*$/i.test(t))) duet = null;
+    if (duet) {
+      var his = nwcDuetHis_(text, duet);
+      if (seen.map[h]) return;
+      if (!his) { seen.add(h); return; }              // Claude's words only: marked read, never sent
+      fresh.push({ h: h, text: his.text, day: day, duetAt: his.at });
+      return;
+    }
     if (/^task:/i.test(t) && !finished && day && day >= fromKey && openLines.length < 40) openLines.push({ id: h, day: day, text: text, docId: id });
     if (!seen.map[h]) fresh.push({ h: h, text: text, day: day });
   });
@@ -976,7 +1010,7 @@ function nwcBdDoc_(doc) {
   for (var i = 0; i < fresh.length; i++) {
     if (NWC.stop || nwcOut_()) { break; }
     var p = fresh[i], t = p.text.trim();
-    var skip = !p.day || p.day < fromKey || /\((voice|consolidator), \d{1,2}:\d{2} [AP]M\)\s*$/i.test(t) || /\bDONE\s*$/i.test(t);
+    var skip = !p.day || p.day < fromKey || (!p.duetAt && (/\((voice|consolidator), \d{1,2}:\d{2} [AP]M\)\s*$/i.test(t) || /\bDONE\s*$/i.test(t)));
     if (skip) { seen.add(p.h); continue; }
     if (/^(private|confidential):/i.test(t)) { seen.add(p.h); if (!NWC.ids['bd:' + p.h + ':private']) nwcLogRow_({ label: 'Brain Dump', link: link }, null, { kind: 'no_action', quote: '', status: 'ignored', went: 'ignored: private line', id: 'bd:' + p.h + ':private' }); continue; }
     var lite = { head: t, from: '', domain: '', folder: '', label: 'Brain Dump', link: link, idBase: 'bd:' + p.h, text: t };
@@ -988,7 +1022,7 @@ function nwcBdDoc_(doc) {
       var full = pm ? nwcPasteText_(p.day, pm[3]) : '', pieces = pm ? (full ? nwcPieces_(full, NWC_PIECE) : ['']) : nwcPieces_(t, NWC_PIECE), stopped = false;
       for (var k = 0; k < pieces.length && !stopped; k++) {
         if (NWC.stop || nwcOut_()) { stopped = true; break; }
-        var u = nwcBdUnit_([{ h: pieces.length > 1 ? p.h + '#' + k : p.h, text: pm ? t : pieces[k], day: p.day, work: nwcWorkText_(t + '\n' + full) }], openLines, link);
+        var u = nwcBdUnit_([{ h: pieces.length > 1 ? p.h + '#' + k : p.h, text: pm ? t : pieces[k], day: p.day, duetAt: p.duetAt, work: nwcWorkText_(t + '\n' + full) }], openLines, link);
         if (pm) {
           u.pointer = t;
           u.text = pieces[k] ? t + '\n\n' + pieces[k] : t;
@@ -1008,8 +1042,12 @@ function nwcBdDoc_(doc) {
   if (seen.dirty) { nwcFlush_(); nwcStateWrite_(id, doc.getName(), seen.list); seen.dirty = false; }
 }
 function nwcBdUnit_(group, openLines, link) {
-  var last = group[group.length - 1], whens = group.map(function (p) { return nwcBdWhen_(p.day, p.text); });
-  var u = { label: 'Brain Dump', from_label: 'Brain Dump', srcKey: 'braindump', link: link, desc: 'lines he typed into his Brain Dump (' + group[0].day + ')',
+  var last = group[group.length - 1], whens = group.map(function (p) {
+    if (p.duetAt) { try { return Utilities.parseDate(p.day + ' ' + ('0' + p.duetAt.hh).slice(-2) + ':' + ('0' + p.duetAt.mm).slice(-2) + ':00', nwiTz_(), 'yyyy-MM-dd HH:mm:ss'); } catch (e) { /* the day's noon */ } }
+    return nwcBdWhen_(p.day, p.text);
+  });
+  var duetOnly = group.every(function (p) { return p.duetAt; });
+  var u = { label: 'Brain Dump', from_label: 'Brain Dump', srcKey: 'braindump', link: link, desc: duetOnly ? 'his own lines from a conversation with Claude in his Brain Dump (' + group[0].day + '; Claude\'s lines are left out)' : 'lines he typed into his Brain Dump (' + group[0].day + ')',
     text: group.map(function (p) { return p.text; }).join('\n\n'), when: whens[whens.length - 1], idBase: 'bd:' + last.h, head: '', work: false, own: true, srcId: 'bd:' + ((/\/document\/d\/([^/]+)/.exec(link) || [])[1] || ''), openLines: openLines, paras: group, logEmpty: false };
   // An item is placed with the paragraph that holds its quote: that gives its date, its id and its work check.
   u.view = function (it) {
