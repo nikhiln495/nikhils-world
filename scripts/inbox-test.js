@@ -39,7 +39,7 @@ function parseLocal(str, tz) { // 'yyyy-MM-dd HH:mm:ss' or 'yyyy-MM-dd' in tz
 
 // ── the sandbox ──
 function makeEnv(opts = {}) {
-  const log = { fetches: [], sleeps: [], triggers: [], logs: [] };
+  const log = { fetches: [], sleeps: [], triggers: [], logs: [], skew: 0 };  // skew: a test moves the scripts' clock forward with env.advance(ms)
   const props = Object.assign({}, opts.props || {});
   let n = 1;
   const drive = { files: {}, folders: { root: { id: 'root', name: 'My Drive', parent: null } } };
@@ -143,7 +143,7 @@ function makeEnv(opts = {}) {
   let SDate = Date;
   if (opts.now) {
     const fixed = Date.parse(opts.now), start = Date.now();
-    SDate = class extends Date { constructor(...a) { if (a.length === 0) super(fixed + (Date.now() - start)); else super(...a); } static now() { return fixed + (Date.now() - start); } };
+    SDate = class extends Date { constructor(...a) { if (a.length === 0) super(fixed + (Date.now() - start) + log.skew); else super(...a); } static now() { return fixed + (Date.now() - start) + log.skew; } };
   }
   const ctx = {
     console, Date: SDate, JSON, isFinite, Buffer, Math, Object, Array, String, Number, Error, RegExp, Promise,
@@ -171,6 +171,7 @@ function makeEnv(opts = {}) {
   SRC.forEach(({ f, s }) => vm.runInContext(s, ctx, { filename: f }));
   Object.assign(env, { ctx, props, drive, docs, sheets, addFile, newDoc, DriveApp, fmt: (d, p) => fmt(d, tz(), p) });
   env.run = (fn) => vm.runInContext(fn + '()', ctx);
+  env.advance = (ms) => { log.skew += ms; };
   env.logRows = () => Object.values(sheets).flatMap(s => s.rows);
   env.paras = (d) => d.children.map(c => c.text);
   return env;
@@ -243,16 +244,16 @@ function part1() {
     const entries = auto.filter(x => x.startsWith('(voice memo, '));
     ok(entries.length === 1, 'a two-part recording makes one entry → ' + entries.length);
     const lines = auto[1].split('\n');
-    eq(lines[0], '(voice memo, 2:39 AM, 5 min 0 s, automatic draft, speakers as heard)', 'one header line: time, length, automatic draft, speakers as heard');
+    eq(lines[0], '(voice memo, 2:39 AM, 5 min 0 s, part 1 of 2, automatic draft, speakers as heard)', 'one header line: time, length, "part 1 of 2", automatic draft, speakers as heard (Nov 29: a recording in parts says which part)');
     ok(!/Automatic draft —|auto-transcribed from/.test(auto.join('\n')), 'the old extra header lines are gone');
     ok(lines[1] === 'First part of the walk.' && /Source audio: .*\/d\/fi\d+\/view$/.test(lines[2]), 'its text, then its source line');
-    ok(auto[2].startsWith('(continued, part 2, 2 min 17 s)\nSecond part of the walk.') && auto[2].endsWith('/d/' + b.id + '/view'), 'part 2 goes directly under it, as a continuation');
+    ok(auto[2].startsWith('(continued, part 2 of 2, 2:44 AM, 2 min 17 s)\nSecond part of the walk.') && auto[2].endsWith('/d/' + b.id + '/view'), 'part 2 goes directly under it, as a continuation');
     ok(env.logRows().filter(r => /cloud draft saved/.test(r[5])).length === 2, 'both parts are logged as saved');
     // A part that arrives later still goes under the same entry.
     const c = env.addAudio('20261115T113900Z_Walk_home_p003.m4a', 'Third part, later.', 20);
     env.twoRuns();
     const auto2 = env.auto();
-    ok(auto2.filter(x => x.startsWith('(voice memo, ')).length === 1 && auto2[3].startsWith('(continued, part 3, 20 s)') && auto2[3].endsWith('/d/' + c.id + '/view'), 'a part that arrives later goes under the same entry, after part 2');
+    ok(auto2.filter(x => x.startsWith('(voice memo, ')).length === 1 && auto2[3].startsWith('(continued, part 3 of 3, 2:46 AM, 20 s)') && auto2[3].endsWith('/d/' + c.id + '/view'), 'a part that arrives later goes under the same entry, after part 2');
     env.twoRuns();
     ok(env.auto().length === auto2.length, 'running again writes nothing twice');
   }
@@ -421,13 +422,8 @@ function partSort() {
     env.addAudio(SKI_A, SKI_TEXT_A, 300);
     env.addAudio(SKI_B, SKI_TEXT_B, 120);
     env.twoRuns();
-    const q = JSON.parse(env.props.SORT_QUEUE);
-    eq(Object.keys(q), ['20261127T004500Z_Ski'], 'both parts wait as one recording');
-    ok(q['20261127T004500Z_Ski'].ids.length === 2 && env.gemCalls.length === 0, '...and nothing is sorted while it settles (20 minutes after its last part)');
-    // 21 minutes pass.
-    q['20261127T004500Z_Ski'].last -= 21 * 60000; env.props.SORT_QUEUE = JSON.stringify(q);
-    env.run('runVoiceInbox');
-    ok(env.gemCalls.length === 1, 'once settled, the next voice run sorts it, with one Gemini call');
+    // Nov 29: part 1 alone waits for part 2 (the recording has 2 parts); once both are written it is sorted as one recording, with no further wait.
+    ok(env.gemCalls.length === 1 && !('20261127T004500Z_Ski' in JSON.parse(env.props.SORT_QUEUE || '{}')) && env.run('(function () { return nwiGetList_("SORT_DONE").indexOf("20261127T004500Z_Ski") >= 0; })'), 'both parts are sorted as one recording, once the last part is written, with one Gemini call');
     const g = env.gemCalls[0], user = g.body.contents[0].parts[0].text;
     ok(g.model === 'gemini-3.5-flash-lite' && g.headers.Authorization === 'Bearer gas-token' && g.body.generationConfig.responseMimeType === 'application/json' && g.body.generationConfig.temperature === 0, 'Gemini on Vertex (global, VERTEX_MODEL), as his account, JSON answer, temperature 0');
     ok(user.includes(SKI_TEXT_A.split('\n')[0]) && user.includes('the bathroom window') && !/Source audio|\(voice memo,|\(continued, part/.test(user), 'it gets the spoken words of both parts, without header and source lines');
@@ -624,7 +620,7 @@ function partRoll() {
     ok(env.run('nwiRollingDoc_') && Object.values(env.docs).some(d => d.name === ROLLING && texts(d).some(x => x === block)), 'the rolling doc still gets its copy of the saved memo');
   }
   const twoParts = (fullSize) => { // part 1 is written; then the old doc grows to fullSize characters; then part 2 arrives
-    const env = cloudEnv();
+    const env = cloudEnv({ props: { SORT_ENABLED: 'false' } }); // (this check is about where the parts go; with both parts written the sorter would run now, with no Gemini here)
     const a = env.addAudio(RECLY_A, 'First part of the walk.', 300);
     env.twoRuns();
     ok(env.auto().some(x => x.startsWith('(voice memo, ')), '(part 1 is written)');
@@ -637,13 +633,13 @@ function partRoll() {
     const { env, b } = twoParts(905000 - 100);
     const cur = env.props.TRANSCRIPTS_DOC_ID, old = texts(env.docs[AUTO_DOC]);
     const at = old.findIndex(x => x.startsWith('(voice memo, '));
-    ok(cur !== AUTO_DOC && old[at + 1] && old[at + 1].startsWith('(continued, part 2, 2 min 17 s)') && old[at + 1].endsWith('/d/' + b.id + '/view'), 'part 2 goes right under part 1 in the earlier doc when that doc has room');
+    ok(cur !== AUTO_DOC && old[at + 1] && /^\(continued, part 2 of 2, \d{1,2}:\d{2} [AP]M, 2 min 17 s\)/.test(old[at + 1]) && old[at + 1].endsWith('/d/' + b.id + '/view'), 'part 2 goes right under part 1 in the earlier doc when that doc has room');
     ok(texts(env.docs[cur]).filter(Boolean).length === 0, '...and nothing is written to the new doc');
   }
   {
     const { env, b } = twoParts(1000000);
     const cur = env.props.TRANSCRIPTS_DOC_ID, fresh = texts(env.docs[cur]);
-    ok(cur !== AUTO_DOC && fresh[0] === 'Sun, Nov 15, 2026' && fresh[1].startsWith('(continued, part 2, 2 min 17 s)') && fresh[1].endsWith('/d/' + b.id + '/view'), 'when the earlier doc has no room part 2 goes into the new doc, under its day');
+    ok(cur !== AUTO_DOC && fresh[0] === 'Sun, Nov 15, 2026' && /^\(continued, part 2 of 2, \d{1,2}:\d{2} [AP]M, 2 min 17 s\)/.test(fresh[1]) && fresh[1].endsWith('/d/' + b.id + '/view'), 'when the earlier doc has no room part 2 goes into the new doc, under its day');
     ok(!texts(env.docs[AUTO_DOC]).some(x => x.startsWith('(continued')), '...and the full doc is not written to');
     const n = fresh.length; env.twoRuns();
     ok(texts(env.docs[cur]).length === n, 'running again writes nothing twice');
@@ -651,13 +647,15 @@ function partRoll() {
   {
     // The sorter reads a memo that is in the earlier doc, and puts its line under the memo there.
     const mk = (full) => {
-      const env = sortEnv();
+      const env = sortEnv({ props: { SORT_ENABLED: 'false' } }); // the memo is only written now; it is queued by hand below, once its doc is an earlier one
       env.sortAnswer = { joys: [{ what: 'laughed with Corky while making garlic bread', who: ['Corky'], quote: 'I laughed with Corky while making garlic bread today and it felt really good' }], predictions: [], outcomes: [], wrong: [], reps: [] };
-      env.addAudio('20261126 101500-J1.m4a', 'I laughed with Corky while making garlic bread today and it felt really good.', 20);
+      const rec = env.addAudio('20261126 101500-J1.m4a', 'I laughed with Corky while making garlic bread today and it felt really good.', 20);
       env.twoRuns();
       mkDoc(env, 'docNew', 'NW Inbox — Automatic Voice Memo Transcripts (2)');
       env.props.TRANSCRIPTS_DOC_IDS = AUTO_DOC + ',docNew'; env.props.TRANSCRIPTS_DOC_ID = 'docNew';
       if (full) fill(env, AUTO_DOC, 1000000);
+      env.props.SORT_ENABLED = 'true';
+      env.run(`(function () { nwiSortQueue_({ id: ${JSON.stringify(rec.id)}, recorded: new Date('2026-11-26T19:15:00Z') }, null, ''); })`);
       env.run('sortVoiceNow');
       return env;
     };
@@ -890,7 +888,7 @@ const SEC = (n, N, a, b) => '[Section ' + n + '/' + N + ' · ' + a + '–' + b +
 function partVoiceFixes() {
   console.log('\n[V13. A recording split into parts is one entry: "part n of N", each part\'s own clock time, section times from the start of the whole recording]');
   {
-    const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_ENABLED: 'false' } });
     ok(env.run('(function () { var a = nwiPartOf_("' + MONO(2) + '"), b = nwiPartOf_("20261115T113900Z_Walk_home_p001.m4a"), c = nwiPartOf_("20261115T113900Z_Walk_home_p001"); return JSON.stringify([a, b, c]); })') ===
       JSON.stringify([{ base: '20261129T203609Z_watch_01M8MGBD', n: 2 }, { base: '20261115T113900Z_Walk_home', n: 1 }, { base: '20261115T113900Z_Walk_home', n: 1 }]), 'a part name may end _p002_mono.m4a: the suffix after the part number is not part of the recording\'s name');
     env.addAudio(MONO(1), SEC(1, 2, '00:00:00', '00:02:30') + '\nSpeaker 1: First words.\n' + SEC(2, 2, '00:02:30', '00:05:00') + '\nSpeaker 1: More words.', 300);
@@ -913,11 +911,11 @@ function partVoiceFixes() {
     ok(env.run('(function () { return nwiSortText_(' + JSON.stringify(auto.slice(1)) + '); })').split('\n').every(l => !/^\(|^\[Section|^Source audio/.test(l)), 'the sorter still reads only the spoken words');
   }
   {
-    const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_ENABLED: 'false' } });
     env.addAudio('20261115T113900Z_Walk_home_p001.m4a', 'Just one part.', 30);
     env.twoRuns();
     eq(env.auto()[1].split('\n')[0], '(voice memo, 2:39 AM, 30 s, automatic draft, speakers as heard)', 'a recording with only one part has no "part" wording');
-    const env2 = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    const env2 = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_ENABLED: 'false' } });
     env2.addAudio(MONO(1), SEC(1, 1, '00:00:00', '00:05:00') + '\nOne person talking.', 300);
     env2.twoRuns();
     env2.addAudio(MONO(2), SEC(1, 1, '00:00:00', '00:01:00') + '\nStill talking.', 60);
@@ -928,7 +926,7 @@ function partVoiceFixes() {
 
   console.log('\n[V14. One speaker numbering across sections and parts; "unsure" when a label cannot be carried over with confidence]');
   {
-    const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_ENABLED: 'false' } });
     const part1 = [SEC(1, 3, '00:00:00', '00:02:00'), 'Speaker 1: Did you pick up the keys?', 'Speaker 2: Yes, they are on the table.', SEC(2, 3, '00:02:00', '00:04:00'), 'Speaker 1: Great, and the tickets?', 'Speaker 2: Printed, in my bag.', SEC(3, 3, '00:04:00', '00:05:00'), 'Speaker 1: So we leave at nine.', 'Speaker 2: Right.'].join('\n');
     const part2 = [SEC(1, 2, '00:00:00', '00:02:00'), 'Speaker 1: I will drive then.', 'Speaker 2: Thanks for waiting.', SEC(2, 2, '00:02:00', '00:05:00'), 'Speaker 1: See you at nine.'].join('\n');
     env.addAudio(MONO(1), part1, 300); env.addAudio(MONO(2), part2, 300);
@@ -952,18 +950,25 @@ function partVoiceFixes() {
     ok(!/Speaker (1|2): See you at nine/.test(out), '...and not as a number');
   }
   {
-    const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_ENABLED: 'false' } });
     env.addAudio(MONO(1), [SEC(1, 2, '00:00:00', '00:02:00'), 'Speaker 1: A.', 'Speaker 2: B.', SEC(2, 2, '00:02:00', '00:04:00'), 'Speaker 1: C.', 'Speaker 2: D.'].join('\n'), 240);
     env.gemReply = () => ({ code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ mapping: [{ local: 'Speaker 1', global: 'Speaker 1', confidence: 0.95 }, { local: 'Speaker 2', global: 'Speaker 1', confidence: 0.95 }] }) }] } }] } });
     env.twoRuns();
     const out = env.auto().join('\n');
     ok(out.includes('Speaker unsure: C.') && out.includes('Speaker unsure: D.'), 'two labels given the same speaker are both unsure (one speaker cannot be two)');
-    const e2 = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    const e2 = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_ENABLED: 'false' } });
     e2.addAudio(MONO(1), [SEC(1, 2, '00:00:00', '00:02:00'), 'Speaker 1: A.', 'Speaker 2: B.', SEC(2, 2, '00:02:00', '00:04:00'), 'Speaker 1: C.'].join('\n'), 240);
     e2.gemReply = () => ({ code: 503, body: {} });
     e2.twoRuns();
     ok(e2.auto().join('\n').includes('Speaker unsure: C.') && e2.auto().some(x => x.includes('Speaker 1: A.')), 'the model busy: the memo is still written, the uncertain section says unsure');
-    const e3 = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    const e4 = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_ENABLED: 'false' } });
+    e4.addAudio(MONO(1), [SEC(1, 3, '00:00:00', '00:02:00'), 'Speaker 1: A.', SEC(2, 3, '00:02:00', '00:04:00'), 'Speaker 1: B.', 'Speaker 2: C.', SEC(3, 3, '00:04:00', '00:06:00'), 'Speaker 1: D.', 'Speaker 2: E.'].join('\n'), 360);
+    const answers = [{ mapping: [{ local: 'Speaker 1', global: 'Speaker 1', confidence: 0.95 }, { local: 'Speaker 2', global: 'new', confidence: 0.9 }] }, { mapping: [{ local: 'Speaker 1', global: 'Speaker 1', confidence: 0.9 }, { local: 'Speaker 2', global: 'new', confidence: 0.5 }] }];
+    e4.gemReply = () => ({ code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify(answers.shift()) }] } }] } });
+    e4.twoRuns();
+    const o4 = e4.auto().join('\n');
+    ok(o4.includes('Speaker 2: C.') && o4.includes('Speaker unsure: E.') && o4.includes('Speaker 1: D.'), 'a new person is given the next number when the model is sure (0.9), and is unsure when it is not (0.5)');
+    const e3 = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_ENABLED: 'false' } });
     e3.addAudio(MONO(1), [SEC(1, 2, '00:00:00', '00:02:00'), 'A person talking alone.', SEC(2, 2, '00:02:00', '00:04:00'), 'Still alone.'].join('\n'), 240);
     e3.gemReply = () => { throw new Error('should not be called'); };
     e3.twoRuns();
@@ -1036,7 +1041,8 @@ function partVoiceFixes() {
     env.twoRuns();
     ok(sortedLines(env).length === 0, 'two of three parts are written: waiting');
     env.advance(21 * 60000); delete env.props.WORKER_BUCKET;  // the voice step now stops (worker not set)
-    env.run('runVoiceInbox');
+    let stopped = null; try { env.run('runVoiceInbox'); } catch (e) { stopped = e; }
+    ok(stopped && /Cloud worker not configured/.test(stopped.message), 'the stop is still thrown, so the run shows as failed');
     ok(sortedLines(env).length === 1 && env.logRows().some(r => /voice step stopped: Cloud worker not configured/.test(r[5])), 'when the voice step stops, the queue is still sorted and the log says why');
     env.lockOk = false; const n = env.logRows().length; env.run('runVoiceInbox');
     ok(env.logRows().length === n + 1 && /skipped: another run is going/.test(env.logRows().slice(-1)[0][5]), 'a run that finds the lock taken says so in the log');

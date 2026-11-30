@@ -12,7 +12,7 @@
 // Who reads the memo: Gemini on Vertex AI (text only, the finished transcript; no audio, so it does not count against the
 // transcription minutes). Every item must quote the memo's own words; an item whose words are not in the memo is left out.
 // A memo that begins with "work" or "private" is not sorted. A recording in parts is sorted once, SORT_SETTLE_MINUTES
-// after its last part was written. Writes follow docs/DATA-FORMAT.md "Writing from outside the app": plain docs only,
+// after its last part was written, unless every part is already written (Nov 29: then at once; a memo that is one file is sorted in the run that wrote it). Writes follow docs/DATA-FORMAT.md "Writing from outside the app": plain docs only,
 // merged by id (ids come from the recording, so running again adds nothing twice), never over 900,000 bytes, and a doc
 // that changed while writing is read again (up to 3 tries). Under the memo in the transcript doc one line says what was filed.
 //
@@ -45,6 +45,10 @@ function nwiSortQueue_(f, part, skip) {
   var it = q[key] || { ids: [], at: (f.recorded || new Date()).toISOString(), first: Date.now() };
   if (it.ids.indexOf(f.id) < 0) it.ids.push(f.id);
   it.last = Date.now();
+  // Nov 29: how long it waits. A memo that is one file has no later part to wait for; a recording in parts is ready when every part
+  // is written (the count is kept by nwiWriteMemo_ in VOICE_PARTS); otherwise it waits SORT_SETTLE_MINUTES after its last part.
+  it.single = !part;
+  if (part) { var rec = nwiJson_('VOICE_PARTS', {})[part.base]; it.total = (rec && rec.total) || 0; }
   q[key] = it;
   nwiSortSave_(q);
 }
@@ -67,7 +71,9 @@ function nwiSortRun_(settleMs) {
   for (var i = 0; i < keys.length; i++) {
     if (NWI_DEADLINE && Date.now() > NWI_DEADLINE) break;
     var key = keys[i], it = q[key];
-    if (!it || Date.now() - it.last < settle) continue;
+    if (!it) continue;
+    var wait = settleMs !== undefined ? settle : (it.single || (it.total >= 2 && it.ids.length >= it.total) ? 0 : settle);
+    if (Date.now() - it.last < wait) continue;
     var res;
     try { res = nwiSortOne_(key, it); }
     catch (e) { res = { error: e.message }; }

@@ -347,6 +347,12 @@ so a recording sorted by the live script and again by the backfill would give th
 that is already in `SORT_DONE` or `SORT_QUEUE`. Nothing else in Firestore changes: the backfill itself writes only to the Brain Dump
 Doc, to the transcript docs (the sorter's line under a memo) and to Script Properties.
 
+Since Nov 29, 2026 a recording in parts (`…_p001_mono.m4a` too) is one entry in the transcript doc: the first part's header ends
+`, part 1 of 3, automatic draft, speakers as heard)` and a later part is headed `(continued, part 2 of 3, 11:41 AM, 5 min 0 s)` (its own clock
+time). Section lines `[Section n/N · hh:mm:ss–hh:mm:ss]` count from the start of the whole recording. Speaker labels are one numbering for the
+whole recording; `Speaker unsure:` is written where a label could not be carried over with confidence. `VOICE_PARTS[<recording>]` also holds `total`
+and `durs` (`{ "<part n>": seconds }`); `VOICE_SPK_JSON` holds the speaker state; a `SORT_QUEUE` item has `single` (one file) and `total`.
+
 The Brain Dump Doc lines for voice memos are not in Firestore. A voice memo over 1,500 characters or 12 lines is one pointer line
 there, in the shape of the app's own `paste:` line: `<tag: >voice memo, <N> lines, <C> characters, starts '<first 60
 characters>…', full text: <link to the transcript doc> (voice, <h:mm AM/PM>)`.

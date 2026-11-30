@@ -219,3 +219,44 @@ What to look for if it goes wrong:
 - "too many parts to queue for sorting; not sorted": a recording with more than about 180 parts does not fit the sort queue. Its
   Brain Dump line is added.
 - `SORT_ENABLED` = `false` makes the backfill add Brain Dump lines only.
+
+## Nov 29, 2026: voice fixes (split recordings, one speaker numbering, the stray day line, sort timing)
+
+They come from comparing one 15-minute memo (Nov 29, recorded 11:36 to 11:51 AM, three files `…_p001_mono.m4a`, `_p002_`, `_p003_`)
+with an ElevenLabs transcript of the same audio. Paste `Voice.gs` and `Sort.gs` again (two files); nothing else changes.
+
+1. **Split recordings.** A file name that ends `_p001_mono.m4a` did not match the part-name pattern (it had to end `_p001`), so every part
+   was its own entry, each headed with the recording's start time (11:36 AM three times) and each with section times from 00:00. Now a word
+   after the part number is allowed. A recording is one entry: the first part's header says `part 1 of 3`; a later part is
+   `(continued, part 2 of 3, 11:41 AM, 5 min 0 s)`, with its own clock time (the recording's start plus the length of the parts before it). The
+   lines `[Section 1/2 · 00:00:00–00:02:30]` of part 2 are shifted to count from the start of the whole recording (part 2 starts at 05:00,
+   part 3 at 10:00), and the line under them says "Section times refer to the whole recording." The number of parts is the most that this
+   run's files show (kept in `VOICE_PARTS`); a part that lands later still goes under the same entry and says `of N` with the larger N. If an
+   earlier part's length is not known, the clock time is left out and the section times are not shifted (the note says so).
+2. **One speaker numbering.** The worker (its source is not in this project) transcribes a recording in sections of about 2 minutes, each
+   on its own, so `Speaker 1` is not always the same person in the next section, and not in the next part. After the first numbered
+   section, each section is compared with the last 4 turns before it by one text-only Gemini call (the `SORT_MODEL`, no audio): "which
+   known speaker is each of these, or a new one, or unsure", from the words alone (who answers whom, names, the topic). The answer is used only at
+   confidence 0.8 or more; otherwise the label is written **`Speaker unsure`**. Two labels given the same speaker are both unsure. If the
+   model is busy, the section is written as unsure. A recording with no speaker numbers makes no call. State is in `VOICE_SPK_JSON`
+   (the last 4 recordings). **How well this works on real audio is not measured**; the tests show the mechanism (a flipped section put right,
+   a new speaker, unsure on low confidence, a part carrying the numbering from the part before). The ElevenLabs transcript of the Nov 29
+   memo would be the way to measure it.
+3. **Closing speaker guess.** No code in this project writes one. The script's rule to the worker says "Never guess a name". The one
+   closing block the script can write is "Acoustic observations — AI estimates", and only when a caller passes `notes`, which nothing
+   does (`ENABLE_ACOUSTIC_NOTES` is not read). If a closing speaker guess is wanted, it has to come from the worker or be built here.
+4. **The stray day line.** The only code that writes a day heading as text is `nwiInsertEntry_` (`Voice.gs`). In the branch for a doc that is
+   still empty it did `paras[0].setText(heading).setHeading(HEADING1)`, a chain. In Google's reference `Paragraph.setText` returns nothing
+   (I could not run it live to confirm); then the chain throws after the text is written, the day stays a plain line, the retry finds no
+   heading and writes a real one below it, and later days are put above it. The test fake returned the paragraph from `setText`, so no
+   test saw it. The two calls are now separate statements, and the fake can be set to return nothing. The live doc was not touched; the
+   plain line already in it can be deleted by hand.
+5. **Sort timing.** Part 3 (transcribed 12:18) and the 24-second memo (12:23) had no "(sorted into …)" line at 12:41 because of how the
+   sorter waits, not because it failed: `SORT_SETTLE_MINUTES` (20) after a recording's last part, and then the next voice run
+   (every **15** minutes in `Code.gs`: `setupInbox` sets 15; if the live trigger is every 5 minutes, it was changed by hand). 12:18 + 20 is 12:38 and
+   12:23 + 20 is 12:43; the first voice run after that was after 12:41. Three things made it longer than it had to be, and are changed:
+   a memo that is one file has no later part to wait for, so it is now sorted in the run that writes it; a recording whose parts are all
+   written (2 or more) is sorted at once; and the sorter now has its own slice of the run (it may start a recording until 5 minutes in)
+   instead of what the voice step left of its 4.5, and runs even when the voice step stops (the stop is logged, and thrown at the end so the run
+   still shows as failed). A run that finds the lock taken now says so in the log ("voice run skipped: another run is going").
+   A recording with a part still missing waits the 20 minutes after its last part, as before.
