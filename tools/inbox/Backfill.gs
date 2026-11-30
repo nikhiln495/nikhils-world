@@ -60,7 +60,7 @@ function nwiBackfillStart_() {
   nwiSetText_('BACKFILL_INDEX', JSON.stringify(scan.list));
   nwiSet_('BACKFILL_CURSOR', JSON.stringify({ n: 0, total: scan.list.length, from: from, startedAt: new Date().toISOString() }));
   nwiLog_('backfill', '', '', '', 'backfill: ' + scan.list.length + ' recordings found in ' + scan.docs + ' transcript doc(s) from ' + from +
-    ' (left out: ' + scan.work + ' work, ' + scan.priv + ' private, ' + scan.empty + ' with no words)');
+    ' (left out: ' + scan.work + ' work, ' + scan.priv + ' private, ' + scan.empty + ' with no words, ' + scan.held + ' parts held: file name unknown)');
 }
 
 // ── Reading the transcript docs ──
@@ -80,16 +80,17 @@ function nwiBackfillLines_(text) {
 // A recording's key, the one the live script uses for SORT_QUEUE and SORT_DONE: the Recly base name ("<stamp>_<title>" without
 // _p001), or the file id for any other file. Newer entries do not say the file name, so Drive is asked for it.
 function nwiBackfillKey_(id, name) {
-  if (!name) { try { name = DriveApp.getFileById(id).getName(); } catch (e) { name = ''; } }
+  if (!name) name = nwiBackfillName_(id);
   var part = nwiPartOf_(name);
   return part ? part.base : id;
 }
+function nwiBackfillName_(id) { try { return DriveApp.getFileById(id).getName() || ''; } catch (e) { return ''; } }
 function nwiBackfillAt_(day, hhmm) {
   return Utilities.parseDate(day + ' ' + hhmm + ':00', nwiTz_(), 'yyyy-MM-dd HH:mm:ss').toISOString();
 }
 // { list: [{ k: key, at: ISO recorded, ids: [file ids, in order] }, …] oldest first, docs, work, priv, empty }
 function nwiBackfillScan_(from) {
-  var recs = {}, order = [], docs = 0;
+  var recs = {}, order = [], docs = 0, held = 0;
   nwiTranscriptIds_().forEach(function (docId) {
     var doc;
     try { doc = DocumentApp.openById(docId); } catch (e) { nwiLog_('backfill', '', '', '', 'backfill: transcript doc ' + docId + ' not opened: ' + e.message); return; }
@@ -106,37 +107,51 @@ function nwiBackfillScan_(from) {
       var id = m[1], rec;
       if (head) {
         var tm = /^\(voice memo, (\d{1,2}):(\d{2}) ([AP]M)/.exec(t), nm = /auto-transcribed from ([^)\n]+)\)/.exec(t);
-        var key = nwiBackfillKey_(id, nm ? nm[1].trim() : null);
+        var hname = nm ? nm[1].trim() : nwiBackfillName_(id), key = nwiBackfillKey_(id, hname || id);
         rec = recs[key];
         if (!rec) {
           var hh = tm ? (Number(tm[1]) % 12) + (tm[3] === 'PM' ? 12 : 0) : 12;
           rec = recs[key] = { k: key, ids: [], day: day, hhmm: ('0' + hh).slice(-2) + ':' + (tm ? tm[2] : '00'), skip: '' };
+          // A part (its header says "part n of N") whose file name cannot be read: its recording's key (the Recly base name) is not
+          // known, so sorting it could sort that recording a second time under another key. Its Brain Dump line still goes in.
+          if (!hname) { rec.noName = true; if (/^\(voice memo, [^)\n]*, part \d+ of \d+,/.test(t)) rec.nosort = true; }
           order.push(key);
           var lines = nwiBackfillLines_(t);
           if (!lines.length) rec.skip = 'empty';
           else if (nwiIsWorkMemo_(lines)) rec.skip = 'work';
           else if (nwiSpokenTag_(lines) === 'private') rec.skip = 'private';
         }
-      } else if (cur) rec = cur;
-      else {
-        // A part with no entry above it (the first part is in an earlier doc, or it was written under its own day): its recording.
-        var okey = nwiBackfillKey_(id, null);
-        rec = recs[okey];
-        if (!rec) {
-          var when; try { var fl = DriveApp.getFileById(id); when = nwiRecordedDate_(fl.getName(), fl.getLastUpdated()); } catch (e) { when = null; }
-          rec = recs[okey] = { k: okey, ids: [], day: day, hhmm: when ? nwiFmt_(when, 'HH:mm') : '12:00', skip: '' };
-          order.push(okey);
+      } else {
+        // A continuation goes with the recording its own file name says (Nov 30, 2026). Until then it went with whatever entry was
+        // above it, and a part written under its day in another doc (its first part's doc was full) joined a different memo.
+        var cname = nwiBackfillName_(id), cpart = nwiPartOf_(cname);
+        if (!cname || !cpart) {
+          if (cur && cur.noName) cur.nosort = true; // the entry above is a recording in parts whose name is not known either
+          nwiLog_('backfill', '', '', '', 'backfill: a part (' + id + ') whose file name cannot be read; held for review: not copied to the Brain Dump or sorted');
+          held++;
+          continue;
+        }
+        var okey = cpart.base;
+        if (cur && cur.k === okey) rec = cur;
+        else {
+          if (cur && cur.noName) cur.nosort = true;
+          rec = recs[okey];
+          if (!rec) {
+            var when; try { var fl = DriveApp.getFileById(id); when = nwiRecordedDate_(fl.getName(), fl.getLastUpdated()); } catch (e) { when = null; }
+            rec = recs[okey] = { k: okey, ids: [], day: day, hhmm: when ? nwiFmt_(when, 'HH:mm') : '12:00', skip: '' };
+            order.push(okey);
+          }
         }
       }
       if (rec.ids.indexOf(id) < 0) rec.ids.push(id);
       cur = rec;
     }
   });
-  var out = { list: [], docs: docs, work: 0, priv: 0, empty: 0 };
+  var out = { list: [], docs: docs, work: 0, priv: 0, empty: 0, held: held };
   order.forEach(function (k) {
     var r = recs[k];
     if (r.skip === 'work') out.work++; else if (r.skip === 'private') out.priv++; else if (r.skip === 'empty') out.empty++;
-    else out.list.push({ k: r.k, at: nwiBackfillAt_(r.day, r.hhmm), ids: r.ids });
+    else { var item = { k: r.k, at: nwiBackfillAt_(r.day, r.hhmm), ids: r.ids }; if (r.nosort) item.nosort = true; out.list.push(item); }
   });
   out.list.sort(function (a, b) { return a.at < b.at ? -1 : a.at > b.at ? 1 : (a.k < b.k ? -1 : a.k > b.k ? 1 : 0); });
   return out;
@@ -162,6 +177,7 @@ function nwiBackfillStep_() {
     var r = list[i];
     var needBd = r.ids.some(function (id) { return !written[id]; });
     var needSort = sortOn && !(done[r.k] || queued[r.k] || r.ids.some(function (id) { return done[id] || queued[id]; }));
+    if (needSort && r.nosort) { nwiLog_(r.k, '', '', '', 'backfill: not sorted: file name unknown (a recording in parts)'); needSort = false; }
     if (!needBd && !needSort) { already++; continue; }
     var item = { ids: r.ids, at: r.at, first: now, last: now - settle - 1000 };
     var size = JSON.stringify(item).length + r.k.length + 10;

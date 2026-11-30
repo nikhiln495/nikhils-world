@@ -776,7 +776,7 @@ function partBackfill() {
   eq(idx[3].ids, ['idD1', 'idD2'], '...and so are older entries that name their _p001 and _p002 files');
   eq(idx[1].at, '2026-11-16T23:39:00.000Z', 'its time is the entry\'s own (2:39 PM on Nov 16, Alaska time)');
   ok(env.props.SORT_DONE_0.split(',').includes(ID_SKI), 'the Nov 26, 3:45 PM file is in SORT_DONE before the backfill starts');
-  ok(bfLog(env)[0].startsWith('backfill: reading the transcript docs from 2026-11-16') && bfLog(env).some(r => /22 recordings found in 2 transcript doc\(s\) from 2026-11-16 \(left out: 1 work, 1 private, 0 with no words\)/.test(r)), 'the log sheet says what it found → ' + bfLog(env).join(' | '));
+  ok(bfLog(env)[0].startsWith('backfill: reading the transcript docs from 2026-11-16') && bfLog(env).some(r => /22 recordings found in 2 transcript doc\(s\) from 2026-11-16 \(left out: 1 work, 1 private, 0 with no words, 0 parts held: file name unknown\)/.test(r)), 'the log sheet says what it found → ' + bfLog(env).join(' | '));
   const cur1 = JSON.parse(env.props.BACKFILL_CURSOR);
   ok(cur1.n === 7 && !cur1.done && cur1.total === 22, 'the first step takes 7 recordings (the queue already holds 1 of the 8) → ' + JSON.stringify(cur1));
   const q1 = JSON.parse(env.props.SORT_QUEUE);
@@ -882,6 +882,7 @@ function partBackfill() {
     const e8 = bfEnv();
     const many = Array.from({ length: 220 }, (_, i) => 'part' + String(i).padStart(3, '0') + 'xxxxxxxxxxxxxxxxxxxxxxxxxxxx');
     e8.docs[AUTO_DOC].children.splice(1, 0, ...[{ text: '(voice memo, 6:00 AM, 1 min 0 s, automatic draft, speakers as heard)\nNote, a very long recording.\n' + SRCL(many[0]), heading: 'NORMAL' }].concat(many.slice(1).map(id => ({ text: '(continued, part 2, 1 s)\nmore.\n' + SRCL(id), heading: 'NORMAL' }))).map(c => Object.assign({ attrs: {}, doc: e8.docs[AUTO_DOC] }, c)));
+    many.forEach((id, i) => e8.addFile({ id, name: '20261116T150000Z_Long_p' + String(i + 1).padStart(3, '0') + '.m4a', mime: 'audio/x-m4a', size: 4000, parent: e8.done.getId() })); // since Nov 30 a continuation is matched by its file name
     e8.run('backfillVoiceMemos');
     for (let i = 0; i < 8 && !JSON.parse(e8.props.BACKFILL_CURSOR).done; i++) e8.run('runVoiceInbox');
     ok(JSON.parse(e8.props.BACKFILL_CURSOR).done && e8.logRows().some(r => /too many parts to queue for sorting; not sorted/.test(r[5])) && e8.bdTexts().some(x => /a very long recording/.test(x)), 'a recording with too many parts to queue still gets its Brain Dump line; the log says it is not sorted');
@@ -1285,6 +1286,33 @@ function partReviewFixes40() {
     const bd = env.bdTexts(), at = (w) => bd.findIndex(x => x.includes('Part ' + w + ' words here.'));
     ok(at('one') >= 0 && at('two') === at('one') + 1 && at('three') === at('two') + 1, 'parts 1, 2, 3 are three lines in that order, one after the other → ' + [at('one'), at('two'), at('three')].join(','));
     ok(bd[at('two')].startsWith('(continued)') && bd[at('three')].startsWith('(continued)'), 'parts 2 and 3 say (continued)');
+  }
+
+  console.log('\n[R40-X4/C5. Backfill: a continuation goes with its own recording (from its file name); a part whose name cannot be read is not sorted]');
+  {
+    const env = sortEnv({ now: '2026-11-29T20:00:00Z' });
+    const CUR = 'docCur';
+    const hdr = (t, extra) => '(voice memo, ' + t + ', 5 min 0 s' + (extra || '') + ', automatic draft, speakers as heard)';
+    env.docs[AUTO_DOC].children = [H1('Fri, Nov 20, 2026'), { text: hdr('10:00 AM', ', part 1 of 2') + '\nRun part one words.\n' + SRCL('rP1'), heading: 'NORMAL' },
+      { text: hdr('11:00 AM', ', part 1 of 2') + '\nLost name part one.\n' + SRCL('lost1'), heading: 'NORMAL' }].map(c => Object.assign({ attrs: {}, doc: env.docs[AUTO_DOC] }, c));
+    mkDoc(env, CUR, 'NW Inbox — Automatic Voice Memo Transcripts (2)', [H1('Fri, Nov 20, 2026'),
+      { text: hdr('10:15 AM') + '\nA different memo about the shop.\n' + SRCL('m1'), heading: 'NORMAL' },
+      { text: '(continued, part 2 of 2, 10:05 AM, 2 min 0 s)\nRun part two words.\n' + SRCL('rP2'), heading: 'NORMAL' },
+      { text: '(continued, part 2 of 2, 11:05 AM, 1 min 0 s)\nLost name part two.\n' + SRCL('lost2'), heading: 'NORMAL' }]);
+    env.props.TRANSCRIPTS_DOC_IDS = AUTO_DOC + ',' + CUR; env.props.TRANSCRIPTS_DOC_ID = CUR;
+    const f = (id, name) => env.addFile({ id, name, mime: 'audio/x-m4a', size: 4000, parent: env.done.getId() });
+    f('rP1', '20261120T190000Z_Run_p001.m4a'); f('rP2', '20261120T190000Z_Run_p002.m4a'); f('m1', '20261120 101500-M1.m4a');
+    const scan = env.run('(function () { return JSON.stringify(nwiBackfillScan_("2026-11-16")); })');
+    const list = JSON.parse(scan).list, by = (k) => list.find(r => r.k === k) || {};
+    eq(by('20261120T190000Z_Run').ids, ['rP1', 'rP2'], 'part 2, written in the next doc under another memo, goes with its own recording (read from its file name)');
+    eq(by('m1').ids, ['m1'], 'the memo it sits under keeps only its own file');
+    ok(!list.some(r => (r.ids || []).includes('lost2') && r.ids.includes('m1')), 'a part whose file name cannot be read is never added to another recording');
+    const lost = list.filter(r => (r.ids || []).some(id => /^lost/.test(id)));
+    ok(lost.length > 0 && lost.every(r => r.nosort), 'a recording in parts whose file name cannot be read is marked not to be sorted');
+    env.run('backfillVoiceMemos'); for (let i = 0; i < 4; i++) env.run('backfillVoiceMemos');
+    const q = JSON.parse(env.props.SORT_QUEUE || '{}'), done = env.run('(function () { return nwiGetList_("SORT_DONE"); })');
+    ok(!Object.keys(q).some(k => q[k].ids.some(id => /^lost/.test(id))) && !done.some(k => /^lost/.test(k)), 'it is not queued for sorting');
+    ok(env.logRows().some(r => /not sorted: file name unknown/.test(r[5])), 'the log says "not sorted: file name unknown"');
   }
 }
 partReviewFixes40();
