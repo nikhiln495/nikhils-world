@@ -1159,6 +1159,29 @@ t('RX3. the private log sheet is never moved into a folder (a shared folder woul
   ok(env.drive.files[id].parent === 'root' && moves.length === 0, 'the new log sheet is not moved; it stays in the root of My Drive');
   ok(/My Drive/.test(env.log.logs.join('\n')), 'setup says where it is');
 });
+t('RX4. "ignore" undoes only what the consolidator added: an outcome on his prediction, an update or a done mark on his task', () => {
+  const env = cEnv().setup(); env.bucketList = [SPARK, WEEK, INBOX_BUCKET, DROPPED_BUCKET];
+  env.fsPut('practice_log_2026_11_28', { date: '2026-11-28', entries: [
+    { id: 'e_ticket', time: '09:00', practiceId: 'prediction-log', prediction: 'I will probably get a parking ticket', stepNotes: [{ step: 1, text: 'Prediction', note: 'I will probably get a parking ticket' }] } ] });
+  env.setBd([{ h: TODAY }, "no ticket fortunately, all good (from Nikhil's World, 12:00 PM)", "the dentist moved my visit to Friday, so book the dentist is updated (from Nikhil's World, 12:05 PM)", "renew passport: the new passport came today (from Nikhil's World, 12:10 PM)"]);
+  env.say(/no ticket fortunately/, [
+    item({ kind: 'outcome', confidence: 0.9, quote: 'no ticket fortunately, all good', summary: 'no ticket', prediction_ids: ['e_ticket'], outcome: 'no ticket fortunately', result: "didn't", after: 2 }),
+    item({ kind: 'task_update', confidence: 0.9, quote: 'the dentist moved my visit to Friday', summary: 'moved', match_tasks: ['Book the dentist'] }),
+    item({ kind: 'done', confidence: 0.95, quote: 'the new passport came today', summary: 'done', match_tasks: ['Renew passport'] }),
+  ]);
+  env.go();
+  const pred = () => env.fsVal('practice_log_2026_11_28').entries.find(x => x.id === 'e_ticket');
+  const dentist = () => env.ledgerObjs().find(r => r.Parent_Task === 'Book the dentist'), passport = () => env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport');
+  ok(pred().outcome === 'no ticket fortunately' && /moved my visit/.test(dentist().Comments) && passport().Done === true, 'filed: the outcome, the update and the done mark → ' + env.rows().map(r => r.Status + ':' + r.Went_To).join(' | '));
+  setCorrect(env, () => true, 'ignore');
+  env.go();
+  const p = pred();
+  ok(!p.deleted && p.prediction === 'I will probably get a parking ticket', 'his prediction is not hidden (no deleted marker)');
+  ok(p.outcome === undefined && p.result === undefined && p.after === undefined && p.stepNotes.map(x => x.step).join() === '1', '...only the outcome the consolidator added is taken back');
+  ok(dentist().Bucket === WEEK && dentist().Comments === 'old note', 'the task he had keeps its Bucket; only the update line the consolidator added is taken out');
+  ok(passport().Done === false && passport().Completed_At === '' && passport().Bucket === WEEK, 'the done mark the consolidator made is taken back; the Bucket is untouched');
+  ok(env.ledger().length === LROWS.length + 1, 'no row removed');
+});
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
 else {

@@ -529,10 +529,10 @@ function nwcTask_(u, it, live) {
     var t = cands[0];
     if (nwcHasMark_(t, it.quote)) return { status: 'ignored', went: 'already filed', note: 'this comment is already on "' + t.task + '"' };
     if (NWC.formulaCols.Comments) return { status: 'check', went: '', note: 'the Comments column holds formulas, so nothing was written' };
-    var row = t.rows[0];
-    if (live) nwcSetCells_(L, [nwcCommentCell_(row, nwcCommentLine_(u, it.quote))]);
+    var row = t.rows[0], cl = nwcCommentLine_(u, it.quote);
+    if (live) nwcSetCells_(L, [nwcCommentCell_(row, cl)]);
     NWC.ledger = null;
-    return nwcResult_(live, 'Ledger: comment on "' + t.task + '" (row ' + row.row + ')', 'add a comment to the Ledger task "' + t.task + '" instead of a new task', { ledger: { task: t.task, rows: [row.row] } });
+    return nwcResult_(live, 'Ledger: comment on "' + t.task + '" (row ' + row.row + ')', 'add a comment to the Ledger task "' + t.task + '" instead of a new task', { ledger: { task: t.task, rows: [row.row], added: false, comment: cl } });
   }
   var already = L.rows.some(function (r) { return nwcNorm_(r.Parent_Task) === nwcNorm_(title) && String(r.Comments || '').indexOf(nwcQuoteMark_(it.quote)) >= 0; });
   if (already) return { status: 'ignored', went: 'already filed', note: 'this task is already in the Ledger' };
@@ -559,7 +559,7 @@ function nwcTask_(u, it, live) {
   NWC.ledger = null;
   var rowNums = rows.map(function (r, i) { return first + i; });
   return nwcResult_(live, 'Ledger: new task "' + title + '", rows ' + rowNums[0] + (rowNums.length > 1 ? '–' + rowNums[rowNums.length - 1] : ''),
-    'add ' + rows.length + ' row' + (rows.length > 1 ? 's' : '') + ' to the Ledger for "' + title + '"', { ledger: { task: title, rows: rowNums } }, notes.join('; '));
+    'add ' + rows.length + ' row' + (rows.length > 1 ? 's' : '') + ' to the Ledger for "' + title + '"', { ledger: { task: title, rows: rowNums, added: true } }, notes.join('; '));
 }
 
 // ── task_update ──
@@ -570,10 +570,10 @@ function nwcTaskUpdate_(u, it, live) {
   if (nwcHasMark_(t, it.quote)) return { status: 'ignored', went: 'already filed', note: 'this update is already on "' + t.task + '"' };
   if (!nwcTied_(t.task, u.text)) return { status: 'check', went: '', note: 'the source does not name "' + t.task + '"' };
   if (NWC.formulaCols.Comments) return { status: 'check', went: '', note: 'the Comments column holds formulas, so nothing was written' };
-  var row = t.rows[0];
-  if (live) nwcSetCells_(L, [nwcCommentCell_(row, nwcCommentLine_(u, it.quote))]);
+  var row = t.rows[0], cl = nwcCommentLine_(u, it.quote);
+  if (live) nwcSetCells_(L, [nwcCommentCell_(row, cl)]);
   NWC.ledger = null;
-  return nwcResult_(live, 'Ledger: update added to "' + t.task + '" (row ' + row.row + ')', 'add this update to the Comments of "' + t.task + '"', { ledger: { task: t.task, rows: [row.row] } });
+  return nwcResult_(live, 'Ledger: update added to "' + t.task + '" (row ' + row.row + ')', 'add this update to the Comments of "' + t.task + '"', { ledger: { task: t.task, rows: [row.row], added: false, comment: cl } });
 }
 
 // ── done: an existing task was finished (the word "done" or evidence, such as a pasted conversation) ──
@@ -602,10 +602,11 @@ function nwcDone_(u, it, live) {
       if (hit.length !== 1) return { status: 'check', went: '', note: '"' + t.task + '" has ' + open.length + ' open steps and the source names none of them' };
       row = hit[0];
     }
-    cells = [{ col: 'Done', row: row.row, value: true }, { col: 'Completed_At', row: row.row, value: nwcStamp_(new Date()) }];
-    if (!NWC.formulaCols.Comments) cells.push(nwcCommentCell_(row, nwcCommentLine_(u, it.quote)));
+    var stamp = nwcStamp_(new Date()), dcl = nwcCommentLine_(u, it.quote);
+    cells = [{ col: 'Done', row: row.row, value: true }, { col: 'Completed_At', row: row.row, value: stamp }];
+    if (!NWC.formulaCols.Comments) cells.push(nwcCommentCell_(row, dcl));
     went = 'Ledger: "' + t.task + '" row ' + row.row + ' marked done'; would = 'mark the Ledger task "' + t.task + '" (row ' + row.row + ') done';
-    where.ledger = { task: t.task, rows: [row.row] };
+    where.ledger = { task: t.task, rows: [row.row], added: false, comment: NWC.formulaCols.Comments ? '' : dcl, done: { stamp: stamp, prev: row.Completed_At || '' } };
   } else return { status: 'check', went: '', note: 'no open Ledger task matches this finished item' + (line ? '; the task line was left as it is' : '') }; // Nov 30, 2026: no done row is added from a task line alone
   if (live && cells) { nwcSetCells_(L, cells); NWC.ledger = null; }
   if (line) {
@@ -717,7 +718,7 @@ function nwcApp_(u, it, live) {
     if (twin && (!win || twin.win)) return { status: 'ignored', went: 'already filed', note: 'Nikhil\'s World already has these words as a ' + (twin.win ? 'win' : 'joy') };
     if (twin && win) { // the joy that was filed first is also a win
       if (live) nwcFsWrite_(key, skeleton, function (v) { var h = (v.entries || []).filter(function (e) { return e && e.id === twin.id; })[0]; if (!h || h.win) return 0; h.edits = (h.edits || []).concat([{ at: new Date(now).toISOString(), field: 'win', from: null }]); h.win = true; h.u = now; return 1; });
-      return nwcResult_(live, 'Nikhil\'s World: an earlier joy is now also a win', 'mark the earlier joy with the same words as a win', { fs: { key: key, id: twin.id, kind: 'joy' } });
+      return nwcResult_(live, 'Nikhil\'s World: an earlier joy is now also a win', 'mark the earlier joy with the same words as a win', { fs: { key: key, id: twin.id, kind: 'joy', added: false, win: true } });
     }
     entry = { id: jid, at: atIso, time: time, what: what, who: it.who, approx: true, source: u.srcKey, consolidator: src, device: NWC_DEVICE, u: now };
     if (win) entry.win = true;
@@ -784,7 +785,7 @@ function nwcApp_(u, it, live) {
       if (!changed) return { status: 'ignored', went: 'left alone', note: 'that prediction already has its outcome' };
       if (withCap) nwcCapture_(mk, [cap('predict outcome:', said + (result ? ' (' + result + ')' : ''), w.id + ':outcome')]);
     }
-    return nwcResult_(live, 'Nikhil\'s World: outcome added to the prediction "' + nwcClip_(w.text, 60) + '"', 'fill in the outcome of the prediction "' + nwcClip_(w.text, 60) + '" (' + (result || 'no result') + ')', { fs: { key: ckey, id: w.id, kind: 'outcome' } });
+    return nwcResult_(live, 'Nikhil\'s World: outcome added to the prediction "' + nwcClip_(w.text, 60) + '"', 'fill in the outcome of the prediction "' + nwcClip_(w.text, 60) + '" (' + (result || 'no result') + ')', { fs: { key: ckey, id: w.id, kind: 'outcome', added: false, values: { outcome: said, result: result, after: it.after } } });
   }
   var entries = Array.isArray(entry) ? entry : [entry];
   if (live) {
@@ -797,7 +798,7 @@ function nwcApp_(u, it, live) {
     if (capLine) nwcCapture_(mk, [capLine]);
   }
   return nwcResult_(live, 'Nikhil\'s World: ' + (kind === 'win' ? 'a win (joy with win: true)' : kind === 'went_wrong' ? 'Went wrong' : kind === 'rep' ? 'practice rep ' + what : kind) + ' ' + nwcClip_(what, 60),
-    'file a ' + (kind === 'win' ? 'win' : kind) + ' in Nikhil\'s World: ' + nwcClip_(what, 60), { fs: { key: key, id: entries[0].id, kind: kind } });
+    'file a ' + (kind === 'win' ? 'win' : kind) + ' in Nikhil\'s World: ' + nwcClip_(what, 60), { fs: { key: key, id: entries[0].id, ids: entries.map(function (x) { return x.id; }), kind: kind, added: true } });
 }
 // Writes through the outside-writer path of Sort.gs (plain docs only, merged by id, never over 900,000 bytes, read again when
 // the doc changed while writing). A doc the writer cannot take is a permanent problem (check); anything else is tried again next run.
@@ -1329,33 +1330,67 @@ function nwcApplyCorrections_() {
     try { nwcAddCorrection_(r, value, plan); } catch (e) { NWC.notes.push('correction not learned: ' + e.message); }
   });
 }
-// A filed item that he corrected: a comment on the Ledger row (and the dropped Bucket for ignore / not mine), or the app item marked
-// through the same outside writer. Nothing is deleted.
+// A filed item that he corrected. What the consolidator added itself (rows of a new task, a new entry in Nikhil's World) gets the
+// comment "Corrected by Nikhil: …" and, for ignore / not mine, the dropped Bucket or a deleted marker (kept, not removed). A change it
+// made to something of his (an update or done mark on his task, an outcome on his prediction, a win mark on his joy) is taken back on
+// ignore, not mine or wrong task: only those fields, and only while they still hold what the consolidator wrote (Nov 30, 2026: until
+// then ignoring an outcome hid his prediction, and ignoring an update moved his task to the dropped Bucket).
 function nwcCorrectFiled_(plan, value, row) {
-  var w = plan.where, ignore = /^(ignore|not mine)$/.test(value), out = 'corrected: ' + value;
+  var w = plan.where, ignore = /^(ignore|not mine)$/.test(value), undo = /^(ignore|not mine|wrong task)$/.test(value), out = 'corrected: ' + value;
   if (w.ledger && w.ledger.rows && w.ledger.rows.length) {
-    var L = nwcReadLedger_(), cells = [], dropped = nwcBucketList_(L).dropped;
+    var L = nwcReadLedger_(), cells = [], dropped = nwcBucketList_(L).dropped, took = [];
     w.ledger.rows.forEach(function (n, i) {
       var r = L.rows.filter(function (x) { return x.row === n && nwcNorm_(x.Parent_Task) === nwcNorm_(w.ledger.task); })[0];
       if (!r) return;
-      if (i === 0) cells.push(nwcCommentCell_(r, 'Corrected by Nikhil: ' + value));
-      if (ignore && dropped) cells.push({ col: 'Bucket', row: n, value: dropped });
+      if (w.ledger.added === true || !undo) {
+        if (i === 0) cells.push(nwcCommentCell_(r, 'Corrected by Nikhil: ' + value));
+        if (ignore && dropped && w.ledger.added === true) cells.push({ col: 'Bucket', row: n, value: dropped });
+        return;
+      }
+      if (w.ledger.comment && String(r.Comments || '').indexOf(w.ledger.comment) >= 0) {
+        var c = String(r.Comments), at = c.lastIndexOf(w.ledger.comment);
+        cells.push({ col: 'Comments', row: n, value: (c.slice(0, at) + c.slice(at + w.ledger.comment.length)).replace(/\n$/, '').replace(/\n\n/, '\n') });
+        took.push('its comment line');
+      }
+      if (w.ledger.done && nwcIsDone_(r) && String(r.Completed_At || '') === w.ledger.done.stamp) {
+        cells.push({ col: 'Done', row: n, value: false }, { col: 'Completed_At', row: n, value: w.ledger.done.prev || '' });
+        took.push('the done mark');
+      }
     });
     if (cells.length) nwcSetCells_(L, cells);
     NWC.ledger = null;
-    out += ' (Ledger row' + (w.ledger.rows.length > 1 ? 's' : '') + ' ' + w.ledger.rows.join(', ') + (ignore && dropped ? ', Bucket set to "' + dropped + '"' : '') + ')';
+    out += took.length ? ' (Ledger row ' + w.ledger.rows.join(', ') + ': ' + took.join(' and ') + ' taken back)'
+      : ' (Ledger row' + (w.ledger.rows.length > 1 ? 's' : '') + ' ' + w.ledger.rows.join(', ') + (ignore && dropped && w.ledger.added === true ? ', Bucket set to "' + dropped + '"' : '') + ')';
   }
   if (w.fs) {
-    var now = Date.now(), n = nwcFsWrite_(w.fs.key, null, function (v) {
-      var hit = ((v && v.entries) || []).filter(function (e) { return e && e.id === w.fs.id; })[0];
-      if (!hit) return 0;
-      hit.edits = Array.isArray(hit.edits) ? hit.edits : [];
-      if (ignore) { hit.edits.push({ at: new Date(now).toISOString(), field: 'deleted', from: hit.deleted === undefined ? null : hit.deleted }); hit.deleted = true; }
-      hit.consolidatorCorrection = { value: value, at: new Date(now).toISOString() };
-      hit.u = now;
-      return 1;
+    var now = Date.now(), at = new Date(now).toISOString(), what = '';
+    var n = nwcFsWrite_(w.fs.key, null, function (v) {
+      var hits = ((v && v.entries) || []).filter(function (e) { return e && (e.id === w.fs.id || (w.fs.ids || []).indexOf(e.id) >= 0); });
+      if (!hits.length) return 0;
+      hits.forEach(function (hit) {
+        hit.edits = Array.isArray(hit.edits) ? hit.edits : [];
+        if (undo && w.fs.added === false && w.fs.values) { // an outcome on his prediction: back to how it was
+          var last = function (f) { var e = hit.edits.filter(function (x) { return x && x.field === f; }).pop(); return e ? e.from : null; };
+          ['outcome', 'result', 'after'].forEach(function (f) {
+            var mine = w.fs.values[f];
+            if (mine === '' || mine === null || mine === undefined || hit[f] !== mine) return;
+            var from = last(f); hit.edits.push({ at: at, field: f, from: hit[f] });
+            if (from === null || from === undefined) delete hit[f]; else hit[f] = from;
+          });
+          if (Array.isArray(hit.stepNotes)) hit.stepNotes = hit.stepNotes.filter(function (sn) { return !((Number(sn.step) === 3 && sn.note === w.fs.values.outcome) || (Number(sn.step) === 4 && sn.note === w.fs.values.result)); });
+          delete hit.outcomeConsolidator; what = 'its outcome taken back';
+        } else if (undo && w.fs.added === false && w.fs.win) { // the win mark on his joy
+          if (hit.win === true) { hit.edits.push({ at: at, field: 'win', from: true }); delete hit.win; }
+          what = 'the win mark taken back';
+        } else if (ignore && w.fs.added !== false) {
+          hit.edits.push({ at: at, field: 'deleted', from: hit.deleted === undefined ? null : hit.deleted }); hit.deleted = true; what = 'marked deleted, kept';
+        } else what = 'noted';
+        hit.consolidatorCorrection = { value: value, at: at };
+        hit.u = now;
+      });
+      return hits.length;
     });
-    out += n ? ' (Nikhil\'s World entry ' + (ignore ? 'marked deleted, kept' : 'noted') + ')' : ' (the entry was not found)';
+    out += n ? ' (Nikhil\'s World entry ' + what + ')' : ' (the entry was not found)';
   }
   return out;
 }
