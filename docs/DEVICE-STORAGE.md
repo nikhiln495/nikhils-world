@@ -35,7 +35,7 @@ The System tab meter shows three numbers (each at 2 bytes per character):
 |---|---|---|
 | Caches (can be read again) | `__nw_dump_hist` (Brain Dump history), `__nw_ledger_cache` (last Ledger read), and any key starting `__nw_cache:` | yes, only these |
 | Waiting to upload | `__nw_upload_queue`, the device copy of every key in it, `__nw_ledger_pending`, `__nw_dump_queue` (confidential: captures only; work captures moved to the database Nov 25), `__nw_dev_draft:*` | never |
-| Offline copy of your data | the device copy of every other key (so the app opens offline), the Ledger link, settings | never |
+| Offline copy of your data | the device copy of every other key (so the app opens offline), the Ledger link, settings, `__nw_open_times` (the last 20 opening times) | never |
 
 To add a cache: name it `__nw_cache:<name>` and write it with `nwDev.set`. It must be something that is read again
 from its source when missing (`nwDev.get(k, fallback)` must be able to start empty).
