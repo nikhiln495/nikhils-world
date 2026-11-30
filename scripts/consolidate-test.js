@@ -616,7 +616,7 @@ t('B4. the same worry in a voice memo and in the Brain Dump is filed once', () =
   ok(/already/i.test(env.rows()[0].Went_To), 'the log says it was already filed');
 });
 
-t('B5. closing a loop: evidence that finishes a task: line appends " - DONE" and marks the Ledger (or adds a done row)', () => {
+t('B5. closing a loop: evidence that finishes a task: line appends " - DONE" and marks the Ledger (no open row: check)', () => {
   const taskLine = "task: copy messenger messages with ski guy (from Nikhil's World, 1:10 PM)";
   const pointer = "paste: 23 lines, 1,619 characters, starts 'Ski guy: hey are we still on for tomorrow?…' (from Nikhil's World, 1:18 PM)";
   const full = 'Ski guy: hey are we still on for tomorrow?\nNikhil: yes, 9am at the trailhead\nSki guy: great see you then';
@@ -646,9 +646,9 @@ t('B5. closing a loop: evidence that finishes a task: line appends " - DONE" and
   // no Ledger row yet: one row, already done
   const e2 = cEnv({ rows: LROWS.filter(r => !/messenger/i.test(r.Parent_Task)) }).setup(); mk(e2);
   e2.go();
-  const added = e2.ledgerObjs().filter(r => /messenger/i.test(r.Parent_Task));
-  ok(added.length === 1 && added[0].Done === true && /^2026-11-29 13:30$/.test(added[0].Completed_At) && /yes, 9am at the trailhead/.test(added[0].Comments) && /consolidator/.test(added[0].Comments), 'no Ledger row: one row is added, already done, its Comments cite the evidence');
-  ok(e2.bdText().includes(taskLine + ' - DONE'), '...and the line still gets its " - DONE"');
+  // Changed on purpose (Nov 30, review Codex 6): with no open Ledger row a done item waits in the check list; no row is added, the line is left.
+  ok(e2.ledgerObjs().filter(r => /messenger/i.test(r.Parent_Task)).length === 0 && e2.rows().find(r => r.Kind === 'done').Status === 'check', 'no Ledger row: no row is added, it waits in the check list');
+  ok(e2.bdText().includes(taskLine) && !e2.bdText().includes(taskLine + ' - DONE'), '...and the line gets no " - DONE"');
 });
 
 t('B5b. " - DONE" is never added to a line that already ends in DONE, or one that changed since it was read', () => {
@@ -1080,6 +1080,37 @@ t('RC5. editing a Brain Dump paragraph (a typo fixed) does not file its reps aga
   e2.go();
   const day = Object.keys(e2.fs).filter(k => /^practice_log_/.test(k)).map(k => e2.fsVal(k).entries.filter(e => e.practiceId === 'pause-contain-return').length).reduce((a, b) => a + b, 0);
   ok(day === 2, 'a changed Drive paragraph: no new reps either → ' + day);
+});
+t('RC6. done: the task name must really match (not a short name inside a longer one), there must be one open row, the same task named twice is one match, and the 0.85 bar holds after a correction', () => {
+  const me = 'Nikhil <me@x.com>';
+  const rows = LROWS.concat([{ Done: false, Bucket: WEEK, Domain: 'Home', Parent_Task: 'Email Sam', Step_Num: 'Step 1', Step_Action: 'Email Sam' }, { Done: false, Bucket: WEEK, Domain: 'Home', Parent_Task: 'Laundry', Step_Num: 'Step 1', Step_Action: 'Laundry' }]);
+  const env = cEnv({ rows }).setup();
+  env.addMail({ id: 'm1', from: me, body: 'Email Sam about the landlord deposit: done, so that is finished.' });
+  env.say(/landlord deposit/, [item({ kind: 'done', confidence: 0.95, quote: 'Email Sam about the landlord deposit: done, so that is finished', summary: 'x', match_tasks: ['Email Sam about the landlord deposit'] })]);
+  env.go();
+  ok(env.ledgerObjs().find(r => r.Parent_Task === 'Email Sam').Done === false, '"Email Sam" is not marked done by "Email Sam about the landlord deposit"');
+  // a task: line whose words only contain a one-word task
+  const e2 = cEnv({ rows }).setup();
+  e2.setBd([{ h: TODAY }, "task: fold the laundry and put the sheets on the bed (from Nikhil's World, 1:10 PM)"]); e2.go();
+  e2.say(/sheets are on the bed now/, (u) => [item({ kind: 'done', confidence: 0.95, quote: 'the sheets are on the bed now', summary: 'x', task_lines: [ids(u, 'fold the laundry')] })]);
+  e2.bd.children.splice(1, 0, { text: "the sheets are on the bed now (from Nikhil's World, 1:20 PM)", heading: 'NORMAL', attrs: {}, doc: e2.bd });
+  e2.go();
+  ok(e2.ledgerObjs().find(r => r.Parent_Task === 'Laundry').Done === false, 'the one-word task "Laundry" is not marked done by a longer task line that contains the word');
+  ok(!e2.ledgerObjs().some(r => /fold the laundry/i.test(r.Parent_Task)) && e2.bdText().some(x => /fold the laundry/.test(x) && !/DONE/.test(x)), 'no open row matches: no done row is added and the line gets no " - DONE" (check)');
+  ok(e2.rows().find(r => r.Kind === 'done').Status === 'check', '...it waits in the check list');
+  // the same task named by the Ledger and by its Brain Dump line is one match
+  const e3 = cEnv().setup();
+  e3.setBd([{ h: TODAY }, "task: renew passport (from Nikhil's World, 1:10 PM)"]); e3.go();
+  e3.say(/new passport came/, (u) => [item({ kind: 'done', confidence: 0.95, quote: 'the new passport came today', summary: 'x', match_tasks: ['Renew passport'], task_lines: [ids(u, 'renew passport')] })]);
+  e3.bd.children.splice(1, 0, { text: "the new passport came today (from Nikhil's World, 1:20 PM)", heading: 'NORMAL', attrs: {}, doc: e3.bd });
+  e3.go();
+  ok(e3.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === true, 'the Ledger task and its Brain Dump line are the same task: one match, marked done → ' + e3.rows().map(r => r.Went_To).join(' | '));
+  // a correction to "done" does not lift an unsure match over the bar
+  const e4 = cEnv().setup();
+  e4.addMail({ id: 'm4', from: me, body: 'I think the passport thing might be sorted.' });
+  e4.say(/passport thing/, [item({ kind: 'done', confidence: 0.5, quote: 'I think the passport thing might be sorted', summary: 'x', match_tasks: ['Renew passport'] })]);
+  e4.go(); setCorrect(e4, () => true, 'done'); e4.go();
+  ok(e4.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === false && /0\.85|sure/.test(e4.rows()[0].Went_To), 'corrected to done, but the match was 0.5: nothing written, the row says why → ' + e4.rows()[0].Went_To);
 });
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand

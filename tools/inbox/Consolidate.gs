@@ -92,11 +92,13 @@ function nwcTied_(task, text) {
   tw.forEach(function (w) { if (xw.some(function (x) { return x === w || (Math.min(x.length, w.length) >= 4 && (x.indexOf(w) === 0 || w.indexOf(x) === 0)); })) hit++; });
   return hit / tw.length >= 0.5;
 }
+// Shared words / the MORE words of the two (Nov 30, 2026: it was the fewer, so "Email Sam" scored 1.0 against any longer name with
+// "email" and "Sam" in it, and a one-word task matched every line holding that word).
 function nwcSim_(a, b) {
   var x = nwcTokens_(a), y = nwcTokens_(b), nx = Object.keys(x).length, ny = Object.keys(y).length, c = 0;
   if (!nx || !ny) return 0;
   Object.keys(x).forEach(function (w) { if (y[w]) c++; });
-  return c / Math.min(nx, ny);
+  return c / Math.max(nx, ny);
 }
 
 // ── REST helpers (Sheets, Gmail): the script's own OAuth token, as his own account ──
@@ -283,8 +285,8 @@ function nwcTasksNamed_(L, names) {
   (names || []).forEach(function (n) {
     if (!n) return;
     var exact = tasks.filter(function (t) { return nwcNorm_(t.task) === nwcNorm_(n); });
-    var pick = exact.length ? exact : tasks.filter(function (t) { return nwcSim_(t.task, n) >= 0.9 && nwcSim_(n, t.task) >= 0.9; });
-    pick.forEach(function (t) { if (hits.indexOf(t) < 0) hits.push(t); });
+    var pick = exact.length ? exact : tasks.filter(function (t) { return nwcSim_(t.task, n) >= 0.9; });
+    pick.forEach(function (t) { if (!hits.some(function (h) { return nwcNorm_(h.task) === nwcNorm_(t.task); })) hits.push(t); }); // one task, however often it is named
   });
   return hits;
 }
@@ -584,8 +586,12 @@ function nwcDone_(u, it, live) {
   if (lines.length > 1) return { status: 'check', went: '', note: 'two possible task lines: ' + lines.map(function (l) { return l.text; }).join(' | ') };
   if (NWC.formulaCols.Done || NWC.formulaCols.Completed_At) return { status: 'check', went: '', note: 'the ' + (NWC.formulaCols.Done ? 'Done' : 'Completed_At') + ' column holds formulas, so nothing was written' };
   if (!('Done' in L.idx) || !('Completed_At' in L.idx)) return { status: 'check', went: '', note: 'the Ledger has no Done or Completed_At column' };
+  // The bar holds for a correction too: his correction says the kind, not that the match is sure (Nov 30, 2026: it set the score to 1).
+  var conf = it.origConfidence !== undefined ? it.origConfidence : it.confidence;
+  if (conf < 0.85) return { status: 'check', went: '', note: 'the match was ' + conf + ', below the bar of 0.85 for marking a task done; nothing written' };
   var line = lines[0] || null, cands = nwcTasksNamed_(L, it.match_tasks);
-  if (line) nwcOpenTasks_(L).forEach(function (t) { if (nwcSim_(nwcLineTitle_(line.text), t.task) >= 0.8 && cands.indexOf(t) < 0) cands.push(t); });
+  // The same task named by the Ledger and by its Brain Dump line is one task (until Nov 30, 2026 it counted as two matches).
+  if (line) nwcOpenTasks_(L).forEach(function (t) { if (nwcSim_(nwcLineTitle_(line.text), t.task) >= 0.8 && !cands.some(function (c) { return nwcNorm_(c.task) === nwcNorm_(t.task); })) cands.push(t); });
   if (cands.length > 1) return { status: 'check', went: '', note: 'two open tasks could match: ' + cands.map(function (t) { return t.task; }).join('; ') };
   var cells = null, went = '', would = '', where = { ledger: {} };
   if (cands.length === 1) {
@@ -602,19 +608,7 @@ function nwcDone_(u, it, live) {
     if (!NWC.formulaCols.Comments) cells.push(nwcCommentCell_(row, nwcCommentLine_(u, it.quote)));
     went = 'Ledger: "' + t.task + '" row ' + row.row + ' marked done'; would = 'mark the Ledger task "' + t.task + '" (row ' + row.row + ') done';
     where.ledger = { task: t.task, rows: [row.row] };
-  } else if (line) { // no Ledger row yet: one row, already marked done, its Comments cite the evidence
-    var title = nwcClip_(nwcLineTitle_(line.text), 120);
-    if (L.rows.some(function (r) { return nwcNorm_(r.Parent_Task) === nwcNorm_(title) && String(r.Comments || '').indexOf(nwcQuoteMark_(it.quote)) >= 0; })) return { status: 'ignored', went: 'already filed', note: 'the done row is already in the Ledger' };
-    if (NWC.formulaCols.Comments) return { status: 'check', went: '', note: 'the Comments column holds formulas, so nothing was written' };
-    var st = nwcLedgerStyle_(L), bucket = nwcBucketList_(L);
-    var rowFields = { Parent_Task: title, Step_Num: nwcStepValue_(st, 1), Step_Action: title, Bucket: bucket.done, Done: true, Completed_At: nwcStamp_(new Date()),
-      Comments: nwcCommentLine_(u, it.quote) + ' (finished: "' + nwcClip_(line.text, 120) + '")' };
-    var at = L.lastRow + 1;
-    went = 'Ledger: new row ' + at + ' for "' + title + '", already done'; would = 'add one Ledger row for "' + title + '", already marked done';
-    where.ledger = { task: title, rows: [at] };
-    if (live) nwcAppendRows_(L, [rowFields]);
-    NWC.ledger = null;
-  } else return { status: 'check', went: '', note: 'no open Ledger task matches this finished item' };
+  } else return { status: 'check', went: '', note: 'no open Ledger task matches this finished item' + (line ? '; the task line was left as it is' : '') }; // Nov 30, 2026: no done row is added from a task line alone
   if (live && cells) { nwcSetCells_(L, cells); NWC.ledger = null; }
   if (line) {
     where.bd = { docId: line.docId, hash: line.id, text: line.text, day: line.day };
@@ -1311,7 +1305,7 @@ function nwcApplyCorrections_() {
         if (!/^(ignore|not mine|wrong task)$/.test(value) && NWC_CORRECT_TO.indexOf(value) >= 0 && plan.it && plan.u) {
           if (live) { // file it as corrected: his word is the bar
             var u = nwcUnitFromPlan_(plan.u); u.text = plan.u.text; u.openLines = plan.lines || [];
-            var it = plan.it; it.kind = value; it.confidence = 1;
+            var it = plan.it; if (it.origConfidence === undefined) it.origConfidence = it.confidence; it.kind = value; it.confidence = 1;
             var res = nwcDecide_(u, it, 'corrected');
             went = 'corrected to ' + value + ': ' + (res.went || res.note || res.status); plan.where = res.where || plan.where;
           } else went = 'corrected to ' + value + ' (learned only: the dry run is on)';
