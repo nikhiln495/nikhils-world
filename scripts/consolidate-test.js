@@ -124,9 +124,13 @@ function installGmail(env) {
     if (env.gmailDown) return { code: 403, body: { error: { message: 'Gmail API has not been used in project nikhils-world before or it is disabled.' } } };
     let mm;
     if ((mm = /^messages\?(.*)$/.exec(m[1]))) {
-      const q = new URLSearchParams(mm[1]), after = Number((/after:(\d+)/.exec(q.get('q') || '') || [0, 0])[1]);
-      const list = env.mail.filter(x => x.internalDate / 1000 >= after).sort((a, b) => b.internalDate - a.internalDate);
-      return { code: 200, body: list.length ? { messages: list.map(x => ({ id: x.id, threadId: x.threadId || x.id })) } : {} };
+      // Like Gmail: newest first, maxResults a page (100 at most), a nextPageToken while more are left; after:/before: in seconds; -in:drafts.
+      const q = new URLSearchParams(mm[1]), qs = q.get('q') || '', after = Number((/after:(\d+)/.exec(qs) || [0, 0])[1]), before = Number((/before:(\d+)/.exec(qs) || [0, 0])[1]);
+      const list = env.mail.filter(x => x.internalDate / 1000 >= after && (!before || x.internalDate / 1000 < before) && !(x.draft && /-in:drafts/.test(qs))).sort((a, b) => b.internalDate - a.internalDate);
+      const size = Math.min(100, Number(q.get('maxResults')) || 100), from = Number(q.get('pageToken') || 0), page = list.slice(from, from + size);
+      const body = page.length ? { messages: page.map(x => ({ id: x.id, threadId: x.threadId || x.id })) } : {};
+      if (from + size < list.length) body.nextPageToken = String(from + size);
+      return { code: 200, body };
     }
     if ((mm = /^messages\/([^?]+)\?(.*)$/.exec(m[1]))) {
       const x = env.mail.find(y => y.id === mm[1]);
@@ -163,9 +167,10 @@ function cEnv(opts = {}) {
   env.driveQueries = [];
   env.ctx.DriveApp.searchFiles = (q) => {
     env.driveQueries.push(q);
-    const since = Date.parse((/modifiedDate > '([^']+)'/.exec(q) || [0, '1970-01-01'])[1]);
+    const since = Date.parse((/modifiedDate > '([^']+)'/.exec(q) || [0, '1970-01-01'])[1]), until = Date.parse((/modifiedDate <= '([^']+)'/.exec(q) || [0, '2100-01-01'])[1]);
     const mimes = (q.match(/mimeType = '([^']+)'/g) || []).map(x => /'([^']+)'/.exec(x)[1]);
-    const list = Object.values(env.drive.files).filter(r => r.updated && r.updated.getTime() > since && mimes.includes(r.mime) && !r.trashed && (r.owner === undefined || r.owner === 'me@x.com' || r.shared)).sort((a, b) => a.updated - b.updated);
+    const list = Object.values(env.drive.files).filter(r => r.updated && r.updated.getTime() > since && r.updated.getTime() <= until && mimes.includes(r.mime) && !r.trashed && (r.owner === undefined || r.owner === 'me@x.com' || r.shared)).sort((a, b) => a.updated - b.updated);
+    if (env.driveShuffle) list.reverse(); // Drive does not list by date
     let i = 0; return { hasNext: () => i < list.length, next: () => env.DriveApp.getFileById(list[i++].id) };
   };
   // The NW Inbox log folder, so the new log sheet can be put in the same place.
@@ -225,7 +230,7 @@ t('S2. Gmail is read-only: scope in appsscript.json, only GET calls, no send, la
   env.addMail({ id: 'm1', body: 'Can you call the plumber tomorrow?' });
   env.say(/plumber/, [taskItem({ quote: 'call the plumber tomorrow' })]);
   env.go();
-  ok(env.gmailCalls.length >= 2 && env.gmailCalls.every(c => c.method === 'get' && !/modify|send|trash|delete|labels|drafts|batch/.test(c.url)), 'every Gmail call is a GET of messages: ' + env.gmailCalls.length + ' calls');
+  ok(env.gmailCalls.length >= 2 && env.gmailCalls.every(c => c.method === 'get' && !/modify|send|trash|delete|labels|drafts|batch/.test(c.url.split('?')[0])), 'every Gmail call is a GET of messages: ' + env.gmailCalls.length + ' calls');
   const src = fs.readFileSync(path.join(__dirname, '..', 'tools', 'inbox', 'Consolidate.gs'), 'utf8');
   ok(!/GmailApp|setSharing|addEditor|addViewer|setTrashed|\.moveToTrash|\.setContent|DriveApp\.createFile/.test(src), 'Consolidate.gs has no GmailApp, sharing, trash or file creation calls');
 });
@@ -906,6 +911,41 @@ t('RX11. a correction never clears the Plan cell; a plan too long for a cell is 
   ok(lg[1][pi] !== '' && lg[1][pi] !== undefined, 'the correction did not clear the Plan cell');
 });
 
+t('RC2. Gmail: more than 500 new messages are all read (paged to the end, oldest first); drafts are never read; a listing too long for the page cap is narrowed', () => {
+  const env = cEnv({ props: { CONSOLIDATE_DAILY_MAX: '2000' } }).setup();
+  for (let i = 1; i <= 501; i++) env.addMail({ id: 'b' + i, subject: 'Note ' + i, body: 'Just saying hello number ' + i + '.', internalDate: Date.parse('2026-11-20T00:00:00Z') + i * 60000 });
+  env.addMail({ id: 'draft1', subject: 'draft', body: 'A draft I am still writing.', internalDate: Date.parse(NOW) - 1000, draft: true });
+  env.go(); env.go();
+  const seen = new Set(env.rows().map(r => (/^gmail:(b\d+):/.exec(r.Item_Id) || [])[1]).filter(Boolean));
+  ok(seen.size === 501, 'all 501 messages are read over two runs → ' + seen.size);
+  ok(!env.gmailCalls.some(c => /messages\/draft1/.test(c.url)) && env.gmailCalls.filter(c => /messages\?/.test(c.url)).every(c => /-in%3Adrafts|-in:drafts/.test(decodeURIComponent(c.url))), 'the listing leaves drafts out, and the draft is never fetched');
+  const e2 = cEnv({ props: { CONSOLIDATE_DAILY_MAX: '2000' } }).setup();
+  e2.ctx.NWC_GMAIL_PAGES = 2;
+  for (let i = 1; i <= 250; i++) e2.addMail({ id: 'p' + i, subject: 'P ' + i, body: 'Hello there number ' + i + '.', internalDate: Date.parse('2026-11-20T00:00:00Z') + i * 60000 });
+  e2.go(); e2.go(); e2.go();
+  const s2 = new Set(e2.rows().map(r => (/^gmail:(p\d+):/.exec(r.Item_Id) || [])[1]).filter(Boolean));
+  ok(s2.size === 250, 'with the page cap at 2 pages (200), 250 messages are still all read: the listing is narrowed to the oldest first → ' + s2.size);
+});
+t('RX9. Drive: past 600 files the listing is narrowed (no file is skipped); a file with many new chunks is read to the end before the cursor moves; a long paragraph is read in pieces', () => {
+  const env = cEnv({ props: { CONSOLIDATE_DAILY_MAX: '2000' } });
+  env.driveShuffle = true;
+  for (let i = 0; i < 650; i++) env.addFile({ name: 'note' + i + '.txt', mime: 'text/plain', text: 'old text ' + i, updated: new Date(Date.parse('2026-11-01T00:00:00Z') + i * 60000), owner: 'me@x.com' });
+  env.run('setupConsolidator'); env.props.CONSOLIDATE_DRY_RUN = 'false';
+  for (let k = 0; k < 4 && !/^done:/.test(env.props.CONSOLIDATE_DRIVE_BASELINE || ''); k++) env.go();
+  const state = env.gs[env.logId()].tabs.State;
+  ok(/^done:/.test(env.props.CONSOLIDATE_DRIVE_BASELINE || '') && state.filter(r => /^fi/.test(String(r[0]))).length === 650, 'the baseline is done only when all 650 files are recorded → ' + state.filter(r => /^fi/.test(String(r[0]))).length);
+  const e2 = cEnv({ props: { CONSOLIDATE_DAILY_MAX: '2000' } });
+  const doc = e2.newDoc('Long notes', ['Old line.'], { updated: new Date('2026-11-20T10:00:00Z'), owner: 'me@x.com' });
+  e2.run('setupConsolidator'); e2.props.CONSOLIDATE_DRY_RUN = 'false'; e2.go();
+  for (let i = 0; i < 5; i++) doc.children.push({ text: 'Chunk ' + i + ' ' + ('word' + i + ' ').repeat(1300), heading: 'NORMAL', attrs: {}, doc });
+  doc.children.push({ text: 'Long paragraph start ' + 'filler '.repeat(1200) + 'please renew the library card before Friday.', heading: 'NORMAL', attrs: {}, doc });
+  e2.drive.files[doc.id].updated = new Date('2026-11-29T23:00:00Z');
+  e2.say(/renew the library card/, [taskItem({ title: 'Renew the library card', steps: [{ action: 'Renew it' }], quote: 'please renew the library card before Friday' })]);
+  e2.go(); e2.go();
+  const sent = e2.gemCalls.map(c => c.body.contents[0].parts[0].text.split('<<<CONTENT')[1] || '').join('\n');
+  ok([0, 1, 2, 3, 4].every(i => sent.includes('Chunk ' + i)), 'all five new chunks are read (it stopped after three until now)');
+  ok(e2.ledgerObjs().some(r => r.Parent_Task === 'Renew the library card'), 'the end of a paragraph over 6,000 characters is read too (it was cut off)');
+});
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
 else {
