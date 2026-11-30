@@ -7,6 +7,9 @@
 //   fake.doc              { id, title, revision, paras: [{ text, style }] }
 //   fake.apiDisabled      'sheets' | 'docs' → 403 "API has not been used" for that API
 //   fake.docByTitle(t)    any doc by its title, including one the app created through Drive (files.create)
+//   Docs batchUpdate: insertText, updateParagraphStyle, deleteContentRange inside one paragraph ('deleteText'; a range that
+//   reaches a newline is recorded as 'FORBIDDEN' and not applied), updateTextStyle with a link ('link'). Headings get a
+//   headingId (h.fake1, …) as the real API gives one.
 const SHEET_ID = 'FAKE_SHEET_ID_0123456789abcdef';
 const DOC_ID = 'FAKE_DOC_ID_0123456789';
 
@@ -100,7 +103,11 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
     const out = [{ startIndex: 0, endIndex: 1, sectionBreak: {} }];
     d.paras.forEach(p => {
       const end = at + p.text.length + 1;
-      out.push({ startIndex: at, endIndex: end, paragraph: { elements: [{ startIndex: at, endIndex: end, textRun: { content: p.text + '\n' } }], paragraphStyle: { namedStyleType: p.style || 'NORMAL_TEXT' } } });
+      // A heading gets a stable headingId, as the real Docs API gives one (for #heading= links).
+      const style = p.style || 'NORMAL_TEXT';
+      if (/^HEADING_/.test(style) && !p.headingId) p.headingId = 'h.fake' + (F.nextHeading = (F.nextHeading || 0) + 1);
+      const ps = { namedStyleType: style, ...(/^HEADING_/.test(style) ? { headingId: p.headingId } : {}) };
+      out.push({ startIndex: at, endIndex: end, paragraph: { elements: [{ startIndex: at, endIndex: end, textRun: { content: p.text + '\n', ...(p.link ? { textStyle: { link: p.link } } : {}) } }], paragraphStyle: ps } });
       at = end;
     });
     return out;
@@ -125,6 +132,23 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
     let a = 1;
     d.paras.forEach(p => { const e = a + p.text.length + 1; if (a < end && e > start) p.style = style; a = e; });
   }
+  // Text removed inside one paragraph (its newline kept). A range that reaches a paragraph's newline would remove or join
+  // paragraphs: the app must never send one, so it is recorded as FORBIDDEN and not applied.
+  function applyDelete(d, start, end) {
+    let a = 1;
+    for (const p of d.paras) {
+      const e = a + p.text.length + 1;
+      if (start >= a && end <= e - 1 && start < end) { p.text = p.text.slice(0, start - a) + p.text.slice(end - a); return true; }
+      a = e;
+    }
+    return false;
+  }
+  // A link on text inside one paragraph (updateTextStyle with textStyle.link), kept on the paragraph for the tests.
+  function applyLink(d, start, end, link) {
+    let a = 1;
+    for (const p of d.paras) { const e = a + p.text.length + 1; if (start >= a && end <= e) { p.link = link; return true; } a = e; }
+    return false;
+  }
   async function docs(route, url, req) {
     if (F.apiDisabled === 'docs') return err(route, 403, 'Google Docs API has not been used in project 55888993304 before or it is disabled.', { status: 'PERMISSION_DENIED' });
     const u = new URL(url);
@@ -146,7 +170,17 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
       body.requests.forEach(r => {
         if (r.insertText) { applyInsert(d, r.insertText.location.index, r.insertText.text); F.writes.push({ api: 'docs', doc: d.id, kind: 'insertText', index: r.insertText.location.index, text: r.insertText.text }); }
         if (r.updateParagraphStyle) { applyStyle(d, r.updateParagraphStyle.range.startIndex, r.updateParagraphStyle.range.endIndex, r.updateParagraphStyle.paragraphStyle.namedStyleType); F.writes.push({ api: 'docs', doc: d.id, kind: 'style', range: r.updateParagraphStyle.range, style: r.updateParagraphStyle.paragraphStyle.namedStyleType }); }
-        if (r.deleteContentRange || r.replaceAllText) F.writes.push({ api: 'docs', doc: d.id, kind: 'FORBIDDEN', r });
+        if (r.deleteContentRange) {
+          const rg = r.deleteContentRange.range;
+          if (applyDelete(d, rg.startIndex, rg.endIndex)) F.writes.push({ api: 'docs', doc: d.id, kind: 'deleteText', range: rg });
+          else F.writes.push({ api: 'docs', doc: d.id, kind: 'FORBIDDEN', r });
+        }
+        if (r.updateTextStyle && r.updateTextStyle.textStyle && r.updateTextStyle.textStyle.link) {
+          const rg = r.updateTextStyle.range;
+          applyLink(d, rg.startIndex, rg.endIndex, r.updateTextStyle.textStyle.link);
+          F.writes.push({ api: 'docs', doc: d.id, kind: 'link', range: rg, link: r.updateTextStyle.textStyle.link });
+        }
+        if (r.replaceAllText) F.writes.push({ api: 'docs', doc: d.id, kind: 'FORBIDDEN', r });
       });
       d.revision++;
       return json(route, 200, { documentId: d.id, writeControl: { requiredRevisionId: 'rev' + d.revision } });
