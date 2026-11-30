@@ -210,7 +210,7 @@ const checks = {
 
 async function main() {
   let failed = 0;
-  try { assert.match(fs.readFileSync('CLAUDE.md', 'utf8'), /Every entry the app records can be edited later, including the date and time it happened\. A new entry type gets a date-and-time control and an edit path when it is added\./); }
+  try { assert.match(fs.readFileSync('CLAUDE.md', 'utf8'), /Every entry the app records can be edited later, including the date and time it happened, and can carry a note\. A new entry type gets a date-and-time control, a note field and an edit path when it is added\./); }
   catch (e) { failed++; console.error('Standing rule missing'); }
   for (const [name, check] of Object.entries(checks)) {
     if (process.argv[2] && !name.startsWith(process.argv[2])) continue;
