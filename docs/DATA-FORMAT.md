@@ -317,7 +317,13 @@ The paragraphs are found by their exact text, which ends with the app's time sta
 matches exactly one paragraph and they are still next to each other; then the text inside each paragraph is replaced (its
 newline kept) and extra lines are added right after the last one. A paragraph is never removed (an edit with fewer lines
 is `not-changed`), and nothing else in the Doc is touched. A paste is not changed in either Doc. Mark DONE appends
-` - DONE` to that line of the text (task: captures, and task: lines of a cascade). Joy, prediction, outcome and Went wrong
+` - DONE` to that line of the text (task: captures, and task: lines of a cascade).
+
+**Paste links (Nov 30, 2026).** A paste sent from now on starts in the Pastes doc with its own heading (`paste (from
+Nikhil's World, <time>)`, Heading 3), and its pointer line in the Brain Dump is a link to that heading
+(`https://docs.google.com/document/d/<Pastes doc id>/edit#heading=<headingId>`, read back from the Pastes doc after the
+write; the Pastes doc itself when the heading cannot be told apart). The capture keeps it as `pasteLink`. Pointer lines
+written before stay as they are. In the app, a paste shows its pointer line, with "Show full text" and the link. Joy, prediction, outcome and Went wrong
 edits keep adding an `edit:` line, as before.
 
 ## Went wrong (practice:wrong:<YYYY_MM>)

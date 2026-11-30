@@ -13074,7 +13074,7 @@ async function pDayItems(iso, playbook) {
   });
   joys.filter(j => j.iso === iso).forEach(j => items.push({ t: j.time || null, kind: 'Joy', title: (j.who || []).join(', ') || 'Joy', lines: [j.what], editor: { type: 'joy', entry: j, key: P_KEYS.joy(j.mk) } }));
   wrongs.forEach(w => items.push({ t: w.time || null, kind: 'Went wrong', title: w.what, lines: [w.did ? `What I did next: ${w.did}` : '', (w.who || []).length ? `Who was there: ${w.who.join(', ')}` : '', w.part ? `Which part: ${w.part}` : ''].filter(Boolean), editor: { type: 'wrong', entry: w, key: P_KEYS.wrong(w.mk) } }));
-  caps.forEach(c => items.push({ t: pHM(c.happenedAt || c.at) || null, kind: 'Brain Dump', title: c.status === 'sent' ? 'sent' : 'waiting', lines: [`${c.tag ? c.tag + ' ' : ''}${c.text}`], editor: { type: 'dump', entry: c, key: c.storageMonth || 'device' } }));
+  caps.forEach(c => items.push({ t: pHM(c.happenedAt || c.at) || null, kind: 'Brain Dump', title: c.status === 'sent' ? 'sent' : 'waiting', lines: [nwCapLong(c) ? nwCapLongLine(c) : `${c.tag ? c.tag + ' ' : ''}${c.text}`], editor: { type: 'dump', entry: c, key: c.storageMonth || 'device' } }));
   return { items: window.nwByTime(items, (x) => x.t), errors: [lg, ak, nt, rp, th, jy].filter(r => r.error).length };
 }
 const P_THREE_KIND = { checkin: 'Check-in', pick: 'Picked', done: 'Done', undone: 'Undone', appreciate: 'I appreciate that I', park: 'Parked', ack: 'Acknowledged' };
@@ -14312,7 +14312,17 @@ function nwDumpShape(text, tag, d = new Date(), words, cascade = false) {
 // The paragraphs to add (see nwDumpShape).
 const nwDumpParas = (text, tag, d = new Date(), words) => nwDumpShape(text, tag, d, words).paras;
 // What gets written, and where, for a doc read: { requests, heading, underToday }.
-function nwDumpPlan(doc, paras, now = new Date(), day = null) {
+// look (Nov 30): { firstHeading } styles the first paragraph as that heading (a paste's own heading in the Pastes doc, so a
+// link can point at it); { link } makes the first paragraph's text a link (a paste's pointer line in the Brain Dump).
+function nwDumpPlan(doc, paras, now = new Date(), day = null, look = null) {
+  const plan = nwDumpPlanBase(doc, paras, now, day);
+  if (!look || !paras.length) return plan;
+  const start = plan.bodyStart, first = paras[0].length;
+  if (look.firstHeading) plan.requests.push({ updateParagraphStyle: { range: { startIndex: start, endIndex: start + first + 1 }, paragraphStyle: { namedStyleType: look.firstHeading }, fields: 'namedStyleType' } });
+  if (look.link) plan.requests.push({ updateTextStyle: { range: { startIndex: start, endIndex: start + first }, textStyle: { link: { url: look.link } }, fields: 'link' } });
+  return plan;
+}
+function nwDumpPlanBase(doc, paras, now = new Date(), day = null) {
   const content = (doc.body && doc.body.content) || [];
   const para = (el) => el.paragraph;
   const textOf = (p) => ((p.elements || []).map(e => (e.textRun && e.textRun.content) || '').join('')).replace(/\n$/, '');
@@ -14324,7 +14334,7 @@ function nwDumpPlan(doc, paras, now = new Date(), day = null) {
     const hit = content.find(el => isHead(el) && textOf(para(el)).trim() === dayHead);
     if (hit) {
       const at = hit.endIndex;
-      return { heading: dayHead, underToday: dayHead === nwDumpHeading(now), requests: [
+      return { heading: dayHead, underToday: dayHead === nwDumpHeading(now), bodyStart: at, requests: [
         { insertText: { location: { index: at }, text: body } },
         { updateParagraphStyle: { range: { startIndex: at, endIndex: at + body.length }, paragraphStyle: { namedStyleType: 'NORMAL_TEXT' }, fields: 'namedStyleType' } },
       ] };
@@ -14334,13 +14344,13 @@ function nwDumpPlan(doc, paras, now = new Date(), day = null) {
   const head = nwDumpHeading(now);
   if (firstHeading && textOf(para(firstHeading)).trim() === head) {
     const at = firstHeading.endIndex;
-    return { heading: head, underToday: true, requests: [
+    return { heading: head, underToday: true, bodyStart: at, requests: [
       { insertText: { location: { index: at }, text: body } },
       { updateParagraphStyle: { range: { startIndex: at, endIndex: at + body.length }, paragraphStyle: { namedStyleType: 'NORMAL_TEXT' }, fields: 'namedStyleType' } },
     ] };
   }
   const text = `${head}\n${body}`;
-  return { heading: head, underToday: false, requests: [
+  return { heading: head, underToday: false, bodyStart: 1 + head.length + 1, requests: [
     { insertText: { location: { index: 1 }, text } },
     { updateParagraphStyle: { range: { startIndex: 1, endIndex: 1 + head.length + 1 }, paragraphStyle: { namedStyleType: 'HEADING_1' }, fields: 'namedStyleType' } },
     { updateParagraphStyle: { range: { startIndex: 1 + head.length + 1, endIndex: 1 + text.length }, paragraphStyle: { namedStyleType: 'NORMAL_TEXT' }, fields: 'namedStyleType' } },
@@ -14378,7 +14388,7 @@ async function nwDumpAdd(paras, now = new Date(), opts = {}) {
   let last = null;
   for (let tries = 0; tries < 3; tries++) {
     const doc = await nwDumpRead(f.id);
-    const plan = nwDumpPlan(doc, paras, now, opts.day || null);
+    const plan = nwDumpPlan(doc, paras, now, opts.day || null, opts.firstHeading || opts.link ? { firstHeading: opts.firstHeading, link: opts.link } : null);
     if (opts.dryRun) return { title: f.name, fallback: !!f.fallback, ...plan };
     try {
       await nwGFetch(`https://docs.googleapis.com/v1/documents/${f.id}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: plan.requests, writeControl: { requiredRevisionId: doc.revisionId } }) });
@@ -14517,8 +14527,17 @@ const nwCapSentParas = (c) => (Array.isArray(c.sentParas) ? c.sentParas : nwCapS
 const nwCapEditsMine = () => { const me = nwCapMe(); return nwCaptures().filter(c => c.docEdit && c.docEdit.status === 'waiting' && (c.onlyHere || c.docEdit.dev === me)); };
 // Top-level paragraphs of a Doc: { n, start, end, text } (text without its newline).
 const nwDocParaList = (doc) => ((doc.body && doc.body.content) || []).filter(el => el.paragraph).map((el, n) => ({
-  n, start: el.startIndex, end: el.endIndex, text: (el.paragraph.elements || []).map(e => (e.textRun && e.textRun.content) || '').join('').replace(/\n$/, ''),
+  n, start: el.startIndex, end: el.endIndex, headingId: (el.paragraph.paragraphStyle || {}).headingId || null, text: (el.paragraph.elements || []).map(e => (e.textRun && e.textRun.content) || '').join('').replace(/\n$/, ''),
 }));
+// A link to a paste's own heading in the Pastes doc (Google Docs opens it at that heading), read back after it was written.
+// Only when exactly one heading has its words; otherwise a link to the Pastes doc itself.
+async function nwPasteLink(docId, headText) {
+  const hits = nwDocParaList(await nwDumpRead(docId)).filter(p => p.text === headText && p.headingId);
+  return `https://docs.google.com/document/d/${docId}/edit${hits.length === 1 ? `#heading=${hits[0].headingId}` : ''}`;
+}
+// A long capture (a paste): the line the app shows for it, the pointer line without its stamp.
+const nwCapLong = (c) => !!nwDumpShape(c.text, c.tag, new Date(c.happenedAt || c.at), c.words).paste;
+const nwCapLongLine = (c) => String(nwDumpShape(c.text, c.tag, new Date(c.happenedAt || c.at), c.words).paras[0] || '').replace(/\s*\(from Nikhil's World[^)]*\)$/, '');
 // The Doc the capture went to: the one it recorded, else the Brain Dump (or Confidential) Doc of the month it was sent.
 async function nwDumpDocOf(c) {
   if (c.sentDoc && c.sentDoc.id) return { id: c.sentDoc.id, name: c.sentDoc.title || '' };
@@ -14612,6 +14631,7 @@ function NwCapExtras({ capture, tab, onChanged }) {
   const c = useCaptureNow(capture);
   const [busy, wrap] = window.useBusy();
   const [err, setErr] = useState('');
+  const [full, setFull] = useState(false);
   const tasks = nwCapTaskLines(c);
   const mark = (i) => wrap(async () => {
     setErr('');
@@ -14625,7 +14645,13 @@ function NwCapExtras({ capture, tab, onChanged }) {
   })();
   const line = nwDocEditLine(c);
   const open = tasks.filter(t => !nwIsDoneLine(t.line));
+  const long = nwCapLong(c);
   return <div data-nw-cap-extras>
+    {long && <div style={{ marginTop: 4 }}>
+      <button style={nwQuickBtn} aria-expanded={full} onClick={() => setFull(!full)}>{full ? 'Hide full text' : 'Show full text'}</button>
+      {c.pasteLink && <a href={c.pasteLink} target="_blank" rel="noopener noreferrer" style={{ marginLeft: 10, color: '#4ECDC4', fontSize: 13 }}>Open in the Pastes doc</a>}
+      {full && <div data-nw-cap-full style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 13, marginTop: 6 }}>{c.text}</div>}
+    </div>}
     {open.length > 0 && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
       {open.map(t => <button key={t.i} style={nwQuickBtn} disabled={busy} onClick={() => mark(t.i)}>{tasks.length > 1 ? `Mark DONE: ${t.line.replace(/^\s*task:\s*/i, '').slice(0, 30)}` : 'Mark DONE'}</button>)}
     </div>}
@@ -14655,13 +14681,15 @@ function nwDumpSendWaiting() {
           continue;
         }
         if (shape.paste && !c.pasted) {
-          // The full text first (once), then the pointer line in the Brain Dump.
-          await nwDumpAdd(shape.paste.paras, new Date(), { paste: true });
+          // The full text first (once), under its own heading, then the pointer line in the Brain Dump, linked to that
+          // heading (Nov 30, his Nov 29, 1:21 PM ask: from the pointer in Google Docs he could not get to the text).
+          const pw = await nwDumpAdd(shape.paste.paras, new Date(), { paste: true, firstHeading: 'HEADING_3' });
           c.pasted = true;
-          await nwCapMark(c, { pasted: true }).catch(() => {});
+          c.pasteLink = await nwPasteLink(pw.id, shape.paste.paras[0]).catch(() => null);
+          await nwCapMark(c, { pasted: true, ...(c.pasteLink ? { pasteLink: c.pasteLink } : {}) }).catch(() => {});
         }
         let w = null;
-        if (shape.paras.length) { w = await nwDumpAdd(shape.paras, new Date(), { day: c.day || null }); doc = { title: w.title, fallback: w.fallback }; }
+        if (shape.paras.length) { w = await nwDumpAdd(shape.paras, new Date(), { day: c.day || null, link: shape.paste && c.pasteLink ? c.pasteLink : null }); doc = { title: w.title, fallback: w.fallback }; }
         await nwCapMarkSent(c, w, shape.paste ? null : shape.paras).catch(() => {});
         sent++;
       } catch (e) { error = nwGErr(e, 'Docs'); break; }
@@ -14848,7 +14876,7 @@ function DumpPanel({ tab, onDone }) {
       <div style={{ ...nwQuickLabel, margin: '10px 0 4px' }}>CAPTURES</div>
       {!list.length ? <div style={{ fontSize: 13, color: '#9ca3af' }}>None yet.</div> : list.slice(0, shown).map(c => (
         <div key={c.id} data-nw-capture style={{ fontSize: 13, padding: '4px 0', borderBottom: '1px solid #262626', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
-          <span style={{ color: c.status === 'sent' ? '#86efac' : '#fbbf24' }}>{c.status === 'sent' ? 'sent' : c.onlyHere ? 'waiting, on this device only' : c.dev && c.dev !== me ? `saved · waiting for ${nwDevName(c.dev)} to add it to the Brain Dump doc (next time it opens this app with Google connected)` : 'saved · waiting to go in the Brain Dump doc'}</span> · {new Date(c.happenedAt || c.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} {nwDumpStamp(new Date(c.happenedAt || c.at))}{c.words && c.words !== 'mine' ? ` · ${c.words === 'ai' ? 'AI draft' : `words: ${c.words}`}` : ''} · {c.tag ? c.tag + ' ' : ''}{c.text}
+          <span style={{ color: c.status === 'sent' ? '#86efac' : '#fbbf24' }}>{c.status === 'sent' ? 'sent' : c.onlyHere ? 'waiting, on this device only' : c.dev && c.dev !== me ? `saved · waiting for ${nwDevName(c.dev)} to add it to the Brain Dump doc (next time it opens this app with Google connected)` : 'saved · waiting to go in the Brain Dump doc'}</span> · {new Date(c.happenedAt || c.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} {nwDumpStamp(new Date(c.happenedAt || c.at))}{c.words && c.words !== 'mine' ? ` · ${c.words === 'ai' ? 'AI draft' : `words: ${c.words}`}` : ''} · {nwCapLong(c) ? nwCapLongLine(c) : `${c.tag ? c.tag + ' ' : ''}${c.text}`}
           {editing === c.id ? <DumpEdit capture={c} tab={tab} onClose={() => setEditing(null)} /> : <div><button style={nwQuickBtn} onClick={() => setEditing(c.id)}>Edit</button></div>}
           {editing !== c.id && <NwCapExtras capture={c} tab={tab} />}
         </div>
@@ -15032,6 +15060,8 @@ function pDocParas(doc) {
     if (el.paragraph) {
       const txt = (el.paragraph.elements || []).map(e => (e.textRun && e.textRun.content) || '').join('').replace(/\n$/, '').trim();
       if (!txt) return;
+      // A paste's own heading in the Pastes doc (Nov 30) is not a day heading: the lines under it stay under the day.
+      if (/^HEADING_/.test((el.paragraph.paragraphStyle || {}).namedStyleType || '') && /\(from Nikhil's World[^)]*\)$/.test(txt)) return;
       if (/^HEADING_/.test((el.paragraph.paragraphStyle || {}).namedStyleType || '')) { head = txt; return; }
       out.push({ h: head, t: txt });
     } else if (el.table) (el.table.tableRows || []).forEach(r => (r.tableCells || []).forEach(c => walk(c.content)));

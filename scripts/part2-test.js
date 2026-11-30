@@ -218,6 +218,43 @@ const checks = {
     ok(await late.getByLabel('What happened because of it').count() === 1, 'a partly outcome has the field when editing');
     await finish(ctx, 'consequences');
   },
+
+  async 'paste link'() {
+    console.log('\n[Part 2 · 7. A paste\'s pointer line links to that paste\'s own heading in the Pastes doc; the app opens the full text]');
+    const fake = fakeWith([]);
+    const old = cap({ id: 'd_oldpaste', tag: '', text: Array.from({ length: 14 }, (_, i) => `TEST old paste line ${i + 1}`).join('\n'), pasted: true });
+    const ctx = await openPage({ now: NOW, fakeFirestore: seedCaps([old]), token: true, google: fake.handler });
+    const { page } = ctx;
+    await wait(page, 2500);
+    await page.locator('[data-nw-quick="dump"]').click();
+    await wait(page, 800);
+    const long = Array.from({ length: 13 }, (_, i) => `TEST new paste line ${i + 1}`).join('\n');
+    await page.locator('textarea[aria-label="Brain Dump text"]').fill(long);
+    await btn(page.locator('[data-nw-dump]'), 'Send').click();
+    await wait(page, 2500);
+    const pastes = fake.docByTitle('Brain Dump Pastes Nov 2026');
+    const head = pastes && pastes.paras.find(p => /^paste \(from Nikhil's World/.test(p.text));
+    ok(head && head.style === 'HEADING_3' && head.headingId, 'in the Pastes doc, the paste starts with its own heading → ' + JSON.stringify(head));
+    ok(pastes.paras.filter(p => /^TEST new paste line \d+$/.test(p.text)).length === 13, 'the full text is under it');
+    const pointer = fake.doc.paras.find(p => /^paste: 13 lines, /.test(p.text));
+    const url = head && `https://docs.google.com/document/d/${pastes.id}/edit#heading=${head.headingId}`;
+    ok(pointer && /^paste: 13 lines, \d+ characters, starts 'TEST new paste line 1' \(from Nikhil's World, \d+:\d\d AM\)$/.test(pointer.text), 'the pointer line reads as before → ' + (pointer && pointer.text));
+    ok(pointer && pointer.link && pointer.link.url === url, 'the pointer line links to that heading → ' + JSON.stringify(pointer && pointer.link));
+    const c = (await cloud(page, 'dump_captures_2026_11')).entries.find(e => /TEST new paste line 1/.test(e.text));
+    ok(c && c.pasted === true && c.pasteLink === url, 'the capture keeps the link');
+    ok(fake.writes.filter(w => w.kind === 'FORBIDDEN').length === 0, 'nothing removed in either Doc');
+    // In the app: the full text opens from the list, and the Pastes doc place is one tap away.
+    const row = page.locator('[data-nw-capture]').filter({ hasText: 'TEST new paste line 1' });
+    ok(!/TEST new paste line 13/.test(await row.innerText()), 'the list shows the paste closed');
+    await btn(row, 'Show full text').click();
+    ok(/TEST new paste line 13/.test(await row.innerText()), 'Show full text opens all of it');
+    ok(await row.getByRole('link', { name: 'Open in the Pastes doc' }).getAttribute('href') === url, 'and links to its place in the Pastes doc');
+    // An old paste (sent before this) keeps its pointer line as it is; the app still opens its full text.
+    const oldRow = page.locator('[data-nw-capture]').filter({ hasText: 'TEST old paste line 1' });
+    await btn(oldRow, 'Show full text').click();
+    ok(/TEST old paste line 14/.test(await oldRow.innerText()) && await oldRow.getByRole('link', { name: 'Open in the Pastes doc' }).count() === 0, 'an old paste: full text in the app, no link made up for it');
+    await finish(ctx, 'paste link');
+  },
 };
 
 async function main() {
