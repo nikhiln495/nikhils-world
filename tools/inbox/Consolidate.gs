@@ -95,7 +95,7 @@ function nwcInboxLog_(minutes, status) {
   try { nwcStateText_('run:last', nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm:ss') + ' ' + status); } catch (e) { Logger.log(status); }
 }
 function nwcIsLive_() { return nwcCfg_('CONSOLIDATE_DRY_RUN') === 'false'; }
-function nwcOut_() { return !!NWC_DEADLINE && Date.now() > NWC_DEADLINE; }
+function nwcOut_() { return !!NWC_DEADLINE && Date.now() >= NWC_DEADLINE; } // at the limit is past it (Nov 30, 2026: it was >)
 function nwcHash_(s, n) { return nwiSortHash_(s).slice(0, n || 8); }
 function nwcNorm_(s) { return nwiSortNorm_(s); }
 function nwcClip_(s, n) { return nwiSortClip_(s, n); }
@@ -427,6 +427,8 @@ function nwcGeminiUrl_() {
 }
 // One model call, counted against the day's cap. Throws { retry } when the model is busy (the unit is read again next run).
 function nwcCall_(parts, system, schema) {
+  // No new model call once the run's time is up (Nov 30, 2026: a call could start after a slow fetch had used the last of it).
+  if (nwcOut_()) { var o = new Error('time limit reached; carried on next run'); o.retry = true; throw o; }
   var day = nwcDay_(new Date()), calls = nwcGetJson_('CONSOLIDATE_CALLS', {});
   if (calls.day !== day) calls = { day: day, n: 0 };
   if (calls.n >= Number(nwcCfg_('CONSOLIDATE_DAILY_MAX'))) { var e = new Error('daily model cap'); e.cap = true; throw e; }
@@ -1454,7 +1456,12 @@ function nwcReplay_() {
 // ── The run ──
 function nwcBudgetOk_() {
   var used = nwcGetJson_('CONSOLIDATE_USED', {}), day = nwcDay_(new Date());
-  return !(used.day === day && Number(used.seconds) > Number(nwcCfg_('CONSOLIDATE_BUDGET_MINUTES')) * 60);
+  return nwcBudgetLeft_(used, day) > 0;
+}
+// Seconds of the day's budget left (CONSOLIDATE_BUDGET_MINUTES). Exactly used up is none left (Nov 30, 2026: it was > , so a run started).
+function nwcBudgetLeft_(used, day) {
+  used = used || nwcGetJson_('CONSOLIDATE_USED', {}); day = day || nwcDay_(new Date());
+  return Number(nwcCfg_('CONSOLIDATE_BUDGET_MINUTES')) * 60 - (used.day === day ? Number(used.seconds) || 0 : 0);
 }
 function nwcAddUsed_(seconds) {
   var used = nwcGetJson_('CONSOLIDATE_USED', {}), day = nwcDay_(new Date());
@@ -1474,7 +1481,8 @@ function nwcRun_(fromTrigger) {
   try {
     if (fromTrigger && !nwcBudgetOk_()) { nwcInboxLog_('', 'skipped: daily time budget (' + nwcCfg_('CONSOLIDATE_BUDGET_MINUTES') + ' minutes used today)'); return; }
     if (!nwcLogId_()) { nwiLog_('consolidator', '', '', '', 'not set up: run setupConsolidator() first'); return; }
-    NWC_DEADLINE = t0 + NWC_RUN_MS;
+    // The smaller of 4.5 minutes and what is left of the day's budget (a run by hand is not held to the day's budget).
+    NWC_DEADLINE = t0 + (fromTrigger ? Math.max(0, Math.min(NWC_RUN_MS, nwcBudgetLeft_() * 1000)) : NWC_RUN_MS);
     nwcLoadLog_(); nwcLoadRules_(); nwcReadLedger_();
     nwcApplyCorrections_();
     if (nwcIsLive_()) nwcReplay_();

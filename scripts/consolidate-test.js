@@ -1245,6 +1245,27 @@ t('RX10. a dry run writes only its own log: cursors, counts and time go to its S
   e2.go();
   ok(e2.ledgerObjs().filter(r => r.Parent_Task === 'Check the gutters').length === 1 && e2.rows()[0].Status === 'corrected', 'the next run files it, once');
 });
+t('RX12. no new work at or past a limit: the day\'s 45 minutes used exactly, a run whose time is up after fetching a mail, and the smaller of the day\'s time left and 4.5 minutes', () => {
+  const env = cEnv().setup();
+  env.addMail({ id: 'tl1', body: 'Hello there.' });
+  env.props.CONSOLIDATE_USED = JSON.stringify({ day: '2026-11-29', seconds: 2700 });
+  env.run('runConsolidator');
+  ok(env.gemCalls.length === 0 && env.gmailCalls.length === 0, 'exactly 45 minutes (2,700 s) used: the trigger run does nothing');
+  const e2 = cEnv().setup();
+  e2.addMail({ id: 'tl2', body: 'Please call the plumber about the sink.' });
+  e2.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]);
+  const base = e2.route; e2.route = (c) => { const r = base(c); if (/messages\/tl2\?format=full/.test(c.url)) e2.advance(271000); return r; };
+  e2.go();
+  ok(e2.gemCalls.length === 0, 'the clock passed 4.5 minutes while the mail was fetched: Gemini is not started');
+  e2.route = base; e2.go();
+  ok(e2.ledgerObjs().some(r => r.Parent_Task === 'Call the plumber'), 'the next run reads that mail (its cursor did not move)');
+  const e3 = cEnv().setup();
+  for (let i = 1; i <= 4; i++) e3.addMail({ id: 'tl3' + i, body: 'Hello number ' + i + '.', internalDate: Date.parse(NOW) - (10 - i) * 60000 });
+  e3.props.CONSOLIDATE_USED = JSON.stringify({ day: '2026-11-29', seconds: 2670 });   // 30 s of the day left
+  e3.gemMs = 20000;
+  e3.run('runConsolidator');
+  ok(e3.gemCalls.length === 2, '30 s of the day left and 20 s a call: 2 calls, not until 4.5 minutes → ' + e3.gemCalls.length);
+});
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
 else {
