@@ -371,7 +371,11 @@ the same docs and shapes as `Sort.gs`, with these differences:
 - Captures (the Brain Dump lines) are written only for `email` and `drive` items. A line he typed in the Brain Dump is never copied back.
 - Nothing from work (VINE, ASMP, STARR, RTI, students, teachers, mentors, study data, participants, the union) is ever written here.
 - A correction of an entry he made in the log sheet (Correct_To `ignore` or `not mine`) sets `deleted: true` (with
-  `edits: [{ at, field: "deleted", from }]`) and `consolidatorCorrection: { value, at }`. Nothing is removed.
+  `edits: [{ at, field: "deleted", from }]`) and `consolidatorCorrection: { value, at }`. Nothing is removed. Since Nov 30, 2026 that is
+  only for an entry the consolidator added; on his own entry it takes back only what it added (an outcome's `outcome`, `result`, `after`
+  and its step 3 and 4 notes, back to the `from` of their last edit; a `win` mark), while they still hold its values.
+- Since Nov 30, 2026 a rep's id comes from the source (doc, file or mail id), the practice and a hash of the quote, and a rep is not filed
+  when that day's `practice:log` has one for the practice with the same or nearly the same words.
 
 **Brain Dump lines it writes** (the Doc, not Firestore): a note, `<source>: <one-line summary> — <link> (consolidator, 1:30 PM)`, under
 today's heading, newest first; and, for a `task:` line that a paste or a later line finishes, ` - DONE` appended to the end of that one
@@ -382,23 +386,33 @@ First_Physical_Step` (step 1), `Hands_On_Mins, Waiting_Time, Deadline` (only if 
 Comments` (step 1). `Step_Num`, `Hands_On_Mins`, `Priority_Labels` and `Domain` follow the last 30 rows; `Bucket` is the value in the Bucket
 column's list that contains "Inbox" (else "Backlog"; else blank). `Comments` is `From <email|Drive|Brain Dump>, <Nov 29, 1:20 PM>:
 "<quote, 20 words at most>" (consolidator)`. A done item sets `Done` TRUE and `Completed_At` (`YYYY-MM-DD HH:mm`, local time) and adds that
-comment; a finished `task:` line with no Ledger row adds one row, already done. A column that holds formulas, `My_*`, `Pin`, `AI_Queue`,
+comment (since Nov 30, 2026 only with one open row for the task; a finished `task:` line with no Ledger row waits in the check list).
+Only his own sources (the Brain Dump, mail he sent, a file he owns) can mark a task done or add an update. A column that holds formulas (in
+any row, the heading row too), `My_*`, `Pin`, `AI_Queue`,
 `Flow_Order`, `Actual_Mins`, the Trello columns and any column not named here are never written; nothing is deleted or cleared.
 
-**The log sheet "NW Consolidator log"** (private, in the folder of "NW Inbox log"; not the Ledger spreadsheet):
+**The log sheet "NW Consolidator log"** (private, in the root of My Drive since Nov 30, 2026; not the Ledger spreadsheet):
 - `Log`: `Time, Source, Source_Link, Kind, Quote, Went_To, Confidence, Status, Correct_To, Note, Item_Id, Plan`. `Status` is `filed`, `check`
-  (the check list), `ignored`, `dry-run` (what would have happened) or `corrected`. `Went_To` says where it went or why it waits. `Note` is
+  (the check list), `ignored`, `dry-run` (what would have happened), `pending` (a correction made in the dry run, or one whose write
+  failed: filed later) or `corrected`. `Went_To` says where it went or why it waits. `Note` is
   his (the script never writes it). `Item_Id` is `<source>:<message id | paragraph hash | file id:paragraph hash>:<kind>:<quote hash>`
   (`…:ignored` and `…:none` for set-aside and empty items). `Plan` is JSON: `{ it: the item, u: the source in brief, where: { ledger: { task, rows }
-  | fs: { key, id, kind } | bd: { docId, day, text } }, lines? }`, enough to file it later (after a dry run) or to correct it.
+  | fs: { key, id, kind } | bd: { docId, day, text } }, lines? }`, enough to file it later (after a dry run) or to correct it. Since Nov 30,
+  2026 `where.ledger` also has `added` (true: rows it added), `comment` (the line it added) and `done: { stamp, prev }`; `where.fs` has
+  `added`, `ids`, `values` (an outcome) or `win`. A plan over 45,000 characters is `state:plan:<item id>:<n>` in the cell and its text in
+  n State rows `plan:<item id>#<k>`. A run reads `Log!A2:K` and a row's Plan only when it needs it.
 - `Learned_Rules`: `Date, Rule, Why`. A rule is `ignore sender: <address>`, `ignore domain: <domain>`, `ignore folder: <name>`, `ignore topic: <word>`;
   any other text is given to the model as a hint.
 - `Wins`: `Time, Source, Quote, Link` (work wins). `State`: `Key, Name, Updated, Count, Hashes` (the paragraph hashes seen per doc or file; a PDF
-  holds `pdf:<size>:<modified ms>`).
+  holds `pdf:<size>:<modified ms>`, or `pdf-partial` while it is read part way). Since Nov 30, 2026 also `prop:<name>` rows (in the dry run:
+  the values below, instead of Script Properties), `run:last` (the dry run's run line, instead of "NW Inbox log") and `plan:…` rows.
+- **Brain Dump note lines** carry a named range `nw-cons:<hash of the item id>`, so a note is never written twice.
 
 **Script Properties it keeps:** `CONSOLIDATE_CUR_GMAIL` (ms of the last message handled) and `CONSOLIDATE_GMAIL_TAIL` (ids handled at exactly that ms),
 `CONSOLIDATE_CUR_DRIVE` (ISO time), `CONSOLIDATE_DRIVE_BASELINE` (`running` or `done:<ISO start>`), `CONSOLIDATE_USED` (`{ day, seconds }`),
-`CONSOLIDATE_CALLS` (`{ day, n }`), `CONSOLIDATE_CORRECTIONS` (the last 200: `{ at, kind, to, was, quote, from, domain, folder, source }`).
+`CONSOLIDATE_CALLS` (`{ day, n }`), `CONSOLIDATE_CORRECTIONS_LIST` (since Nov 30, 2026, in pieces: the last 50, `{ at, kind, to, was (100
+characters at most), quote, from, domain, folder, source }`; the older single `CONSOLIDATE_CORRECTIONS` is still read). In the dry run these are
+in the State tab (`prop:<name>`); when it goes live a value only there is carried over.
 
 ## "Left to myself, I'd ___" (asks)
 
