@@ -91,6 +91,41 @@ const checks = {
     ok(devDoc.entries.find(x => x.id === 'f_test1').revisions[0].status === 'done', "this device's copy has the change");
     await finish(ctx, 'feedback status offline');
   },
+
+  async 'opening time'() {
+    console.log('\n[Phase 0 · 3. Opening time: "Opened in N.N s" on the System tab, the last 20 kept on this device only]');
+    const old = Array.from({ length: 25 }, (_, i) => ({ at: `2026-11-${String(i + 1).padStart(2, '0')}T18:00:00.000Z`, ms: 1000 + i * 10 }));
+    const ctx = await openSystem({ fakeFirestore: asDocs(F.base()), device: { __nw_open_times: JSON.stringify(old) } });
+    const { page } = ctx;
+    const box = page.locator('[data-nw-opened]');
+    ok(await box.count() === 1, 'the System tab has the opening time');
+    const t = await box.innerText();
+    const m = t.match(/Opened in (\d+\.\d) s/);
+    ok(!!m, 'it says "Opened in N.N s" → ' + t.split('\n')[0]);
+    const kept = await page.evaluate(() => JSON.parse(window.storage.dev.getItem('__nw_open_times') || 'null'));
+    ok(Array.isArray(kept) && kept.length === 20, 'this device keeps the last 20 → ' + (kept && kept.length));
+    const last = kept[kept.length - 1];
+    ok(last && typeof last.ms === 'number' && last.ms > 0 && typeof last.at === 'string' && kept[0].ms === 1060, 'the newest is last and the 6 oldest were dropped');
+    ok(m && Number(m[1]) === Math.round(last.ms / 100) / 10, 'the number shown is the one measured for this open (' + (last && last.ms) + ' ms)');
+    // The page measured it: from the start of loading (performance.timeOrigin) to the first screen drawn.
+    const nav = await page.evaluate(() => Math.round(performance.now()));
+    ok(last.ms <= nav, 'the value is not more than the time since the page started loading');
+    ok(/Last 20 opens on this device/.test(t) && /1\.1 s/.test(t), 'the earlier opens are listed → ' + (t.split('\n')[1] || ''));
+    // Never in the cloud.
+    const all = await page.evaluate(() => JSON.stringify([...window.__fakeDocs.values()]));
+    ok(!/__nw_open_times|"ms":1060/.test(all), 'nothing about opening times reaches the fake Firestore');
+    await finish(ctx, 'opening time');
+  },
+
+  async 'opening time hidden'() {
+    console.log('\n[Phase 0 · 3b. An open that started in the background is not counted (it was not measured)]');
+    const ctx = await openPage({ now: '2026-11-30T10:00:00', fakeFirestore: asDocs(F.base()), html: null });
+    const { page } = ctx;
+    await wait(page, 2500);
+    const r = await page.evaluate(() => nwOpenedRecord({ hidden: true }));
+    ok(r === null, 'a load that was hidden at any time before the first screen records nothing');
+    await finish(ctx, 'opening time hidden');
+  },
 };
 
 async function main() {

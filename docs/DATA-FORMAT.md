@@ -428,6 +428,9 @@ moved once (copy, read back, compare, then remove). How it works, what is a cach
   many parts the doc had.
 - `__nw_deleted` — `{ key: [markers] }`: this device's copy of each sealed log's `deleted` list.
 - `__nw_last_cloud_save`, `__nw_conflicts`, `__nw_dismissed_sizes` — for the status line and banners.
+- `__nw_open_times` — `[{ at (ISO), ms }]`, oldest first, the last 20 opens of the app on this device (Phase 0, Nov 30, 2026):
+  `ms` is measured from the start of loading (`performance.timeOrigin`) to the first screen drawn. An open that was hidden at
+  any time before the first screen is not counted. The System tab shows "Opened in N.N s" and the list. Never in Firestore.
 - `__nw_room_notes` — conflict copies made when the old `kaizen3:logs` device copy was tidied (one banner each).
 - `__nw_dump_hist`, `__nw_ledger_cache`, `__nw_cache:*` — caches: can be thrown away and read again ("Clear caches").
   `__nw_dev_migrated` — when the move from localStorage ran; `__nw_room_dismiss` — when the "device full" message

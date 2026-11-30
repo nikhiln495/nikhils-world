@@ -2,6 +2,11 @@
 <html lang="en">
 <head>
   <meta charset="UTF-8">
+  <script>
+    // NW-OPEN-TIME: was the page hidden at any time before the first screen? Then its opening time is not counted.
+    window.__nwWasHidden = document.visibilityState === 'hidden';
+    document.addEventListener('visibilitychange', function () { if (document.visibilityState === 'hidden') window.__nwWasHidden = true; });
+  </script>
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>Nikhil's World</title>
   <!-- Add to Home Screen: opens full screen at https://nikhils-world.web.app/ and https://nikhiln495.github.io/nikhils-world/ (all paths relative) -->
@@ -17551,6 +17556,40 @@ async function nwRunningVersion() {
 }
 window.nwRunningVersion = nwRunningVersion;
 
+// Opening time (Phase 0, Nov 30): from the start of loading (performance.timeOrigin, where performance.now() is 0) to the
+// first screen drawn (the frame after App first renders). Kept on this device only, the last 20, in __nw_open_times:
+// [{ at (ISO), ms }], oldest first. An open that was hidden at any time before the first screen (opened in the background,
+// or the phone locked) is not counted, because that time is not opening time.
+const NW_OPEN_TIMES = '__nw_open_times';
+const nwOpenTimes = () => (nwDev.get(NW_OPEN_TIMES, []) || []).filter(x => x && typeof x.ms === 'number' && x.ms > 0 && typeof x.at === 'string');
+function nwOpenedRecord({ hidden } = {}) {
+  if (hidden) { window.__nwOpened = { ms: null, hidden: true }; return null; }
+  const entry = { at: new Date().toISOString(), ms: Math.round(performance.now()) };
+  const stored = nwDev.set(NW_OPEN_TIMES, nwOpenTimes().concat([entry]).slice(-20));
+  window.__nwOpened = { ...entry, stored };
+  window.dispatchEvent(new Event('nw-opened'));
+  return entry;
+}
+window.nwOpenedRecord = nwOpenedRecord;
+function nwOpenedMark() {
+  if (window.__nwOpenedMarked) return;
+  window.__nwOpenedMarked = true;
+  requestAnimationFrame(() => setTimeout(() => nwOpenedRecord({ hidden: !!window.__nwWasHidden }), 0));
+}
+const nwSecs = (ms) => `${(Math.round(ms / 100) / 10).toFixed(1)} s`;
+function NwOpenedTime() {
+  const [, setN] = useState(0);
+  useEffect(() => { const f = () => setN(n => n + 1); window.addEventListener('nw-opened', f); return () => window.removeEventListener('nw-opened', f); }, []);
+  const o = window.__nwOpened;
+  const list = nwOpenTimes().slice().reverse();
+  const row = { display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 12, padding: '4px 0', color: '#ddd' };
+  return <div data-nw-opened>
+    <div style={row}><span>{!o ? 'Opened in …' : o.hidden ? 'Opened in: not counted this time (the app was in the background while it opened)' : `Opened in ${nwSecs(o.ms)}`}</span></div>
+    {o && o.ms && o.stored === false && <div style={{ ...row, color: '#fbbf24' }}><span>This time was not kept on this device: nothing was stored.</span></div>}
+    {list.length > 0 && <div style={{ ...row, color: '#888', fontSize: 11 }}><span style={{ overflowWrap: 'anywhere' }}>Last {list.length} opens on this device, newest first: {list.map(x => nwSecs(x.ms)).join(' · ')}</span></div>}
+  </div>;
+}
+
 // Saves this device's time zone to the small device-timezone doc when it differs from what is stored (a new
 // zone, or a daylight-saving change). tools/drive-backup.gs names its backup files with it.
 async function nwSaveDeviceZone() {
@@ -17603,6 +17642,7 @@ function NwAppInfo({ active }) {
     <div data-nw-appinfo style={{ background: '#1a1a1a', padding: 16, borderRadius: 12, border: '1px solid #333', marginBottom: 16 }}>
       <div style={{ color: '#aaa', fontSize: 11, letterSpacing: 1, marginBottom: 8 }}>THIS APP</div>
       <div style={row}><span>Running version</span><span data-nw-version>{version || '…'}</span></div>
+      <NwOpenedTime />
       <div style={{ ...row, color: '#888', fontSize: 11 }}><span style={{ overflowWrap: 'anywhere' }}>{location.origin + location.pathname}</span></div>
       <div style={row}><span>Opens offline</span><span data-nw-offline>{offline}</span></div>
       {when && <div style={row}><span>Offline copy saved</span><span>{when}</span></div>}
@@ -17790,6 +17830,8 @@ function App() {
     return () => window.removeEventListener('open-pending', onOpen);
   }, []);
 
+  // How long this open took to the first screen (System tab, "Opened in N.N s").
+  useEffect(() => { nwOpenedMark(); }, []);
   // This device's time zone, for the backup file names (also used by tools/drive-backup.gs).
   useEffect(() => { nwSaveDeviceZone().catch(() => {}); }, []);
 
