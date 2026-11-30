@@ -93,7 +93,7 @@ function makeEnv(opts = {}) {
     const mk = (text, hr) => ({ text, heading: 'NORMAL', attrs: {}, hr: !!hr, doc: d });
     const body = {
       getParagraphs: () => d.children.map(wrap),
-      getNumChildren: () => d.children.length,
+      getNumChildren: () => d.children.length, getChild: (i) => wrap(d.children[i]),
       getChildIndex: (p) => d.children.indexOf(p._r),
       insertParagraph: (i, t) => { const r = mk(t); d.children.splice(i, 0, r); return wrap(r); },
       appendParagraph: (t) => { const r = mk(t); d.children.push(r); return wrap(r); },
@@ -1030,8 +1030,8 @@ function partVoiceFixes() {
     env.addAudio('20261129 112000-AB12.m4a', 'A short note about nothing much at all.', 24);
     const base = env.route;
     env.route = (c) => { const r = base(c); if (/result\.json/.test(c.url) && r.code === 200) env.advance(280000); return r; }; // the voice step uses up its whole 4.5 minutes
-    env.run('runVoiceInbox'); env.run('runVoiceInbox');
-    ok(sortedLines(env).length === 1, 'a voice step that uses its whole time budget does not starve the sorter (it has its own slice)');
+    env.run('runVoiceInbox'); env.run('runVoiceInbox'); env.run('runVoiceInbox');
+    ok(sortedLines(env).length === 1, 'a voice step that uses its whole time budget does not starve the sorter (the next run sorts first)');
   }
   {
     const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
@@ -1181,6 +1181,42 @@ function partReviewFixes40() {
     ok(env.gemCalls.filter(c => /sort one voice memo/.test(c.body.systemInstruction.parts[0].text)).length === 1, 'a part that comes after its recording was sorted is not sorted on its own (a recording is never sorted twice)');
     ok(env.logRows().some(r => r[1] === late.name && /not sorted: part 3 came after its recording was sorted/.test(r[5])), 'the log says so');
     ok(env.auto().some(x => /^\(not sorted into Nikhil's World: this part came after its recording was sorted/.test(x)), '...and so does a line under it');
+  }
+
+  console.log('\n[R40-C4/X7. A sort stopped after its line was written does not write it twice; a retry files from the first plan; ids come from the words]');
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_SETTLE_MINUTES: '0' } });
+    const A = { what: 'garlic bread with Corky', who: ['Corky'], quote: 'making the garlic bread and just laughing together' }, B = { what: 'a walk in the snow', who: [], quote: 'we took a walk in the snow after dinner' }, C = { what: 'tea', who: [], quote: 'the tea at the end was really nice' };
+    const answers = [{ joys: [A, B], predictions: [], outcomes: [], wrong: [], reps: [] }, { joys: [B, C, A], predictions: [], outcomes: [], wrong: [], reps: [] }];
+    env.gemReply = (c) => /sort one voice memo/.test(c.body.systemInstruction.parts[0].text) ? { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify(answers.shift() || {}) }] } }] } } : null;
+    env.addAudio('20261129 112000-RT.m4a', 'Joy, making the garlic bread and just laughing together. Then we took a walk in the snow after dinner, and the tea at the end was really nice.', 30);
+    // Apps Script stops the run after the line under the memo is written, while SORT_DONE is being saved (the queue and the plan stay).
+    const orig = env.ctx.nwiSetList_; let cut = true;
+    env.ctx.nwiSetList_ = function (name) { if (name === 'SORT_DONE' && cut) { cut = false; throw new Error('Exceeded maximum execution time'); } return orig.apply(this, arguments); };
+    env.twoRuns();
+    ok(sortedLines(env).length === 1 && env.fsVal('practice_joy_2026_11').entries.filter(e => e.source === 'voice').length === 2, 'the first sort files two joys and writes its line, then is stopped');
+    env.ctx.nwiSetList_ = orig;
+    env.run('sortVoiceNow');
+    ok(sortedLines(env).length === 1, 'the retry does not write a second "(sorted into …)" line → ' + sortedLines(env).length);
+    ok(env.gemCalls.filter(c => /sort one voice memo/.test(c.body.systemInstruction.parts[0].text)).length === 1, 'the retry files from the plan saved the first time (Gemini is not asked again)');
+    ok(env.fsVal('practice_joy_2026_11').entries.filter(e => e.source === 'voice').length === 2, '...so nothing is filed twice and nothing new appears');
+    ok(!Object.keys(env.props).some(k => /^SORT_PLAN_/.test(k)), 'the saved plan is removed once the recording is done');
+    // Ids tie to the quoted words: the same items in another order are the same entries.
+    const ids = (ans) => env.run(`(function () { var f = nwiSortFile_(${JSON.stringify(ans)}, ${JSON.stringify('making the garlic bread and just laughing together. we took a walk in the snow after dinner. the tea at the end was really nice')}, new Date('2026-11-29T20:20:00Z'), { practices: [], waiting: [], names: [], tags: [] }, 'K', 'x'); return nwiFsValue_('practice:joy:2026_11').entries.filter(function (e) { return e.voice && e.voice.file === 'x'; }).map(function (e) { return e.what; }).sort(); })`);
+    ids({ joys: [A, B] }); ids({ joys: [B, A] });
+    eq(ids({ joys: [B, C, A] }), [A.what, B.what, C.what].sort(), 'filing [A, B], then [B, A], then [B, C, A] gives A, B and C once each (ids come from the quoted words, not the place in the answer)');
+  }
+  {
+    // A sort is started only with at least 90 s left before 5:30 into the run; the next run sorts it first.
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_SETTLE_MINUTES: '0' } });
+    env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
+    env.addAudio('20261129 112000-AB12.m4a', 'A short note about nothing much at all.', 24);
+    const base = env.route;
+    env.route = (c) => { const r = base(c); if (/result\.json/.test(c.url) && r.code === 200) env.advance(250000); return r; }; // the voice step ends 4:10 into the run
+    env.run('runVoiceInbox'); env.run('runVoiceInbox');
+    ok(sortedLines(env).length === 0, 'the voice step ended 4:10 into the run: no sort is started (less than 90 s before 5:30)');
+    env.route = base; env.run('runVoiceInbox');
+    ok(sortedLines(env).length === 1, 'the next run sorts it before the voice step');
   }
 }
 partReviewFixes40();

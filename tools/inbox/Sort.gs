@@ -109,11 +109,12 @@ function nwiSortRun_(settleMs) {
       if (it.tries < 3) { q[key] = it; nwiSortSave_(q); continue; }
       try { nwiSortNote_(it, '(not sorted into Nikhil\'s World: ' + res.error + ')'); } catch (e) { /* the log has it */ }
     }
-    delete q[key];
-    nwiSortSave_(q);
     var done = nwiGetList_('SORT_DONE');
     done.push(key);
     nwiSetList_('SORT_DONE', done.slice(-NWI_LIST_KEEP));
+    delete q[key];
+    nwiSortSave_(q);
+    nwiSortPlan_(key, null);
   }
 }
 // Run by hand from the editor: sorts every waiting recording now, without waiting for it to settle.
@@ -150,7 +151,10 @@ function nwiSortOne_(key, it) {
   if (skip) { nwiSortNote_(it, '(not sorted into Nikhil\'s World: ' + skip + ' memo)'); nwiLog_(key, '', '', '', 'sort: not sorted (' + skip + ' memo)'); return { done: true }; }
   var when = new Date(it.at);
   var ctx = nwiSortContext_(when);
-  var asked = nwiSortAsk_(text, when, ctx, key);
+  // The first answer is saved (SORT_PLAN_<hash>) before anything is filed, and a retry files from it: asking again could give the
+  // items in another order or new ones (Nov 30, 2026).
+  var plan = nwiSortPlan_(key), asked = plan ? { out: plan, usage: {} } : nwiSortAsk_(text, when, ctx, key);
+  if (!plan) nwiSortPlan_(key, asked.out);
   var filed = nwiSortFile_(asked.out, text, when, ctx, key, it.ids[0]);
   var note = nwiSortSummary_(filed);
   nwiSortNote_(it, note);
@@ -159,6 +163,13 @@ function nwiSortOne_(key, it) {
   return { done: true };
 }
 
+// The saved plan of one recording: read (no value), save (value), or remove (null).
+function nwiSortPlan_(key, value) {
+  var name = 'SORT_PLAN_' + nwiSortHash_(key).slice(0, 16);
+  if (value === undefined) { try { return JSON.parse(nwiGetText_(name) || 'null'); } catch (e) { return null; } }
+  nwiSetText_(name, value === null ? '' : JSON.stringify(value));
+  return null;
+}
 // The spoken words only: no header, source, "Automatic draft" or "[Section …]" lines.
 function nwiSortText_(blocks) {
   var out = [];
@@ -303,6 +314,12 @@ function nwiSortHash_(s) {
     .map(function (b) { return ('0' + ((b + 256) % 256).toString(16)).slice(-2); }).join('');
 }
 function nwiSortId_(prefix, key, kind, i) { return prefix + 'v' + nwiSortHash_(key + ':' + kind + ':' + i).slice(0, 10); }
+// What an item's id is made from (Nov 30, 2026): its quoted words, and which time those words are quoted for that kind (1st, 2nd…).
+// Until then it was the item's place in the answer, so an answer in another order or with one more item filed words twice.
+function nwiSortSeeds_() {
+  var seen = {};
+  return function (kind, quote) { var q = kind + '|' + nwiSortNorm_(quote); seen[q] = (seen[q] || 0) + 1; return 'q:' + nwiSortHash_(q).slice(0, 16) + '#' + seen[q]; };
+}
 function nwiSortClip_(s, n) { s = String(s == null ? '' : s).replace(/\s+/g, ' ').trim(); return s.length > n ? s.slice(0, n - 1) + '…' : s; }
 function nwiSortScore_(n) { if (n === null || n === undefined || n === '') return null; n = Number(n); return n >= 0 && n <= 10 && Math.round(n) === n ? n : null; }
 function nwiSortNames_(list) {
@@ -325,36 +342,37 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
     return { id: 'd_v' + nwiSortHash_(idSeed + ':bd').slice(0, 10), at: atIso, u: now, text: line, tag: tag, status: 'device', day: dayIso };
   };
   var ok = function (item) { if (item && nwiSortQuoted_(item.quote, text)) return true; filed.left++; return false; };
+  var seed = nwiSortSeeds_();
 
-  (out.joys || []).forEach(function (j, i) {
+  (out.joys || []).forEach(function (j) {
     var what = nwiSortClip_(j && j.what, 1500);
     if (!what || !ok(j)) return;
-    var who = nwiSortNames_(j.who), id = nwiSortId_('joy_', key, 'joy', i);
+    var who = nwiSortNames_(j.who), id = nwiSortId_('joy_', key, 'joy', seed('joy', j.quote));
     var c = cap('joy:', what + (who.length ? ' · with ' + who.join(', ') : ''), id);
     joys.push({ e: { id: id, at: atIso, time: time, what: what, who: who, approx: true, source: 'voice', voice: src(j.quote), device: NWI_SORT_DEVICE, u: now, bd: c.id }, c: c });
   });
-  (out.predictions || []).forEach(function (p, i) {
+  (out.predictions || []).forEach(function (p) {
     var said = nwiSortClip_(p && p.prediction, 1500);
     if (!said || !ok(p)) return;
-    var id = nwiSortId_('e_', key, 'predict', i), c = cap('predict:', said, id);
+    var id = nwiSortId_('e_', key, 'predict', seed('predict', p.quote)), c = cap('predict:', said, id);
     var e = { id: id, time: time, at: atIso, practiceId: 'prediction-log', prediction: said, source: 'voice',
       stepNotes: [{ step: 1, text: 'Prediction', note: said }], voice: src(p.quote), device: NWI_SORT_DEVICE, u: now, bd: c.id };
     var before = nwiSortScore_(p.before); if (before !== null) e.before = before;
     var tags = nwiSortNames_(p.tags).slice(0, 2); if (tags.length) e.tags = tags;
     preds.push({ e: e, c: c });
   });
-  (out.wrong || []).forEach(function (w, i) {
+  (out.wrong || []).forEach(function (w) {
     var what = nwiSortClip_(w && w.what, 1500);
     if (!what || !ok(w)) return;
-    var did = nwiSortClip_(w.did, 600), who = nwiSortNames_(w.who), id = nwiSortId_('w_', key, 'wrong', i);
+    var did = nwiSortClip_(w.did, 600), who = nwiSortNames_(w.who), id = nwiSortId_('w_', key, 'wrong', seed('wrong', w.quote));
     var c = cap('wrong:', what + (did ? ' · did: ' + did : '') + (who.length ? ' · with: ' + who.join(', ') : ''), id);
     wrongs.push({ e: { id: id, at: atIso, time: time, what: what, did: did, who: who, part: '', source: 'voice', voice: src(w.quote), device: NWI_SORT_DEVICE, u: now, bd: c.id }, c: c });
   });
-  (out.reps || []).forEach(function (r, i) {
+  (out.reps || []).forEach(function (r) {
     if (!r || !practiceName[r.practice_id] || !ok(r)) return;
-    var n = Math.max(1, Math.min(NWI_SORT_MAX_REPS, Math.round(Number(r.count) || 1))), note = nwiSortClip_(r.note, 600);
+    var n = Math.max(1, Math.min(NWI_SORT_MAX_REPS, Math.round(Number(r.count) || 1))), note = nwiSortClip_(r.note, 600), rs = seed('rep:' + r.practice_id, r.quote);
     for (var k = 0; k < n; k++) {
-      var e = { id: nwiSortId_('e_', key, 'rep:' + r.practice_id + ':' + i, k), time: time, at: atIso, practiceId: r.practice_id, source: 'voice',
+      var e = { id: nwiSortId_('e_', key, 'rep:' + r.practice_id + ':' + rs, k), time: time, at: atIso, practiceId: r.practice_id, source: 'voice',
         voice: src(r.quote), device: NWI_SORT_DEVICE, u: now };
       if (note) e.note = note;
       reps.push({ e: e, name: practiceName[r.practice_id] });
@@ -444,6 +462,9 @@ function nwiSortNote_(it, line) {
   var doc = hit.doc, p = hit.p;
   if (!nwiDocHasRoom_(doc, line.length + 10)) { nwiLog_('', '', '', '', 'sort: line not written under the memo, its transcript doc is full'); return; }
   var body = doc.getBody(), at = body.getChildIndex(p) + 1;
+  // Already there (a run stopped after writing it, before the queue was saved): not written again (Nov 30, 2026).
+  var next = at < body.getNumChildren() ? body.getChild(at) : null, nextText = next && next.getText ? next.getText() : '';
+  if (nextText === line || (/^\(sorted into Nikhil's World/.test(line) && /^\(sorted into Nikhil's World/.test(nextText))) return;
   var np = at >= body.getNumChildren() ? body.appendParagraph(line) : body.insertParagraph(at, line);
   np.setHeading(DocumentApp.ParagraphHeading.NORMAL);
   doc.saveAndClose();

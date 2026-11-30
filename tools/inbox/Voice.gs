@@ -2,7 +2,11 @@
 var NWI_AUDIO_EXT = { m4a: 'audio/mp4', mp3: 'audio/mpeg', wav: 'audio/wav', aac: 'audio/x-aac', webm: 'audio/webm', mp4: 'audio/mp4' };
 var NWI_CHUNK = 8 * 1024 * 1024; // multiple of 256 KiB, as Cloud Storage resumable uploads need
 var NWI_RUN_BUDGET_MS = 270000;  // stop starting new files after 4.5 of the 6 minutes
-var NWI_SORT_BUDGET_MS = 300000; // the sorter may start a recording until 5 minutes into the run (one takes about 10 to 25 seconds)
+// The sorter starts a recording only with at least 90 s left before 5:30 into the run (one sort reads the transcript docs, asks Gemini
+// and writes Firestore, and can take over a minute). It runs twice: first, until 1 minute into the run, for what was waiting already
+// (so a voice step that uses all its time never starves it), then after the voice step for what that step wrote, until 4 minutes in.
+var NWI_SORT_FIRST_MS = 60000;
+var NWI_SORT_BUDGET_MS = 240000;
 var NWI_DEADLINE = 0;
 
 // The transcription rule (Nov 15). It goes with each job in request.json as "prompt"; the Cloud Run worker's own prompt
@@ -50,9 +54,11 @@ function runVoiceInbox() {
     // Each step stands alone: a step that stops (no worker set, a Drive error) is logged, the next steps still run, and the error is
     // thrown at the end so the run still shows as failed. Until Nov 29, 2026 a stop in the first step skipped the sorter, so a memo
     // that was written was not sorted.
-    try { nwiPilotPreflight_(); nwiCloudPreflight_(); nwiVoiceRun_(); }
+    NWI_DEADLINE = runStart + NWI_SORT_FIRST_MS;
+    try { nwiSortRun_(); } catch (e) { nwiLog_('', '', '', '', 'sort run stopped: ' + e.message); }
+    try { nwiPilotPreflight_(); nwiCloudPreflight_(); nwiVoiceRun_(runStart); }
     catch (e) { stopped = e; nwiLog_('', '', '', '', 'voice step stopped: ' + e.message); }
-    if (!NWI_DEADLINE) NWI_DEADLINE = Date.now() + NWI_RUN_BUDGET_MS;
+    NWI_DEADLINE = runStart + NWI_RUN_BUDGET_MS;
     // Nov 29: while the backfill of old voice memos is running, each voice run tops the sort queue up (Backfill.gs).
     try { nwiBackfillStep_(); } catch (e) { nwiLog_('backfill', '', '', '', 'backfill stopped: ' + e.message); }
     // The sorter has its own slice of the 6 minutes: a voice step that used its whole 4.5 minutes no longer leaves it no time.
@@ -92,8 +98,8 @@ function checkVoiceInbox() {
   return report;
 }
 
-function nwiVoiceRun_() {
-  var started = Date.now();
+function nwiVoiceRun_(runStart) {
+  var started = runStart || Date.now(); // the voice step's 4.5 minutes count from the start of the run
   NWI_DEADLINE = started + NWI_RUN_BUDGET_MS;
   var folders = null;
   try { folders = nwiVoiceFolders_(); }
