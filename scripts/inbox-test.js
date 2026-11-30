@@ -1148,6 +1148,40 @@ function partReviewFixes40() {
     ok(!env.bdTexts().some(x => /work went fine/.test(x)) && JSON.stringify(env.fs) === fs0, '...but it is not copied to the Brain Dump or sorted: without part 1 it cannot be known whether the memo is work');
     ok(env.logRows().some(r => /part 1 never arrived/.test(r[5])), 'the log says why');
   }
+
+  console.log('\n[R40-C2. Sort timing: at once only when the last part is known to be last; else SORT_SETTLE_MINUTES after the newest part; never twice]');
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
+    const sorts = () => env.gemCalls.filter(c => /sort one voice memo/.test(c.body.systemInstruction.parts[0].text));
+    const a = env.addAudio(MONO(1), 'Part one words here.', 300), b = env.addAudio(MONO(2), 'Part two words here.', 300);
+    env.twoRuns();
+    ok(sorts().length === 0, 'parts 1 and 2 are written, both full length (5 min): it is not known that part 2 is the last, so it waits');
+    env.advance(10 * 60000);
+    const c = env.addAudio(MONO(3), 'Part three words here.', 120);
+    env.twoRuns();
+    ok(sorts().length === 1 && sortedLines(env).length === 1, 'part 3 arrives 10 minutes later, shorter than part 1 (so it is the last): one sort');
+    const user = (sorts()[0] || { body: { contents: [{ parts: [{ text: '' }] }] } }).body.contents[0].parts[0].text;
+    ok(['one', 'two', 'three'].every(w => user.includes('Part ' + w + ' words here.')), '...with all three parts');
+    const done = env.run('(function () { return nwiGetList_("SORT_DONE"); })');
+    ok(done.includes('20261129T203609Z_watch_01M8MGBD') && !done.some(k => /#/.test(k)), 'one key for the recording, no second key for a part');
+    env.advance(30 * 60000); env.twoRuns(); env.run('sortVoiceNow');
+    ok(sorts().length === 1 && sortedLines(env).length === 1, 'nothing is sorted twice');
+  }
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
+    env.addAudio(MONO(1), 'Part one words here.', 300); env.addAudio(MONO(2), 'Part two words here.', 300);
+    env.twoRuns(); env.advance(19 * 60000); env.run('runVoiceInbox');
+    ok(sortedLines(env).length === 0, 'no part is known to be the last: still waiting 19 minutes after the newest part');
+    env.advance(2 * 60000); env.run('runVoiceInbox');
+    ok(sortedLines(env).length === 1, '...and sorted once SORT_SETTLE_MINUTES (20) have passed');
+    const late = env.addAudio(MONO(3), 'A very late part three.', 60);
+    env.twoRuns(); env.advance(30 * 60000); env.twoRuns(); env.run('sortVoiceNow');
+    ok(env.gemCalls.filter(c => /sort one voice memo/.test(c.body.systemInstruction.parts[0].text)).length === 1, 'a part that comes after its recording was sorted is not sorted on its own (a recording is never sorted twice)');
+    ok(env.logRows().some(r => r[1] === late.name && /not sorted: part 3 came after its recording was sorted/.test(r[5])), 'the log says so');
+    ok(env.auto().some(x => /^\(not sorted into Nikhil's World: this part came after its recording was sorted/.test(x)), '...and so does a line under it');
+  }
 }
 partReviewFixes40();
 

@@ -11,8 +11,9 @@
 //
 // Who reads the memo: Gemini on Vertex AI (text only, the finished transcript; no audio, so it does not count against the
 // transcription minutes). Every item must quote the memo's own words; an item whose words are not in the memo is left out.
-// A memo that begins with "work" or "private" is not sorted. A recording in parts is sorted once, SORT_SETTLE_MINUTES
-// after its last part was written, unless every part is already written (Nov 29: then at once; a memo that is one file is sorted in the run that wrote it). Writes follow docs/DATA-FORMAT.md "Writing from outside the app": plain docs only,
+// A memo that begins with "work" or "private" is not sorted. A memo that is one file is sorted in the run that writes it; a recording
+// in parts is sorted once: at once when its last part is known to be the last, else SORT_SETTLE_MINUTES after its newest part
+// (see nwiSortQueue_). Writes follow docs/DATA-FORMAT.md "Writing from outside the app": plain docs only,
 // merged by id (ids come from the recording, so running again adds nothing twice), never over 900,000 bytes, and a doc
 // that changed while writing is read again (up to 3 tries). Under the memo in the transcript doc one line says what was filed.
 //
@@ -33,27 +34,47 @@ function nwiSortCfg_(name) {
 }
 
 // ── The queue: one item per recording (its parts together), sorted once it has settled ──
-// SORT_QUEUE = { "<recording>": { ids: [file ids, in order], at: ISO recorded, first: ms, last: ms, tries? } }
+// SORT_QUEUE = { "<recording>": { ids: [file ids, in part order], nums: { "<file id>": part n }, at: ISO recorded, first: ms, last: ms,
+//   single?: true (one file, no parts), final?: true (its last part is known to be the last), tries? } }
+// Nov 30, 2026: a recording in parts is sorted at once only when its last part is known to be the last: Recly cuts a recording into
+// parts of one full length, so a part more than NWI_SORT_SHORT_S seconds shorter than part 1, with every part before it written, ends
+// it. Otherwise it waits SORT_SETTLE_MINUTES after its newest part. (Nov 29 to 30 it was sorted once the parts seen so far were all
+// written, so parts 1 and 2 could be sorted before part 3 was uploaded, and part 3 was then sorted again on its own.) A recording is
+// sorted once: a part that comes after it was sorted is logged and has a line under it, and is not sorted.
+var NWI_SORT_SHORT_S = 5;
 function nwiSortQueue_(f, part, skip) {
   if (nwiSortCfg_('SORT_ENABLED') === 'false') return;
   if (skip) { nwiLog_(f.name, '', '', '', 'sort: not sorted (' + skip + (/ /.test(skip) ? ')' : ' memo)')); return; }
-  var done = nwiGetList_('SORT_DONE'), base = part ? part.base : f.id;
-  // A part that arrives after its recording was sorted is sorted on its own.
-  var key = done.indexOf(base) >= 0 ? base + '#' + f.id : base;
-  if (done.indexOf(key) >= 0) return;
+  var done = nwiGetList_('SORT_DONE'), key = part ? part.base : f.id;
+  if (done.indexOf(key) >= 0 || done.indexOf(f.id) >= 0) {
+    if (part && done.indexOf(key) >= 0 && done.indexOf(f.id) < 0) {
+      nwiLog_(f.name, '', '', '', 'sort: not sorted: part ' + part.n + ' came after its recording was sorted');
+      try { nwiSortNote_({ ids: [f.id] }, '(not sorted into Nikhil\'s World: this part came after its recording was sorted; add anything from it in the app)'); } catch (e) { /* the log has it */ }
+      done.push(f.id); nwiSetList_('SORT_DONE', done.slice(-NWI_LIST_KEEP));
+    }
+    return;
+  }
   var q = nwiJson_('SORT_QUEUE', {});
   var it = q[key] || { ids: [], at: (f.recorded || new Date()).toISOString(), first: Date.now() };
-  if (it.ids.indexOf(f.id) < 0) it.ids.push(f.id);
+  var fresh = it.ids.indexOf(f.id) < 0;
+  if (fresh) it.ids.push(f.id);
   // The parts in number order (Nov 30, 2026: they were in the order they were written, so a part that finished first was read first).
   it.nums = it.nums || {}; it.nums[f.id] = part ? part.n : 1;
   it.ids.sort(function (a, b) { return (it.nums[a] || 0) - (it.nums[b] || 0); });
-  it.last = Date.now();
-  // Nov 29: how long it waits. A memo that is one file has no later part to wait for; a recording in parts is ready when every part
-  // is written (the count is kept by nwiWriteMemo_ in VOICE_PARTS); otherwise it waits SORT_SETTLE_MINUTES after its last part.
+  if (fresh || !it.last) it.last = Date.now();   // the settle time counts from the newest part (a retry of a part queued already does not move it)
   it.single = !part;
-  if (part) { var rec = nwiJson_('VOICE_PARTS', {})[part.base]; it.total = (rec && rec.total) || 0; }
+  it.final = !!part && nwiSortLastKnown_(part.base, it);
+  delete it.total;
   q[key] = it;
   nwiSortSave_(q);
+}
+// True when every part from 1 to the highest one queued is in, and that highest part is shorter than part 1 (VOICE_PARTS durs).
+function nwiSortLastKnown_(base, it) {
+  var rec = nwiJson_('VOICE_PARTS', {})[base], durs = (rec && rec.durs) || {}, have = {}, top = 0;
+  Object.keys(it.nums || {}).forEach(function (id) { have[it.nums[id]] = 1; top = Math.max(top, it.nums[id]); });
+  if (top < 2) return false;
+  for (var k = 1; k <= top; k++) if (!have[k]) return false;
+  return Number(durs[1]) > 0 && Number(durs[top]) > 0 && Number(durs[top]) < Number(durs[1]) - NWI_SORT_SHORT_S;
 }
 function nwiSortSave_(q) {
   var keys = Object.keys(q).sort(function (a, b) { return q[a].last - q[b].last; });
@@ -75,7 +96,7 @@ function nwiSortRun_(settleMs) {
     if (NWI_DEADLINE && Date.now() > NWI_DEADLINE) break;
     var key = keys[i], it = q[key];
     if (!it) continue;
-    var wait = settleMs !== undefined ? settle : (it.single || (it.total >= 2 && it.ids.length >= it.total) ? 0 : settle);
+    var wait = settleMs !== undefined ? settle : (it.single || it.final ? 0 : settle);
     if (Date.now() - it.last < wait) continue;
     var res;
     try { res = nwiSortOne_(key, it); }
