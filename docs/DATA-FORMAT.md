@@ -306,6 +306,20 @@ like any other since Nov 25, 2026 (his ask: only confidential: stays on a device
 `__nw_dump_queue`; the first load moves all but the confidential: ones here with their status. `words` is who said it: absent or `mine`, `ai` (an AI draft) or a person's name. `pasted: true` means the
 full text of a long capture is already in the Pastes doc (so a retry only writes the pointer line).
 
+### Editing a sent capture (Nov 30, 2026)
+
+Fields added (all optional): `sentParas` (the exact paragraphs the app wrote, set when it is sent, or on the first edit of a
+capture sent before this), `sentDoc: { id, title }` (the Doc it went to), `edits: [{ at, from: { text, tag, words,
+happenedAt?, day? } }]` (one per edit, what it said before; Undo is one more edit back) and `docEdit: { from, to, at, dev,
+status, why?, doneAt? }`. `status`: `waiting` (to be sent by the device `dev`, at its next online sign-in), `sent` (the Doc
+now says `to`, and `sentParas` is `to`), `not-changed` (left alone; `why` says why), `same` (nothing to change).
+The paragraphs are found by their exact text, which ends with the app's time stamp. The Doc is changed only when each one
+matches exactly one paragraph and they are still next to each other; then the text inside each paragraph is replaced (its
+newline kept) and extra lines are added right after the last one. A paragraph is never removed (an edit with fewer lines
+is `not-changed`), and nothing else in the Doc is touched. A paste is not changed in either Doc. Mark DONE appends
+` - DONE` to that line of the text (task: captures, and task: lines of a cascade). Joy, prediction, outcome and Went wrong
+edits keep adding an `edit:` line, as before.
+
 ## Went wrong (practice:wrong:<YYYY_MM>)
 
 Since build v5 (Nov 15, 2026). `{ "month", "entries": [{ id, at, time, what, did, who[], part, myTry, compare, bd, edits? }] }`,
@@ -648,8 +662,9 @@ paths still stamp `u` when a changed entry is written.
   `practice:asks:<day>`, `practice:ramp:<day>` and `notes:<day>` keep their existing shapes.
 - `dump:captures:<YYYY_MM>` and the device-only capture queue use `happenedAt` for display and
   the Brain Dump time stamp. A capture with `cascade: true` keeps mixed notes and tasks together
-  in the app and supplies each `task:` line as a separate paragraph when sent. An already-sent
-  direct capture stays as written in the Google Doc. Its app copy remains editable.
+  in the app and supplies each `task:` line as a separate paragraph when sent. Since Nov 30, 2026 an edit
+  of an already-sent capture (Edit, or Mark DONE on a task line) also changes its paragraphs in the Google
+  Doc; see "Editing a sent capture" under Brain Dump captures. (Before that, the Doc copy stayed as written.)
 - `creative-log-v2`, `creative-log` and `creative-catch` keep `date` as the stored entry stamp.
   `transition-log`, Kaizen Ta-da items and Fuel meals can carry `happenedAt` on the entry.
   Ta-da items and meals keep their original day for existing totals. Arc session notes in
