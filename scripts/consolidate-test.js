@@ -814,7 +814,7 @@ t('L1. a correction is applied to a filed Ledger row and goes into the prompt as
   ok(env.rows().every(r => r.Status === 'corrected'), 'the log rows say corrected');
   const learned = env.tab('Learned_Rules');
   ok(learned.some(r => /ignore sender: promo@junk\.example/.test(r.Rule) && /3 times/.test(r.Why)), 'three corrections for one sender add a Learned_Rules row: ' + JSON.stringify(learned.map(r => r.Rule)));
-  ok(JSON.parse(env.props.CONSOLIDATE_CORRECTIONS).length === 3, 'the corrections list holds them');
+  ok(JSON.parse(env.run('(function () { return JSON.stringify(nwcCorrections_()); })')).length === 3, 'the corrections list holds them');
   env.addMail({ id: 'k9', from: 'Promo <promo@junk.example>', subject: 'More', body: 'Call the dealer about offer 9.', internalDate: Date.parse(NOW) - 30000 });
   env.addMail({ id: 'k10', from: 'Pat <pat@friend.example>', subject: 'x', body: 'Hello there, nothing needed.', internalDate: Date.parse(NOW) - 20000 });
   env.go();
@@ -855,6 +855,55 @@ t('L3. the hourly run does not read mail it has already read, and reads only new
   const gets0 = env.gmailCalls.filter(c => /messages\/g1/.test(c.url)).length;
   env.go();
   ok(env.gmailCalls.filter(c => /messages\/g1/.test(c.url)).length === gets0 && env.gmailCalls.some(c => /messages\/g2/.test(c.url)), 'mail 1 is not fetched again; mail 2 is');
+});
+
+// ───────────────────────── Review fixes (PR 39: Claude's and Codex's reviews, Nov 30, 2026). Each was written to fail first. ─────────────────────────
+const setCorrect = (env, pred, value) => { const lg = env.gs[env.logId()].tabs.Log, ci = LOG_HEAD.indexOf('Correct_To'); lg.slice(1).forEach((r, i) => { if (pred(env.rows()[i])) r[ci] = value; }); };
+t('RC1. 45 corrections in one run: the run carries on (the corrections list is not one 9 KB property), and each is applied once', () => {
+  const env = cEnv().setup(); env.bucketList = [SPARK, INBOX_BUCKET, DROPPED_BUCKET];
+  for (let i = 1; i <= 45; i++) {
+    env.addMail({ id: 'c' + i, from: 'Person ' + i + ' <p' + i + '@friend' + i + '.example>', subject: 'Errand ' + i, body: 'Please pick up parcel number ' + i + ' from the post office counter.', internalDate: Date.parse(NOW) - (60 - i) * 60000 });
+    env.say(new RegExp('parcel number ' + i + ' from'), [taskItem({ title: 'Parcel ' + i, steps: [{ action: 'Go to the post office' }], quote: 'pick up parcel number ' + i + ' from the post office counter' })]);
+  }
+  env.go();
+  ok(env.ledgerObjs().filter(r => /^Parcel \d+$/.test(r.Parent_Task)).length === 45, '45 tasks filed');
+  setCorrect(env, () => true, 'ignore');
+  env.addMail({ id: 'after', body: 'Please call the plumber about the sink.', internalDate: Date.parse(NOW) - 5000 });
+  env.say(/plumber about the sink/, [taskItem({ quote: 'call the plumber about the sink' })]);
+  env.go();
+  ok(env.rows().filter(r => /^gmail:c\d+:/.test(r.Item_Id)).every(r => r.Status === 'corrected'), 'all 45 rows are corrected');
+  ok(env.ledgerObjs().some(r => r.Parent_Task === 'Call the plumber'), 'the run went on to read new mail after the corrections');
+  env.go();
+  ok(env.ledgerObjs().filter(r => /^Parcel \d+$/.test(r.Parent_Task)).every(r => (r.Comments.match(/Corrected by Nikhil/g) || []).length === 1), 'a third run applies no correction again (one "Corrected by Nikhil" line each)');
+  const last = env.gemCalls[env.gemCalls.length - 1].body.contents[0].parts[0].text;
+  ok(/Corrections \(his last corrections/.test(last) && /p45@friend45\.example/.test(last), 'the latest corrections still go into the prompt');
+});
+t('RC1b. a learning step that fails does not stop the run or leave the row to be applied again', () => {
+  const env = cEnv().setup(); env.bucketList = [SPARK, INBOX_BUCKET, DROPPED_BUCKET];
+  env.addMail({ id: 'lf1', body: 'Please pick up the dry cleaning on Main.' });
+  env.say(/dry cleaning/, [taskItem({ title: 'Dry cleaning', steps: [{ action: 'Go' }], quote: 'pick up the dry cleaning on Main' })]);
+  env.go();
+  setCorrect(env, () => true, 'ignore');
+  const orig = env.ctx.nwcAddCorrection_; env.ctx.nwcAddCorrection_ = () => { throw new Error('Argument too large: value'); };
+  env.go(); env.ctx.nwcAddCorrection_ = orig; env.go();
+  const r = env.ledgerObjs().find(x => x.Parent_Task === 'Dry cleaning');
+  ok(env.rows()[0].Status === 'corrected' && (r.Comments.match(/Corrected by Nikhil/g) || []).length === 1, 'the row is corrected once, although learning failed');
+});
+t('RX11. a correction never clears the Plan cell; a plan too long for a cell is kept in the State tab', () => {
+  const env = cEnv().setup();
+  env.addMail({ id: 'pl1', body: 'Maybe look at the gutters before winter.' });
+  env.say(/gutters/, [taskItem({ title: 'Check the gutters', steps: [{ action: 'Look at the gutters' }], quote: 'look at the gutters before winter', confidence: 0.5 })]);
+  env.go();
+  const pi = LOG_HEAD.indexOf('Plan'), lg = env.gs[env.logId()].tabs.Log, plan = JSON.parse(lg[1][pi]);
+  plan.lines = Array.from({ length: 400 }, (_, i) => ({ id: 'l' + i, day: '2026-11-29', text: 'x'.repeat(150), docId: 'd' }));
+  lg[1][pi] = JSON.stringify(plan).slice(0, 49000); // as if it had been near the limit
+  const kept = lg[1][pi];
+  const big = env.run(`(function () { NWC = nwcFresh_(); return nwcPlanCell_('id-big', ${JSON.stringify(plan)}); })`);
+  ok(/^state:plan:/.test(big) && JSON.parse(env.run(`(function () { NWC = nwcFresh_(); return JSON.stringify(nwcParsePlan_({ Plan: ${JSON.stringify(big)} })); })`)).lines.length === 400, 'a plan over 45,000 characters is stored in the State tab and read back whole');
+  lg[1][LOG_HEAD.indexOf('Correct_To')] = 'event';
+  env.props.CONSOLIDATE_DRY_RUN = 'true';
+  env.go();
+  ok(lg[1][pi] !== '' && lg[1][pi] !== undefined, 'the correction did not clear the Plan cell');
 });
 
 // ───────────────────────── run ─────────────────────────

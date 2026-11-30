@@ -152,7 +152,8 @@ function makeEnv(opts = {}) {
   const ctx = {
     console, Date: SDate, JSON, isFinite, Buffer, Math, Object, Array, String, Number, Error, RegExp, Promise,
     PropertiesService: { getScriptProperties: () => ({
-      getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = String(v); }, deleteProperty: (k) => { delete props[k]; },
+      // Apps Script holds at most 9 KB in one Script Property value: a bigger one throws, as the real service does.
+      getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { if (Buffer.byteLength(String(v)) > 9216) throw new Error('Argument too large: value'); props[k] = String(v); }, deleteProperty: (k) => { delete props[k]; },
       getProperties: () => Object.assign({}, props),
     }) },
     LockService: { getScriptLock: () => ({ tryLock: () => env.lockOk !== false, releaseLock: () => {} }) },

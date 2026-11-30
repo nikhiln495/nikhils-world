@@ -19,7 +19,7 @@
 // Script Properties (all optional; defaults in NWC_DEFAULTS): CONSOLIDATE_ENABLED, CONSOLIDATE_DRY_RUN (true until he reads the first
 // log), CONSOLIDATE_FROM, CONSOLIDATE_MODEL, CONSOLIDATE_DAILY_MAX, CONSOLIDATE_BUDGET_MINUTES, CONSOLIDATE_WORK_DOMAINS,
 // CONSOLIDATE_LEDGER_ID, CONSOLIDATE_PASTES_DOC_ID. Kept by the script: CONSOLIDATE_LOG_SHEET_ID, CONSOLIDATE_CUR_GMAIL,
-// CONSOLIDATE_CUR_DRIVE, CONSOLIDATE_DRIVE_BASELINE, CONSOLIDATE_BASE_CUR, CONSOLIDATE_USED, CONSOLIDATE_CALLS, CONSOLIDATE_CORRECTIONS.
+// CONSOLIDATE_CUR_DRIVE, CONSOLIDATE_DRIVE_BASELINE, CONSOLIDATE_BASE_CUR, CONSOLIDATE_USED, CONSOLIDATE_CALLS, CONSOLIDATE_CORRECTIONS_LIST (in pieces).
 // Run by hand in the editor: checkConsolidator(), setupConsolidator(), consolidateNow(). The hourly trigger runs runConsolidator().
 
 var NWC_DEFAULTS = {
@@ -177,9 +177,9 @@ function nwcLogRow_(u, it, o) {
   // What the script has to say (where it went, or why it waits) is in Went_To. The Note column is his, and is left empty.
   var went = o.went || '';
   if (o.note) went = went ? went + ' — ' + o.note : (o.status === 'check' ? 'check: ' : '') + o.note;
-  var plan = o.plan ? JSON.stringify(o.plan) : '';
+  var plan = o.plan ? nwcPlanCell_(o.id, o.plan) : '';
   var row = [nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm:ss'), u.label, u.link || '', o.kind || (it && it.kind) || '', nwcClip_((it && it.quote) || o.quote || '', 300), went,
-    it && it.confidence !== undefined ? Math.round(Number(it.confidence) * 100) / 100 : '', o.status, '', '', o.id, plan.length > 45000 ? '' : plan];
+    it && it.confidence !== undefined ? Math.round(Number(it.confidence) * 100) / 100 : '', o.status, '', '', o.id, plan];
   NWC.rows.push(row);
   NWC.ids[o.id] = { Status: o.status };
   NWC.made++;
@@ -391,7 +391,7 @@ function nwcContext_() {
 function nwcPrompt_(u) {
   var L = nwcLedger_(), tasks = nwcOpenTasks_(L).slice(0, 120).map(function (t) { return [t.task, t.rows.map(function (r) { return r.row; })]; });
   var st = nwcLedgerStyle_(L), ctx = nwcContext_(), waiting = nwcWaiting_(u.when).slice(0, 40);
-  var corr = nwiJson_('CONSOLIDATE_CORRECTIONS', []).slice(-50);
+  var corr = nwcCorrections_().slice(-50);
   var hints = NWC.rules.filter(function (r) { return r.type === 'hint'; }).map(function (r) { return r.text; });
   return [
     'Source: ' + u.desc + '.',
@@ -1117,11 +1117,21 @@ function nwcDriveFile_(d, doneAt, link) {
 }
 
 // ── Learning: his corrections, the Corrections list for the prompt, learned rules ──
+// The list keeps his last NWC_CORRECTIONS_KEEP corrections, each with "was" clipped to 100 characters, stored in pieces (nwiSetText_).
+// Until Nov 30, 2026 it was one Script Property of up to 200 corrections: one value holds 9 KB, so about the 22nd correction made
+// the save throw, which stopped every run at the same row.
+var NWC_CORRECTIONS_KEEP = 50;
+function nwcCorrections_() {
+  var text = nwiGetText_('CONSOLIDATE_CORRECTIONS_LIST');
+  try { return JSON.parse(text || nwiProp_('CONSOLIDATE_CORRECTIONS') || '[]'); } catch (e) { return []; }
+}
 function nwcCorrectionKind_(v) { return /^(ignore|not mine)$/.test(v) ? 'ignore' : v; }
 function nwcAddCorrection_(row, value, plan) {
-  var list = nwiJson_('CONSOLIDATE_CORRECTIONS', []), u = (plan && plan.u) || {};
-  list.push({ at: nwcDay_(new Date()), kind: row.Kind, to: value, was: row.Went_To, quote: nwcClip_(row.Quote, 120), from: u.from || '', domain: u.domain || '', folder: u.folder || '', source: row.Source });
-  nwiSet_('CONSOLIDATE_CORRECTIONS', JSON.stringify(list.slice(-200)));
+  var list = nwcCorrections_(), u = (plan && plan.u) || {};
+  list.push({ at: nwcDay_(new Date()), kind: row.Kind, to: value, was: nwcClip_(row.Went_To, 100), quote: nwcClip_(row.Quote, 120), from: u.from || '', domain: u.domain || '', folder: u.folder || '', source: row.Source });
+  list = list.slice(-NWC_CORRECTIONS_KEEP);
+  nwiSetText_('CONSOLIDATE_CORRECTIONS_LIST', JSON.stringify(list));
+  PropertiesService.getScriptProperties().deleteProperty('CONSOLIDATE_CORRECTIONS');
   // Three corrections that share a sender, a sender domain or a Drive folder and point the same way become a rule.
   var dir = nwcCorrectionKind_(value), added = false;
   [['sender', 'from'], ['domain', 'domain'], ['folder', 'folder']].forEach(function (pair) {
@@ -1145,7 +1155,35 @@ function nwcSetLogCells_(row, o) { // o: { Went_To, Status, Note, Plan }
   Object.keys(o).forEach(function (k) { cells.push({ range: 'Log!' + nwcColLetter_(NWC_LOG_HEAD.indexOf(k)) + row.row, value: o[k] }); });
   nwcUpdate_(nwcLogId_(), cells);
 }
-function nwcParsePlan_(row) { try { return JSON.parse(row.Plan || '{}'); } catch (e) { return {}; } }
+// The Plan cell: the plan as JSON, or, when it is over 45,000 characters (a cell holds 50,000), "state:plan:<item id>:<pieces>" and the
+// plan in that many State rows (key "plan:<item id>#<k>", the text in the Hashes column). Until Nov 30, 2026 a long plan was written
+// as an empty cell, so a correction could clear the plan that was there.
+var NWC_PLAN_CELL = 45000;
+function nwcPlanCell_(id, plan) {
+  var text = JSON.stringify(plan || {});
+  if (text.length <= NWC_PLAN_CELL) return text;
+  var n = 0;
+  for (var i = 0; i < text.length; i += NWC_PLAN_CELL) nwcStateText_('plan:' + id + '#' + n++, text.slice(i, i + NWC_PLAN_CELL));
+  return 'state:plan:' + id + ':' + n;
+}
+function nwcParsePlan_(row) {
+  var cell = String(row.Plan || ''), m = /^state:plan:(.+):(\d+)$/.exec(cell);
+  try {
+    if (!m) return JSON.parse(cell || '{}');
+    var text = '';
+    for (var k = 0; k < Number(m[2]); k++) {
+      var at = nwcStateIndex_()['plan:' + m[1] + '#' + k];
+      text += at ? String((nwcValues_(nwcLogId_(), 'State!E' + at + ':E' + at)[0] || [])[0] || '') : '';
+    }
+    return JSON.parse(text);
+  } catch (e) { return {}; }
+}
+// One State row holding text (not a hash list).
+function nwcStateText_(key, text) {
+  var line = [key, '', new Date().toISOString(), text.length, text], idx = nwcStateIndex_();
+  if (idx[key]) nwcPost_(nwcSheetUrl_(nwcLogId_(), '/values:batchUpdate'), { valueInputOption: 'RAW', data: [{ range: 'State!A' + idx[key] + ':E' + idx[key], values: [line] }] });
+  else { nwcAppend_(nwcLogId_(), 'State', [line]); NWC.stateRows = null; }
+}
 // Rows where he filled Correct_To: applied once, then Status is "corrected".
 function nwcApplyCorrections_() {
   var live = nwcIsLive_();
@@ -1167,9 +1205,11 @@ function nwcApplyCorrections_() {
         else went = 'corrected: ' + value + ' (learned only: the dry run is on)';
       }
     } catch (e) { went = 'correction not applied: ' + e.message; }
-    nwcAddCorrection_(r, value, plan);
-    nwcSetLogCells_(r, { Went_To: went, Status: 'corrected', Plan: JSON.stringify(plan).length > 45000 ? '' : JSON.stringify(plan) });
+    // The row is marked corrected first, so it is never applied twice; then the correction is learned. A learning step that fails is
+    // noted and the run goes on.
+    nwcSetLogCells_(r, { Went_To: went, Status: 'corrected', Plan: nwcPlanCell_(r.Item_Id, plan) });
     r.Status = 'corrected';
+    try { nwcAddCorrection_(r, value, plan); } catch (e) { NWC.notes.push('correction not learned: ' + e.message); }
   });
 }
 // A filed item that he corrected: a comment on the Ledger row (and the dropped Bucket for ignore / not mine), or the app item marked
@@ -1213,7 +1253,7 @@ function nwcReplay_() {
     try { res = nwcDecide_(u, plan.it, 'replay'); } catch (e) { if (e.permanentWrite) res = { status: 'check', went: '', note: e.message }; else { NWC.notes.push('replay: ' + e.message); return; } }
     if (res.status === 'dry-run') return;
     plan.where = res.where || null;
-    nwcSetLogCells_(r, { Went_To: res.went + (res.note ? (res.went ? ' — ' : '') + res.note : ''), Status: res.status, Plan: JSON.stringify(plan) });
+    nwcSetLogCells_(r, { Went_To: res.went + (res.note ? (res.went ? ' — ' : '') + res.note : ''), Status: res.status, Plan: nwcPlanCell_(r.Item_Id, plan) });
     r.Status = res.status;
   });
 }
