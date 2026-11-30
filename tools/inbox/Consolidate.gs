@@ -208,9 +208,11 @@ function nwcLogRow_(u, it, o) {
   NWC.ids[o.id] = { Status: o.status };
   NWC.made++;
 }
+// The rows leave the buffer only once Sheets has taken them (Nov 30, 2026: they were dropped before the append, so a failed append
+// lost them). A failed append throws, so the caller does not move its cursor past the source.
 function nwcFlush_() {
-  if (NWC.rows.length) { var rows = NWC.rows; NWC.rows = []; nwcAppend_(nwcLogId_(), 'Log', rows); }
-  if (NWC.wins.length) { var w = NWC.wins; NWC.wins = []; nwcAppend_(nwcLogId_(), 'Wins', w); }
+  if (NWC.rows.length) { var rows = NWC.rows.slice(); nwcAppend_(nwcLogId_(), 'Log', rows); NWC.rows.splice(0, rows.length); }
+  if (NWC.wins.length) { var w = NWC.wins.slice(); nwcAppend_(nwcLogId_(), 'Wins', w); NWC.wins.splice(0, w.length); }
 }
 
 // ── State: the paragraph hashes seen in each doc or file (the State tab: Key, Name, Updated, Count, Hashes) ──
@@ -1066,12 +1068,12 @@ function nwcRunGmail_() {
     if (!NWC.ids[id0 + ':ignored']) {
       if (nwcHeader_(msg, 'List-Unsubscribe')) { // newsletters and job alerts: no model call, logged so he can correct it
         nwcLogRow_(u, null, { kind: 'no_action', quote: u.subject, status: 'ignored', went: 'ignored: newsletter', plan: { rule: 'List-Unsubscribe header' }, id: id0 + ':ignored' });
-        advance(msg.id, at); nwcFlush_(); continue;
+        nwcFlush_(); advance(msg.id, at); continue;
       }
     } else { advance(msg.id, at); continue; }
     if (!nwcHandleUnit_(u)) break;
+    nwcFlush_();          // the plan is saved first; only then does the cursor move past this mail
     advance(msg.id, at);
-    nwcFlush_();
   }
 }
 
@@ -1198,8 +1200,8 @@ function nwcRunDrive_() {
       if (e.retry || e.cap) { NWC.stop = true; NWC.notes.push('stopped: ' + e.message); all = false; break; }
       nwcLogRow_({ label: 'Drive', link: link }, null, { kind: 'no_action', quote: d.name, status: 'ignored', went: 'could not read', note: e.message, id: 'drive:' + d.id + ':' + d.updated.getTime() + ':error' });
     }
-    nwiSet_('CONSOLIDATE_CUR_DRIVE', d.updated.toISOString());
     nwcFlush_();
+    nwiSet_('CONSOLIDATE_CUR_DRIVE', d.updated.toISOString());
   }
   if (all && !files.whole && !NWC.stop && !nwcOut_()) nwiSet_('CONSOLIDATE_CUR_DRIVE', files.until);
 }

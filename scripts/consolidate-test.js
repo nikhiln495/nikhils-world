@@ -1198,6 +1198,23 @@ t('RX5. a column whose heading cell holds an array formula is never written', ()
   e2.go();
   ok(!e2.ledgerWrites().some(w => w.col === 'Comments'), 'a formula that appears in the heading during the run is seen before writing');
 });
+t('RX7. a log write that fails loses nothing: the cursor moves only after the row is saved, and the rows wait to be written', () => {
+  const env = cEnv({ dry: true }).setup();
+  env.addMail({ id: 'fw1', body: 'Please call the plumber about the sink.' });
+  env.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]);
+  let broke = 0; env.sheetBreak = (c) => /Log!A1.*:append/.test(decodeURIComponent(c.url)) && broke++ < 10; // every append of this run fails
+  env.go(); env.sheetBreak = null;
+  ok(!env.rows().some(r => /fw1/.test(r.Item_Id)), 'the plan row could not be written');
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  env.go();
+  ok(env.ledgerObjs().some(r => r.Parent_Task === 'Call the plumber'), 'when live, the email is read again (the cursor had not moved) and the task is filed');
+  const e2 = cEnv({ dry: true }).setup();
+  e2.addMail({ id: 'fw2', body: 'Please call the plumber about the sink.' });
+  e2.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]);
+  let b2 = 0; e2.sheetBreak = (c) => /Log!A1.*:append/.test(decodeURIComponent(c.url)) && b2++ < 1; // fails once: the rows wait and go in at the end of the run
+  e2.go(); e2.sheetBreak = null;
+  ok(e2.rows().filter(r => /fw2/.test(r.Item_Id)).length === 1, 'a write that fails once: the row is kept and written later in the same run, once');
+});
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
 else {
