@@ -12190,6 +12190,11 @@ function CascadeScreen({ onLog, onClose }) {
   const when = whenPicked || pDateTime();
   const [msg, setMsg] = useState('');
   const [parked, setParked] = useState(false);
+  // + Note on each step (Nov 30): 1 Pause, 2 Contain, 3 the gesture, 4 Return; saved on the rep as stepNotes. (The cascade text
+  // itself stays Brain Dump text, on the device; a step note is his note about the step.)
+  const [notes, setNotes, clearNotes] = window.useDraft('practice', 'cascade-step-notes', {});
+  const C_STEPS = { 1: 'Pause', 2: 'Contain', 3: 'Close it with one gesture', 4: 'Return' };
+  const stepNote = (n) => window.NwStepNote ? <window.NwStepNote key={`cascade-${n}`} tab="practice" id={`cascade-${n}`} value={(notes && notes[n]) || ''} onChange={(v) => setNotes(cur => ({ ...(cur || {}), [n]: v }))} /> : null;
   const [busy, wrap] = window.useBusy();
   const park = wrap(async () => {
     const t = text.trim();
@@ -12206,8 +12211,9 @@ function CascadeScreen({ onLog, onClose }) {
   });
   const finish = wrap(async () => {
     const n = next.trim();
-    const ok = await onLog({ practiceId: 'pause-contain-return', source: 'app-cascade', note: `${parked ? 'Cascade parked in the Brain Dump. ' : ''}Return: ${n || '(not written)'}` });
-    if (ok) { clearNext(); onClose(); }
+    const stepNotes = Object.entries(notes || {}).map(([k, v]) => ({ step: Number(k), text: C_STEPS[k] || '', note: String(v || '').trim() })).filter(x => x.note && C_STEPS[x.step]).sort((a, b) => a.step - b.step);
+    const ok = await onLog({ practiceId: 'pause-contain-return', source: 'app-cascade', note: `${parked ? 'Cascade parked in the Brain Dump. ' : ''}Return: ${n || '(not written)'}`, ...(stepNotes.length ? { stepNotes } : {}) });
+    if (ok) { clearNext(); clearNotes(); onClose(); }
   });
   return (
     <div data-pr-cascade>
@@ -12216,7 +12222,8 @@ function CascadeScreen({ onLog, onClose }) {
         <div>
           <div style={pLabel}>Pause</div>
           <div style={{ fontSize: 18, color: PC.text, marginBottom: 12 }}>Say: "I am experiencing a cascade. I do not need to follow every thought." Then a few breaths, without forcing them.</div>
-          <button style={pBtn('solid', { width: '100%' })} onClick={() => setStage('contain')}>Next</button>
+          {stepNote(1)}
+          <button style={pBtn('solid', { width: '100%', marginTop: 8 })} onClick={() => setStage('contain')}>Next</button>
           <button style={pBtn('ghost', { width: '100%', marginTop: 8 })} onClick={onClose}>Close</button>
         </div>
       )}
@@ -12226,6 +12233,7 @@ function CascadeScreen({ onLog, onClose }) {
           <div style={{ fontSize: 16, color: PC.text, marginBottom: 8 }}>Write your thoughts, feelings, and what you expect to happen. Put each task on its own line starting with <code>task:</code>.</div>
           <textarea aria-label="The cascade" value={text} onChange={e => setText(e.target.value)} rows={4} style={{ width: '100%', fontSize: 16, padding: 10, borderRadius: 8, border: `1px solid ${PC.border}`, background: PC.card, color: PC.text, boxSizing: 'border-box' }} />
           <EntryDateTime value={when} onChange={setWhen} />
+          {stepNote(2)}
           <button style={pBtn('solid', { width: '100%', marginTop: 8 })} disabled={busy || !when} onClick={park}>{text.trim() ? 'Put it in the Brain Dump' : 'Skip writing it'}</button>
           {msg && <div style={{ fontSize: 14, color: PC.muted, marginTop: 8 }}>{msg}</div>}
         </div>
@@ -12233,7 +12241,8 @@ function CascadeScreen({ onLog, onClose }) {
       {stage === 'contain-done' && (
         <div>
           <div style={{ fontSize: 18, color: PC.text, marginBottom: 12 }}>{parked ? "It's in the Brain Dump. " : ''}Make one physical gesture to close it (close the laptop lid, put the phone face down). Then 30 seconds to feel the lightness.</div>
-          <button style={pBtn('solid', { width: '100%' })} onClick={() => setStage('return')}>Next</button>
+          {stepNote(3)}
+          <button style={pBtn('solid', { width: '100%', marginTop: 8 })} onClick={() => setStage('return')}>Next</button>
         </div>
       )}
       {stage === 'return' && (
@@ -12241,6 +12250,7 @@ function CascadeScreen({ onLog, onClose }) {
           <div style={pLabel}>Return</div>
           <div style={{ fontSize: 16, color: PC.text, marginBottom: 8 }}>One small action in the present, like "go down the steps slowly". What is it?</div>
           <input aria-label="One small action" value={next} onChange={e => setNext(e.target.value)} style={{ width: '100%', fontSize: 16, padding: 10, borderRadius: 8, border: `1px solid ${PC.border}`, background: PC.card, color: PC.text, boxSizing: 'border-box' }} />
+          {stepNote(4)}
           <button style={pBtn('solid', { width: '100%', marginTop: 8 })} disabled={busy} onClick={finish}>Do it now</button>
         </div>
       )}
@@ -13085,19 +13095,19 @@ async function pDayItems(iso, playbook) {
     if (e.outcomeAt && pLocalISO(new Date(e.outcomeAt)) === iso) items.push({ t: pHM(e.outcomeAt), kind: 'Prediction outcome', title: e.prediction || pStepNote(e, 1), lines: [e.outcome || pStepNote(e, 3), e.result, e.consequence ? `Because of it: ${e.consequence}${e.consequenceBad != null ? ` (how bad ${e.consequenceBad}/10)` : ''}` : ''].filter(Boolean), editor: { ...editor, type: 'outcome', prediction: pPredOf(e, day, index) } });
   });
   each(ak, 'entries', (e, index, key, day) => {
-    if (pWhenDay(e, day) === iso) items.push({ t: pTimeOf(e) || pHM(e.at) || null, kind: 'Asked Claude', title: `${e.kind || 'ask'}: ${pHistoryText(e, 'words').slice(0, 200)}`, lines: e.text ? [String(e.text).slice(0, 400)] : [], editor: { type: 'text', field: 'words', entry: e, index, key } });
+    if (pWhenDay(e, day) === iso) items.push({ t: pTimeOf(e) || pHM(e.at) || null, kind: 'Asked Claude', title: `${e.kind || 'ask'}: ${pHistoryText(e, 'words').slice(0, 200)}`, lines: [e.text ? String(e.text).slice(0, 400) : '', e.myNote ? `Note: ${e.myNote}` : ''].filter(Boolean), editor: { type: 'text', field: 'words', entry: e, index, key } });
   });
   each(nt, 'notes', (n, index, key, day) => {
     if (n.text && pWhenDay(n, day) === iso) items.push({ t: pHM(n.happenedAt || n.at) || null, kind: 'Note', title: [n.tab, n.screen, n.practice].filter(Boolean).join(' · '), lines: [n.text], editor: { type: 'note', entry: { ...n, key }, index, key } });
   });
   each(rp, 'entries', (e, index, key, day) => {
-    if (pWhenDay(e, day) === iso) items.push({ t: pHM(e.happenedAt || e.at) || null, kind: 'What now?', title: pHistoryText(e, 'words').slice(0, 200), lines: pRampLines(e), editor: { type: 'text', field: 'words', entry: e, index, key } });
+    if (pWhenDay(e, day) === iso) items.push({ t: pHM(e.happenedAt || e.at) || null, kind: 'What now?', title: pHistoryText(e, 'words').slice(0, 200), lines: [...pRampLines(e), ...(e.myNote ? [`Note: ${e.myNote}`] : [])], editor: { type: 'text', field: 'words', entry: e, index, key } });
   });
   each(th, 'entries', (e, index, key) => {
-    if (pWhenDay(e, e.date) === iso) items.push({ t: pHM(e.happenedAt || e.at) || null, kind: "Today's three", title: nwThreeTitle(e), lines: e.ledger ? [`Ledger: ${e.ledger.task} · ${nwStepLabel(e.ledger.stepNum)}`] : [], editor: { type: 'text', field: 'text', entry: e, index, key } });
+    if (pWhenDay(e, e.date) === iso) items.push({ t: pHM(e.happenedAt || e.at) || null, kind: "Today's three", title: nwThreeTitle(e), lines: [e.ledger ? `Ledger: ${e.ledger.task} · ${nwStepLabel(e.ledger.stepNum)}` : '', e.myNote ? `Note: ${e.myNote}` : ''].filter(Boolean), editor: { type: 'text', field: 'text', entry: e, index, key } });
   });
-  joys.filter(j => j.iso === iso).forEach(j => items.push({ t: j.time || null, kind: 'Joy', title: (j.who || []).join(', ') || 'Joy', lines: [j.what], editor: { type: 'joy', entry: j, key: P_KEYS.joy(j.mk) } }));
-  wrongs.forEach(w => items.push({ t: w.time || null, kind: 'Went wrong', title: w.what, lines: [w.did ? `What I did next: ${w.did}` : '', (w.who || []).length ? `Who was there: ${w.who.join(', ')}` : '', w.part ? `Which part: ${w.part}` : ''].filter(Boolean), editor: { type: 'wrong', entry: w, key: P_KEYS.wrong(w.mk) } }));
+  joys.filter(j => j.iso === iso).forEach(j => items.push({ t: j.time || null, kind: 'Joy', title: (j.who || []).join(', ') || 'Joy', lines: [j.what, ...(j.myNote ? [`Note: ${j.myNote}`] : [])], editor: { type: 'joy', entry: j, key: P_KEYS.joy(j.mk) } }));
+  wrongs.forEach(w => items.push({ t: w.time || null, kind: 'Went wrong', title: w.what, lines: [w.did ? `What I did next: ${w.did}` : '', (w.who || []).length ? `Who was there: ${w.who.join(', ')}` : '', w.part ? `Which part: ${w.part}` : '', w.myNote ? `Note: ${w.myNote}` : ''].filter(Boolean), editor: { type: 'wrong', entry: w, key: P_KEYS.wrong(w.mk) } }));
   caps.forEach(c => items.push({ t: pHM(c.happenedAt || c.at) || null, kind: 'Brain Dump', title: c.status === 'sent' ? 'sent' : 'waiting', lines: [nwCapLong(c) ? nwCapLongLine(c) : `${c.tag ? c.tag + ' ' : ''}${c.text}`], editor: { type: 'dump', entry: c, key: c.storageMonth || 'device' } }));
   return { items: window.nwByTime(items, (x) => x.t), errors: [lg, ak, nt, rp, th, jy].filter(r => r.error).length };
 }
@@ -13117,7 +13127,7 @@ function HistoryTextEdit({ editor, onClose }) {
   const { key, entry, field, index } = editor;
   const start = pEditStart(entry.happenedAt || entry.at, entry.date || pHistoryDay(key));
   const [form, setForm, clear] = window.useDraft('practice', `history-edit:${key}:${entry.id || index}`, {
-    text: pHistoryText(entry, field), when: start,
+    text: pHistoryText(entry, field), when: start, note: entry.myNote || '',
   });
   const [busy, wrap] = window.useBusy();
   const [err, setErr] = useState('');
@@ -13135,13 +13145,16 @@ function HistoryTextEdit({ editor, onClose }) {
   const save = wrap(async () => {
     try {
       const moved = pWhenChanged(f.when, start);
-      const where = await update({ [field]: f.text.trim(), ...(moved ? { happenedAt: new Date(f.when).toISOString() } : {}) });
-      window.nwShowBar({ tab: 'practice', mode: 'saved', what: 'Entry edited', where, undo: () => update({ [field]: entry[field], ...(moved ? { happenedAt: entry.happenedAt } : {}) }) });
+      // A note (Nov 30): kept on the entry as myNote; written only when it changed.
+      const noteNow = String(f.note ?? (entry.myNote || '')).trim(), noteChanged = noteNow !== (entry.myNote || '');
+      const where = await update({ [field]: f.text.trim(), ...(moved ? { happenedAt: new Date(f.when).toISOString() } : {}), ...(noteChanged ? { myNote: noteNow } : {}) });
+      window.nwShowBar({ tab: 'practice', mode: 'saved', what: 'Entry edited', where, undo: () => update({ [field]: entry[field], ...(moved ? { happenedAt: entry.happenedAt } : {}), ...(noteChanged ? { myNote: entry.myNote ?? null } : {}) }) });
       clear(); onClose();
     } catch (e) { setErr(e.message); }
   });
   return <div>
     <textarea aria-label="Entry text" value={f.text || ''} onChange={e => setForm({ ...f, text: e.target.value })} style={pInput} />
+    <textarea aria-label="Entry note" value={f.note ?? (entry.myNote || '')} onChange={e => setForm({ ...f, note: e.target.value })} placeholder="Note (optional)" style={pInput} />
     <EntryDateTime value={f.when || ''} onChange={when => setForm({ ...f, when })} noTime={!(entry.happenedAt || entry.at) && f.when === start} />
     <button style={pBtn('solid')} disabled={busy || !f.when} onClick={save}>Save</button>{' '}
     <button style={pBtn('ghost')} onClick={() => { clear(); onClose(); }}>Cancel</button>
@@ -16574,7 +16587,7 @@ function WrongTurn({ t, onWays, busy }) {
 // and typed reply is answered with everything said before, and the whole conversation is kept on the entry as thread.
 function WrongRow({ e, tab, onChanged, startOpen = false }) {
   const [open, setOpen, clearOpen] = window.useDraft(tab, `wrong-edit-open:${e.id}`, startOpen);
-  const [form, setForm, clearForm] = window.useDraft(tab, open ? `wrong-edit:${e.id}` : null, { what: e.what, did: e.did || '', part: e.part || '', who: (e.who || []).join(', '), when: pEditStart(pWhen(e, e.iso), e.iso) });
+  const [form, setForm, clearForm] = window.useDraft(tab, open ? `wrong-edit:${e.id}` : null, { what: e.what, did: e.did || '', part: e.part || '', who: (e.who || []).join(', '), when: pEditStart(pWhen(e, e.iso), e.iso), note: e.myNote || '' });
   const start = pEditStart(pWhen(e, e.iso), e.iso);
   const [cmp, setCmp] = useState(false);
   const mt = usePMyTry(`wrong:${e.id}`);
@@ -16615,7 +16628,8 @@ function WrongRow({ e, tab, onChanged, startOpen = false }) {
     if (!(f.what || '').trim()) return;
     const moved = pWhenChanged(f.when, start);
     const date = moved ? new Date(f.when) : null;
-    const next = { what: f.what.trim(), did: (f.did || '').trim(), part: (f.part || '').trim(), who: String(f.who || '').split(',').map(w => w.trim()).filter(Boolean), ...(moved ? { happenedAt: date.toISOString(), time: pTimeHM(date) } : {}) };
+    const noteNow = String(f.note ?? (e.myNote || '')).trim(), noteChanged = noteNow !== (e.myNote || '');
+    const next = { what: f.what.trim(), did: (f.did || '').trim(), part: (f.part || '').trim(), who: String(f.who || '').split(',').map(w => w.trim()).filter(Boolean), ...(moved ? { happenedAt: date.toISOString(), time: pTimeHM(date) } : {}), ...(noteChanged ? { myNote: noteNow } : {}) };
     try {
       const update = (patch) => pWrongWrite(e, list => {
         if (!list.some(x => x?.id === e.id)) throw new Error('That entry is no longer there.');
@@ -16629,7 +16643,7 @@ function WrongRow({ e, tab, onChanged, startOpen = false }) {
       const capBefore = e.bd ? nwDumpLineSnap(e.bd) : null;
       if (e.bd) nwDumpLineEdit(e.bd, 'wrong:', nwWrongLine({ ...e, ...next }), moved ? pLocalISO(date) : e.iso, next.happenedAt);
       window.nwShowBar({ tab, mode: 'saved', what: 'Went wrong edited', where, ref: { id: e.id, what: 'Went wrong' }, undo: async () => {
-        const restored = await update({ what: e.what, did: e.did, part: e.part, who: e.who, ...(moved ? { happenedAt: e.happenedAt, time: e.time } : {}) });
+        const restored = await update({ what: e.what, did: e.did, part: e.part, who: e.who, ...(moved ? { happenedAt: e.happenedAt, time: e.time } : {}), ...(noteChanged ? { myNote: e.myNote ?? null } : {}) });
         if (e.bd) await nwDumpLineUndo(e.bd, capBefore, 'wrong:', nwWrongLine(e), e.iso, e.happenedAt || e.at);
         onChanged();
         return restored;
@@ -16676,6 +16690,7 @@ function WrongRow({ e, tab, onChanged, startOpen = false }) {
           <input aria-label="Edit who was there" value={f.who || ''} onChange={ev => setForm({ ...f, who: ev.target.value })} style={{ ...nwQuickInput, marginBottom: 6 }} />
           <EntryDateTime label="Edit date and time" value={f.when || ''} onChange={when => setForm({ ...f, when })} style={nwQuickInput} />
           <input aria-label="Edit which part" value={f.part || ''} onChange={ev => setForm({ ...f, part: ev.target.value })} placeholder="Which part" style={{ ...nwQuickInput, marginBottom: 6 }} />
+          <textarea aria-label="Edit note for this entry" rows={2} value={f.note ?? (e.myNote || '')} onChange={ev => setForm({ ...f, note: ev.target.value })} placeholder="Note (optional)" style={{ ...nwQuickInput, marginBottom: 6 }} />
           <div style={{ display: 'flex', gap: 6 }}>
             <button style={{ ...nwQuickBtn, ...nwQuickBtnOn }} disabled={busy || !(f.what || '').trim()} onClick={saveEdit}>Save edit</button>
             <button style={nwQuickBtn} onClick={() => { clearForm(); clearOpen(); }}>Cancel</button>
@@ -16718,7 +16733,7 @@ NW_QUICK.push({ id: 'wrong', label: 'Went wrong', Panel: WrongPanel });
 function JoyRow({ j, onChanged, startOpen = false }) {
   const [open, setOpen, clearOpen] = window.useDraft('practice', `joy-edit-open:${j.id}`, startOpen);
   const start = pEditStart(pWhen(j, j.iso), j.iso);
-  const [form, setForm, clearForm] = window.useDraft('practice', open ? `joy-edit:${j.id}` : null, { what: j.what, when: start, who: (j.who || []).join(', ') });
+  const [form, setForm, clearForm] = window.useDraft('practice', open ? `joy-edit:${j.id}` : null, { what: j.what, when: start, who: (j.who || []).join(', '), note: j.myNote || '' });
   const [more, setMore] = useState(false);
   const mt = usePMyTry(`joy:${j.id}`);
   const [busy, wrap] = window.useBusy();
@@ -16737,13 +16752,15 @@ function JoyRow({ j, onChanged, startOpen = false }) {
     if (!(f.what || '').trim()) return;
     const moved = pWhenChanged(f.when, start);
     const when = moved ? new Date(f.when) : null;
-    const next = { what: f.what.trim(), who: String(f.who || '').split(',').map(w => w.trim()).filter(Boolean), ...(moved ? { happenedAt: when.toISOString(), time: pTimeHM(when) } : {}) };
+    // A note (Nov 30): kept on the joy as myNote; written only when it changed.
+    const noteNow = String(f.note ?? (j.myNote || '')).trim(), noteChanged = noteNow !== (j.myNote || '');
+    const next = { what: f.what.trim(), who: String(f.who || '').split(',').map(w => w.trim()).filter(Boolean), ...(moved ? { happenedAt: when.toISOString(), time: pTimeHM(when) } : {}), ...(noteChanged ? { myNote: noteNow } : {}) };
     try {
       const d = await update(next);
       const capBefore = j.bd ? nwDumpLineSnap(j.bd) : null;
       if (j.bd) nwDumpLineEdit(j.bd, 'joy:', nwJoyLine(next), moved ? pLocalISO(when) : j.iso, next.happenedAt);
       window.nwShowBar({ tab: 'practice', mode: 'saved', what: 'Joy edited', where: pWhere.get(d), ref: { id: j.id, what: 'Joy' }, undo: async () => {
-        const restored = await update({ what: j.what, who: j.who || [], ...(moved ? { happenedAt: j.happenedAt, time: j.time } : {}) });
+        const restored = await update({ what: j.what, who: j.who || [], ...(moved ? { happenedAt: j.happenedAt, time: j.time } : {}), ...(noteChanged ? { myNote: j.myNote ?? null } : {}) });
         if (j.bd) await nwDumpLineUndo(j.bd, capBefore, 'joy:', nwJoyLine(j), j.iso, j.happenedAt || j.at);
         onChanged();
         return pWhere.get(restored);
@@ -16773,6 +16790,7 @@ function JoyRow({ j, onChanged, startOpen = false }) {
         <div>
           <textarea aria-label="Edit joy" rows={2} value={f.what || ''} onChange={ev => setForm({ ...f, what: ev.target.value })} style={{ ...pInput, minHeight: 56, marginBottom: 6 }} />
           <input aria-label="Edit who was there" value={f.who || ''} onChange={ev => setForm({ ...f, who: ev.target.value })} style={pInput} />
+          <textarea aria-label="Edit joy note" rows={2} value={f.note ?? (j.myNote || '')} onChange={ev => setForm({ ...f, note: ev.target.value })} placeholder="Note (optional)" style={{ ...pInput, minHeight: 48 }} />
           <EntryDateTime label="Edit joy date and time" value={f.when || ''} onChange={when => setForm({ ...f, when })} />
           <div style={{ display: 'flex', gap: 6 }}>
             <button style={pBtn('solid', { flex: 1 })} disabled={busy || !(f.what || '').trim()} onClick={saveEdit}>Save edit</button>

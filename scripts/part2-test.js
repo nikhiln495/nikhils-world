@@ -308,6 +308,56 @@ const checks = {
     ok(e2.note === 'off the bed; mindful orientation' && e2.time === '08:15' && /^2026-11-30T17:15/.test(e2.happenedAt) && e2.stepNotes[2].note === 'TEST another day, maybe Sunday', 'History edits the note, a step note, and the date and time');
     await finish(ctx, 'rejuvenate notes');
   },
+
+  async 'sweep notes'() {
+    console.log('\n[Part 2 · 8b. Everything notable, everything editable: notes on Pause Contain Return steps, Joy, Went wrong, Today\'s three]');
+    const at = '2026-11-30T17:30:00.000Z'; // 8:30 AM in Anchorage
+    const seed = asDocs({ ...F.base(),
+      'practice:joy:2026_11': JSON.stringify({ month: '2026_11', entries: [{ id: 'joy_t1', at, time: '08:30', what: 'TEST the snow on the spruce', who: [] }] }),
+      'practice:wrong:2026_11': JSON.stringify({ month: '2026_11', entries: [{ id: 'w_t1', at, time: '08:30', what: 'TEST missed the bus', did: '', who: [] }] }),
+      'practice:three:2026_11': JSON.stringify({ month: '2026_11', entries: [{ id: 't3_t1', at, date: '2026-11-30', kind: 'pick', slot: 'academic', text: 'TEST read chapter 2' }] }),
+    });
+    const ctx = await openHistory({ fakeFirestore: seed }, '2026-11-30');
+    const { page } = ctx;
+    const editNote = async (text, label, note, saveName) => {
+      const row = histRow(page, text);
+      await btn(row, 'Edit').click();
+      await row.getByLabel(label).fill(note);
+      await btn(row, saveName).click();
+      await wait(page, 1300);
+    };
+    await editNote('TEST the snow on the spruce', 'Edit joy note', 'TEST Corky saw it too', 'Save edit');
+    let j = (await cloud(page, 'practice_joy_2026_11')).entries.find(x => x.id === 'joy_t1');
+    ok(j.myNote === 'TEST Corky saw it too' && j.what === 'TEST the snow on the spruce' && (j.edits || []).length === 1, 'a joy can carry a note (myNote), kept with its edit record');
+    ok(/Note: TEST Corky saw it too/.test(await histRow(page, 'TEST the snow on the spruce').innerText()), 'History shows the joy note');
+    await editNote('TEST missed the bus', 'Edit note for this entry', 'TEST walked instead', 'Save edit');
+    const w = (await cloud(page, 'practice_wrong_2026_11')).entries.find(x => x.id === 'w_t1');
+    ok(w.myNote === 'TEST walked instead' && w.what === 'TEST missed the bus', 'a Went wrong entry can carry a note');
+    await editNote('TEST read chapter 2', 'Entry note', 'TEST the library copy', 'Save');
+    const t3 = (await cloud(page, 'practice_three_2026_11')).entries.find(x => x.id === 't3_t1');
+    ok(t3.myNote === 'TEST the library copy' && t3.text === 'TEST read chapter 2', "a Today's three entry can carry a note");
+    ok(/Note: TEST the library copy/.test(await histRow(page, 'TEST read chapter 2').innerText()), 'History shows it');
+    // Pause, Contain, Return: + Note on each step, saved as stepNotes on the rep.
+    await page.getByRole('tab', { name: 'Today', exact: true }).click();
+    await wait(page, 600);
+    await btn(page, 'Stuck').first().click();
+    await page.locator('[data-pr-cascade-open]').click();
+    const C = page.locator('[data-pr-cascade]');
+    const note = async (text) => { await C.locator('[data-nw-stepnote]').click(); await C.getByLabel('Note for this step').fill(text); };
+    await note('TEST breathing was shallow');
+    await btn(C, 'Next').click();
+    await btn(C, 'Skip writing it').click();
+    await note('TEST put the phone face down');
+    await btn(C, 'Next').click();
+    await C.getByLabel('One small action').fill('TEST drink water');
+    await note('TEST it helped');
+    await btn(C, 'Do it now').click();
+    await wait(page, 1400);
+    const e = (await cloud(page, 'practice_log_2026_11_30')).entries.find(x => x.practiceId === 'pause-contain-return');
+    const sn = (e && e.stepNotes) || [];
+    ok(sn.length === 3 && sn[0].step === 1 && sn[0].text === 'Pause' && sn[0].note === 'TEST breathing was shallow' && sn[1].step === 3 && sn[2].step === 4 && sn[2].note === 'TEST it helped', 'step notes on the rep → ' + JSON.stringify(sn));
+    await finish(ctx, 'sweep notes');
+  },
 };
 
 async function main() {

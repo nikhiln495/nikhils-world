@@ -671,6 +671,9 @@ paths still stamp `u` when a changed entry is written.
   form. Nothing else about outcomes changed. The Predictions screen counts them by the month of the prediction's day.
 - `practice:joy:<YYYY_MM>`, `practice:wrong:<YYYY_MM>`, `practice:three:<YYYY_MM>`,
   `practice:asks:<day>`, `practice:ramp:<day>` and `notes:<day>` keep their existing shapes.
+  Since Nov 30, 2026 an entry in `practice:joy`, `practice:wrong`, `practice:three`, `practice:asks` and `practice:ramp`
+  can also carry `myNote` (his note, added or changed from its edit form; a joy or Went wrong edit keeps the old value in
+  `edits`). `pause-contain-return` reps can carry `stepNotes` (1 Pause, 2 Contain, 3 the gesture, 4 Return).
 - `dump:captures:<YYYY_MM>` and the device-only capture queue use `happenedAt` for display and
   the Brain Dump time stamp. A capture with `cascade: true` keeps mixed notes and tasks together
   in the app and supplies each `task:` line as a separate paragraph when sent. Since Nov 30, 2026 an edit
