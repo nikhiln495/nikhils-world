@@ -351,6 +351,55 @@ The Brain Dump Doc lines for voice memos are not in Firestore. A voice memo over
 there, in the shape of the app's own `paste:` line: `<tag: >voice memo, <N> lines, <C> characters, starts '<first 60
 characters>…', full text: <link to the transcript doc> (voice, <h:mm AM/PM>)`.
 
+## Entries filed by the consolidator (NW Inbox `Consolidate.gs`, Nov 29, 2026)
+
+`tools/inbox/Consolidate.gs` reads the Brain Dump, Gmail and Drive and files what it finds. It follows "Writing from outside the app"
+below (plain docs only, merged by id, never over 900,000 bytes, read again when the doc changed while writing) and files into
+the same docs and shapes as `Sort.gs`, with these differences:
+
+- `source` is `"email"`, `"drive"` or `"braindump"`, and `device` is `"NW Consolidator"`. Where a voice entry has `voice: {…}`, these have
+  `consolidator: { source: "email"|"Drive"|"Brain Dump", link, quote }` (an outcome adds `outcomeConsolidator` with the same fields).
+  `at` and `time` are the source's own date and time (the message, the file's last change, or the Brain Dump line's day and stamp).
+- Ids: `joy_c…` (joy and win), `e_c…` (prediction, rep), `w_c…` (Went wrong), `d_c…` (the Brain Dump capture). They come from the item (its
+  source id, its kind and a hash of its quote), so a rerun adds nothing. **A win** is a joy with `win: true`, `what` = his words (the
+  quote), and its id comes from the quote alone, so the same words from two sources are one win; a joy that has the same words is marked
+  `win: true` (`edits: [{ at, field: "win", from: null }]`) instead of being filed again.
+- A prediction may carry `note: "His label: fantasy"` when he calls it that. A prediction is not filed again when the same words are
+  already in `practice:log` for that day or the days next to it (from the app, a voice memo or an earlier run).
+- An outcome is written only on a waiting prediction (no `outcome`, no `result`) of the last 14 days, exactly one match, and never over
+  an `outcome` or `result` that is set.
+- Captures (the Brain Dump lines) are written only for `email` and `drive` items. A line he typed in the Brain Dump is never copied back.
+- Nothing from work (VINE, ASMP, STARR, RTI, students, teachers, mentors, study data, participants, the union) is ever written here.
+- A correction of an entry he made in the log sheet (Correct_To `ignore` or `not mine`) sets `deleted: true` (with
+  `edits: [{ at, field: "deleted", from }]`) and `consolidatorCorrection: { value, at }`. Nothing is removed.
+
+**Brain Dump lines it writes** (the Doc, not Firestore): a note, `<source>: <one-line summary> — <link> (consolidator, 1:30 PM)`, under
+today's heading, newest first; and, for a `task:` line that a paste or a later line finishes, ` - DONE` appended to the end of that one
+line. Its own lines end `(consolidator, h:mm AM/PM)` and are skipped when the Brain Dump is read again.
+
+**Ledger rows it writes** (the sheet; columns by header name): new task rows set only `Parent_Task, Step_Num, Step_Action,
+First_Physical_Step` (step 1), `Hands_On_Mins, Waiting_Time, Deadline` (only if the source states one), `Domain, Priority_Labels, Bucket,
+Comments` (step 1). `Step_Num`, `Hands_On_Mins`, `Priority_Labels` and `Domain` follow the last 30 rows; `Bucket` is the value in the Bucket
+column's list that contains "Inbox" (else "Backlog"; else blank). `Comments` is `From <email|Drive|Brain Dump>, <Nov 29, 1:20 PM>:
+"<quote, 20 words at most>" (consolidator)`. A done item sets `Done` TRUE and `Completed_At` (`YYYY-MM-DD HH:mm`, local time) and adds that
+comment; a finished `task:` line with no Ledger row adds one row, already done. A column that holds formulas, `My_*`, `Pin`, `AI_Queue`,
+`Flow_Order`, `Actual_Mins`, the Trello columns and any column not named here are never written; nothing is deleted or cleared.
+
+**The log sheet "NW Consolidator log"** (private, in the folder of "NW Inbox log"; not the Ledger spreadsheet):
+- `Log`: `Time, Source, Source_Link, Kind, Quote, Went_To, Confidence, Status, Correct_To, Note, Item_Id, Plan`. `Status` is `filed`, `check`
+  (the check list), `ignored`, `dry-run` (what would have happened) or `corrected`. `Went_To` says where it went or why it waits. `Note` is
+  his (the script never writes it). `Item_Id` is `<source>:<message id | paragraph hash | file id:paragraph hash>:<kind>:<quote hash>`
+  (`…:ignored` and `…:none` for set-aside and empty items). `Plan` is JSON: `{ it: the item, u: the source in brief, where: { ledger: { task, rows }
+  | fs: { key, id, kind } | bd: { docId, day, text } }, lines? }`, enough to file it later (after a dry run) or to correct it.
+- `Learned_Rules`: `Date, Rule, Why`. A rule is `ignore sender: <address>`, `ignore domain: <domain>`, `ignore folder: <name>`, `ignore topic: <word>`;
+  any other text is given to the model as a hint.
+- `Wins`: `Time, Source, Quote, Link` (work wins). `State`: `Key, Name, Updated, Count, Hashes` (the paragraph hashes seen per doc or file; a PDF
+  holds `pdf:<size>:<modified ms>`).
+
+**Script Properties it keeps:** `CONSOLIDATE_CUR_GMAIL` (ms of the last message handled) and `CONSOLIDATE_GMAIL_TAIL` (ids handled at exactly that ms),
+`CONSOLIDATE_CUR_DRIVE` (ISO time), `CONSOLIDATE_DRIVE_BASELINE` (`running` or `done:<ISO start>`), `CONSOLIDATE_USED` (`{ day, seconds }`),
+`CONSOLIDATE_CALLS` (`{ day, n }`), `CONSOLIDATE_CORRECTIONS` (the last 200: `{ at, kind, to, was, quote, from, domain, folder, source }`).
+
 ## "Left to myself, I'd ___" (asks)
 
 An answer to his own try is saved in `practice:asks:<day>` like any answer, with `kind: "compare"`, `of` (the screen: `stuck`,

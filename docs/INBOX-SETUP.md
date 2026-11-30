@@ -219,3 +219,146 @@ What to look for if it goes wrong:
 - "too many parts to queue for sorting; not sorted": a recording with more than about 180 parts does not fit the sort queue. Its
   Brain Dump line is added.
 - `SORT_ENABLED` = `false` makes the backfill add Brain Dump lines only.
+
+## Nov 29, 2026: the Consolidator (Consolidate.gs)
+
+One more file in the same NW Inbox project. Once an hour it looks at what is new in your Google account, pulls out tasks, updates, wins,
+predictions and so on, and puts each where it belongs, so nothing is missed and you stop relaying things by hand. The voice memo
+pipeline is not changed: voice memos are still filed by `Sort.gs`.
+
+**It starts in dry run.** `CONSOLIDATE_DRY_RUN` is `true` until you set it to `false`. In a dry run the only thing it writes is its
+own log sheet: each row says what it *would* have done and where. Nothing goes to the Ledger, the Brain Dump or Nikhil's World.
+
+### What it reads (each source has a cursor, so a run reads only what is new)
+
+1. **The Brain Dump.** This month's "Brain Dump <Mon yyyy>" doc (and last month's for the first 5 days of a month). It reads only
+   paragraphs added or changed since the last run (it keeps a short fingerprint of every paragraph it has seen, in the log sheet's
+   `State` tab). It skips the lines NW Inbox wrote (they end "(voice, 2:39 AM)"), the lines it wrote itself (they end
+   "(consolidator, 1:30 PM)"), lines that already end in DONE, and lines that start `private:` or `confidential:`. Days before
+   `CONSOLIDATE_FROM` (default 2026-11-16) are not read.
+2. **Gmail.** Every message newer than the cursor, oldest first. Newsletters and job alerts (any mail with a List-Unsubscribe header,
+   or a sender on the learned ignore list) and anything about the union are set aside before the model sees them and are logged
+   ("ignored: newsletter", "ignored: union rule"). Quoted replies and signatures are cut before the text goes to the model.
+   Gmail is **read only**: the script cannot send, reply, forward, label, archive or delete mail.
+3. **Google Drive.** Every Google Doc, text file and PDF you own or that is shared with you, in any folder. The first pass is a
+   **baseline**: it records what each file holds and files nothing. After that it reads only paragraphs that are new or changed. It
+   skips what this project writes (the transcript docs, the Brain Dumps, the Ledger, the log sheets, the folders "Nikhil's World
+   Backups", "Fireflies Meetings" and "Nikhil's World Voice Inbox") and audio, images and video. A **Google Sheet** that changed is only
+   logged as "sheet changed" with a link; its cells are not read (version 2). A PDF is read by one extra model call that copies out its
+   text (PDFs over 8 MB are not read).
+
+### Where each kind goes
+
+| Kind | Goes to |
+|---|---|
+| `task` | new rows in the Ledger tab, one per step, written by header name (never by column position). If it matches one open task it adds a comment to that task instead; two possible tasks go to the check list |
+| `task_update` | added to the Comments of the one matching open task (never replaces text) |
+| `done` | `Done` TRUE and `Completed_At` ("2026-11-29 13:30") on the one matching open row, confidence at least 0.85, never into a column that holds formulas |
+| `joy`, `win`, `prediction`, `outcome`, `went_wrong`, `rep` | Nikhil's World, the way `Sort.gs` files voice items, with `source` "email", "drive" or "braindump" and `device` "NW Consolidator". **Work items never go to Firestore**; they stay in the log (work wins go to the log's `Wins` tab) |
+| `note` | one line in the Brain Dump under today's heading, newest first: `email: <summary> — <link> (consolidator, 1:30 PM)` |
+| `event` | never put in a calendar; the check list shows the date and time it found |
+| `no_action` | the log only |
+
+A typed Brain Dump line is never copied back into the Brain Dump. The one exception: when a later paste or line shows that a
+`task:` line is finished (for example you paste the Messenger conversation you said you would copy), it adds ` - DONE` to the end of
+that one line, the way you type it by hand, and marks that task's Ledger row done (or adds one row, already done, with the evidence in
+its Comments). It appends only; it changes, moves and deletes nothing else. A paste line (`paste: 23 lines, …`) is a pointer: the
+full text is read from "Brain Dump Pastes <Mon yyyy>".
+
+Every item has a quote copied word for word from the source (an item whose quote is not in the source is dropped), and a confidence
+from 0 to 1. Below **0.7** (0.8 for an outcome, 0.85 for a done) it is **not** filed: it waits in the check list. Anything it is unsure
+about waits there: two possible tasks, two possible predictions, two possible `task:` lines, a formula column, text in a source that
+tries to give it orders ("ignore your instructions…").
+
+### The log sheet and the check list
+
+The sheet **NW Consolidator log** is made in the same Drive folder as "NW Inbox log" and is private to you (it is not the Ledger
+spreadsheet, which is shared by link). Tabs:
+
+- **Log**: one row per item. Time, Source, Source_Link, Kind, Quote, Went_To (where it went, or why it waits), Confidence, **Status**
+  (`filed`, `check`, `ignored`, `dry-run`, `corrected`), **Correct_To** (a dropdown: you fill it), **Note** (yours, the script never
+  writes it), Item_Id, Plan. **Rows with Status `check` are the check list.**
+- **Learned_Rules**: Date, Rule, Why. You can delete any row. Rules look like `ignore sender: x@y.com`, `ignore domain: y.com`,
+  `ignore folder: <name>`, `ignore topic: union`. The first row is the standing union rule.
+- **Wins**: work wins (Time, Source, Quote, Link).
+- **State**: what it has already read (do not edit).
+
+**Correcting.** Fill **Correct_To** on any row. At the next run it is applied and the row says `corrected`: on a filed Ledger row it adds
+the comment "Corrected by Nikhil: <value>" and, for `ignore` or `not mine`, sets Bucket to the Ledger's "dropped" or "stale" value if there
+is one (it never deletes a row); on a Nikhil's World entry it marks it deleted (it stays, with what it said before); on a check row it files
+the item as the kind you chose. Your last 200 corrections go to the model as examples. When 3 corrections share a sender, a sender domain
+or a Drive folder and point the same way, it adds a row to Learned_Rules, and that rule is applied before the model is called.
+
+### Limits
+
+- **Time.** One run stops at about 4.5 minutes and carries on from the cursors next run. The trigger is hourly and exits in seconds when
+  nothing is new. Each run's length is written to "NW Inbox log" (file `consolidator`). Once the consolidator's own runs add up to 45
+  minutes in a day (`CONSOLIDATE_BUDGET_MINUTES`) the next hourly run is skipped ("skipped: daily time budget"). Voice runs are not
+  timed by this; a consumer Google account gets about 90 minutes of trigger time a day for the whole project. The consolidator and the
+  voice trigger share one lock, so a voice run that starts while the consolidator is working waits 10 seconds and then skips (it runs
+  at the next 15-minute step).
+- **Cost.** Gemini text only, one call per message, per file chunk or per group of up to 8 Brain Dump paragraphs, each clipped to about
+  6,000 characters, at most `CONSOLIDATE_DAILY_MAX` calls a day (default 300). Newsletters, job alerts, union mail and learned
+  ignores never reach the model.
+
+### Script Properties
+
+| Name | Default | What it is |
+|---|---|---|
+| `CONSOLIDATE_ENABLED` | `true` | `false` makes the hourly run do nothing |
+| `CONSOLIDATE_DRY_RUN` | `true` | `false` lets it write. Set it after you have read the first log |
+| `CONSOLIDATE_FROM` | `2026-11-16` | first day read from the Brain Dump and Gmail. Drive starts from its baseline |
+| `CONSOLIDATE_MODEL` | `SORT_MODEL` (the model `Sort.gs` uses) | the Gemini model |
+| `CONSOLIDATE_DAILY_MAX` | `300` | model calls a day |
+| `CONSOLIDATE_BUDGET_MINUTES` | `45` | minutes of consolidator run time a day before runs are skipped |
+| `CONSOLIDATE_WORK_DOMAINS` | `alaska.edu` | mail from these sender domains counts as work (never to Firestore) |
+| `CONSOLIDATE_LEDGER_ID` | the Ledger's id in `Consolidate.gs` | only if the Ledger spreadsheet changes |
+| `CONSOLIDATE_PASTES_DOC_ID` | not set | a fallback id for the Pastes doc (it is found by its name, "Brain Dump Pastes <Mon yyyy>") |
+| kept by the script | | `CONSOLIDATE_LOG_SHEET_ID`, `CONSOLIDATE_CUR_GMAIL`, `CONSOLIDATE_GMAIL_TAIL`, `CONSOLIDATE_CUR_DRIVE`, `CONSOLIDATE_DRIVE_BASELINE`, `CONSOLIDATE_BASE_STARTED`, `CONSOLIDATE_BASE_CUR`, `CONSOLIDATE_USED`, `CONSOLIDATE_CALLS`, `CONSOLIDATE_CORRECTIONS` |
+
+### Permissions Google will ask for
+
+`appsscript.json` has one new scope, `https://www.googleapis.com/auth/gmail.readonly`: **read your mail, nothing else** (no send,
+label, archive or delete). The others were already there: `drive` (find and read Docs, text files, PDFs and the Brain Dump; add
+" - DONE" to a Brain Dump line; move the new log sheet into a folder), `documents` (the Brain Dump), `spreadsheets` (the Ledger and
+the log sheet), `cloud-platform` (Gemini on Vertex AI and Nikhil's World in Firestore), `script.external_request` (web calls),
+`script.scriptapp` (the hourly trigger) and `devstorage.read_write` (voice memos). Because a scope was added, Google shows the
+permission screen once more the first time you run a function.
+
+Two Google APIs must be on for the Cloud project **nikhils-world**: **Gmail API** and **Google Sheets API** (Cloud console →
+APIs & Services → Library → search the name → Enable). The Docs and Drive APIs are not needed by this file.
+
+### Install steps (about 40 minutes of your time; the minutes are estimates, not measured on the real Apps Script)
+
+1. **Paste the files (6 minutes).** In the NW Inbox project at https://script.google.com: click **+** next to Files, choose **Script**,
+   name it `Consolidate`, paste in `tools/inbox/Consolidate.gs`. Open `appsscript.json` (Project Settings → tick "Show appsscript.json
+   manifest file in editor"), replace everything with `tools/inbox/appsscript.json`. If the other files (`Code.gs`, `Voice.gs`, `Cloud
+   Bridge.gs`, `Sort.gs`, `Backfill.gs`) are not already the current ones, paste those too: `Consolidate.gs` uses their functions.
+   Press Ctrl+S (Cmd+S).
+2. **Turn on two APIs (3 minutes).** Gmail API and Google Sheets API for the project nikhils-world (see above).
+3. **Run `checkConsolidator` (3 minutes).** Pick it in the function dropdown, click **Run**, and allow the permissions (about 2
+   minutes of screens). The Execution log lists Gmail, Ledger, Brain Dump, Brain Dump Pastes, Drive and Nikhil's World, each as
+   reachable or "NOT REACHABLE" with what to turn on. It writes nothing. Fix anything not reachable and run it again.
+4. **Run `setupConsolidator` (3 to 10 minutes).** It makes the sheet "NW Consolidator log", the hourly trigger and the defaults, and
+   takes the Drive baseline (it reads every Doc, text file and PDF once; a big Drive can take more than one run, then the hourly runs
+   finish it and file nothing from Drive until it is done). The Execution log says what it did. Running it twice is safe.
+5. **Run `consolidateNow` once (5 minutes).** This is a dry run: it reads the Brain Dump and Gmail from `CONSOLIDATE_FROM` (it may
+   need a few runs to catch up: each stops at 4.5 minutes and carries on). The hourly trigger does the same from now on.
+6. **Read the first log (20 minutes, over the first day).** Open "NW Consolidator log" → Log. Every row says what it would have done in
+   Went_To. Fill **Correct_To** on anything wrong (for example `ignore`, `not mine`, `task`). In a dry run a correction is only
+   learned; nothing is written. Look at the `check` rows too: those are what it was not sure about.
+7. **Switch it on (1 minute).** Project Settings → Script Properties → set `CONSOLIDATE_DRY_RUN` to `false`. The next run files what the
+   dry runs planned (a row you corrected is filed as you corrected it), then carries on with new text. Each filed row becomes
+   `filed` and says where it went.
+
+**To switch it off:** delete the hourly trigger (Triggers → `runConsolidator` → delete), or set `CONSOLIDATE_ENABLED` to `false`
+(then the trigger runs and does nothing). To go back to only the log, set `CONSOLIDATE_DRY_RUN` back to `true`. Nothing it filed is
+deleted by switching it off; undo a filed item with Correct_To `ignore`.
+
+What to look for if it goes wrong:
+- "NOT REACHABLE — 403 … Gmail API has not been used": turn on the Gmail API for nikhils-world, then run `checkConsolidator` again.
+- "not set up: run setupConsolidator() first" in "NW Inbox log": run `setupConsolidator`.
+- A task you expected is in the check list with "two open tasks could match": the Ledger has two tasks that look alike; fill
+  Correct_To with `task` to add it anyway, or comment the right one by hand.
+- "the Done column holds formulas" (or Completed_At, Comments): the script never writes a formula column, so it cannot mark rows done.
+- A work item you wanted in Nikhil's World: work items are kept out of Firestore on purpose (it is publicly readable).
