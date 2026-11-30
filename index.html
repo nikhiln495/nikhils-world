@@ -15827,6 +15827,37 @@ function nwFeedbackRevise(id, revision) {
     return window.storage.set(NW_FEEDBACK_KEY, JSON.stringify({ ...doc, entries }));
   });
 }
+// Status (Phase 0, Nov 30): a status change is one more revision { status, at }, the same append-only path as an edit,
+// so the original text and status stay as written. The entry's status now is the last revision's status, else its own.
+const NW_FEEDBACK_STATUSES = [['new', 'New'], ['done', 'Done'], ['wontdo', "Won't do"]];
+const nwFeedbackStatusName = (s) => (NW_FEEDBACK_STATUSES.find(([k]) => k === s) || [null, s === 'planned' ? 'Planned' : s || 'New'])[1];
+function FeedbackStatus({ entry }) {
+  const current = nwFeedbackLatest(entry);
+  const [busy, wrap] = window.useBusy();
+  const [msg, setMsg] = useState('');
+  const set = (status) => wrap(async () => {
+    const was = current.status || 'new';
+    if (status === was) return;
+    let where = false;
+    try { where = await nwFeedbackRevise(entry.id, { status }); } catch (_) { where = false; }
+    const name = nwFeedbackStatusName(status);
+    setMsg(where === 'cloud' ? `Status saved: ${name}` : where === 'device-only' ? `Status ${name} is on this device only, not in the cloud yet` : 'Status not saved. Nothing was stored.');
+    if (where) window.dispatchEvent(new Event('nw-feedback-changed'));
+    window.nwShowBar({ tab: 'system', mode: 'saved', what: 'Feedback status', where, undo: async () => {
+      const back = await nwFeedbackRevise(entry.id, { status: was });
+      if (back) window.dispatchEvent(new Event('nw-feedback-changed'));
+      return back;
+    } });
+  })();
+  const now = current.status || 'new';
+  return <div style={{ marginTop: 6 }}>
+    <div data-nw-feedback-status role="group" aria-label="Feedback status" style={{ display: 'flex', gap: 6, flexWrap: 'wrap' }}>
+      {NW_FEEDBACK_STATUSES.map(([k, label]) => <button key={k} aria-pressed={now === k} disabled={busy} onClick={() => set(k)}
+        style={{ ...nwQuickBtn, ...(now === k ? nwQuickBtnOn : {}) }}>{label}</button>)}
+    </div>
+    {msg && <div role="status" style={{ fontSize: 12, color: /^Status saved/.test(msg) ? '#86efac' : '#fbbf24', marginTop: 4 }}>{msg}</div>}
+  </div>;
+}
 function FeedbackEdit({ entry, onDone }) {
   const current = nwFeedbackLatest(entry);
   const start = pEditStart(current.happenedAt || entry.at, entry.date);
@@ -16657,9 +16688,10 @@ function NwFeedbackList({ active }) {
         const date = current.happenedAt ? new Date(current.happenedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : f.date;
         return (
         <div key={f.id} data-nw-feedback-item style={{ padding: '8px 0', borderTop: '1px solid #262626', fontSize: 13, lineHeight: 1.5 }}>
-          <div style={{ fontSize: 11, color: '#9ca3af' }}>{date} · {f.screen} · <span style={{ color: f.status === 'done' ? '#86efac' : f.status === 'planned' ? '#fbbf24' : '#4ECDC4' }}>{f.status || 'new'}</span></div>
+          <div data-nw-feedback-meta style={{ fontSize: 11, color: '#9ca3af' }}>{date} · {f.screen} · <span style={{ color: current.status === 'done' ? '#86efac' : current.status === 'planned' || current.status === 'wontdo' ? '#fbbf24' : '#4ECDC4' }}>{current.status === 'wontdo' ? "won't do" : current.status || 'new'}</span></div>
           <div style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{current.text}</div>
           {editing === f.id ? <FeedbackEdit entry={f} onDone={() => setEditing(null)} /> : <button style={nwQuickBtn} onClick={() => setEditing(f.id)}>Edit</button>}
+          <FeedbackStatus entry={f} />
         </div>
       ); })}
     </div>

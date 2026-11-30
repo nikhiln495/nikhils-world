@@ -370,6 +370,12 @@ often Open was tapped is counted on the device only (`__nw_return_opens`) and sh
 `{ "entries": [{ id, at, date, screen, text, status: new|planned|done }] }`, append-only, merged by `id`.
 Build sessions read this first.
 
+Since Nov 30, 2026 (Phase 0) the System tab sets an entry's status (New, Done, Won't do) by appending one revision
+`{ status: "new" | "done" | "wontdo", at }` to that entry's `revisions` (the same path as an edit, below); `status` on the
+entry itself stays as it was written. **The status now is the last revision that has a `status`, else the entry's own
+`status`** (`nwFeedbackLatest`: apply every revision's fields in order). `wontdo` is new; `planned` may still appear on old
+entries. Undo from the Saved bar appends another revision with the previous status.
+
 ## One-time seeds (practice:seeds)
 
 `{ counts_v1: <ISO>, joys_v1: <ISO> }`: which one-time seeds from Nikhil's notes are already written. A seed
