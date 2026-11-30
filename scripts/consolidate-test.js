@@ -1132,6 +1132,22 @@ t('RC7. a note line is not added twice when the run stops after writing it (also
   e2.go(); e2.ctx.nwcNote_ = o2; e2.go();
   ok(e2.bdText().filter(x => /Trail map at the club site/.test(x)).length === 1, 'a replayed dry-run note: one line');
 });
+t('RC8. a run reads the log without the Plan column; a Plan is read only for a row he corrected or a dry-run row being filed', () => {
+  const env = cEnv({ dry: true }).setup();
+  for (let i = 1; i <= 4; i++) env.addMail({ id: 'lg' + i, body: 'Please call the plumber about sink number ' + i + '.', internalDate: Date.parse(NOW) - (10 - i) * 60000 });
+  for (let i = 1; i <= 4; i++) env.say(new RegExp('sink number ' + i + '\\b'), [taskItem({ title: 'Plumber ' + i, steps: [{ action: 'Call' }], quote: 'call the plumber about sink number ' + i })]);
+  env.go();
+  const logReads = (from) => env.sheetCalls.slice(from).filter(c => c.method === 'get' && /\/values\/Log/.test(decodeURIComponent(c.url)));
+  let n = env.sheetCalls.length; env.go();
+  const reads = logReads(n).map(c => decodeURIComponent(c.url).replace(/^.*\/values\//, '').replace(/\?.*$/, ''));
+  ok(reads.length >= 1 && reads.every(r => !/!A2:L$/.test(r) && !/^Log!L\d/.test(r)), 'a dry run with nothing to file reads Log!A2:K only → ' + reads.join(', '));
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  n = env.sheetCalls.length; env.go();
+  const r2 = logReads(n).map(c => decodeURIComponent(c.url).replace(/^.*\/values\//, '').replace(/\?.*$/, ''));
+  ok(r2.filter(r => /^Log!L\d+(:L\d+)?$/.test(r)).length === 4 && env.ledgerObjs().filter(r => /^Plumber \d$/.test(r.Parent_Task)).length === 4, 'going live: the Plan of each of the 4 dry-run rows is read, and they are filed');
+  n = env.sheetCalls.length; env.go();
+  ok(logReads(n).every(c => !/!L\d/.test(decodeURIComponent(c.url))), 'after that, no Plan is read');
+});
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
 else {

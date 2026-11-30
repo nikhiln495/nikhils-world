@@ -163,11 +163,13 @@ function nwcFresh_() {
   return { rows: [], wins: [], ids: {}, logRows: [], rules: [], ledger: null, fs: {}, ctx: null, stop: false, calls: 0, made: 0, notes: [], bucket: null, stateRows: null };
 }
 // Everything in the Log tab: the item ids already there, the rows that wait for a correction and the dry-run plans.
+// The Plan column (L) is not read here (Nov 30, 2026: a Plan cell can hold 45,000 characters and the log grows every hour); a row's
+// Plan is read on its own when it is needed (nwcParsePlan_): a row he corrected, or a dry-run row being filed.
 function nwcLoadLog_() {
-  var id = nwcLogId_(), vals = nwcValues_(id, 'Log!A2:L');
+  var id = nwcLogId_(), vals = nwcValues_(id, 'Log!A2:K');
   NWC.logRows = vals.map(function (r, i) {
     var o = { row: i + 2 };
-    NWC_LOG_HEAD.forEach(function (h, j) { o[h] = r[j] === undefined ? '' : r[j]; });
+    NWC_LOG_HEAD.forEach(function (h, j) { if (h !== 'Plan') o[h] = r[j] === undefined ? '' : r[j]; });
     return o;
   });
   NWC.logRows.forEach(function (r) { if (r.Item_Id) NWC.ids[r.Item_Id] = r; });
@@ -1285,6 +1287,7 @@ function nwcPlanCell_(id, plan) {
   return 'state:plan:' + id + ':' + n;
 }
 function nwcParsePlan_(row) {
+  if (row.Plan === undefined && row.row) { try { row.Plan = String((nwcValues_(nwcLogId_(), 'Log!L' + row.row + ':L' + row.row)[0] || [])[0] || ''); } catch (e) { row.Plan = ''; } }
   var cell = String(row.Plan || ''), m = /^state:plan:(.+):(\d+)$/.exec(cell);
   try {
     if (!m) return JSON.parse(cell || '{}');
@@ -1362,7 +1365,7 @@ function nwcCorrectFiled_(plan, value, row) {
 }
 // The dry run is off now: what the dry runs planned is filed (a row he corrected is handled by nwcApplyCorrections_).
 function nwcReplay_() {
-  NWC.logRows.filter(function (r) { return r.Status === 'dry-run' && !r.Correct_To && r.Plan; }).forEach(function (r) {
+  NWC.logRows.filter(function (r) { return r.Status === 'dry-run' && !r.Correct_To; }).forEach(function (r) {
     if (nwcOut_() || NWC.stop) return;
     var plan = nwcParsePlan_(r);
     if (!plan.it || !plan.u) return;
