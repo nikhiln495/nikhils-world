@@ -60,6 +60,40 @@ function nwcCfg_(name) {
   return NWC_DEFAULTS[name] || '';
 }
 function nwcLedgerId_() { return nwiProp_('CONSOLIDATE_LEDGER_ID') || NWC_LEDGER_ID; }
+// What the script keeps between runs (cursors, counts, time used, the Drive baseline, the corrections list). Live, it is in Script
+// Properties. In the dry run it is in the consolidator log's own State tab (rows "prop:<name>"), written after the log rows (Nov 30,
+// 2026: a dry run changed Script Properties and wrote to the NW Inbox log). When the dry run is switched off, a value that is only in
+// the State tab is carried over, so nothing is read twice.
+var NWC_LIST_PROP = 'CONSOLIDATE_CORRECTIONS_LIST';
+function nwcGet_(name) {
+  var live = nwcIsLive_(), prop = name === NWC_LIST_PROP ? (nwiGetText_(name) || null) : nwiProp_(name);
+  if (!NWC || !nwcLogId_()) return prop;
+  NWC.pv = NWC.pv || {};
+  if (name in NWC.pv) return NWC.pv[name];
+  var st = null;
+  if (!live || prop === null) {
+    try { var at = nwcStateIndex_()['prop:' + name]; if (at) st = String((nwcValues_(nwcLogId_(), 'State!E' + at + ':E' + at)[0] || [])[0] || '') || null; } catch (e) { st = null; }
+  }
+  var v = live ? (prop !== null ? prop : st) : (st !== null ? st : prop);
+  NWC.pv[name] = v;
+  return v;
+}
+function nwcGetJson_(name, fallback) { var v = nwcGet_(name); if (!v) return fallback; try { return JSON.parse(v); } catch (e) { return fallback; } }
+function nwcPut_(name, value) {
+  value = String(value);
+  if (NWC) { NWC.pv = NWC.pv || {}; NWC.pv[name] = value; }
+  if (nwcIsLive_() || !NWC || !nwcLogId_()) { if (name === NWC_LIST_PROP) nwiSetText_(name, value); else nwiSet_(name, value); return; }
+  NWC.pvDirty = NWC.pvDirty || {}; NWC.pvDirty[name] = 1;
+}
+function nwcPutsFlush_() {
+  if (!NWC || !NWC.pvDirty) return;
+  Object.keys(NWC.pvDirty).forEach(function (n) { nwcStateText_('prop:' + n, NWC.pv[n]); delete NWC.pvDirty[n]; });
+}
+// A line for the NW Inbox log; in the dry run it goes to the State tab of the consolidator log instead.
+function nwcInboxLog_(minutes, status) {
+  if (nwcIsLive_() || !NWC || !nwcLogId_()) { nwiLog_('consolidator', minutes, '', '', status); return; }
+  try { nwcStateText_('run:last', nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm:ss') + ' ' + status); } catch (e) { Logger.log(status); }
+}
 function nwcIsLive_() { return nwcCfg_('CONSOLIDATE_DRY_RUN') === 'false'; }
 function nwcOut_() { return !!NWC_DEADLINE && Date.now() > NWC_DEADLINE; }
 function nwcHash_(s, n) { return nwiSortHash_(s).slice(0, n || 8); }
@@ -213,6 +247,7 @@ function nwcLogRow_(u, it, o) {
 function nwcFlush_() {
   if (NWC.rows.length) { var rows = NWC.rows.slice(); nwcAppend_(nwcLogId_(), 'Log', rows); NWC.rows.splice(0, rows.length); }
   if (NWC.wins.length) { var w = NWC.wins.slice(); nwcAppend_(nwcLogId_(), 'Wins', w); NWC.wins.splice(0, w.length); }
+  nwcPutsFlush_();
 }
 
 // ── State: the paragraph hashes seen in each doc or file (the State tab: Key, Name, Updated, Count, Hashes) ──
@@ -392,10 +427,10 @@ function nwcGeminiUrl_() {
 }
 // One model call, counted against the day's cap. Throws { retry } when the model is busy (the unit is read again next run).
 function nwcCall_(parts, system, schema) {
-  var day = nwcDay_(new Date()), calls = nwiJson_('CONSOLIDATE_CALLS', {});
+  var day = nwcDay_(new Date()), calls = nwcGetJson_('CONSOLIDATE_CALLS', {});
   if (calls.day !== day) calls = { day: day, n: 0 };
   if (calls.n >= Number(nwcCfg_('CONSOLIDATE_DAILY_MAX'))) { var e = new Error('daily model cap'); e.cap = true; throw e; }
-  calls.n++; nwiSet_('CONSOLIDATE_CALLS', JSON.stringify(calls));
+  calls.n++; nwcPut_('CONSOLIDATE_CALLS', JSON.stringify(calls));
   var r = UrlFetchApp.fetch(nwcGeminiUrl_(), {
     method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() },
     payload: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: parts }],
@@ -1029,12 +1064,12 @@ function nwcGmailList_(afterSec, beforeSec) {
   return { ids: ids, capped: !!page };
 }
 function nwcRunGmail_() {
-  var cur = Number(nwiProp_('CONSOLIDATE_CUR_GMAIL')) || nwcFromStart_().getTime(), tail = nwiJson_('CONSOLIDATE_GMAIL_TAIL', []), ids = [];
+  var cur = Number(nwcGet_('CONSOLIDATE_CUR_GMAIL')) || nwcFromStart_().getTime(), tail = nwcGetJson_('CONSOLIDATE_GMAIL_TAIL', []), ids = [];
   // The cursor is the time of the last message handled; the ids handled at exactly that time are kept, so two messages
   // that arrived in the same millisecond are neither skipped nor read twice.
   var advance = function (id, at) {
     if (at > cur) { cur = at; tail = [id]; } else if (tail.indexOf(id) < 0) tail.push(id);
-    nwiSet_('CONSOLIDATE_CUR_GMAIL', cur); nwiSet_('CONSOLIDATE_GMAIL_TAIL', JSON.stringify(tail.slice(-50)));
+    nwcPut_('CONSOLIDATE_CUR_GMAIL', cur); nwcPut_('CONSOLIDATE_GMAIL_TAIL', JSON.stringify(tail.slice(-50)));
   };
   // Too many to list: the listing is narrowed to the oldest ones (before the oldest message listed), so the cursor only moves past
   // mail that was read. A run that cannot narrow it enough reads nothing and says so.
@@ -1156,11 +1191,11 @@ function nwcPdfParas_(d) {
   return paras;
 }
 function nwcDriveBaseline_() {
-  var started = nwiProp_('CONSOLIDATE_BASE_STARTED');
-  if (!started) { started = new Date().toISOString(); nwiSet_('CONSOLIDATE_BASE_STARTED', started); nwiSet_('CONSOLIDATE_DRIVE_BASELINE', 'running'); }
+  var started = nwcGet_('CONSOLIDATE_BASE_STARTED');
+  if (!started) { started = new Date().toISOString(); nwcPut_('CONSOLIDATE_BASE_STARTED', started); nwcPut_('CONSOLIDATE_DRIVE_BASELINE', 'running'); }
   var n = 0, finished = false;
   while (!finished && !nwcOut_()) {
-    var files = nwcDriveWindow_(nwiProp_('CONSOLIDATE_BASE_CUR') || '1970-01-01T00:00:00.000Z', false);
+    var files = nwcDriveWindow_(nwcGet_('CONSOLIDATE_BASE_CUR') || '1970-01-01T00:00:00.000Z', false);
     if (!files) break;
     var all = true;
     for (var i = 0; i < files.length; i++) {
@@ -1172,21 +1207,21 @@ function nwcDriveBaseline_() {
           nwcStateWrite_(d.id, d.name, list); n++;
         }
       } catch (e) { NWC.notes.push('baseline: could not read "' + d.name + '": ' + e.message); }
-      nwiSet_('CONSOLIDATE_BASE_CUR', d.updated.toISOString());
+      nwcPut_('CONSOLIDATE_BASE_CUR', d.updated.toISOString());
     }
     if (!all) break;
-    if (files.whole) finished = true; else nwiSet_('CONSOLIDATE_BASE_CUR', files.until); // the next window starts where this one ended
+    if (files.whole) finished = true; else nwcPut_('CONSOLIDATE_BASE_CUR', files.until); // the next window starts where this one ended
   }
   if (finished) {
-    nwiSet_('CONSOLIDATE_DRIVE_BASELINE', 'done:' + started); nwiSet_('CONSOLIDATE_CUR_DRIVE', started);
-    nwiLog_('consolidator', '', '', '', 'Drive baseline done: the paragraphs of every file are recorded; nothing was filed from them');
+    nwcPut_('CONSOLIDATE_DRIVE_BASELINE', 'done:' + started); nwcPut_('CONSOLIDATE_CUR_DRIVE', started);
+    nwcInboxLog_('', 'Drive baseline done: the paragraphs of every file are recorded; nothing was filed from them');
   }
   return n;
 }
 function nwcRunDrive_() {
-  var mode = nwiProp_('CONSOLIDATE_DRIVE_BASELINE') || '';
+  var mode = nwcGet_('CONSOLIDATE_DRIVE_BASELINE') || '';
   if (mode.indexOf('done:') !== 0) { nwcDriveBaseline_(); return; } // the first pass files nothing
-  var doneAt = Date.parse(mode.slice(5)), files = nwcDriveWindow_(nwiProp_('CONSOLIDATE_CUR_DRIVE') || mode.slice(5), true), all = true;
+  var doneAt = Date.parse(mode.slice(5)), files = nwcDriveWindow_(nwcGet_('CONSOLIDATE_CUR_DRIVE') || mode.slice(5), true), all = true;
   if (!files) return;
   for (var i = 0; i < files.length; i++) {
     if (NWC.stop || nwcOut_()) break;
@@ -1201,9 +1236,9 @@ function nwcRunDrive_() {
       nwcLogRow_({ label: 'Drive', link: link }, null, { kind: 'no_action', quote: d.name, status: 'ignored', went: 'could not read', note: e.message, id: 'drive:' + d.id + ':' + d.updated.getTime() + ':error' });
     }
     nwcFlush_();
-    nwiSet_('CONSOLIDATE_CUR_DRIVE', d.updated.toISOString());
+    nwcPut_('CONSOLIDATE_CUR_DRIVE', d.updated.toISOString());
   }
-  if (all && !files.whole && !NWC.stop && !nwcOut_()) nwiSet_('CONSOLIDATE_CUR_DRIVE', files.until);
+  if (all && !files.whole && !NWC.stop && !nwcOut_()) nwcPut_('CONSOLIDATE_CUR_DRIVE', files.until);
 }
 // Returns false when the run must stop.
 function nwcDriveFile_(d, doneAt, link) {
@@ -1241,7 +1276,7 @@ function nwcDriveFile_(d, doneAt, link) {
 // the save throw, which stopped every run at the same row.
 var NWC_CORRECTIONS_KEEP = 50;
 function nwcCorrections_() {
-  var text = nwiGetText_('CONSOLIDATE_CORRECTIONS_LIST');
+  var text = nwcGet_(NWC_LIST_PROP);
   try { return JSON.parse(text || nwiProp_('CONSOLIDATE_CORRECTIONS') || '[]'); } catch (e) { return []; }
 }
 function nwcCorrectionKind_(v) { return /^(ignore|not mine)$/.test(v) ? 'ignore' : v; }
@@ -1249,8 +1284,8 @@ function nwcAddCorrection_(row, value, plan) {
   var list = nwcCorrections_(), u = (plan && plan.u) || {};
   list.push({ at: nwcDay_(new Date()), kind: row.Kind, to: value, was: nwcClip_(row.Went_To, 100), quote: nwcClip_(row.Quote, 120), from: u.from || '', domain: u.domain || '', folder: u.folder || '', source: row.Source });
   list = list.slice(-NWC_CORRECTIONS_KEEP);
-  nwiSetText_('CONSOLIDATE_CORRECTIONS_LIST', JSON.stringify(list));
-  PropertiesService.getScriptProperties().deleteProperty('CONSOLIDATE_CORRECTIONS');
+  nwcPut_(NWC_LIST_PROP, JSON.stringify(list));
+  if (nwcIsLive_()) PropertiesService.getScriptProperties().deleteProperty('CONSOLIDATE_CORRECTIONS');
   // Three corrections that share a sender, a sender domain or a Drive folder and point the same way become a rule.
   var dir = nwcCorrectionKind_(value), added = false;
   [['sender', 'from'], ['domain', 'domain'], ['folder', 'folder']].forEach(function (pair) {
@@ -1307,29 +1342,33 @@ function nwcStateText_(key, text) {
 // Rows where he filled Correct_To: applied once, then Status is "corrected".
 function nwcApplyCorrections_() {
   var live = nwcIsLive_();
-  NWC.logRows.filter(function (r) { return r.Correct_To && r.Status !== 'corrected'; }).forEach(function (r) {
+  // A correction made during the dry run, or one whose write failed, waits as "pending" (learned once) and is applied when it can be
+  // (Nov 30, 2026: it was marked corrected at once, so going live never filed it, and a failed one was never tried again).
+  NWC.logRows.filter(function (r) { return r.Correct_To && r.Status !== 'corrected' && !(r.Status === 'pending' && !live); }).forEach(function (r) {
     if (nwcOut_()) return;
-    var value = String(r.Correct_To).trim(), plan = nwcParsePlan_(r), went = 'corrected: ' + value;
+    var value = String(r.Correct_To).trim(), plan = nwcParsePlan_(r), went = 'corrected: ' + value, was = r.Status, failed = false, waits = false;
+    if (was === 'pending') was = (plan.was || 'check');
     try {
-      if (r.Status === 'check' || r.Status === 'dry-run' || (r.Status === 'ignored' && plan.it && plan.u)) {
+      if (!live && (was === 'check' || was === 'dry-run' || was === 'filed' || (was === 'ignored' && plan.it && plan.u))) {
+        waits = true; went = 'corrected to ' + value + ': waits for the dry run to be switched off (learned)';
+      } else if (was === 'check' || was === 'dry-run' || (was === 'ignored' && plan.it && plan.u)) {
         if (!/^(ignore|not mine|wrong task)$/.test(value) && NWC_CORRECT_TO.indexOf(value) >= 0 && plan.it && plan.u) {
           if (live) { // file it as corrected: his word is the bar
             var u = nwcUnitFromPlan_(plan.u); u.text = plan.u.text; u.openLines = plan.lines || [];
-            var it = plan.it; if (it.origConfidence === undefined) it.origConfidence = it.confidence; it.kind = value; it.confidence = 1;
+            var it = JSON.parse(JSON.stringify(plan.it)); if (it.origConfidence === undefined) it.origConfidence = it.confidence; it.kind = value; it.confidence = 1;
             var res = nwcDecide_(u, it, 'corrected');
             went = 'corrected to ' + value + ': ' + (res.went || res.note || res.status); plan.where = res.where || plan.where;
-          } else went = 'corrected to ' + value + ' (learned only: the dry run is on)';
+          }
         }
-      } else if (r.Status === 'filed' && plan.where) {
-        if (live) went = nwcCorrectFiled_(plan, value, r);
-        else went = 'corrected: ' + value + ' (learned only: the dry run is on)';
-      }
-    } catch (e) { went = 'correction not applied: ' + e.message; }
-    // The row is marked corrected first, so it is never applied twice; then the correction is learned. A learning step that fails is
-    // noted and the run goes on.
-    nwcSetLogCells_(r, { Went_To: went, Status: 'corrected', Plan: nwcPlanCell_(r.Item_Id, plan) });
-    r.Status = 'corrected';
-    try { nwcAddCorrection_(r, value, plan); } catch (e) { NWC.notes.push('correction not learned: ' + e.message); }
+      } else if (was === 'filed' && plan.where) went = nwcCorrectFiled_(plan, value, r);
+    } catch (e) { went = 'correction not applied: ' + e.message + ' (tried again next run)'; failed = true; }
+    // The row's status is saved first, so a correction is never applied twice; then it is learned (once: not again for a pending row).
+    // A learning step that fails is noted and the run goes on.
+    var learned = r.Status === 'pending';
+    if (waits || failed) plan.was = was;
+    nwcSetLogCells_(r, { Went_To: went, Status: waits || failed ? 'pending' : 'corrected', Plan: nwcPlanCell_(r.Item_Id, plan) });
+    r.Status = waits || failed ? 'pending' : 'corrected';
+    if (!learned) { try { nwcAddCorrection_(r, value, plan); } catch (e) { NWC.notes.push('correction not learned: ' + e.message); } }
   });
 }
 // A filed item that he corrected. What the consolidator added itself (rows of a new task, a new entry in Nikhil's World) gets the
@@ -1414,14 +1453,14 @@ function nwcReplay_() {
 
 // ── The run ──
 function nwcBudgetOk_() {
-  var used = nwiJson_('CONSOLIDATE_USED', {}), day = nwcDay_(new Date());
+  var used = nwcGetJson_('CONSOLIDATE_USED', {}), day = nwcDay_(new Date());
   return !(used.day === day && Number(used.seconds) > Number(nwcCfg_('CONSOLIDATE_BUDGET_MINUTES')) * 60);
 }
 function nwcAddUsed_(seconds) {
-  var used = nwiJson_('CONSOLIDATE_USED', {}), day = nwcDay_(new Date());
+  var used = nwcGetJson_('CONSOLIDATE_USED', {}), day = nwcDay_(new Date());
   if (used.day !== day) used = { day: day, seconds: 0 };
   used.seconds = Math.round((Number(used.seconds) + seconds) * 10) / 10;
-  nwiSet_('CONSOLIDATE_USED', JSON.stringify(used));
+  nwcPut_('CONSOLIDATE_USED', JSON.stringify(used));
 }
 // The hourly trigger. consolidateNow() is the same run by hand (it ignores the on/off switch and the day's time budget).
 function runConsolidator() { nwcRun_(true); }
@@ -1433,7 +1472,7 @@ function nwcRun_(fromTrigger) {
   var t0 = Date.now(), note = '';
   NWC = nwcFresh_();
   try {
-    if (fromTrigger && !nwcBudgetOk_()) { nwiLog_('consolidator', '', '', '', 'skipped: daily time budget (' + nwcCfg_('CONSOLIDATE_BUDGET_MINUTES') + ' minutes used today)'); return; }
+    if (fromTrigger && !nwcBudgetOk_()) { nwcInboxLog_('', 'skipped: daily time budget (' + nwcCfg_('CONSOLIDATE_BUDGET_MINUTES') + ' minutes used today)'); return; }
     if (!nwcLogId_()) { nwiLog_('consolidator', '', '', '', 'not set up: run setupConsolidator() first'); return; }
     NWC_DEADLINE = t0 + NWC_RUN_MS;
     nwcLoadLog_(); nwcLoadRules_(); nwcReadLedger_();
@@ -1450,8 +1489,8 @@ function nwcRun_(fromTrigger) {
   } catch (e) { note = ' error: ' + e.message; }
   finally {
     var secs = (Date.now() - t0) / 1000;
-    try { nwcAddUsed_(secs); } catch (e) { /* the log has the time */ }
-    if (NWC && NWC.made !== undefined) nwiLog_('consolidator', Math.round(secs / 6) / 10, '', '', 'run: ' + (Math.round(secs * 10) / 10) + ' s; ' + NWC.made + ' log rows' + (nwcIsLive_() ? '' : ' (dry run)') + (NWC.notes.length ? '; ' + NWC.notes.join('; ') : '') + note);
+    try { nwcAddUsed_(secs); nwcPutsFlush_(); } catch (e) { /* the log has the time */ }
+    if (NWC && NWC.made !== undefined) nwcInboxLog_(Math.round(secs / 6) / 10, 'run: ' + (Math.round(secs * 10) / 10) + ' s; ' + NWC.made + ' log rows' + (nwcIsLive_() ? '' : ' (dry run)') + (NWC.notes.length ? '; ' + NWC.notes.join('; ') : '') + note);
     lock.releaseLock();
   }
 }
@@ -1503,8 +1542,8 @@ function setupConsolidator() {
   if (lock.tryLock(10000)) {
     try {
       NWC_DEADLINE = Date.now() + NWC_RUN_MS;
-      var mode = nwiProp_('CONSOLIDATE_DRIVE_BASELINE') || '';
-      if (mode.indexOf('done:') !== 0) { var n = nwcDriveBaseline_(); report.push('Drive baseline: ' + n + ' files recorded this time; ' + ((nwiProp_('CONSOLIDATE_DRIVE_BASELINE') || '').indexOf('done:') === 0 ? 'finished.' : 'not finished: the hourly runs carry on and file nothing from Drive until it is.')); }
+      var mode = nwcGet_('CONSOLIDATE_DRIVE_BASELINE') || '';
+      if (mode.indexOf('done:') !== 0) { var n = nwcDriveBaseline_(); nwcPutsFlush_(); report.push('Drive baseline: ' + n + ' files recorded this time; ' + ((nwcGet_('CONSOLIDATE_DRIVE_BASELINE') || '').indexOf('done:') === 0 ? 'finished.' : 'not finished: the hourly runs carry on and file nothing from Drive until it is.')); }
       else report.push('Drive baseline: already taken.');
     } finally { lock.releaseLock(); }
   } else report.push('Drive baseline: a voice run is going; the first hourly run takes it.');

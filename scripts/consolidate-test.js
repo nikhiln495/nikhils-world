@@ -932,9 +932,10 @@ t('RX9. Drive: past 600 files the listing is narrowed (no file is skipped); a fi
   env.driveShuffle = true;
   for (let i = 0; i < 650; i++) env.addFile({ name: 'note' + i + '.txt', mime: 'text/plain', text: 'old text ' + i, updated: new Date(Date.parse('2026-11-01T00:00:00Z') + i * 60000), owner: 'me@x.com' });
   env.run('setupConsolidator'); env.props.CONSOLIDATE_DRY_RUN = 'false';
-  for (let k = 0; k < 4 && !/^done:/.test(env.props.CONSOLIDATE_DRIVE_BASELINE || ''); k++) env.go();
+  const baseline = () => env.run('(function () { NWC = nwcFresh_(); return nwcGet_("CONSOLIDATE_DRIVE_BASELINE") || ""; })'); // a Script Property, or the State tab when it ran in the dry run
+  for (let k = 0; k < 4 && !/^done:/.test(baseline()); k++) env.go();
   const state = env.gs[env.logId()].tabs.State;
-  ok(/^done:/.test(env.props.CONSOLIDATE_DRIVE_BASELINE || '') && state.filter(r => /^fi/.test(String(r[0]))).length === 650, 'the baseline is done only when all 650 files are recorded → ' + state.filter(r => /^fi/.test(String(r[0]))).length);
+  ok(/^done:/.test(baseline()) && state.filter(r => /^fi/.test(String(r[0]))).length === 650, 'the baseline is done only when all 650 files are recorded → ' + state.filter(r => /^fi/.test(String(r[0]))).length);
   const e2 = cEnv({ props: { CONSOLIDATE_DAILY_MAX: '2000' } });
   const doc = e2.newDoc('Long notes', ['Old line.'], { updated: new Date('2026-11-20T10:00:00Z'), owner: 'me@x.com' });
   e2.run('setupConsolidator'); e2.props.CONSOLIDATE_DRY_RUN = 'false'; e2.go();
@@ -1214,6 +1215,35 @@ t('RX7. a log write that fails loses nothing: the cursor moves only after the ro
   let b2 = 0; e2.sheetBreak = (c) => /Log!A1.*:append/.test(decodeURIComponent(c.url)) && b2++ < 1; // fails once: the rows wait and go in at the end of the run
   e2.go(); e2.sheetBreak = null;
   ok(e2.rows().filter(r => /fw2/.test(r.Item_Id)).length === 1, 'a write that fails once: the row is kept and written later in the same run, once');
+});
+t('RX10. a dry run writes only its own log: cursors, counts and time go to its State tab, not Script Properties or the NW Inbox log; a correction made in the dry run is filed when it goes live', () => {
+  const env = cEnv({ dry: true }).setup();
+  const inboxRows = () => env.logRows().length;
+  const p0 = JSON.stringify(Object.keys(env.props).filter(k => /^CONSOLIDATE_/.test(k)).sort().map(k => k + '=' + env.props[k])), n0 = inboxRows();
+  env.addMail({ id: 'dx1', body: 'Maybe look at the gutters before winter.' });
+  env.say(/gutters/, [taskItem({ title: 'Check the gutters', steps: [{ action: 'Look at the gutters' }], quote: 'look at the gutters before winter', confidence: 0.5 })]);
+  env.go();
+  const p1 = JSON.stringify(Object.keys(env.props).filter(k => /^CONSOLIDATE_/.test(k)).sort().map(k => k + '=' + env.props[k]));
+  ok(p1 === p0, 'no Script Property changed in the dry run (the Gmail cursor, calls and time are not there)');
+  ok(inboxRows() === n0, 'nothing was written to the NW Inbox log');
+  ok(env.tab('State').some(r => /^prop:CONSOLIDATE_CUR_GMAIL$/.test(r.Key)), 'the Gmail cursor is in the State tab of the consolidator log');
+  setCorrect(env, () => true, 'task');
+  env.go();
+  ok(env.rows()[0].Status !== 'corrected' && !env.ledgerObjs().some(r => r.Parent_Task === 'Check the gutters'), 'a correction in the dry run is not marked done: it waits');
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  const g = env.gemCalls.length; env.go();
+  ok(env.ledgerObjs().some(r => r.Parent_Task === 'Check the gutters') && env.rows()[0].Status === 'corrected', 'going live: the corrected row is filed');
+  ok(env.gemCalls.length === g, 'and the mail is not read again (the cursor carried over from the State tab)');
+  // a correction that fails stays pending and is tried again
+  const e2 = cEnv().setup();
+  e2.addMail({ id: 'dx2', body: 'Maybe look at the gutters before winter.' });
+  e2.say(/gutters/, [taskItem({ title: 'Check the gutters', steps: [{ action: 'Look at the gutters' }], quote: 'look at the gutters before winter', confidence: 0.5 })]);
+  e2.go(); setCorrect(e2, () => true, 'task');
+  let fail = true; e2.sheetBreak = (c) => fail && /Ledger!A1.*:append/.test(decodeURIComponent(c.url));
+  e2.go(); fail = false;
+  ok(e2.rows()[0].Status !== 'corrected' && /not applied/.test(e2.rows()[0].Went_To), 'a correction whose write failed stays pending → ' + e2.rows()[0].Status + ': ' + e2.rows()[0].Went_To);
+  e2.go();
+  ok(e2.ledgerObjs().filter(r => r.Parent_Task === 'Check the gutters').length === 1 && e2.rows()[0].Status === 'corrected', 'the next run files it, once');
 });
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
