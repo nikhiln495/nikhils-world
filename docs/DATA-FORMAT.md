@@ -658,6 +658,9 @@ paths still stamp `u` when a changed entry is written.
 
 - Practice reps and their count attempts can each have `happenedAt`. Prediction outcomes use
   `outcomeAt` on the prediction entry. `outcomeBd` links a new outcome to its Brain Dump capture.
+- Since Nov 30, 2026, a prediction whose `result` is `came true` or `partly` can also carry `consequence` (what happened
+  because of it, text) and `consequenceBad` (how bad it was, 0 to 10, or null), both optional and written by the outcome
+  form. Nothing else about outcomes changed. The Predictions screen counts them by the month of the prediction's day.
 - `practice:joy:<YYYY_MM>`, `practice:wrong:<YYYY_MM>`, `practice:three:<YYYY_MM>`,
   `practice:asks:<day>`, `practice:ramp:<day>` and `notes:<day>` keep their existing shapes.
 - `dump:captures:<YYYY_MM>` and the device-only capture queue use `happenedAt` for display and

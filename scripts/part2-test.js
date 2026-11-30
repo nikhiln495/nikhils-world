@@ -166,6 +166,58 @@ const checks = {
     ok(docTexts(fake)[1] === `task: TEST buy oat milk - DONE ${STAMP}`, 'the Doc paragraph changed');
     await finish(ctx, 'doc edit dump panel');
   },
+
+  async 'consequences'() {
+    console.log('\n[Part 2 · 6. Predictions: what happened because of it, and how bad it was, for came true or partly; one line per month]');
+    const P = (id, day, extra) => ({ id, time: '10:00', practiceId: 'prediction-log', before: 6, source: 'app-predict', ...extra });
+    const seed = asDocs({ ...F.base(),
+      'practice:log:2026_11_20': JSON.stringify({ date: '2026-11-20', entries: [
+        P('pc1', '2026-11-20', { prediction: 'TEST they will be upset', outcome: 'TEST they were a bit upset', result: 'came true', after: 4 }),
+        P('pc2', '2026-11-20', { prediction: 'TEST I will be late', outcome: 'TEST five minutes late', result: 'partly' }),
+        P('pc3', '2026-11-20', { prediction: 'TEST the bus will not come', outcome: 'TEST it came', result: "didn't" }),
+      ] }),
+      'practice:log:2026_10_12': JSON.stringify({ date: '2026-10-12', entries: [
+        P('pc4', '2026-10-12', { prediction: 'TEST the form will be rejected', outcome: 'TEST it was rejected', result: 'came true', consequence: 'TEST had to send it again', consequenceBad: 3 }),
+      ] }),
+    });
+    const ctx = await openPage({ now: NOW, fakeFirestore: seed });
+    const { page } = ctx;
+    await wait(page, 2500);
+    await page.getByRole('button', { name: 'Practice', exact: true }).click();
+    await page.waitForSelector('.pr-root h1');
+    await page.getByRole('tab', { name: 'Predictions', exact: true }).click();
+    await wait(page, 1200);
+    const box = page.locator('[data-pr-pred-consequences]');
+    ok(await box.count() === 1, 'the Predictions screen has the consequences section');
+    let months = await box.locator('[data-pr-pred-month]').allInnerTexts();
+    ok(months.length === 2 && /^Nov 2026: 3 predictions: 2 came true or partly; consequences logged for 0/.test(months[0]) && /^Oct 2026: 1 prediction: 1 came true or partly; consequences logged for 1/.test(months[1]), 'one line per month, newest first → ' + JSON.stringify(months.map(m => m.split('\n')[0])));
+    ok(/TEST they will be upset/.test(months[0]) && /TEST I will be late/.test(months[0]) && !/TEST the bus will not come/.test(months[0]), 'the list under it: only came true or partly');
+    ok(/TEST had to send it again/.test(months[1]) && /How bad: 3\/10/.test(months[1]), 'a logged consequence and its 0 to 10 are listed');
+    // Add one from the list.
+    const item = box.locator('[data-pr-pred-cons-item]').filter({ hasText: 'TEST they will be upset' });
+    await btn(item, 'Add what happened because of it').click();
+    await item.getByLabel('What happened because of it').fill('TEST we talked it through the next day');
+    await item.getByRole('radiogroup', { name: 'How bad was it' }).getByRole('radio', { name: '6', exact: true }).click();
+    await btn(item, 'Save what happened').click();
+    await wait(page, 1500);
+    const e = (await cloud(page, 'practice_log_2026_11_20')).entries.find(x => x.id === 'pc1');
+    ok(e.consequence === 'TEST we talked it through the next day' && e.consequenceBad === 6, 'saved on the prediction as consequence and consequenceBad');
+    ok(e.outcome === 'TEST they were a bit upset' && e.result === 'came true' && e.after === 4, 'the outcome is stored as before');
+    months = await box.locator('[data-pr-pred-month]').allInnerTexts();
+    ok(/consequences logged for 1/.test(months[0]), 'the month line counts it → ' + months[0].split('\n')[0]);
+    const bar = await page.locator('[data-nw-savedbar]').innerText();
+    ok(/^Saved/.test(bar), 'the Saved bar says saved (cloud) → ' + bar.split('\n')[0]);
+    // A didn't outcome does not offer it.
+    const didnt = page.locator('[data-pr-pred]').filter({ hasText: 'TEST the bus will not come' });
+    await btn(didnt, 'Edit outcome').click();
+    ok(await didnt.getByLabel('What happened because of it').count() === 0, "a didn't outcome has no consequence field");
+    await btn(didnt, 'Cancel').click();
+    // An outcome edit offers it once Partly is chosen.
+    const late = page.locator('[data-pr-pred]').filter({ hasText: 'TEST I will be late' });
+    await btn(late, 'Edit outcome').click();
+    ok(await late.getByLabel('What happened because of it').count() === 1, 'a partly outcome has the field when editing');
+    await finish(ctx, 'consequences');
+  },
 };
 
 async function main() {

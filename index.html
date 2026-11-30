@@ -13058,7 +13058,7 @@ async function pDayItems(iso, playbook) {
     const editor = { type: 'rep', entry: e, index, key };
     if (pWhenDay(e, day) === iso) items.push({ t: pTimeOf(e) || pHM(e.at) || null, kind: e.practiceId === 'lights-out' ? 'Lights out' : 'Practice', editor,
       title: `${pPracticeName(playbook, e.practiceId)}${lv != null ? ` · level ${lv}` : ''}${e.before != null || e.after != null ? ` · before ${e.before ?? '–'}, after ${e.after ?? '–'}` : ''}`, lines: pRepLines(e) });
-    if (e.outcomeAt && pLocalISO(new Date(e.outcomeAt)) === iso) items.push({ t: pHM(e.outcomeAt), kind: 'Prediction outcome', title: e.prediction || pStepNote(e, 1), lines: [e.outcome || pStepNote(e, 3), e.result].filter(Boolean), editor: { ...editor, type: 'outcome', prediction: pPredOf(e, day, index) } });
+    if (e.outcomeAt && pLocalISO(new Date(e.outcomeAt)) === iso) items.push({ t: pHM(e.outcomeAt), kind: 'Prediction outcome', title: e.prediction || pStepNote(e, 1), lines: [e.outcome || pStepNote(e, 3), e.result, e.consequence ? `Because of it: ${e.consequence}${e.consequenceBad != null ? ` (how bad ${e.consequenceBad}/10)` : ''}` : ''].filter(Boolean), editor: { ...editor, type: 'outcome', prediction: pPredOf(e, day, index) } });
   });
   each(ak, 'entries', (e, index, key, day) => {
     if (pWhenDay(e, day) === iso) items.push({ t: pTimeOf(e) || pHM(e.at) || null, kind: 'Asked Claude', title: `${e.kind || 'ask'}: ${pHistoryText(e, 'words').slice(0, 200)}`, lines: e.text ? [String(e.text).slice(0, 400)] : [], editor: { type: 'text', field: 'words', entry: e, index, key } });
@@ -15697,6 +15697,8 @@ function pPredOf(e, iso, index) {
     after: e.after != null ? e.after : null,
     result, resultRaw: !result ? pStepNote(e, 4) : '',
     tags: Array.isArray(e.tags) ? e.tags : [],
+    // Nov 30 (his Nov 29, 12:43 PM ask): for came true or partly, what happened because of it and how bad it was, 0 to 10.
+    consequence: typeof e.consequence === 'string' ? e.consequence : '', consequenceBad: e.consequenceBad != null ? e.consequenceBad : null,
   };
 }
 // Every prediction-log entry from every day, newest first.
@@ -15708,6 +15710,8 @@ async function pAllPredictions() {
   return out.sort((a, b) => `${b.iso} ${b.time || '00:00'}`.localeCompare(`${a.iso} ${a.time || '00:00'}`));
 }
 const pPredWaiting = (p) => !p.outcome && !p.result && !p.outcomeAt;
+const pPredHit = (result) => result === 'came true' || result === 'partly';
+const pPredHasConsequence = (p) => !!(p.consequence || p.consequenceBad != null);
 function pPredCounts(list) {
   const c = { came: 0, partly: 0, didnt: 0, waiting: 0, total: list.length };
   list.forEach(p => { if (p.result === 'came true') c.came++; else if (p.result === 'partly') c.partly++; else if (p.result === "didn't") c.didnt++; if (pPredWaiting(p)) c.waiting++; });
@@ -15740,6 +15744,9 @@ function PredOutcome({ p, onSaved, onCancel }) {
   const when = whenDraft || pDateTime();
   const [after, setAfter] = useState(p.after);
   const [result, setResult] = useState(p.result);
+  const [cons, setCons, clearCons] = window.useDraft('practice', `pred-consequence:${p.storageDay}:${p.id || p.index}`, p.consequence || '');
+  const [consBad, setConsBad] = useState(p.consequenceBad);
+  const showCons = pPredHit(result);
   const [busy, wrap] = window.useBusy();
   const [err, setErr] = useState('');
   const save = wrap(async () => {
@@ -15759,13 +15766,15 @@ function PredOutcome({ p, onSaved, onCancel }) {
       };
       put(3, 'What happened', text.trim()); put(4, 'Did it come true?', result);
       const setsTime = newOutcome || pWhenChanged(when, outcomeStart);
-      const patch = { outcome: text.trim(), after, result, ...(setsTime ? { outcomeAt: date.toISOString() } : {}), stepNotes: steps.sort((a, b) => a.step - b.step), ...(lineId ? { outcomeBd: lineId } : {}) };
+      const patch = { outcome: text.trim(), after, result, ...(setsTime ? { outcomeAt: date.toISOString() } : {}), stepNotes: steps.sort((a, b) => a.step - b.step), ...(lineId ? { outcomeBd: lineId } : {}),
+        // Added fields only (Nov 30): written when the result is came true or partly; otherwise whatever was there stays.
+        ...(showCons && (cons.trim() || consBad != null || pPredHasConsequence(p)) ? { consequence: cons.trim(), consequenceBad: consBad } : {}) };
       const doc = await pEditEntry(dayKey, ref, patch);
       const previous = Object.fromEntries(Object.keys(patch).map(field => [field, p.entry[field] ?? null]));
       const line = `${patch.outcome || '–'}${result ? ` (${result})` : ''}`;
       if (newOutcome) nwDumpLine('predict outcome:', line, { id: lineId, happenedAt: date.toISOString(), day: pLocalISO(date) });
       else if (lineId) nwDumpLineEdit(lineId, 'predict outcome:', line, pLocalISO(date), patch.outcomeAt);
-      clearText(); clearWhen();
+      clearText(); clearWhen(); clearCons();
       window.nwShowBar({ tab: 'practice', mode: 'saved', what: 'Prediction outcome', where: pWhere.get(doc), ref: { what: `Prediction: ${p.prediction.slice(0, 40)}` }, undo: async () => {
         const restored = await pEditEntry(dayKey, ref, previous);
         if (newOutcome) await nwDumpLineTakeBack(lineId);
@@ -15784,10 +15793,51 @@ function PredOutcome({ p, onSaved, onCancel }) {
       <div style={{ display: 'flex', gap: 6, margin: '8px 0' }}>
         {P_RESULTS.map(r => <button key={r.id} aria-pressed={result === r.id} style={pBtn(result === r.id ? 'solid' : 'ghost', { flex: 1, fontSize: 13 })} onClick={() => setResult(result === r.id ? '' : r.id)}>{r.label}</button>)}
       </div>
+      {showCons && <div data-pr-pred-cons-fields style={{ marginBottom: 8 }}>
+        <textarea aria-label="What happened because of it" rows={2} value={cons} onChange={e => setCons(e.target.value)} placeholder="What happened because of it (optional)" style={{ ...pInput, minHeight: 60, marginBottom: 6 }} />
+        <div style={{ fontSize: 12, color: PC.muted, marginBottom: 4 }}>How bad was it, 0 to 10 (optional)</div>
+        <PredRatings value={consBad} onChange={setConsBad} label="How bad was it" />
+      </div>}
       <EntryDateTime label="Outcome date and time" value={when} onChange={setWhen} />
       <button style={pBtn('solid', { width: '100%' })} disabled={busy || !when || (pPredWaiting(p) && !text.trim() && !result && after == null)} onClick={save}>Save what happened</button>
-      {onCancel && <button style={pBtn('ghost')} onClick={() => { clearText(); clearWhen(); onCancel(); }}>Cancel</button>}
+      {onCancel && <button style={pBtn('ghost')} onClick={() => { clearText(); clearWhen(); clearCons(); onCancel(); }}>Cancel</button>}
       {err && <div role="alert" style={{ fontSize: 13, color: PC.bad, marginTop: 6 }}>{err}</div>}
+    </div>
+  );
+}
+
+// Consequences (Nov 30, his Nov 29, 12:43 PM ask): for each month, how many predictions came true or partly and how many of
+// those have a consequence logged, with those predictions listed under the line. Months are the prediction's own day.
+const pMonthName = (ym) => new Date(`${ym}-15T12:00:00`).toLocaleDateString('en-US', { month: 'short', year: 'numeric' });
+function PredConsequences({ list, onChanged }) {
+  const [open, setOpen] = useState(null);
+  const months = [...new Set(list.map(p => (p.iso || '').slice(0, 7)).filter(Boolean))].sort().reverse();
+  if (!months.length) return null;
+  return (
+    <div data-pr-pred-consequences style={pCard()}>
+      <div style={pLabel}>What happened because of it, by month</div>
+      {months.map(ym => {
+        const all = list.filter(p => (p.iso || '').slice(0, 7) === ym);
+        const hits = all.filter(p => pPredHit(p.result));
+        const logged = hits.filter(pPredHasConsequence).length;
+        return (
+          <div key={ym} data-pr-pred-month style={{ marginTop: 10 }}>
+            <div style={{ fontSize: 15, color: PC.text, fontWeight: 600 }}>{pMonthName(ym)}: {all.length} prediction{all.length === 1 ? '' : 's'}: {hits.length} came true or partly; consequences logged for {logged}</div>
+            {hits.map(p => {
+              const k = `${p.storageDay}|${p.id || p.index}`;
+              return (
+                <div key={k} data-pr-pred-cons-item style={{ borderTop: `1px solid ${PC.line || '#262626'}`, padding: '6px 0', fontSize: 14, color: PC.text, lineHeight: 1.5, overflowWrap: 'anywhere' }}>
+                  <div style={{ fontSize: 12, color: PC.muted, fontFamily: pMono }}>{p.iso}{p.time ? ` ${pAMPM(p.time)}` : ''} · {p.result}</div>
+                  <div>{p.prediction || '–'}</div>
+                  <div style={{ color: pPredHasConsequence(p) ? PC.text : PC.muted }}>{p.consequence ? `Because of it: ${p.consequence}` : pPredHasConsequence(p) ? 'Because of it: (not written)' : 'No consequence logged yet.'}{p.consequenceBad != null ? ` · How bad: ${p.consequenceBad}/10` : ''}</div>
+                  {open === k ? <PredOutcome p={p} onSaved={() => { setOpen(null); onChanged(); }} onCancel={() => setOpen(null)} />
+                    : <button style={pBtn('ghost', { marginTop: 4, fontSize: 13 })} onClick={() => setOpen(k)}>{pPredHasConsequence(p) ? 'Edit what happened because of it' : 'Add what happened because of it'}</button>}
+                </div>
+              );
+            })}
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -15814,6 +15864,7 @@ function PredictionsScreen({ refreshKey }) {
           <div>Waiting for what happened: {all.waiting}</div>
         </div>
       </div>
+      <PredConsequences list={list} onChanged={() => setTick(t => t + 1)} />
       {waiting.length > 0 && (
         <div style={{ marginBottom: 14 }}>
           <div style={pLabel}>Waiting for what happened ({waiting.length})</div>
@@ -15840,6 +15891,7 @@ function PredictionsScreen({ refreshKey }) {
           <div style={{ fontSize: 15, color: PC.text, lineHeight: 1.5, overflowWrap: 'anywhere' }}><strong>Predicted:</strong> {p.prediction || '–'} <span style={{ color: PC.muted }}>(before {p.before ?? '–'}/10)</span></div>
           <div style={{ fontSize: 15, color: PC.text, lineHeight: 1.5, overflowWrap: 'anywhere' }}><strong>What happened:</strong> {p.outcome || '–'} <span style={{ color: PC.muted }}>(after {p.after ?? '–'}/10)</span></div>
           <div style={{ fontSize: 15, color: PC.text }}><strong>Result:</strong> {p.result || p.resultRaw || '–'}{p.outcomeAt ? ` · ${pLocalISO(new Date(p.outcomeAt))} ${pAMPM(pHM(p.outcomeAt))}` : ''}</div>
+          {pPredHasConsequence(p) && <div style={{ fontSize: 15, color: PC.text, lineHeight: 1.5, overflowWrap: 'anywhere' }}><strong>Because of it:</strong> {p.consequence || '–'}{p.consequenceBad != null ? ` (how bad ${p.consequenceBad}/10)` : ''}</div>}
           {editing === key ? <PracticeEntryEdit e={p.entry} index={p.index} dayKey={p.storageDay.replace(/-/g, '_')} onSave={(ref, patch) => pSaveHistoryRep(p.storageDay.replace(/-/g, '_'), ref, patch, p.entry)} onClose={done} /> :
             editing === `outcome:${key}` ? <PredOutcome p={p} onSaved={done} onCancel={() => setEditing(null)} /> :
             <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
