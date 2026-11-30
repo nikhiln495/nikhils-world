@@ -93,7 +93,12 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
   var prop = 'NWI_CLOUD_' + f.id, state = nwiJson_(prop, null);
   var found = nwiFindMemoBlock_(f.id, docRef), block = found ? found.text : null; // this transcript doc, else an earlier one
   if (block || nwiVoiceWritten_().indexOf(f.id) >= 0) {
-    if (block) nwiStoreMemoBlock_(f, block, docRef);
+    if (block) {
+      nwiStoreMemoBlock_(f, block, docRef);
+      // Nov 30, 2026: the Brain Dump line and the sort queue are finished from the saved transcript before the file is finished.
+      var notDone = nwiCloudFinishStep_(f, state || {}, prop, function () { nwiFinishSavedMemo_(f, block, found.doc.getId()); });
+      if (notDone) return notDone;
+    }
     return nwiCloudFinalize_(f, folders, state || {}, prop);
   }
   if (state && state.phase === 'held') return 'problem';
@@ -169,8 +174,24 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
     if (Date.now() - state.waitSince < NWI_PART_WAIT_MS) return 'pending';
     orphan = true; // part 1 never came: written on its own, to the transcript doc only
   }
-  nwiWriteMemo_(f, result.text, docRef, null, result.duration_seconds, orphan);
+  var notDone = nwiCloudFinishStep_(f, state, prop, function () { nwiWriteMemo_(f, result.text, docRef, null, result.duration_seconds, orphan); });
+  if (notDone) return notDone;
   return nwiCloudFinalize_(f, folders, state, prop);
+}
+// Runs the writing step. When it fails after the transcript was saved (the Brain Dump or the sort queue), the file is not finished: the
+// next run finishes the missing step. After 3 failed runs the file is finished anyway and the log says what is missing.
+function nwiCloudFinishStep_(f, state, prop, step) {
+  try { step(); return null; }
+  catch (e) {
+    state.finishTries = (state.finishTries || 0) + 1;
+    if (state.finishTries < 3) {
+      nwiSet_(prop, JSON.stringify(state));
+      nwiLog_(f.name, '', '', '', 'not finished: ' + e.message + ' (try ' + state.finishTries + ' of 3; tried again next run)');
+      return 'pending';
+    }
+    nwiLog_(f.name, '', '', '', 'finished without: ' + e.message + ' (3 tries)');
+    return null;
+  }
 }
 
 // Run once before changing Voice.gs. Only this pipeline's timer is paused.

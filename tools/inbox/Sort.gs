@@ -111,6 +111,7 @@ function nwiSortRun_(settleMs) {
     }
     var done = nwiGetList_('SORT_DONE');
     done.push(key);
+    (it.ids || []).forEach(function (id) { if (id !== key && done.indexOf(id) < 0) done.push(id); }); // its parts too: a retry of a part sorted with it is not "late"
     nwiSetList_('SORT_DONE', done.slice(-NWI_LIST_KEEP));
     delete q[key];
     nwiSortSave_(q);

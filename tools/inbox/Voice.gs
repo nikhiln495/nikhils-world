@@ -447,15 +447,38 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds, orphan) {
   }
   if (later) nwiStoreContinuation_(f, lines.join('\n'), docRef, first.id);
   else nwiStoreMemoBlock_(f, lines.join('\n'), docRef);
-  if (!work) {
-    try { nwiToBrainDump_(f, tag || '', body, later, docRef.getId()); }
-    catch (e) { nwiLog_(f.name, '', '', '', 'Brain Dump not updated: ' + e.message); }
-  }
-  // Nov 27: what it says goes into Nikhil's World too (joys, predictions, Went wrong, practice reps; Sort.gs), once the
-  // recording has settled. A work or private memo is not sorted.
   if (unknown) nwiLog_(f.name, '', '', '', 'part 1 never arrived: written to the transcript doc only; not copied to the Brain Dump or sorted');
-  try { nwiSortQueue_(f, part, unknown ? 'part 1 missing' : work ? 'work' : tag === 'private' ? 'private' : ''); }
-  catch (e) { nwiLog_(f.name, '', '', '', 'sort: not queued: ' + e.message); }
+  nwiMemoDestinations_(f, part, body, later, { work: work, tag: tag, unknown: unknown }, docRef.getId());
+}
+// After the transcript is saved: the Brain Dump line, then the sort queue (Nov 27: what it says goes into Nikhil's World, Sort.gs).
+// Each is tried on its own and each is safe to run again (VOICE_BD_WRITTEN and the line's marker; the queue holds a file once). A step
+// that fails throws, so the audio file is not finished and the next run finishes the missing step from the saved transcript
+// (nwiFinishSavedMemo_). Until Nov 30, 2026 a failure here was logged and the file finished, so the memo stayed partly filed.
+function nwiMemoDestinations_(f, part, body, later, route, docId) {
+  var failed = [];
+  if (!route.work) {
+    try { nwiToBrainDump_(f, route.tag || '', body, later, docId); } catch (e) { failed.push('Brain Dump: ' + e.message); }
+  }
+  try { nwiSortQueue_(f, part, route.unknown ? 'part 1 missing' : route.work ? 'work' : route.tag === 'private' ? 'private' : ''); }
+  catch (e) { failed.push('sort queue: ' + e.message); }
+  if (failed.length) throw new Error(failed.join('; '));
+}
+// A memo whose transcript is already saved (a retry after a run stopped part way): the spoken lines are read back from the saved
+// block (labels and section times as written), and the Brain Dump line and the sort queue are finished.
+function nwiFinishSavedMemo_(f, block, docId) {
+  var all = String(block || '').split(/\n/), body = [], skipping = false;
+  var later = all[0].indexOf('(continued, part ') === 0;
+  all.slice(1).forEach(function (l) {
+    l = l.trim();
+    if (/^Acoustic observations/.test(l)) { skipping = true; return; }
+    if (/^Source audio:/.test(l)) { skipping = false; return; }
+    if (l && !skipping) body.push(l);
+  });
+  var part = nwiPartOf_(f.name), first = part ? nwiJson_('VOICE_PARTS', {})[part.base] : null;
+  var unknown = !!(first && first.tag === 'unknown');
+  var work = unknown || (later ? !!(first && first.tag === 'work') : nwiIsWorkMemo_(body));
+  var tag = work ? null : later ? (first ? first.tag : '') : nwiSpokenTag_(body);
+  nwiMemoDestinations_(f, part, body, later, { work: work, tag: tag, unknown: unknown }, docId);
 }
 // The parts of each recording seen in this run's list of files: { base: the most parts counted }. Set at the start of nwiVoiceRun_.
 var NWI_PART_TOTALS = {};

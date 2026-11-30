@@ -1167,6 +1167,8 @@ function partReviewFixes40() {
     ok(done.includes('20261129T203609Z_watch_01M8MGBD') && !done.some(k => /#/.test(k)), 'one key for the recording, no second key for a part');
     env.advance(30 * 60000); env.twoRuns(); env.run('sortVoiceNow');
     ok(sorts().length === 1 && sortedLines(env).length === 1, 'nothing is sorted twice');
+    env.run(`(function () { nwiSortQueue_({ id: ${JSON.stringify(c.id)}, name: ${JSON.stringify(c.name)}, recorded: new Date() }, nwiPartOf_(${JSON.stringify(c.name)}), ''); })`);
+    ok(!env.logRows().some(r => /came after its recording was sorted/.test(r[5])), 'queuing a part again that was sorted with its recording (a retry) is not taken for a late part');
   }
   {
     const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
@@ -1217,6 +1219,32 @@ function partReviewFixes40() {
     ok(sortedLines(env).length === 0, 'the voice step ended 4:10 into the run: no sort is started (less than 90 s before 5:30)');
     env.route = base; env.run('runVoiceInbox');
     ok(sortedLines(env).length === 1, 'the next run sorts it before the voice step');
+  }
+
+  console.log('\n[R40-X6. A memo whose transcript was saved before the run stopped still gets its Brain Dump line and its place in the sort queue]');
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_SETTLE_MINUTES: '0' } });
+    env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
+    const orig = env.ctx.nwiStoreMemoBlock_; let cut = true;
+    env.ctx.nwiStoreMemoBlock_ = function () { const r = orig.apply(this, arguments); if (cut) { cut = false; throw new Error('Exceeded maximum execution time'); } return r; };
+    const f = env.addAudio('20261129 112000-PF.m4a', 'Task, buy more lentils for the soup.', 20);
+    env.run('runVoiceInbox'); env.run('runVoiceInbox');
+    ok(env.auto().some(x => /buy more lentils/.test(x)) && !env.bdTexts().some(x => /lentils/.test(x)) && !/NW Inbox processed|Automatic draft saved/.test(f.desc || ''), 'the run stopped after the transcript was saved: no Brain Dump line yet, file not finished');
+    env.ctx.nwiStoreMemoBlock_ = orig;
+    env.twoRuns();
+    ok(env.bdTexts().filter(x => /lentils/.test(x)).length === 1, 'the retry finds the saved transcript and adds the missing Brain Dump line');
+    ok(sortedLines(env).length === 1, '...and puts it in the sort queue (it is sorted)');
+    ok(/Automatic draft saved/.test(f.desc || '') && where(env, f) === 'Done', '...and only then finishes the file');
+  }
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_ENABLED: 'false' } });
+    const orig = env.ctx.nwiBrainDumpDoc_; let fails = 1;
+    env.ctx.nwiBrainDumpDoc_ = function () { if (fails-- > 0) throw new Error('Service Documents failed'); return orig.apply(this, arguments); };
+    const f = env.addAudio('20261129 112000-PG.m4a', 'Note, the shop closes at six on Sundays.', 20);
+    env.run('runVoiceInbox'); env.run('runVoiceInbox');
+    ok(!/Automatic draft saved/.test(f.desc || '') && env.logRows().some(r => r[1] === f.name && /not finished: Brain Dump/.test(r[5])), 'a Brain Dump write that fails is not swallowed: the file is not finished and the log says why');
+    env.twoRuns();
+    ok(env.bdTexts().filter(x => /closes at six/.test(x)).length === 1 && /Automatic draft saved/.test(f.desc || ''), 'the next run adds the line, then finishes the file');
   }
 }
 partReviewFixes40();
