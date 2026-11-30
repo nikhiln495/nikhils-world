@@ -43,28 +43,38 @@ function nwiJson_(name, fallback) {
   if (!v) return fallback;
   try { return JSON.parse(v); } catch (e) { return fallback; }
 }
-// Script Properties hold 9 KB per value: long text and long id lists are stored in pieces of 8,000 characters
-// (<name>_0, <name>_1, …). The pieces are joined BEFORE the text is split, because a piece boundary can cut an id in two
-// (until Nov 29, 2026 each piece was split on its own, which lost the id at every boundary of a long list).
-// The pieces are read as stored (not trimmed), so a space at the end of a piece is kept.
+// Script Properties hold 9 KB per value: long text and long id lists are stored in pieces of 8,000 characters. The pieces are joined
+// BEFORE the text is split, because a piece boundary can cut an id in two (until Nov 29, 2026 each piece was split on its own, which
+// lost the id at every boundary of a long list). The pieces are read as stored (not trimmed), so a space at the end of a piece is kept.
+// Since Nov 30, 2026 a save is all or nothing: the new pieces are written under a new name (<name>_a_0, _a_1, … or <name>_b_0, …),
+// then <name>_GEN is switched to them, and only then are the old pieces removed. A run stopped part way through a save leaves the
+// list as it was (until then the pieces were overwritten in place, so a stop could leave pieces from two versions). A list saved
+// the old way (<name>_0, <name>_1, …, no <name>_GEN) is still read, and is removed at its next save.
 function nwiGetText_(name) {
-  var props = PropertiesService.getScriptProperties(), text = '', i = 0, v;
-  while ((v = props.getProperty(name + '_' + i)) !== null && v !== undefined) { text += v; i++; }
+  var props = PropertiesService.getScriptProperties(), gen = props.getProperty(name + '_GEN');
+  var prefix = gen ? name + '_' + gen + '_' : name + '_', text = '', i = 0, v;
+  while ((v = props.getProperty(prefix + i)) !== null && v !== undefined) { text += v; i++; }
   return text;
 }
 function nwiSetText_(name, text) {
-  var props = PropertiesService.getScriptProperties(), i = 0;
+  var props = PropertiesService.getScriptProperties(), old = props.getProperty(name + '_GEN');
+  var drop = function (prefix) { for (var j = 0; props.getProperty(prefix + j) !== null && props.getProperty(prefix + j) !== undefined; j++) props.deleteProperty(prefix + j); };
   text = String(text);
-  for (; text.length > 0; i++) { props.setProperty(name + '_' + i, text.slice(0, 8000)); text = text.slice(8000); }
-  while (props.getProperty(name + '_' + i) !== null) { props.deleteProperty(name + '_' + i); i++; }
+  if (!text) { drop(old ? name + '_' + old + '_' : name + '_'); props.deleteProperty(name + '_GEN'); return; }
+  var gen = old === 'a' ? 'b' : 'a', prefix = name + '_' + gen + '_';
+  drop(prefix); // left over from a save that was stopped
+  for (var i = 0; text.length > 0; i++) { props.setProperty(prefix + i, text.slice(0, 8000)); text = text.slice(8000); }
+  props.setProperty(name + '_GEN', gen);
+  drop(old ? name + '_' + old + '_' : name + '_');
 }
 function nwiGetList_(name) {
   return nwiGetText_(name).split(',').map(function (x) { return x.trim(); }).filter(function (x) { return x; });
 }
 function nwiSetList_(name, arr) { nwiSetText_(name, arr.join(',')); }
-// How many ids VOICE_BD_WRITTEN and SORT_DONE keep (the oldest go first). It was 300; the backfill of Nov 16 to 28 memos
-// needs all of its recordings to stay in the lists, so that running it again adds nothing twice.
-var NWI_LIST_KEEP = 3000;
+// How many ids VOICE_BD_WRITTEN and SORT_DONE keep (the oldest go first). 1,000 (Nov 30, 2026; it was 3,000, up to about 250 KB of the
+// 500 KB that every Script Property of the project shares). The backfill of Nov 16 to 28 found far fewer recordings, and a Brain Dump
+// line also has its own marker in the doc (Voice.gs, nwiBdMarked_), so an id that drops off the list is not written twice.
+var NWI_LIST_KEEP = 1000;
 // Time zone by date (Nov 15): Script Property TZ_SCHEDULE, e.g.
 // [{"from":"2026-12-16","tz":"Asia/Kolkata"},{"from":"2027-03-06","tz":"America/Anchorage"}].
 // The latest entry whose date is not after today wins; with none (or an unreadable list) it is TIME_ZONE.

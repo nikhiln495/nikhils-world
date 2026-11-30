@@ -214,11 +214,7 @@ function nwiRecordedDate_(name, updated) {
 }
 
 // Rejoin raw storage chunks BEFORE splitting IDs: a chunk boundary may cut an ID.
-function nwiVoiceWritten_() {
-  var text = '', value, i = 0;
-  while ((value = nwiProp_('VOICE_WRITTEN_' + i++)) !== null) text += value;
-  return text.split(',').filter(function (id) { return !!id; });
-}
+function nwiVoiceWritten_() { return nwiGetList_('VOICE_WRITTEN'); }
 
 function nwiVoiceOne_(f, folders, docRef) {
   return nwiCloudVoiceOne_(f, folders, docRef);

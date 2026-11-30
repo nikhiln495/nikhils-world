@@ -155,7 +155,7 @@ function makeEnv(opts = {}) {
   const ctx = {
     console, Date: SDate, JSON, isFinite, Buffer, Math, Object, Array, String, Number, Error, RegExp, Promise,
     PropertiesService: { getScriptProperties: () => ({
-      getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { props[k] = String(v); }, deleteProperty: (k) => { delete props[k]; },
+      getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { if (env.propFail && env.propFail(k, v)) throw new Error('Exceeded maximum execution time'); props[k] = String(v); }, deleteProperty: (k) => { delete props[k]; },
       getProperties: () => Object.assign({}, props),
     }) },
     LockService: { getScriptLock: () => ({ tryLock: () => env.lockOk !== false, releaseLock: () => {} }) },
@@ -539,6 +539,7 @@ function mkDoc(env, id, name, items) { // a doc with a fixed id (an older transc
 const fill = (env, id, n) => { const d = env.docs[id]; d.children.push({ text: 'z'.repeat(n), heading: 'NORMAL', attrs: {}, doc: d }); }; // makes the doc n characters longer
 const docLen = (d) => d.children.map(c => c.text).join('\n').length;
 const callIn = (env, code) => env.run('(function () { return ' + code + '; })');
+const ptext = (env, name) => env.run('(function () { return nwiGetText_(' + JSON.stringify(name) + '); })'); // a stored text, whatever pieces hold it
 function partRoll() {
   console.log('\n[V8. The transcript doc rolls over past 900,000 characters]');
   {
@@ -607,9 +608,9 @@ function partRoll() {
     const ids = Array.from({ length: 500 }, (_, i) => '1' + String(i).padStart(5, '0') + 'abcdefghijklmnopqrstuvwxyzABCDEF'.slice(0, 27));
     env.run(`(function () { nwiSetList_('L', ${JSON.stringify(ids)}); })`);
     eq(env.run(`(function () { return nwiGetList_('L'); })`), ids, 'a list of 500 ids (more than one stored piece) reads back whole and in order');
-    ok(env.props.L_0.length === 8000 && env.props.L_1 && env.props.L_2, '...stored in pieces of 8,000 characters');
+    ok(Object.keys(env.props).filter(k => /^L_/.test(k) && k !== 'L_GEN').length === 3 && Object.keys(env.props).filter(k => /^L_/.test(k) && k !== 'L_GEN').every(k => env.props[k].length <= 8000), '...stored in pieces of 8,000 characters');
     env.run(`(function () { nwiSetList_('L', ['a']); })`);
-    ok(env.props.L_1 === undefined && env.props.L_0 === 'a', 'a shorter list removes the extra pieces');
+    ok(Object.keys(env.props).filter(k => /^L_/.test(k) && k !== 'L_GEN').length === 1 && ptext(env, 'L') === 'a', 'a shorter list removes the extra pieces');
   }
 
   console.log('\n[V9. A retry, a later part and the sorter find memos in an earlier transcript doc]');
@@ -770,12 +771,12 @@ function partBackfill() {
   const orig = env.ctx.nwiSortSave_;
   env.ctx.nwiSortSave_ = (q) => { sizes.push([Object.keys(q).length, JSON.stringify(q).length]); return orig(q); };
   env.run('backfillVoiceMemos');
-  const idx = JSON.parse(env.props.BACKFILL_INDEX_0);
+  const idx = JSON.parse(ptext(env, 'BACKFILL_INDEX'));
   eq(idx.map(r => r.k), ['idT1', '20261116T233900Z_Walk', 'idLong', '20261117T220000Z_Dinner'].concat(Array.from({ length: 14 }, (_, i) => 'bulk' + String(i + 1).padStart(2, '0'))).concat([ID_SKI, '20261128T213000Z_Live', '20261128T214000Z_Half', '20261128T215000Z_Q']), 'the list: recordings from Nov 16 on, oldest first; work, private and the memo before Nov 16 are left out');
   eq(idx[1].ids, ['idW1', 'idW2'], 'a recording\'s parts are one recording (a "(continued, part 2" line under its entry)');
   eq(idx[3].ids, ['idD1', 'idD2'], '...and so are older entries that name their _p001 and _p002 files');
   eq(idx[1].at, '2026-11-16T23:39:00.000Z', 'its time is the entry\'s own (2:39 PM on Nov 16, Alaska time)');
-  ok(env.props.SORT_DONE_0.split(',').includes(ID_SKI), 'the Nov 26, 3:45 PM file is in SORT_DONE before the backfill starts');
+  ok(ptext(env, 'SORT_DONE').split(',').includes(ID_SKI), 'the Nov 26, 3:45 PM file is in SORT_DONE before the backfill starts');
   ok(bfLog(env)[0].startsWith('backfill: reading the transcript docs from 2026-11-16') && bfLog(env).some(r => /22 recordings found in 2 transcript doc\(s\) from 2026-11-16 \(left out: 1 work, 1 private, 0 with no words, 0 parts held: file name unknown\)/.test(r)), 'the log sheet says what it found → ' + bfLog(env).join(' | '));
   const cur1 = JSON.parse(env.props.BACKFILL_CURSOR);
   ok(cur1.n === 7 && !cur1.done && cur1.total === 22, 'the first step takes 7 recordings (the queue already holds 1 of the 8) → ' + JSON.stringify(cur1));
@@ -796,7 +797,7 @@ function partBackfill() {
   ok(!bd.some(x => /survey reminder|thing only for me|Before the backfill/.test(x)), 'work, private and older memos are not copied');
   eq(bd.slice(bd.indexOf('Tuesday, Nov 17, 2026') + 1, bd.indexOf('Tuesday, Nov 17, 2026') + 3), ['First half of the dinner talk.\nSecond half of the dinner talk. (voice, 1:00 PM)', "app line (from Nikhil's World, 9:00 AM)"], 'a day that has a heading: the voice line goes right under it; what the app wrote stays');
   ok(bd.includes('Saturday, Nov 28, 2026') && bd[bd.indexOf('Saturday, Nov 28, 2026') + 1] === 'garlic bread with Corky. (voice, 12:30 PM)', 'lines the live script wrote are not touched');
-  const written = env.props.VOICE_BD_WRITTEN_0.split(',');
+  const written = ptext(env, 'VOICE_BD_WRITTEN').split(',');
   ok(['idT1', 'idW1', 'idW2', 'idLong', 'idD1', 'idD2', 'bulk01', 'bulk02', 'bulk03'].every(id => written.includes(id)), 'the files of each recording are marked in VOICE_BD_WRITTEN');
 
   // The rest, with the voice timer: each run tops the queue up to 8, then sorts.
@@ -820,7 +821,7 @@ function partBackfill() {
   ok(env.gemCalls.length === 20 && !sentTo.some(t => /cascade thing/.test(t)) && !sentTo.some(t => /garlic bread with Corky/.test(t)), 'sorted: 20 recordings; not the Nov 26, 3:45 PM one (SORT_DONE) and not idLive');
   ok(sentTo.some(t => /I went for a walk and it was lovely\.\nThe second part is about the dog\./.test(t)) && !sentTo.some(t => /survey reminder|thing only for me/.test(t)), 'a recording is sorted with all its parts; work and private memos are not sorted');
   ok(!env.props.SORT_QUEUE || Object.keys(JSON.parse(env.props.SORT_QUEUE)).length === 0, 'the queue is empty at the end');
-  const done = [].concat(...Object.keys(env.props).filter(k => /^SORT_DONE_\d+$/.test(k)).map(k => env.props[k].split(',')));
+  const done = ptext(env, 'SORT_DONE').split(',');
   ok(['idT1', '20261116T233900Z_Walk', 'bulk14', '20261128T214000Z_Half', '20261128T215000Z_Q', '20261128T213000Z_Live', ID_SKI].every(k => done.includes(k)), 'SORT_DONE holds every recording');
   const oldDoc = texts(env.docs[AUTO_DOC]);
   const w = oldDoc.findIndex(x => x.startsWith('(continued, part 2, 1 min 5 s)'));
@@ -828,14 +829,14 @@ function partBackfill() {
   ok(!texts(env.docs[AUTO_DOC]).some((x, i, a) => x === "(sorted into Nikhil's World: nothing to file)" && /Recording 274/.test(a[i - 1] || '')), 'nothing was sorted for the memo in SORT_DONE, so it has no line');
 
   // Running twice
-  const before = { bd: JSON.stringify(env.bdTexts()), gem: env.gemCalls.length, fs: JSON.stringify(env.fs), old: JSON.stringify(texts(env.docs[AUTO_DOC])), props: env.props.VOICE_BD_WRITTEN_0 + '|' + env.props.SORT_DONE_0 };
+  const before = { bd: JSON.stringify(env.bdTexts()), gem: env.gemCalls.length, fs: JSON.stringify(env.fs), old: JSON.stringify(texts(env.docs[AUTO_DOC])), props: ptext(env, 'VOICE_BD_WRITTEN') + '|' + ptext(env, 'SORT_DONE') };
   env.run('backfillVoiceMemos'); env.run('runVoiceInbox');
   ok(JSON.stringify(env.bdTexts()) === before.bd && env.gemCalls.length === before.gem && JSON.stringify(texts(env.docs[AUTO_DOC])) === before.old, 'run again when done: nothing is added, nothing is sorted again');
   eq(bfLog(env).slice(-1), ['backfill done'], '...and it ends with "backfill done" again');
   // The whole backfill started again (its cursor deleted): the lists keep it from adding anything.
   Object.keys(env.props).filter(k => /^BACKFILL_/.test(k)).forEach(k => delete env.props[k]);
   env.run('backfillVoiceMemos'); env.run('runVoiceInbox');
-  ok(JSON.stringify(env.bdTexts()) === before.bd && env.gemCalls.length === before.gem && JSON.stringify(env.fs) === before.fs && JSON.stringify(texts(env.docs[AUTO_DOC])) === before.old && before.props === env.props.VOICE_BD_WRITTEN_0 + '|' + env.props.SORT_DONE_0, 'started again from nothing: no Brain Dump line, no sorting, no entry in Nikhil\'s World twice');
+  ok(JSON.stringify(env.bdTexts()) === before.bd && env.gemCalls.length === before.gem && JSON.stringify(env.fs) === before.fs && JSON.stringify(texts(env.docs[AUTO_DOC])) === before.old && before.props === ptext(env, 'VOICE_BD_WRITTEN') + '|' + ptext(env, 'SORT_DONE'), 'started again from nothing: no Brain Dump line, no sorting, no entry in Nikhil\'s World twice');
   eq(bfLog(env).slice(-1), ['backfill done'], '...and it ends with "backfill done"');
 
   console.log('\n[V12. Backfill: what it files carries the memo\'s own day, and a step that was cut short carries on]');
@@ -875,7 +876,7 @@ function partBackfill() {
     // BACKFILL_FROM, and a recording with too many parts to queue.
     const e6 = bfEnv({ props: { BACKFILL_FROM: '2026-11-18' } });
     e6.run('backfillVoiceMemos');
-    ok(JSON.parse(e6.props.BACKFILL_INDEX_0).every(r => r.at >= '2026-11-18') && JSON.parse(e6.props.BACKFILL_INDEX_0).length === 18, 'BACKFILL_FROM moves the start (Nov 18: 14 + the Nov 26 one + 3 from Nov 28)');
+    ok(JSON.parse(ptext(e6, 'BACKFILL_INDEX')).every(r => r.at >= '2026-11-18') && JSON.parse(ptext(e6, 'BACKFILL_INDEX')).length === 18, 'BACKFILL_FROM moves the start (Nov 18: 14 + the Nov 26 one + 3 from Nov 28)');
     const e7 = bfEnv({ props: { BACKFILL_FROM: 'last week' } });
     let err = null; try { e7.run('backfillVoiceMemos'); } catch (e) { err = e; }
     ok(err && /BACKFILL_FROM must look like 2026-11-16/.test(err.message), 'a BACKFILL_FROM that is not a date is refused');
@@ -1313,6 +1314,27 @@ function partReviewFixes40() {
     const q = JSON.parse(env.props.SORT_QUEUE || '{}'), done = env.run('(function () { return nwiGetList_("SORT_DONE"); })');
     ok(!Object.keys(q).some(k => q[k].ids.some(id => /^lost/.test(id))) && !done.some(k => /^lost/.test(k)), 'it is not queued for sorting');
     ok(env.logRows().some(r => /not sorted: file name unknown/.test(r[5])), 'the log says "not sorted: file name unknown"');
+  }
+
+  console.log('\n[R40-C6. The id lists keep 1,000 ids, and a save stopped part way leaves the list as it was]');
+  {
+    const env = makeEnv();
+    ok(env.run('(function () { return NWI_LIST_KEEP; })') <= 1000, 'VOICE_BD_WRITTEN and SORT_DONE keep at most 1,000 ids (they kept 3,000: about 250 KB of the 500 KB all Script Properties share)');
+    const ids = Array.from({ length: 600 }, (_, i) => '20261120T190000Z_A_long_recording_name_' + String(i).padStart(4, '0'));
+    env.run(`(function () { nwiSetList_('SORT_DONE', ${JSON.stringify(ids)}); })`);
+    const more = ids.slice(5).concat(['20261130T010000Z_new_one']); // the oldest go first, so every piece changes
+    let n = 0; env.propFail = (k) => /^SORT_DONE/.test(k) && ++n === 2; // the run is stopped after the first piece of the new list is written
+    try { env.run(`(function () { nwiSetList_('SORT_DONE', ${JSON.stringify(more)}); })`); } catch (e) { /* stopped */ }
+    env.propFail = null;
+    eq(env.run(`(function () { return nwiGetList_('SORT_DONE'); })`), ids, 'the list reads back whole, as it was before the save (no pieces from two versions)');
+    env.run(`(function () { nwiSetList_('SORT_DONE', ${JSON.stringify(more)}); })`);
+    eq(env.run(`(function () { return nwiGetList_('SORT_DONE'); })`), more, 'the next save works');
+    ok(Object.keys(env.props).filter(k => /^SORT_DONE/.test(k)).length === Math.ceil(more.join(',').length / 8000) + 1, '...and leaves no pieces of the old version behind');
+    const legacy = makeEnv({ props: { VOICE_BD_WRITTEN_0: 'a,b', VOICE_BD_WRITTEN_1: ',c' } });
+    eq(legacy.run(`(function () { return nwiGetList_('VOICE_BD_WRITTEN'); })`), ['a', 'b', 'c'], 'a list saved the old way (VOICE_BD_WRITTEN_0, _1, …) is still read');
+    const w = makeEnv({ props: { VOICE_WRITTEN_0: 'x1,x2' } });
+    w.run(`(function () { nwiSetList_('VOICE_WRITTEN', ['x1', 'x2', 'x3']); })`);
+    eq(w.run('(function () { return nwiVoiceWritten_(); })'), ['x1', 'x2', 'x3'], 'VOICE_WRITTEN is read the same way');
   }
 }
 partReviewFixes40();
