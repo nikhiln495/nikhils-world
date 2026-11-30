@@ -81,7 +81,7 @@ function makeEnv(opts = {}) {
   function paraObj(r) {
     const p = {
       _r: r,
-      getText: () => r.text, setText: (t) => { r.text = t; return p; }, asParagraph: () => p,
+      getText: () => r.text, setText: (t) => { r.text = t; return opts.setTextVoid ? undefined : p; }, asParagraph: () => p,
       getHeading: () => r.heading, setHeading: (h) => { r.heading = h; return p; },
       getAttributes: () => Object.assign({}, r.attrs), setAttributes: (a) => { r.attrs = Object.assign({}, a); return p; },
       removeFromParent: () => { const d = r.doc; d.children = d.children.filter(c => c !== r); },
@@ -181,7 +181,7 @@ function makeEnv(opts = {}) {
 const AUTO_DOC = '18IPx6CCBQF9otXvNJt7fbMQ5bNfDSFwcuvey_II6Rxs';
 const ROLLING = "Nikhil's World — Voice, last 7 days";
 function cloudEnv(opts = {}) {
-  const env = makeEnv({ now: opts.now || '2026-11-15T18:00:00Z', props: Object.assign({ TRANSCRIPTS_DOC_ID: AUTO_DOC, WORKER_BUCKET: 'test-worker-bucket', CLOUD_RUN_JOB: 'test-job', CLOUD_RUN_REGION: 'us-central1' }, opts.props || {}) });
+  const env = makeEnv({ setTextVoid: opts.setTextVoid, now: opts.now || '2026-11-15T18:00:00Z', props: Object.assign({ TRANSCRIPTS_DOC_ID: AUTO_DOC, WORKER_BUCKET: 'test-worker-bucket', CLOUD_RUN_JOB: 'test-job', CLOUD_RUN_REGION: 'us-central1' }, opts.props || {}) });
   // The automatic-transcript doc has the pinned id; the rolling doc and the month's Brain Dump are test docs.
   env.docs[AUTO_DOC] = { id: AUTO_DOC, name: 'NW Inbox — Automatic Voice Memo Transcripts', children: [] };
   env.docs[AUTO_DOC].children = [{ text: '', heading: 'NORMAL', attrs: {}, doc: env.docs[AUTO_DOC] }];
@@ -355,7 +355,7 @@ function part1() {
 const FS_RE = /^https:\/\/firestore\.googleapis\.com\/v1\/projects\/nikhils-world\/databases\/\(default\)\/documents\/appdata\/([^?]+)(\?(.*))?$/;
 const GEM_RE = /^https:\/\/aiplatform\.googleapis\.com\/v1\/projects\/nikhils-world\/locations\/global\/publishers\/google\/models\/([^:]+):generateContent$/;
 function sortEnv(opts = {}) {
-  const env = cloudEnv({ now: opts.now || '2026-11-27T02:00:00Z', props: opts.props });
+  const env = cloudEnv({ setTextVoid: opts.setTextVoid, now: opts.now || '2026-11-27T02:00:00Z', props: opts.props });
   env.fs = {}; env.fsWrites = []; env.gemCalls = []; env.fsTick = 0;
   env.fsPut = (id, value, extra = {}) => { env.fs[id] = { fields: Object.assign({ key: { stringValue: id }, value: { stringValue: JSON.stringify(value) }, updatedAt: { timestampValue: '2026-11-20T00:00:00Z' } }, extra), updateTime: 't' + (++env.fsTick) }; };
   env.fsVal = (id) => env.fs[id] && JSON.parse(env.fs[id].fields.value.stringValue);
@@ -882,6 +882,167 @@ function partBackfill() {
     ok(JSON.parse(e8.props.BACKFILL_CURSOR).done && e8.logRows().some(r => /too many parts to queue for sorting; not sorted/.test(r[5])) && e8.bdTexts().some(x => /a very long recording/.test(x)), 'a recording with too many parts to queue still gets its Brain Dump line; the log says it is not sorted');
   }
 }
+
+// ── Voice fixes from comparing one 15-minute memo with an ElevenLabs transcript of the same audio (Nov 29, 2026) ──
+// 1 split recordings (..._p001_mono.m4a), 2 one speaker numbering, 4 the stray day line, 5 sort timing. (3: see the PR; no code writes a closing speaker guess.)
+const MONO = (n) => '20261129T203609Z_watch_01M8MGBD_p00' + n + '_mono.m4a';   // Sun Nov 29, 11:36:09 AM in Anchorage
+const SEC = (n, N, a, b) => '[Section ' + n + '/' + N + ' · ' + a + '–' + b + ']';
+function partVoiceFixes() {
+  console.log('\n[V13. A recording split into parts is one entry: "part n of N", each part\'s own clock time, section times from the start of the whole recording]');
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    ok(env.run('(function () { var a = nwiPartOf_("' + MONO(2) + '"), b = nwiPartOf_("20261115T113900Z_Walk_home_p001.m4a"), c = nwiPartOf_("20261115T113900Z_Walk_home_p001"); return JSON.stringify([a, b, c]); })') ===
+      JSON.stringify([{ base: '20261129T203609Z_watch_01M8MGBD', n: 2 }, { base: '20261115T113900Z_Walk_home', n: 1 }, { base: '20261115T113900Z_Walk_home', n: 1 }]), 'a part name may end _p002_mono.m4a: the suffix after the part number is not part of the recording\'s name');
+    env.addAudio(MONO(1), SEC(1, 2, '00:00:00', '00:02:30') + '\nSpeaker 1: First words.\n' + SEC(2, 2, '00:02:30', '00:05:00') + '\nSpeaker 1: More words.', 300);
+    env.addAudio(MONO(2), 'Section times refer to this source file.\n' + SEC(1, 2, '00:00:00', '00:02:30') + '\nSpeaker 1: Part two start.\n' + SEC(2, 2, '00:02:30', '00:05:00') + '\nSpeaker 1: Part two end.', 300);
+    env.addAudio(MONO(3), SEC(1, 1, '00:00:00', '00:02:00') + '\nSpeaker 1: Last bit.', 120);
+    env.gemReply = () => ({ code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ mapping: [{ local: 'Speaker 1', global: 'Speaker 1', confidence: 0.99 }] }) }] } }] } });
+    env.twoRuns();
+    const auto = env.auto();
+    ok(auto.filter(x => /^\(voice memo, /.test(x)).length === 1 && auto.filter(x => /^\(continued, part /.test(x)).length === 2, 'one entry with two continuations, not three entries');
+    const [h, p1, p2, p3] = auto;
+    eq(p1.split('\n')[0], '(voice memo, 11:36 AM, 5 min 0 s, part 1 of 3, automatic draft, speakers as heard)', 'part 1: its start time and "part 1 of 3"');
+    eq(p2.split('\n')[0], '(continued, part 2 of 3, 11:41 AM, 5 min 0 s)', 'part 2 of 3 with its own clock time (11:41 AM)');
+    eq(p3.split('\n')[0], '(continued, part 3 of 3, 11:46 AM, 2 min 0 s)', 'part 3 of 3 with its own clock time (11:46 AM)');
+    ok(p1.includes(SEC(1, 2, '00:00:00', '00:02:30')) && p2.includes(SEC(1, 2, '00:05:00', '00:07:30')) && p2.includes(SEC(2, 2, '00:07:30', '00:10:00')), 'part 2\'s section times start at 05:00 of the whole recording');
+    ok(p3.includes(SEC(1, 1, '00:10:00', '00:12:00')), 'part 3\'s start at 10:00');
+    ok(!/Section times refer to this source file/.test(p2) && /Section times refer to the whole recording/.test(p2), 'the note under a part says the times are for the whole recording');
+    ok(/Source audio: .*\/d\/fi\d+\/view$/.test(p2), 'each part still ends with its own source line (a retry finds it)');
+    env.twoRuns();
+    ok(env.auto().length === auto.length, 'running again writes nothing twice');
+    ok(env.run('(function () { return nwiSortText_(' + JSON.stringify(auto.slice(1)) + '); })').split('\n').every(l => !/^\(|^\[Section|^Source audio/.test(l)), 'the sorter still reads only the spoken words');
+  }
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    env.addAudio('20261115T113900Z_Walk_home_p001.m4a', 'Just one part.', 30);
+    env.twoRuns();
+    eq(env.auto()[1].split('\n')[0], '(voice memo, 2:39 AM, 30 s, automatic draft, speakers as heard)', 'a recording with only one part has no "part" wording');
+    const env2 = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    env2.addAudio(MONO(1), SEC(1, 1, '00:00:00', '00:05:00') + '\nOne person talking.', 300);
+    env2.twoRuns();
+    env2.addAudio(MONO(2), SEC(1, 1, '00:00:00', '00:01:00') + '\nStill talking.', 60);
+    env2.twoRuns();
+    const a2 = env2.auto();
+    ok(a2.length === 3 && /^\(continued, part 2 of 2, 11:41 AM, 1 min 0 s\)/.test(a2[2]) && a2[2].includes(SEC(1, 1, '00:05:00', '00:06:00')), 'a part that lands later goes under the same entry, its times counted from the earlier parts\' length');
+  }
+
+  console.log('\n[V14. One speaker numbering across sections and parts; "unsure" when a label cannot be carried over with confidence]');
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    const part1 = [SEC(1, 3, '00:00:00', '00:02:00'), 'Speaker 1: Did you pick up the keys?', 'Speaker 2: Yes, they are on the table.', SEC(2, 3, '00:02:00', '00:04:00'), 'Speaker 1: Great, and the tickets?', 'Speaker 2: Printed, in my bag.', SEC(3, 3, '00:04:00', '00:05:00'), 'Speaker 1: So we leave at nine.', 'Speaker 2: Right.'].join('\n');
+    const part2 = [SEC(1, 2, '00:00:00', '00:02:00'), 'Speaker 1: I will drive then.', 'Speaker 2: Thanks for waiting.', SEC(2, 2, '00:02:00', '00:05:00'), 'Speaker 1: See you at nine.'].join('\n');
+    env.addAudio(MONO(1), part1, 300); env.addAudio(MONO(2), part2, 300);
+    env.spk = [
+      { mapping: [{ local: 'Speaker 1', global: 'Speaker 2', confidence: 0.95 }, { local: 'Speaker 2', global: 'Speaker 1', confidence: 0.95 }] },   // section 2: the numbers flipped
+      { mapping: [{ local: 'Speaker 1', global: 'Speaker 1', confidence: 0.9 }, { local: 'Speaker 2', global: 'Speaker 2', confidence: 0.9 }] },     // section 3
+      { mapping: [{ local: 'Speaker 1', global: 'Speaker 2', confidence: 0.9 }, { local: 'Speaker 2', global: 'Speaker 1', confidence: 0.91 }] },   // part 2, section 1
+      { mapping: [{ local: 'Speaker 1', global: 'Speaker 2', confidence: 0.4 }] },                                                                       // part 2, section 2: not sure
+    ];
+    env.spkPrompts = [];
+    env.gemReply = (c) => { env.spkPrompts.push(c.body.contents[0].parts[0].text); return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify(env.spk.shift() || { mapping: [] }) }] } }] } }; };
+    env.twoRuns();
+    const out = env.auto().join('\n');
+    const lines = (re) => out.split('\n').filter(l => re.test(l));
+    ok(env.spkPrompts.length === 4, 'one model call per section after the first (' + env.spkPrompts.length + ')');
+    ok((env.spkPrompts[0] || '').includes('Speaker 2: Yes, they are on the table.') && (env.spkPrompts[0] || '').includes('Great, and the tickets?'), 'the call has the last turns before the boundary (labelled as numbered so far) and the new section\'s turns');
+    ok(out.includes('Speaker 2: Great, and the tickets?') && out.includes('Speaker 1: Printed, in my bag.'), 'section 2: the flipped numbers are put right (Speaker 1 was Speaker 2)');
+    ok(out.includes('Speaker 1: So we leave at nine.') || out.includes('Speaker 2: So we leave at nine.'), 'section 3 keeps the numbering');
+    ok(out.includes('Speaker 2: I will drive then.') && out.includes('Speaker 1: Thanks for waiting.'), 'part 2 carries the numbering from the end of part 1');
+    ok(out.includes('Speaker unsure: See you at nine.'), 'a label it cannot carry over with confidence (0.4) is written "Speaker unsure", not guessed');
+    ok(!/Speaker (1|2): See you at nine/.test(out), '...and not as a number');
+  }
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    env.addAudio(MONO(1), [SEC(1, 2, '00:00:00', '00:02:00'), 'Speaker 1: A.', 'Speaker 2: B.', SEC(2, 2, '00:02:00', '00:04:00'), 'Speaker 1: C.', 'Speaker 2: D.'].join('\n'), 240);
+    env.gemReply = () => ({ code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ mapping: [{ local: 'Speaker 1', global: 'Speaker 1', confidence: 0.95 }, { local: 'Speaker 2', global: 'Speaker 1', confidence: 0.95 }] }) }] } }] } });
+    env.twoRuns();
+    const out = env.auto().join('\n');
+    ok(out.includes('Speaker unsure: C.') && out.includes('Speaker unsure: D.'), 'two labels given the same speaker are both unsure (one speaker cannot be two)');
+    const e2 = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    e2.addAudio(MONO(1), [SEC(1, 2, '00:00:00', '00:02:00'), 'Speaker 1: A.', 'Speaker 2: B.', SEC(2, 2, '00:02:00', '00:04:00'), 'Speaker 1: C.'].join('\n'), 240);
+    e2.gemReply = () => ({ code: 503, body: {} });
+    e2.twoRuns();
+    ok(e2.auto().join('\n').includes('Speaker unsure: C.') && e2.auto().some(x => x.includes('Speaker 1: A.')), 'the model busy: the memo is still written, the uncertain section says unsure');
+    const e3 = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    e3.addAudio(MONO(1), [SEC(1, 2, '00:00:00', '00:02:00'), 'A person talking alone.', SEC(2, 2, '00:02:00', '00:04:00'), 'Still alone.'].join('\n'), 240);
+    e3.gemReply = () => { throw new Error('should not be called'); };
+    e3.twoRuns();
+    ok(e3.gemCalls.length === 0 && e3.auto().some(x => x.includes('Still alone.')), 'no speaker labels: no model call and nothing changed');
+  }
+
+  console.log('\n[V15. No closing speaker guess is written by this project]');
+  {
+    const src = SRC.map(x => x.s).join('\n');
+    ok(!/closing|who (was|is) (the )?speaker|speaker guess/i.test(src.replace(/Closing a loop|closing the loop|closing loops/gi, '')), 'no code in tools/inbox writes a closing speaker guess; the one closing block it can write, "Acoustic observations", is only written when a caller passes notes, and nothing does');
+    const env = sortEnv();
+    env.addAudio('20261115 023900-T1.m4a', 'Speaker 1: Hello.\nSpeaker 2: Hi.', 20); env.twoRuns();
+    ok(!env.auto().some(x => /Acoustic|guess/i.test(x)), 'a memo is written with no closing block');
+  }
+
+  console.log('\n[V16. No plain day line above the day heading in the transcript doc]');
+  {
+    // Google\'s Paragraph.setText returns nothing (as I read its reference); the old code chained .setHeading onto it, threw after the
+    // text was written, and left "Sat, Nov 28, 2026" as a plain line. The fake can now return nothing too.
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z', setTextVoid: true });
+    env.addAudio('20261128T200000Z_Walk_p001.m4a', 'Hello Saturday.', 60);
+    env.twoRuns();
+    env.addAudio(MONO(1), 'Hello Sunday.', 60);
+    env.twoRuns();
+    const ch = env.docs[AUTO_DOC].children;
+    const plain = ch.filter(c => /^[A-Z][a-z]{2}, [A-Z][a-z]{2} \d{1,2}, \d{4}$/.test(c.text) && c.heading !== 'HEADING1');
+    ok(plain.length === 0, 'no day line that is not a heading');
+    eq(ch.filter(c => c.heading === 'HEADING1').map(c => c.text), ['Sun, Nov 29, 2026', 'Sat, Nov 28, 2026'], 'one heading per day, newest first');
+    ok(ch[0].heading === 'HEADING1' && ch.some(c => /Hello Saturday/.test(c.text)) && ch.some(c => /Hello Sunday/.test(c.text)), 'both memos are in');
+    ok(!env.logRows().some(r => /interrupted|is not a function|undefined/.test(r[5])), 'no "processing interrupted" in the log');
+  }
+
+  console.log('\n[V17. Sorting does not wait for no reason: one-file memos at once, a recording once all its parts are in, its own time, and it still runs when the voice step fails]');
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    env.sortAnswer = { joys: [{ what: 'a good walk', who: [], quote: 'we had a good walk together' }], predictions: [], outcomes: [], wrong: [], reps: [] };
+    env.addAudio('20261129 112000-AB12.m4a', 'Joy, we had a good walk together today.', 24);
+    env.twoRuns();
+    ok(sortedLines(env).length === 1, 'a memo that is one file is sorted in the run that wrote it (no 20-minute wait: no part can come later) → ' + sortedLines(env).length);
+  }
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
+    env.addAudio(MONO(1), 'Part one words here.', 300); env.addAudio(MONO(2), 'Part two words here.', 300); env.addAudio(MONO(3), 'Part three words here.', 120);
+    env.twoRuns();
+    ok(sortedLines(env).length === 1 && /nothing to file/.test(sortedLines(env)[0]), 'a recording whose parts are all written is sorted at once, as one recording');
+    const e2 = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    e2.sortAnswer = env.sortAnswer;
+    e2.addAudio(MONO(1), 'Part one words here.', 300); e2.addAudio(MONO(2), 'Part two words here.', 300);
+    e2.props.VOICE_PARTS = JSON.stringify({ '20261129T203609Z_watch_01M8MGBD': { id: 'x', tag: '', labels: null, at: Date.now(), total: 3, durs: {} } });
+    e2.twoRuns();
+    ok(sortedLines(e2).length === 0, 'two of three parts written: it waits the settle time for the third');
+    e2.advance(21 * 60000); e2.run('runVoiceInbox');
+    ok(sortedLines(e2).length === 1, 'and sorts after the settle time if the third never comes');
+  }
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_SETTLE_MINUTES: '0' } });
+    env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
+    env.addAudio('20261129 112000-AB12.m4a', 'A short note about nothing much at all.', 24);
+    const base = env.route;
+    env.route = (c) => { const r = base(c); if (/result\.json/.test(c.url) && r.code === 200) env.advance(280000); return r; }; // the voice step uses up its whole 4.5 minutes
+    env.run('runVoiceInbox'); env.run('runVoiceInbox');
+    ok(sortedLines(env).length === 1, 'a voice step that uses its whole time budget does not starve the sorter (it has its own slice)');
+  }
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
+    env.addAudio(MONO(1), 'Part one words here.', 300); env.addAudio(MONO(2), 'Part two words here.', 300);
+    env.props.VOICE_PARTS = JSON.stringify({ '20261129T203609Z_watch_01M8MGBD': { id: 'x', tag: '', labels: null, at: Date.now(), total: 3, durs: {} } });
+    env.twoRuns();
+    ok(sortedLines(env).length === 0, 'two of three parts are written: waiting');
+    env.advance(21 * 60000); delete env.props.WORKER_BUCKET;  // the voice step now stops (worker not set)
+    env.run('runVoiceInbox');
+    ok(sortedLines(env).length === 1 && env.logRows().some(r => /voice step stopped: Cloud worker not configured/.test(r[5])), 'when the voice step stops, the queue is still sorted and the log says why');
+    env.lockOk = false; const n = env.logRows().length; env.run('runVoiceInbox');
+    ok(env.logRows().length === n + 1 && /skipped: another run is going/.test(env.logRows().slice(-1)[0][5]), 'a run that finds the lock taken says so in the log');
+  }
+}
+partVoiceFixes();
 
 // ── Part 2 ──
 const ID1 = '01M645GYVS32HBSTPRKCN34EWA', ID2 = '01AAAAAAAAAAAAAAAAAAAAAAA2', ID3 = '01AAAAAAAAAAAAAAAAAAAAAAA3', ID4 = '01AAAAAAAAAAAAAAAAAAAAAAA4', ID5 = '01AAAAAAAAAAAAAAAAAAAAAAA5';
