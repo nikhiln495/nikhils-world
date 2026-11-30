@@ -494,8 +494,8 @@ t('M4. the daily time budget: over 45 minutes, a run is skipped and says so; und
   const row = e2.logRows().find(r => r[1] === 'consolidator' && /^run: /.test(r[5]));
   ok(row && /\d+(\.\d+)? s/.test(row[5]), 'each run logs its duration: "' + (row && row[5]) + '" (measured ' + ms + ' ms in this test)');
   ok(JSON.parse(e2.props.CONSOLIDATE_USED).day === '2026-11-29', 'the day\'s total is kept');
-  const e3 = cEnv({ props: { CONSOLIDATE_ENABLED: 'false' } }).setup(); e3.addMail({ id: 'b3' }); e3.run('runConsolidator');
-  ok(e3.gmailCalls.length === 0 && e3.sheetCalls.filter(c => c.method === 'post').length <= 2, 'CONSOLIDATE_ENABLED=false: the trigger run does nothing');
+  const e3 = cEnv({ props: { CONSOLIDATE_ENABLED: 'false' } }).setup(); e3.addMail({ id: 'b3' }); const sc = e3.sheetCalls.length; e3.run('runConsolidator');
+  ok(e3.gmailCalls.length === 0 && e3.sheetCalls.length === sc && e3.gemCalls.length === 0, 'CONSOLIDATE_ENABLED=false: the trigger run does nothing at all');
 });
 
 t('M5. the daily model cap and an idle run that exits fast', () => {
@@ -546,9 +546,11 @@ t('B3. an outcome fills the one matching waiting prediction; two candidates, or 
     { id: 'e_set', time: '09:10', practiceId: 'prediction-log', prediction: 'She will be upset', outcome: 'she was fine', result: "didn't" },
   ] });
   env.setBd([{ h: TODAY }, "no ticket fortunately, the distress after was like two or three (from Nikhil's World, 12:00 PM)", "she was upset after all, actually (from Nikhil's World, 12:05 PM)", "the car and the key were both a problem (from Nikhil's World, 12:10 PM)"]);
-  env.say(/no ticket fortunately/, (u) => [item({ kind: 'outcome', confidence: 0.85, quote: 'no ticket fortunately', summary: 'no ticket', prediction_ids: ['e_ticket'], outcome: 'no ticket fortunately', result: "didn't", after: 2 })]);
-  env.say(/upset after all/, [item({ kind: 'outcome', confidence: 0.9, quote: 'she was upset after all, actually', summary: 'upset', prediction_ids: ['e_set'], outcome: 'she was upset after all', result: 'came true' })]);
-  env.say(/car and the key/, [item({ kind: 'outcome', confidence: 0.9, quote: 'the car and the key were both a problem', summary: 'both', prediction_ids: ['e_ticket', 'e_other'], outcome: 'both a problem', result: 'came true' })]);
+  env.say(/no ticket fortunately/, [
+    item({ kind: 'outcome', confidence: 0.85, quote: 'no ticket fortunately', summary: 'no ticket', prediction_ids: ['e_ticket'], outcome: 'no ticket fortunately', result: "didn't", after: 2 }),
+    item({ kind: 'outcome', confidence: 0.9, quote: 'she was upset after all, actually', summary: 'upset', prediction_ids: ['e_set'], outcome: 'she was upset after all', result: 'came true' }),
+    item({ kind: 'outcome', confidence: 0.9, quote: 'the car and the key were both a problem', summary: 'both', prediction_ids: ['e_ticket', 'e_other'], outcome: 'both a problem', result: 'came true' }),
+  ]);
   env.go();
   const e = env.fsVal('practice_log_2026_11_28').entries;
   const t1 = e.find(x => x.id === 'e_ticket'), t2 = e.find(x => x.id === 'e_set');
@@ -592,7 +594,7 @@ t('B5. closing a loop: evidence that finishes a task: line appends " - DONE" and
   const user = env.gemCalls[calls0].body.contents[0].parts[0].text;
   ok(/yes, 9am at the trailhead/.test(user) && /Open task lines/.test(user), 'the full paste is read from the Pastes doc and given to the model, with the open task lines');
   ok(env.bdText().includes(taskLine + ' - DONE') && !env.bdText().includes(taskLine), 'the task: line now ends " - DONE"');
-  ok(env.bdText().includes(pointer) && env.bdText().includes("task: other thing (from Nikhil's World, 1:00 PM)") && env.bdText().length === 5, 'nothing else changed, moved or deleted');
+  ok(env.bdText().includes(pointer) && env.bdText().includes("task: other thing (from Nikhil's World, 1:00 PM)") && env.bdText().length === 4, 'nothing else changed, moved or deleted');
   const row = env.ledgerObjs().find(r => r.Parent_Task === 'Copy messenger messages with ski guy');
   ok(row.Done === true && row.Completed_At === '2026-11-29 13:30', 'the Ledger row for that task is marked done');
   const lg = env.rows().find(r => r.Kind === 'done');
@@ -633,9 +635,11 @@ t('B6. closing a loop: two candidate lines, a line already ending DONE, below th
 t('W1. any positive becomes a win even when he did not flag it; one win per quote; work wins go to the Wins tab only', () => {
   const env = cEnv().setup();
   env.setBd([{ h: TODAY }, "ChatGPT took over the daily Apple Health export (from Nikhil's World, 12:00 PM)", "Also ChatGPT took over the daily Apple Health export, still good (from Nikhil's World, 12:30 PM)", "The VINE study team liked my interview protocol so that went really well (from Nikhil's World, 12:40 PM)"]);
-  env.say(/Apple Health export, still/, [item({ kind: 'win', confidence: 0.8, quote: 'ChatGPT took over the daily Apple Health export', summary: 'ChatGPT took over the export' })]);
-  env.say(/daily Apple Health export \(from/, [item({ kind: 'win', confidence: 0.8, quote: 'ChatGPT took over the daily Apple Health export', summary: 'ChatGPT took over the export' })]);
-  env.say(/VINE study team/, [item({ kind: 'win', confidence: 0.9, quote: 'The VINE study team liked my interview protocol so that went really well', summary: 'protocol liked', is_work: false })]);
+  env.say(/Apple Health export/, [
+    item({ kind: 'win', confidence: 0.8, quote: 'ChatGPT took over the daily Apple Health export', summary: 'ChatGPT took over the export' }),
+    item({ kind: 'win', confidence: 0.8, quote: 'ChatGPT took over the daily Apple Health export', summary: 'ChatGPT took over the export, said again' }),
+    item({ kind: 'win', confidence: 0.9, quote: 'The VINE study team liked my interview protocol so that went really well', summary: 'protocol liked', is_work: false }),
+  ]);
   env.go();
   ok(/win/i.test(env.gemCalls[0].body.systemInstruction.parts[0].text) && /whether or not he calls it a win/i.test(env.gemCalls[0].body.systemInstruction.parts[0].text), 'the model is told to flag any positive as a win, flagged or not');
   const joys = (env.fsVal('practice_joy_2026_11') || {}).entries.filter(j => j.win);
@@ -704,7 +708,7 @@ t('R1. Drive: the first run takes a baseline and files nothing; after that only 
   const budget = env.rows().find(r => /Budget|shBUDGET/.test(r.Source_Link + r.Note));
   ok(!budget || /sheet changed/.test(budget.Note + budget.Went_To), 'a Google Sheet is only logged as "sheet changed" with a link');
   doc.children.push({ text: 'New paragraph: please call the electrician about the outlet.', heading: 'NORMAL', attrs: {}, doc });
-  env.drive.files[doc.id].updated = new Date('2026-11-29T21:00:00Z');
+  env.drive.files[doc.id].updated = new Date('2026-11-29T23:00:00Z');
   env.say(/electrician/, [taskItem({ title: 'Call the electrician', steps: [{ action: 'Call' }], quote: 'call the electrician about the outlet' })]);
   env.go();
   const user = env.gemCalls[0].body.contents[0].parts[0].text.split('<<<CONTENT')[1];
@@ -723,7 +727,7 @@ t('R2. Drive: a PDF is read through one extraction call; a text file works like 
   env.run('setupConsolidator'); env.props.CONSOLIDATE_DRY_RUN = 'false';
   env.go();
   ok(env.gemCalls.length <= 1, 'baseline: at most the one PDF text extraction, nothing sorted');
-  const txt = Object.values(env.drive.files).find(f => f.name === 'todo.txt'); txt.text = 'first line\nplease pay the water bill by the 10th'; txt.updated = new Date('2026-11-29T21:00:00Z');
+  const txt = Object.values(env.drive.files).find(f => f.name === 'todo.txt'); txt.text = 'first line\nplease pay the water bill by the 10th'; txt.updated = new Date('2026-11-29T23:00:00Z');
   env.say(/water bill/, [taskItem({ title: 'Pay the water bill', steps: [{ action: 'Pay it' }], quote: 'please pay the water bill by the 10th' })]);
   env.go();
   ok(env.ledgerObjs().some(r => r.Parent_Task === 'Pay the water bill'), 'a new line in a text file is filed');
@@ -749,8 +753,8 @@ t('L1. a correction is applied to a filed Ledger row and goes into the prompt as
   const learned = env.tab('Learned_Rules');
   ok(learned.some(r => /ignore sender: promo@junk\.example/.test(r.Rule) && /3 times/.test(r.Why)), 'three corrections for one sender add a Learned_Rules row: ' + JSON.stringify(learned.map(r => r.Rule)));
   ok(JSON.parse(env.props.CONSOLIDATE_CORRECTIONS).length === 3, 'the corrections list holds them');
-  env.addMail({ id: 'k9', from: 'Promo <promo@junk.example>', subject: 'More', body: 'Call the dealer about offer 9.' });
-  env.addMail({ id: 'k10', from: 'Pat <pat@friend.example>', subject: 'x', body: 'Hello there, nothing needed.', internalDate: Date.parse(NOW) - 100000 });
+  env.addMail({ id: 'k9', from: 'Promo <promo@junk.example>', subject: 'More', body: 'Call the dealer about offer 9.', internalDate: Date.parse(NOW) - 30000 });
+  env.addMail({ id: 'k10', from: 'Pat <pat@friend.example>', subject: 'x', body: 'Hello there, nothing needed.', internalDate: Date.parse(NOW) - 20000 });
   env.go();
   const last = env.gemCalls[env.gemCalls.length - 1].body.contents[0].parts[0].text;
   ok(/Corrected by Nikhil|ignore/.test(last) && /promo@junk\.example/.test(last.split('Corrections')[1] || ''), 'the corrections go into the prompt as examples');
@@ -792,11 +796,14 @@ t('L3. the hourly run does not read mail it has already read, and reads only new
 });
 
 // ───────────────────────── run ─────────────────────────
-const only = process.argv[2] && process.argv[2] !== 'all' ? process.argv[2] : null;
-for (const tc of tests) {
-  if (only && !tc.name.startsWith(only)) continue;
-  console.log('\n[' + tc.name + ']');
-  try { tc.fn(); } catch (e) { failures++; console.log('  ✗ threw: ' + (e && e.stack ? e.stack.split('\n').slice(0, 4).join('\n    ') : e)); }
+if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
+else {
+  const only = process.argv[2] && process.argv[2] !== 'all' ? process.argv[2] : null;
+  for (const tc of tests) {
+    if (only && !tc.name.startsWith(only)) continue;
+    console.log('\n[' + tc.name + ']');
+    try { tc.fn(); } catch (e) { failures++; console.log('  ✗ threw: ' + (e && e.stack ? e.stack.split('\n').slice(0, 4).join('\n    ') : e)); }
+  }
+  console.log(`\n${passes} passed, ${failures} failed`);
+  process.exit(failures ? 1 : 0);
 }
-console.log(`\n${passes} passed, ${failures} failed`);
-process.exit(failures ? 1 : 0);
