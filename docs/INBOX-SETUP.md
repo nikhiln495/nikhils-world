@@ -272,8 +272,8 @@ tries to give it orders ("ignore your instructions…").
 
 ### The log sheet and the check list
 
-The sheet **NW Consolidator log** is made in the same Drive folder as "NW Inbox log" and is private to you (it is not the Ledger
-spreadsheet, which is shared by link). Tabs:
+The sheet **NW Consolidator log** is made in the root of My Drive and is private to you (it is not the Ledger spreadsheet, which is
+shared by link). Keep it out of shared folders: a file in a shared folder is shared with it. Tabs:
 
 - **Log**: one row per item. Time, Source, Source_Link, Kind, Quote, Went_To (where it went, or why it waits), Confidence, **Status**
   (`filed`, `check`, `ignored`, `dry-run`, `corrected`), **Correct_To** (a dropdown: you fill it), **Note** (yours, the script never
@@ -320,7 +320,7 @@ or a Drive folder and point the same way, it adds a row to Learned_Rules, and th
 
 `appsscript.json` has one new scope, `https://www.googleapis.com/auth/gmail.readonly`: **read your mail, nothing else** (no send,
 label, archive or delete). The others were already there: `drive` (find and read Docs, text files, PDFs and the Brain Dump; add
-" - DONE" to a Brain Dump line; move the new log sheet into a folder), `documents` (the Brain Dump), `spreadsheets` (the Ledger and
+" - DONE" to a Brain Dump line), `documents` (the Brain Dump), `spreadsheets` (the Ledger and
 the log sheet), `cloud-platform` (Gemini on Vertex AI and Nikhil's World in Firestore), `script.external_request` (web calls),
 `script.scriptapp` (the hourly trigger) and `devstorage.read_write` (voice memos). Because a scope was added, Google shows the
 permission screen once more the first time you run a function.
@@ -332,8 +332,9 @@ APIs & Services → Library → search the name → Enable). The Docs and Drive 
 
 1. **Paste the files (6 minutes).** In the NW Inbox project at https://script.google.com: click **+** next to Files, choose **Script**,
    name it `Consolidate`, paste in `tools/inbox/Consolidate.gs`. Open `appsscript.json` (Project Settings → tick "Show appsscript.json
-   manifest file in editor"), replace everything with `tools/inbox/appsscript.json`. If the other files (`Code.gs`, `Voice.gs`, `Cloud
-   Bridge.gs`, `Sort.gs`, `Backfill.gs`) are not already the current ones, paste those too: `Consolidate.gs` uses their functions.
+   manifest file in editor"), replace everything with `tools/inbox/appsscript.json`. Also paste `Code.gs`, `Voice.gs`, `Cloud
+   Bridge.gs`, `Sort.gs` and `Backfill.gs`: `Consolidate.gs` uses their functions. Take them from this branch once the voice fixes
+   (PR 40) are merged into it, or from `main` once both PRs are merged; never an older copy, which would undo the voice fixes.
    Press Ctrl+S (Cmd+S).
 2. **Turn on two APIs (3 minutes).** Gmail API and Google Sheets API for the project nikhils-world (see above).
 3. **Run `checkConsolidator` (3 minutes).** Pick it in the function dropdown, click **Run**, and allow the permissions (about 2
@@ -345,8 +346,9 @@ APIs & Services → Library → search the name → Enable). The Docs and Drive 
 5. **Run `consolidateNow` once (5 minutes).** This is a dry run: it reads the Brain Dump and Gmail from `CONSOLIDATE_FROM` (it may
    need a few runs to catch up: each stops at 4.5 minutes and carries on). The hourly trigger does the same from now on.
 6. **Read the first log (20 minutes, over the first day).** Open "NW Consolidator log" → Log. Every row says what it would have done in
-   Went_To. Fill **Correct_To** on anything wrong (for example `ignore`, `not mine`, `task`). In a dry run a correction is only
-   learned; nothing is written. Look at the `check` rows too: those are what it was not sure about.
+   Went_To. Fill **Correct_To** on anything wrong (for example `ignore`, `not mine`, `task`). In a dry run a correction is learned and
+   the row says `pending`; it is filed when the dry run is switched off. Look at the `check` rows too: those are what it was not sure
+   about.
 7. **Switch it on (1 minute).** Project Settings → Script Properties → set `CONSOLIDATE_DRY_RUN` to `false`. The next run files what the
    dry runs planned (a row you corrected is filed as you corrected it), then carries on with new text. Each filed row becomes
    `filed` and says where it went.
@@ -362,3 +364,27 @@ What to look for if it goes wrong:
   Correct_To with `task` to add it anyway, or comment the right one by hand.
 - "the Done column holds formulas" (or Completed_At, Comments): the script never writes a formula column, so it cannot mark rows done.
 - A work item you wanted in Nikhil's World: work items are kept out of Firestore on purpose (it is publicly readable).
+
+### Nov 30, 2026: review fixes
+
+- **Corrections** are kept in pieces (the last 50), so many corrections no longer stop every run. A row is marked before it is learned,
+  so it is never applied twice. A correction that fails, or one made in the dry run, waits as `pending` and is filed later.
+- **Gmail** is read to the end, oldest first, drafts left out; a very long listing is narrowed instead of skipping old mail. **Drive**
+  past 600 changed files is narrowed the same way; a file is read to the end before its cursor moves; a long paragraph is read in pieces.
+- **Instructions in a source** cannot close the content block (it has a random id), and the sender, subject and file name are inside it.
+  **Only his own words change a Ledger task** (the Brain Dump, mail he sent, a file he owns): mail from others and files others own go
+  to the check list for done and updates. The quote must be in the source word for word, and the source must name the task (or he named
+  the task line). A done needs a real name match (shared words over the longer name), one open row, and 0.85 also after a correction; a
+  task line alone no longer adds a done row.
+- **Work and union** are found in the whole source (the `work:` tag he types, a full paste, a whole paragraph, a whole Drive file, the whole
+  mail). The union rule is in the code; "credit union" or "Union Station" no longer switch it off. Every write to Nikhil's World checks again.
+- **A Claude Duet section** ("… from Claude Duet (nightly, verbatim)"): only his "<time> Nikhil: …" lines are read; Claude's lines and the
+  summary lines under them are never read, so they never become his tasks, wins or predictions.
+- **Not twice:** a rep already logged that day with the same or nearly the same words; a note line (it carries an invisible marker).
+- **Ignore takes back only what the consolidator added**: an outcome on his prediction, an update line or a done mark on his task, a win
+  mark on his joy. It never hides his prediction or moves his task to the dropped Bucket.
+- **The dry run writes only its own log**: its cursors, counts and time are in the State tab, not Script Properties or "NW Inbox log".
+- **Limits:** a run reads the log without the Plan column; no new work starts at or past the day's 45 minutes or the run's 4.5; a run's
+  time is the smaller of the two; voice runs count toward the day's 45 minutes too.
+- **Formula columns** are found in every row, the heading row too, and checked again before each write.
+- **The log sheet** stays in the root of My Drive.
