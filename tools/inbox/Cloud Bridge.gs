@@ -101,7 +101,7 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
     var active = PropertiesService.getScriptProperties().getProperties();
     var pending = Object.keys(active).filter(function (key) {
       if (key.indexOf('NWI_CLOUD_') !== 0) return false;
-      try { return JSON.parse(active[key]).phase !== 'held'; } catch (e) { return false; }
+      try { var s = JSON.parse(active[key]); return s.phase !== 'held' && !s.waitSince; } catch (e) { return false; } // a part waiting for part 1 does not hold a slot
     }).length;
     if (pending >= 2) return 'pending'; // keep cloud work bounded; existing jobs are still polled
     var cap = Number(nwiCfg_('DAILY_CAP_MINUTES')), kbps = Number(nwiCfg_('AUDIO_KBPS_ESTIMATE'));
@@ -158,7 +158,18 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
   // Under 3 seconds, or no intelligible speech: nothing is written; the log sheet says so (Nov 15).
   if (nwiIsEmptyMemo_(result.text, result.duration_seconds)) return nwiCloudFinalize_(f, folders, state, prop, true);
   if (!result.text) return nwiCloudHold_(f, folders, prop, state, 'Worker result has no text.');
-  nwiWriteMemo_(f, result.text, docRef, null, result.duration_seconds);
+  // Nov 30, 2026: part 1 is always the start of a recording's entry. A later part that is ready first waits (its result stays in the
+  // bucket) until part 1 is written; until then the first part to finish got the header, the tag and the labels.
+  var part = nwiPartOf_(f.name), orphan = false;
+  if (part && part.n > 1 && !nwiPartOneWritten_(part.base)) {
+    if (!state.waitSince) {
+      state.waitSince = Date.now(); nwiSet_(prop, JSON.stringify(state));
+      nwiLog_(f.name, '', '', '', 'waiting for part 1 of this recording before writing part ' + part.n);
+    }
+    if (Date.now() - state.waitSince < NWI_PART_WAIT_MS) return 'pending';
+    orphan = true; // part 1 never came: written on its own, to the transcript doc only
+  }
+  nwiWriteMemo_(f, result.text, docRef, null, result.duration_seconds, orphan);
   return nwiCloudFinalize_(f, folders, state, prop);
 }
 

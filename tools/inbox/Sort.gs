@@ -36,7 +36,7 @@ function nwiSortCfg_(name) {
 // SORT_QUEUE = { "<recording>": { ids: [file ids, in order], at: ISO recorded, first: ms, last: ms, tries? } }
 function nwiSortQueue_(f, part, skip) {
   if (nwiSortCfg_('SORT_ENABLED') === 'false') return;
-  if (skip) { nwiLog_(f.name, '', '', '', 'sort: not sorted (' + skip + ' memo)'); return; }
+  if (skip) { nwiLog_(f.name, '', '', '', 'sort: not sorted (' + skip + (/ /.test(skip) ? ')' : ' memo)')); return; }
   var done = nwiGetList_('SORT_DONE'), base = part ? part.base : f.id;
   // A part that arrives after its recording was sorted is sorted on its own.
   var key = done.indexOf(base) >= 0 ? base + '#' + f.id : base;
@@ -44,6 +44,9 @@ function nwiSortQueue_(f, part, skip) {
   var q = nwiJson_('SORT_QUEUE', {});
   var it = q[key] || { ids: [], at: (f.recorded || new Date()).toISOString(), first: Date.now() };
   if (it.ids.indexOf(f.id) < 0) it.ids.push(f.id);
+  // The parts in number order (Nov 30, 2026: they were in the order they were written, so a part that finished first was read first).
+  it.nums = it.nums || {}; it.nums[f.id] = part ? part.n : 1;
+  it.ids.sort(function (a, b) { return (it.nums[a] || 0) - (it.nums[b] || 0); });
   it.last = Date.now();
   // Nov 29: how long it waits. A memo that is one file has no later part to wait for; a recording in parts is ready when every part
   // is written (the count is kept by nwiWriteMemo_ in VOICE_PARTS); otherwise it waits SORT_SETTLE_MINUTES after its last part.

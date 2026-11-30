@@ -1120,6 +1120,34 @@ function partReviewFixes40() {
     ok(JSON.stringify(e3.fs) === f3 && e3.gemCalls.length === 0 && /^\(not sorted into Nikhil's World: work memo\)$/.test(sortedLines(e3)[0] || ''), 'a work memo that reaches the sort queue some other way (the backfill, by hand) is checked again and not sorted');
     ok(e2.bdTexts().some(x => /^joy:\n/.test(x) && /Nikhil: Corky made soup\./.test(x) && /Speaker 2: The lentil one\./.test(x)), 'a tag under a section heading is still the tag: "joy:" in front, the one who said it is Nikhil → ' + JSON.stringify(e2.bdTexts().filter(x => /soup/.test(x))));
   }
+
+  console.log('\n[R40-X3. Part 1 is always the start of the entry: a part that finishes first waits for part 1; parts are written and sorted in number order]');
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
+    const b = env.addAudio(MONO(2), 'Speaker 1: second part words.', 200);
+    env.twoRuns();
+    ok(!env.auto().some(x => /second part words/.test(x)) && Object.keys(env.props).some(k => k === 'NWI_CLOUD_' + b.id), 'part 2 finished first: it is not written yet, and its file is not finished');
+    ok(env.logRows().some(r => r[1] === b.name && /waiting for part 1/.test(r[5])), 'the log says it waits for part 1');
+    const a = env.addAudio(MONO(1), 'Speaker 1: Joy, first part words.\nSpeaker 2: Yes.', 300);
+    env.gemReply = (c) => /sections, each on its own/.test(c.body.systemInstruction.parts[0].text) ? { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ mapping: [{ local: 'Speaker 1', global: 'Speaker 1', confidence: 0.95 }] }) }] } }] } } : null;
+    env.twoRuns();
+    const auto = env.auto(), i = auto.findIndex(x => /first part words/.test(x));
+    ok(auto[i] && /^\(voice memo, 11:36 AM, 5 min 0 s, part 1 of 2,/.test(auto[i]) && /^\(continued, part 2 of 2, 11:41 AM, 3 min 20 s\)/.test(auto[i + 1] || ''), 'part 1 has the header; part 2 is written under it as part 2 → ' + JSON.stringify(auto.slice(1, 3).map(x => x.split('\n')[0])));
+    ok(/Nikhil: second part words/.test(auto[i + 1] || ''), 'part 2 uses part 1\'s labels (the tag speaker is Nikhil)');
+    const user = (env.gemCalls.find(c => /sort one voice memo/.test(c.body.systemInstruction.parts[0].text)) || { body: { contents: [{ parts: [{ text: '' }] }] } }).body.contents[0].parts[0].text;
+    ok(user.indexOf('first part words') >= 0 && user.indexOf('first part words') < user.indexOf('second part words'), 'the sorter reads part 1 before part 2');
+  }
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    env.sortAnswer = { joys: [{ what: 'x y z', who: [], quote: 'work went fine and I am happy' }], predictions: [], outcomes: [], wrong: [], reps: [] };
+    const b = env.addAudio(MONO(2), 'And work went fine and I am happy about it.', 200);
+    env.twoRuns(); const fs0 = JSON.stringify(env.fs);
+    env.advance(7 * 3600000); env.twoRuns(); env.run('sortVoiceNow');
+    ok(env.auto().some(x => /work went fine/.test(x)) && env.drive.files[b.id].desc && /NW Inbox processed|Automatic draft saved/.test(env.drive.files[b.id].desc), 'part 1 never came (6 hours): part 2 is written to the transcript doc and its file is finished');
+    ok(!env.bdTexts().some(x => /work went fine/.test(x)) && JSON.stringify(env.fs) === fs0, '...but it is not copied to the Brain Dump or sorted: without part 1 it cannot be known whether the memo is work');
+    ok(env.logRows().some(r => /part 1 never arrived/.test(r[5])), 'the log says why');
+  }
 }
 partReviewFixes40();
 

@@ -397,10 +397,15 @@ function nwiSpokenTag_(lines) {
 // part is added under it as "(continued, part 2 of 3, 11:41 AM, 5 min 0 s)". Each part ends with its own source line, so a retry finds it.
 // Since Nov 29, 2026: every part says "part n of N" and its own clock time (the recording's start plus the length of the parts
 // before it), and the section times in a part count from the start of the whole recording (part 2 starts at 05:00).
-function nwiWriteMemo_(f, text, docRef, notes, seconds) {
+// orphan: a later part whose part 1 never came (Cloud Bridge.gs waits NWI_PART_WAIT_MS for it). It is written as its own entry, to the
+// transcript doc only: whether the recording is work or private is said in part 1, so it is not copied to the Brain Dump or sorted.
+var NWI_PART_WAIT_MS = 6 * 3600000;
+function nwiPartOneWritten_(base) { var rec = nwiJson_('VOICE_PARTS', {})[base]; return !!rec && rec.n1 !== false; } // n1 is missing on records saved before Nov 30, 2026
+function nwiWriteMemo_(f, text, docRef, notes, seconds, orphan) {
   var body = [];
   String(text || '').split(/\n+/).forEach(function (l) { l = l.trim(); if (l) body.push(l); });
   var part = nwiPartOf_(f.name), parts = nwiJson_('VOICE_PARTS', {}), first = part ? parts[part.base] : null;
+  if (part && part.n === 1 && first && first.orphan && first.id !== f.id) { delete parts[part.base]; first = null; } // part 1 after all, very late: its own entry
   var later = !!(first && first.id !== f.id), dur = nwiDurText_(seconds);
   // How many parts the recording has: the most the files seen so far show (this run's list, the numbers, an earlier run's count).
   var total = part ? Math.max(part.n, (first && first.total) || 0, NWI_PART_TOTALS[part.base] || 0) : 0, split = !!part && total >= 2;
@@ -409,7 +414,7 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds) {
   if (part) for (var k = 1; k < part.n; k++) { if (Number(durs[k]) > 0) offset += Number(durs[k]); else known = false; }
   if (split) body = nwiShiftSections_(body, known ? offset : 0, known);
   body = nwiCarrySpeakers_(part ? part.base : f.id, part ? part.n : 1, body);   // one speaker numbering across sections and parts
-  var labels = later ? (first.labels || null) : (nwiSpokenTag_(body) ? nwiNikhilMap_(body) : null);
+  var labels = later ? (first.labels || null) : (!orphan && nwiSpokenTag_(body) ? nwiNikhilMap_(body) : null);
   body = nwiApplyLabels_(body, labels);
   var clock = known ? nwiFmt_(new Date(f.recorded.getTime() + offset * 1000), 'h:mm a') : '';
   var lines = [later
@@ -422,10 +427,12 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds) {
   }
   lines.push('Source audio: https://drive.google.com/file/d/' + f.id + '/view');
   // Every memo goes to the Brain Dump (Nov 16: untagged ones too), except one that begins with "work".
-  var work = later ? first.tag === 'work' : nwiIsWorkMemo_(body);
-  var tag = later ? (first.tag === 'work' ? null : first.tag) : nwiSpokenTag_(body);
+  // unknown: part 1 never came, so it is not known whether the memo is work; treated like work (kept out of the Brain Dump and Firestore).
+  var unknown = orphan || !!(later && first.tag === 'unknown');
+  var work = unknown || (later ? first.tag === 'work' : nwiIsWorkMemo_(body));
+  var tag = work ? null : later ? first.tag : nwiSpokenTag_(body);
   if (part) {
-    var rec = parts[part.base] || (parts[part.base] = { id: f.id, tag: work ? 'work' : (tag || ''), labels: labels || null, at: Date.now() });
+    var rec = parts[part.base] || (parts[part.base] = { id: f.id, n1: part.n === 1, orphan: !!orphan, tag: unknown ? 'unknown' : work ? 'work' : (tag || ''), labels: labels || null, at: Date.now() });
     rec.total = total; rec.durs = rec.durs || {};
     if (Number(seconds) > 0) rec.durs[part.n] = Math.round(Number(seconds));
     var keys = Object.keys(parts).sort(function (a, b) { return parts[b].at - parts[a].at; });
@@ -440,7 +447,8 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds) {
   }
   // Nov 27: what it says goes into Nikhil's World too (joys, predictions, Went wrong, practice reps; Sort.gs), once the
   // recording has settled. A work or private memo is not sorted.
-  try { nwiSortQueue_(f, part, work ? 'work' : tag === 'private' ? 'private' : ''); }
+  if (unknown) nwiLog_(f.name, '', '', '', 'part 1 never arrived: written to the transcript doc only; not copied to the Brain Dump or sorted');
+  try { nwiSortQueue_(f, part, unknown ? 'part 1 missing' : work ? 'work' : tag === 'private' ? 'private' : ''); }
   catch (e) { nwiLog_(f.name, '', '', '', 'sort: not queued: ' + e.message); }
 }
 // The parts of each recording seen in this run's list of files: { base: the most parts counted }. Set at the start of nwiVoiceRun_.
