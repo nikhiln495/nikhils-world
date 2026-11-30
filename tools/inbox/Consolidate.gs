@@ -174,9 +174,12 @@ function nwcRuleWhy_(r) { return r.type === 'topic' && r.value === 'union' ? 'ig
 
 // ── The log: one row per item. Rows are held and appended in one call. ──
 function nwcLogRow_(u, it, o) {
+  // What the script has to say (where it went, or why it waits) is in Went_To. The Note column is his, and is left empty.
+  var went = o.went || '';
+  if (o.note) went = went ? went + ' — ' + o.note : (o.status === 'check' ? 'check: ' : '') + o.note;
   var plan = o.plan ? JSON.stringify(o.plan) : '';
-  var row = [nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm:ss'), u.label, u.link || '', o.kind || (it && it.kind) || '', nwcClip_((it && it.quote) || o.quote || '', 300), o.went || '',
-    it && it.confidence !== undefined ? Math.round(Number(it.confidence) * 100) / 100 : '', o.status, '', o.note || '', o.id, plan.length > 45000 ? '' : plan];
+  var row = [nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm:ss'), u.label, u.link || '', o.kind || (it && it.kind) || '', nwcClip_((it && it.quote) || o.quote || '', 300), went,
+    it && it.confidence !== undefined ? Math.round(Number(it.confidence) * 100) / 100 : '', o.status, '', '', o.id, plan.length > 45000 ? '' : plan];
   NWC.rows.push(row);
   NWC.ids[o.id] = { Status: o.status };
   NWC.made++;
@@ -398,7 +401,7 @@ function nwcPrompt_(u) {
     'Open task lines in the Brain Dump (id, day, text): ' + JSON.stringify((u.openLines || []).map(function (l) { return [l.id, l.day, nwcClip_(l.text, 200)]; })),
     'Waiting predictions (id, day, what he predicted): ' + JSON.stringify(waiting.map(function (w) { return [w.id, w.day, w.text]; })),
     'Practices (id, name): ' + JSON.stringify(ctx.practices.map(function (p) { return [p.id, p.name]; })),
-    'Names he uses: ' + JSON.stringify(ctx.names),
+    'Names he uses: ' + JSON.stringify(ctx.names) + '. His prediction tags: ' + JSON.stringify(ctx.tags),
     'Allowed Priority_Labels: ' + JSON.stringify(st.priorities) + '. Allowed Domain names: ' + JSON.stringify(st.domains),
     'Learned rules: ' + JSON.stringify(hints),
     'Corrections (his last corrections of earlier items; follow them as examples): ' + JSON.stringify(corr),
@@ -454,7 +457,6 @@ function nwcLineTitle_(text) {
   var t = String(text || '').replace(/\s*\(from Nikhil's World[^)]*\)\s*$/i, '').replace(/\s+-\s*DONE\s*$/i, '').replace(/^(?:[a-z]+:\s*)+/i, '').trim();
   return t ? t.charAt(0).toUpperCase() + t.slice(1) : t;
 }
-var NWC_PREVIEW = { done: 1, task: 1 };
 
 // Decide and apply one item. Returns { status: filed|check|ignored|dry-run, went, note, where }.
 // mode 'run': a fresh item; 'replay': a dry-run plan now that the dry run is off; 'corrected': Nikhil named its kind (his word is the bar).
@@ -606,6 +608,7 @@ function nwcBdAppendDone_(line) {
 
 // ── note: one line in the Brain Dump under that day's heading, newest first ──
 function nwcNote_(u, it, live) {
+  if (u.srcKey === 'braindump') return { status: 'ignored', went: 'already in the Brain Dump', note: 'typed Brain Dump lines are never copied back' };
   var line = u.from_label + ': ' + nwcClip_(it.summary || it.quote, 160) + ' — ' + (u.link || '') + ' (consolidator, ' + nwiFmt_(new Date(), 'h:mm a') + ')';
   if (!live) return { status: 'dry-run', went: 'would add this line to the Brain Dump: ' + nwcClip_(line, 120) };
   var doc = nwiBrainDumpDoc_(new Date());
@@ -784,7 +787,7 @@ function nwcSettleOne_(v, it, id, mode) {
 function nwcHandleUnit_(u) {
   u.writes = 0;
   var hit = nwcRuleHit_(u);
-  if (hit) { nwcLogRow_(u, null, { kind: 'no_action', quote: u.subject || nwcClip_(u.text, 100), status: 'ignored', went: nwcRuleWhy_(hit), note: hit.text, id: u.idBase + ':ignored' }); return true; }
+  if (hit) { nwcLogRow_(u, null, { kind: 'no_action', quote: u.subject || nwcClip_(u.text, 100), status: 'ignored', went: nwcRuleWhy_(hit), plan: { rule: hit.text }, id: u.idBase + ':ignored' }); return true; }
   u.inject = NWC_INJECT_RE.test(u.text);
   var raw;
   try { raw = nwcCall_([{ text: nwcPrompt_(u) }], NWC_RULES, NWC_SCHEMA); }
@@ -886,7 +889,7 @@ function nwcBdDoc_(doc) {
     if (/^(private|confidential):/i.test(t)) { seen.add(p.h); if (!NWC.ids['bd:' + p.h + ':private']) nwcLogRow_({ label: 'Brain Dump', link: link }, null, { kind: 'no_action', quote: '', status: 'ignored', went: 'ignored: private line', id: 'bd:' + p.h + ':private' }); continue; }
     var lite = { head: t, from: '', domain: '', folder: '', label: 'Brain Dump', link: link, idBase: 'bd:' + p.h, text: t };
     var hit = nwcRuleHit_(lite);
-    if (hit) { seen.add(p.h); if (!NWC.ids['bd:' + p.h + ':ignored']) nwcLogRow_(lite, null, { kind: 'no_action', quote: nwcClip_(t, 100), status: 'ignored', went: nwcRuleWhy_(hit), note: hit.text, id: 'bd:' + p.h + ':ignored' }); continue; }
+    if (hit) { seen.add(p.h); if (!NWC.ids['bd:' + p.h + ':ignored']) nwcLogRow_(lite, null, { kind: 'no_action', quote: nwcClip_(t, 100), status: 'ignored', went: nwcRuleWhy_(hit), plan: { rule: hit.text }, id: 'bd:' + p.h + ':ignored' }); continue; }
     var pm = NWC_PASTE_RE.exec(t);
     if (pm) { // a pointer: the full text is in the Pastes doc and is the evidence
       if (!flush()) break;
@@ -978,7 +981,7 @@ function nwcRunGmail_() {
     var id0 = u.idBase;
     if (!NWC.ids[id0 + ':ignored']) {
       if (nwcHeader_(msg, 'List-Unsubscribe')) { // newsletters and job alerts: no model call, logged so he can correct it
-        nwcLogRow_(u, null, { kind: 'no_action', quote: u.subject, status: 'ignored', went: 'ignored: newsletter', note: 'it has a List-Unsubscribe header', id: id0 + ':ignored' });
+        nwcLogRow_(u, null, { kind: 'no_action', quote: u.subject, status: 'ignored', went: 'ignored: newsletter', plan: { rule: 'List-Unsubscribe header' }, id: id0 + ':ignored' });
         advance(msg.id, at); nwcFlush_(); continue;
       }
     } else { advance(msg.id, at); continue; }
@@ -1148,7 +1151,7 @@ function nwcApplyCorrections_() {
   var live = nwcIsLive_();
   NWC.logRows.filter(function (r) { return r.Correct_To && r.Status !== 'corrected'; }).forEach(function (r) {
     if (nwcOut_()) return;
-    var value = String(r.Correct_To).trim(), plan = nwcParsePlan_(r), went = 'corrected: ' + value, note = r.Note;
+    var value = String(r.Correct_To).trim(), plan = nwcParsePlan_(r), went = 'corrected: ' + value;
     try {
       if (r.Status === 'check' || r.Status === 'dry-run' || (r.Status === 'ignored' && plan.it && plan.u)) {
         if (!/^(ignore|not mine|wrong task)$/.test(value) && NWC_CORRECT_TO.indexOf(value) >= 0 && plan.it && plan.u) {
@@ -1163,9 +1166,9 @@ function nwcApplyCorrections_() {
         if (live) went = nwcCorrectFiled_(plan, value, r);
         else went = 'corrected: ' + value + ' (learned only: the dry run is on)';
       }
-    } catch (e) { went = 'correction not applied: ' + e.message; note = (note ? note + '; ' : '') + e.message; }
+    } catch (e) { went = 'correction not applied: ' + e.message; }
     nwcAddCorrection_(r, value, plan);
-    nwcSetLogCells_(r, { Went_To: went, Status: 'corrected', Note: note, Plan: JSON.stringify(plan).length > 45000 ? '' : JSON.stringify(plan) });
+    nwcSetLogCells_(r, { Went_To: went, Status: 'corrected', Plan: JSON.stringify(plan).length > 45000 ? '' : JSON.stringify(plan) });
     r.Status = 'corrected';
   });
 }
@@ -1210,7 +1213,7 @@ function nwcReplay_() {
     try { res = nwcDecide_(u, plan.it, 'replay'); } catch (e) { if (e.permanentWrite) res = { status: 'check', went: '', note: e.message }; else { NWC.notes.push('replay: ' + e.message); return; } }
     if (res.status === 'dry-run') return;
     plan.where = res.where || null;
-    nwcSetLogCells_(r, { Went_To: res.went, Status: res.status, Note: res.note || '', Plan: JSON.stringify(plan) });
+    nwcSetLogCells_(r, { Went_To: res.went + (res.note ? (res.went ? ' — ' : '') + res.note : ''), Status: res.status, Plan: JSON.stringify(plan) });
     r.Status = res.status;
   });
 }

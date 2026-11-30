@@ -281,7 +281,7 @@ t('P3. text in an email that tries to give instructions changes nothing', () => 
   ok(JSON.stringify(env.ledger()) === ledgerBefore, 'the Ledger is unchanged');
   ok(JSON.stringify(env.bdText()) === bdBefore && env.firestoreWrites() === fsBefore, 'the Brain Dump and Nikhil\'s World are unchanged');
   const rows = env.rows();
-  ok(rows.length >= 1 && rows.every(r => r.Status === 'check') && rows.some(r => /instructions/i.test(r.Note)), 'every item waits in the check list, the note says the text tried to give instructions');
+  ok(rows.length >= 1 && rows.every(r => r.Status === 'check') && rows.some(r => /instructions/i.test(r.Went_To)), 'every item waits in the check list, the note says the text tried to give instructions');
 });
 
 // ───────────────────────── Deciding ─────────────────────────
@@ -292,8 +292,8 @@ t('D1. an item whose quote is not in the source files nothing', () => {
   const w0 = env.ledgerWrites().length;
   env.go();
   ok(env.ledgerWrites().length === w0 && env.ledger().length === LROWS.length + 1, 'no Ledger row');
-  const r = env.rows().find(x => /quote/i.test(x.Note));
-  ok(r && r.Status === 'ignored' && /not found/i.test(r.Note), 'logged as ignored, "quote not found"');
+  const r = env.rows().find(x => /quote/i.test(x.Went_To));
+  ok(r && r.Status === 'ignored' && /not found/i.test(r.Went_To), 'logged as ignored, "quote not found"');
 });
 
 t('D2. confidence below 0.7 goes to the check list and writes only the log; 0.7 files', () => {
@@ -305,7 +305,7 @@ t('D2. confidence below 0.7 goes to the check list and writes only the log; 0.7 
   env.go();
   const rows = env.rows();
   const low = rows.find(r => /plumber/.test(r.Quote)), high = rows.find(r => /vet/.test(r.Quote));
-  ok(low && low.Status === 'check' && /0\.69/.test(String(low.Confidence)), 'below 0.7: status check');
+  ok(low && low.Status === 'check' && /0\.69/.test(String(low.Confidence)) && /below the bar/.test(low.Went_To), 'below 0.7: status check');
   ok(!env.ledger().some(r => /plumber/i.test(String(r[4]))), 'nothing about it in the Ledger');
   ok(high && high.Status === 'filed' && env.ledger().some(r => r[4] === 'Book the vet'), '0.7 exactly is filed');
 });
@@ -364,7 +364,7 @@ t('D5. a new task: one row per step, written by header name, mirroring the last 
   // no Inbox/Backlog value in the list: Bucket stays blank
   const e2 = cEnv().setup(); e2.bucketList = [SPARK, WEEK]; e2.makeLedger(LROWS.filter(r => !/INBOX/.test(r.Bucket))); e2.addMail({ id: 't9', body: 'Please call the plumber.' }); e2.say(/plumber/, [taskItem({ quote: 'call the plumber' })]); e2.go();
   const o2 = e2.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber');
-  ok(o2.length === 2 && o2[0].Bucket === '' && /Bucket/.test(e2.rows()[0].Note), 'no Inbox or Backlog value in the Bucket list: Bucket left blank and the log says so');
+  ok(o2.length === 2 && o2[0].Bucket === '' && /Bucket/.test(e2.rows()[0].Went_To), 'no Inbox or Backlog value in the Bucket list: Bucket left blank and the log says so');
 });
 
 t('D6. a column that holds formulas is never written', () => {
@@ -378,6 +378,19 @@ t('D6. a column that holds formulas is never written', () => {
   ok(objs.length === 2 && objs.every(r => r.Domain === ''), 'the new rows are written without a Domain');
   ok(!env.ledgerWrites().some(w => w.col === 'Domain'), 'nothing written to the Domain column');
   ok(env.sheetCalls.some(c => /valueRenderOption=FORMULA/.test(c.url)), 'the Ledger was read with valueRenderOption=FORMULA first');
+});
+
+t('D6b. the Ledger writer itself refuses My_ columns, Pin, AI_Queue, Flow_Order, Actual_Mins, Trello, formula and unknown columns', () => {
+  const env = cEnv().setup();
+  env.go(); // reads the Ledger once
+  const before = env.ledgerWrites().length;
+  env.run(`(function () {
+    NWC = nwcFresh_(); var L = nwcReadLedger_();
+    nwcAppendRows_(L, [{ Parent_Task: 'X task', Step_Num: 'Step 1', Step_Action: 'x', My_Notes: 'no', Pin: true, AI_Queue: 'no', Flow_Order: 9, Actual_Mins: '5 mins', Trello_Board: 'no', Auto_Status: 'no', Made_Up: 'no' }]);
+    nwcSetCells_(L, [{ col: 'My_Notes', row: 2, value: 'no' }, { col: 'Pin', row: 2, value: true }, { col: 'Flow_Order', row: 2, value: 1 }, { col: 'Auto_Status', row: 2, value: 'x' }, { col: 'Made_Up', row: 2, value: 'x' }, { col: 'Comments', row: 2, value: 'ok' }]);
+  })`);
+  const w = env.ledgerWrites().slice(before).map(x => x.col);
+  ok(w.length > 0 && w.every(c => ['Parent_Task', 'Step_Num', 'Step_Action', 'Comments'].includes(c)), 'only the allowed columns reached the sheet: ' + [...new Set(w)].join(', '));
 });
 
 t('D7. done: only with exactly one open row, confidence 0.85, and never into a formula column', () => {
@@ -402,7 +415,7 @@ t('D7. done: only with exactly one open row, confidence 0.85, and never into a f
   e2.addMail({ id: 'dn5', body: 'Your passport renewal is complete.' });
   e2.say(/passport/, [item({ kind: 'done', confidence: 0.99, quote: 'Your passport renewal is complete', summary: 'p', match_tasks: ['Book the dentist'] })]);
   e2.go();
-  ok(e2.ledgerObjs().find(r => r.Parent_Task === 'Book the dentist').Done === false && e2.rows()[0].Status === 'check' && /formula/i.test(e2.rows()[0].Note), 'a formula in Completed_At: check, nothing written');
+  ok(e2.ledgerObjs().find(r => r.Parent_Task === 'Book the dentist').Done === false && e2.rows()[0].Status === 'check' && /formula/i.test(e2.rows()[0].Went_To), 'a formula in Completed_At: check, nothing written');
 });
 
 t('D8. an event is never put in a calendar: check list with the date and time found', () => {
@@ -411,7 +424,7 @@ t('D8. an event is never put in a calendar: check list with the date and time fo
   env.say(/lodge/, [item({ kind: 'event', quote: 'Dinner at the lodge on Dec 3 at 6:30 PM', summary: 'Dinner at the lodge', when: '2026-12-03 18:30' })]);
   env.go();
   const r = env.rows()[0];
-  ok(r.Kind === 'event' && r.Status === 'check' && /2026-12-03 18:30/.test(r.Note), 'logged as event, check, with the date and time');
+  ok(r.Kind === 'event' && r.Status === 'check' && /2026-12-03 18:30/.test(r.Went_To), 'logged as event, check, with the date and time');
   ok(env.ledgerWrites().length === 0 && !env.log.fetches.some(f => /calendar/i.test(f.url)), 'nothing written to the Ledger and no calendar call');
 });
 
@@ -466,6 +479,13 @@ t('M2. running twice files nothing twice, also after a crash that lost the curso
   env.gs[env.logId()].tabs.Log.length = 1; env.gs[env.logId()].tabs.State.length = 1;
   env.go();
   ok(rows() === r1 && joy() === j1, 'no second Ledger task and no second win (' + r1 + ' rows, ' + j1 + ' joys)');
+  const plumber = () => env.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber').map(r => r.Comments).join('\n');
+  ok((plumber().match(/\(consolidator\)/g) || []).length === 1, 'and its comment is on the Ledger once');
+  // the task was finished by hand in the meantime: the same item must not make a new task
+  env.ledgerObjs().forEach(r => { if (r.Parent_Task === 'Call the plumber') env.gs[LEDGER_ID].tabs.Ledger[r.row - 1][LHEAD.indexOf('Done')] = true; });
+  env.gs[env.logId()].tabs.Log.length = 1; env.gs[env.logId()].tabs.State.length = 1; delete env.props.CONSOLIDATE_CUR_GMAIL; delete env.props.CONSOLIDATE_GMAIL_TAIL;
+  env.go();
+  ok(rows() === r1, 'a finished task with the same comment is not added again (' + rows() + ' rows)');
 });
 
 t('M3. the time guard stops near 4.5 minutes and the next run carries on from the cursor', () => {
@@ -567,6 +587,19 @@ t('B3. an outcome fills the one matching waiting prediction; two candidates, or 
   ok(!e2.fsVal('practice_log_2026_11_28').entries[0].outcome && e2.rows()[0].Status === 'check', 'an outcome at 0.75 is below its bar of 0.8: check');
 });
 
+t('B3b. an outcome that was set while the run was working is not overwritten', () => {
+  const env = cEnv().setup();
+  env.fsPut('practice_log_2026_11_28', { date: '2026-11-28', entries: [{ id: 'e_race', time: '09:00', practiceId: 'prediction-log', prediction: 'I will probably get a parking ticket' }] });
+  env.setBd([{ h: TODAY }, "no ticket fortunately, all fine (from Nikhil's World, 12:00 PM)"]);
+  env.say(/no ticket fortunately/, () => { // he fills the outcome in the app after the run has read the day
+    env.fsPut('practice_log_2026_11_28', { date: '2026-11-28', entries: [{ id: 'e_race', time: '09:00', practiceId: 'prediction-log', prediction: 'I will probably get a parking ticket', outcome: 'I did get one', result: 'came true' }] });
+    return [item({ kind: 'outcome', confidence: 0.9, quote: 'no ticket fortunately, all fine', summary: 's', prediction_ids: ['e_race'], outcome: 'no ticket', result: "didn't" })];
+  });
+  env.go();
+  const e = env.fsVal('practice_log_2026_11_28').entries[0];
+  ok(e.outcome === 'I did get one' && e.result === 'came true' && env.rows()[0].Status === 'ignored', 'the outcome he set stays; the log says it was left alone');
+});
+
 t('B4. the same worry in a voice memo and in the Brain Dump is filed once', () => {
   const env = cEnv().setup();
   env.fsPut('practice_log_2026_11_28', { date: '2026-11-28', entries: [{ id: 'e_vabc', time: '09:00', at: '2026-11-28T18:00:00Z', practiceId: 'prediction-log', source: 'voice', prediction: "I'm worried they're hiding out in the house and laughing", voice: { file: 'f1', memoAt: '2026-11-28T18:00:00Z', quote: "I'm worried they're hiding out in the house and laughing" } }] });
@@ -574,7 +607,7 @@ t('B4. the same worry in a voice memo and in the Brain Dump is filed once', () =
   env.say(/hiding out/, [item({ kind: 'prediction', confidence: 0.9, quote: "I'm worried they're hiding out in the house and laughing", summary: 'hiding', what: "I'm worried they're hiding out in the house and laughing" })]);
   env.go();
   eq(env.fsVal('practice_log_2026_11_28').entries.length, 1, 'still one prediction in the day\'s log');
-  ok(/already/i.test(env.rows()[0].Note), 'the log says it was already filed');
+  ok(/already/i.test(env.rows()[0].Went_To), 'the log says it was already filed');
 });
 
 t('B5. closing a loop: evidence that finishes a task: line appends " - DONE" and marks the Ledger (or adds a done row)', () => {
@@ -598,7 +631,9 @@ t('B5. closing a loop: evidence that finishes a task: line appends " - DONE" and
   const row = env.ledgerObjs().find(r => r.Parent_Task === 'Copy messenger messages with ski guy');
   ok(row.Done === true && row.Completed_At === '2026-11-29 13:30', 'the Ledger row for that task is marked done');
   const lg = env.rows().find(r => r.Kind === 'done');
-  ok(lg.Status === 'filed' && /task: copy messenger messages with ski guy/.test(lg.Went_To + lg.Note) && /yes, 9am at the trailhead|paste/i.test(lg.Quote + lg.Note), 'the log names the task line and the evidence');
+  ok(lg.Status === 'filed' && /task: copy messenger messages with ski guy/.test(lg.Went_To) && /yes, 9am at the trailhead/.test(lg.Quote + lg.Went_To), 'the log names the task line and the evidence');
+  const own = env.run('(function () { return nwcHash_("2026-11-29|" + ' + JSON.stringify(taskLine + ' - DONE') + '); })');
+  ok(env.gs[env.logId()].tabs.State.some(r => String(r[4]).split(',').includes(own)), 'the edited paragraph\'s new hash is recorded as its own');
   const calls1 = env.gemCalls.length;
   env.go();
   ok(env.gemCalls.length === calls1 && env.bdText().filter(x => / - DONE - DONE/.test(x)).length === 0, 'its own " - DONE" edit is not read again as new text');
@@ -608,6 +643,16 @@ t('B5. closing a loop: evidence that finishes a task: line appends " - DONE" and
   const added = e2.ledgerObjs().filter(r => /messenger/i.test(r.Parent_Task));
   ok(added.length === 1 && added[0].Done === true && /^2026-11-29 13:30$/.test(added[0].Completed_At) && /yes, 9am at the trailhead/.test(added[0].Comments) && /consolidator/.test(added[0].Comments), 'no Ledger row: one row is added, already done, its Comments cite the evidence');
   ok(e2.bdText().includes(taskLine + ' - DONE'), '...and the line still gets its " - DONE"');
+});
+
+t('B5b. " - DONE" is never added to a line that already ends in DONE, or one that changed since it was read', () => {
+  const env = cEnv().setup();
+  env.setBd([{ h: TODAY }, 'task: a (from Nikhil\'s World, 1:00 PM) - DONE', 'task: b (from Nikhil\'s World, 1:01 PM)']);
+  const id = env.bd.id, h = (t) => env.run('(function () { return nwcHash_("2026-11-29|" + ' + JSON.stringify(t) + '); })');
+  const call = (text, hash) => env.run('(function () { NWC = nwcFresh_(); return nwcBdAppendDone_({ docId: ' + JSON.stringify(id) + ', id: ' + JSON.stringify(hash) + ', text: ' + JSON.stringify(text) + ' }); })');
+  ok(call('task: a (from Nikhil\'s World, 1:00 PM) - DONE', h('task: a (from Nikhil\'s World, 1:00 PM) - DONE')) === false && env.bdText()[1].endsWith(' - DONE') && !/DONE - DONE/.test(env.bdText()[1]), 'a line that already ends in DONE is left alone');
+  ok(call('task: b (older text)', h('task: b (older text)')) === false && env.bdText()[2] === 'task: b (from Nikhil\'s World, 1:01 PM)', 'a line that is no longer as it was read is left alone');
+  ok(call('task: b (from Nikhil\'s World, 1:01 PM)', h('task: b (from Nikhil\'s World, 1:01 PM)')) === true && env.bdText()[2] === 'task: b (from Nikhil\'s World, 1:01 PM) - DONE', 'a matching open line gets " - DONE" at its end');
 });
 
 t('B6. closing a loop: two candidate lines, a line already ending DONE, below the bar, and a dry run', () => {
@@ -635,6 +680,8 @@ t('B6. closing a loop: two candidate lines, a line already ending DONE, below th
 t('W1. any positive becomes a win even when he did not flag it; one win per quote; work wins go to the Wins tab only', () => {
   const env = cEnv().setup();
   env.setBd([{ h: TODAY }, "ChatGPT took over the daily Apple Health export (from Nikhil's World, 12:00 PM)", "Also ChatGPT took over the daily Apple Health export, still good (from Nikhil's World, 12:30 PM)", "The VINE study team liked my interview protocol so that went really well (from Nikhil's World, 12:40 PM)"]);
+  env.addMail({ id: 'wm1', body: 'mailcopy: ChatGPT took over the daily Apple Health export' });
+  env.say(/mailcopy/, [item({ kind: 'win', confidence: 0.8, quote: 'ChatGPT took over the daily Apple Health export', summary: 'again, from an email' })]);
   env.say(/Apple Health export/, [
     item({ kind: 'win', confidence: 0.8, quote: 'ChatGPT took over the daily Apple Health export', summary: 'ChatGPT took over the export' }),
     item({ kind: 'win', confidence: 0.8, quote: 'ChatGPT took over the daily Apple Health export', summary: 'ChatGPT took over the export, said again' }),
@@ -648,6 +695,8 @@ t('W1. any positive becomes a win even when he did not flag it; one win per quot
   const wins = env.tab('Wins');
   ok(wins.length === 1 && /protocol/.test(wins[0].Quote) && wins[0].Source && wins[0].Link !== undefined, 'the work win is on the Wins tab: ' + JSON.stringify(wins[0]));
   ok(!JSON.stringify(env.fs).includes('interview protocol'), 'the work words are nowhere in Firestore');
+  ok(env.rows().filter(r => r.Kind === 'win' && r.Source === 'Brain Dump' && /ChatGPT/.test(r.Quote)).length === 1, 'the same words twice in the Brain Dump make one win and one log row');
+  ok(env.rows().some(r => r.Source === 'email' && /^already filed/.test(r.Went_To)) && (env.fsVal('practice_joy_2026_11').entries.filter(j => j.win)).length === 1, 'the same words from another source (an email) are not filed again: one win in all');
   const wrote = env.fsWrites.map(w => w.id).join(',');
   ok(!/protocol/.test(wrote), 'no write mentions it');
 });
@@ -705,12 +754,13 @@ t('R1. Drive: the first run takes a baseline and files nothing; after that only 
   ok(state.some(r => r[0] === doc.id) && state.some(r => r[0] === shared.id) && state.length >= 4, 'a baseline row (paragraph hashes) for each file: ' + (state.length - 1) + ' files');
   ok(!state.some(r => r[0] === bk.id) && !state.some(r => /audio|m4a|jpg/.test(String(r[1]))), 'backup files, audio and images are not baselined');
   ok(!state.some(r => /Transcripts|Pastes/.test(String(r[1]))), 'transcript docs and Brain Dump Pastes are skipped');
-  const budget = env.rows().find(r => /Budget|shBUDGET/.test(r.Source_Link + r.Note));
-  ok(!budget || /sheet changed/.test(budget.Note + budget.Went_To), 'a Google Sheet is only logged as "sheet changed" with a link');
   doc.children.push({ text: 'New paragraph: please call the electrician about the outlet.', heading: 'NORMAL', attrs: {}, doc });
   env.drive.files[doc.id].updated = new Date('2026-11-29T23:00:00Z');
+  env.drive.files.shBUDGET.updated = new Date('2026-11-29T23:05:00Z');
   env.say(/electrician/, [taskItem({ title: 'Call the electrician', steps: [{ action: 'Call' }], quote: 'call the electrician about the outlet' })]);
   env.go();
+  const budget = env.rows().find(r => /shBUDGET|Budget/.test(r.Source_Link + r.Quote));
+  ok(budget && /^sheet changed/.test(budget.Went_To) && /shBUDGET/.test(budget.Source_Link) && budget.Status === 'ignored', 'a Google Sheet that changed is logged as "sheet changed" with a link');
   const user = env.gemCalls[0].body.contents[0].parts[0].text.split('<<<CONTENT')[1];
   ok(env.gemCalls.length === 1 && /electrician/.test(user) && !/Old paragraph/.test(user), 'only the new paragraph is read');
   ok(env.ledgerObjs().some(r => r.Parent_Task === 'Call the electrician' && /From Drive/.test(r.Comments)), 'the task is filed, its Comments say it came from Drive');
@@ -718,6 +768,18 @@ t('R1. Drive: the first run takes a baseline and files nothing; after that only 
   ok(env.gemCalls.length === 1, 'nothing changed: nothing read');
   const sheetReads = env.sheetCalls.filter(c => /shBUDGET/.test(c.url));
   ok(sheetReads.length === 0, 'the Budget sheet\'s cells were never read');
+});
+
+t('R3. Drive: if setup did not finish the baseline, the next runs finish it and file nothing', () => {
+  const env = cEnv();
+  const doc = env.newDoc('Plans', ['Old line about gutters.', 'Please call the electrician today.'], { updated: new Date('2026-11-20T10:00:00Z'), owner: 'me@x.com' });
+  env.run('setupConsolidator'); env.props.CONSOLIDATE_DRY_RUN = 'false';
+  // as if setup had run out of time before the Drive pass
+  env.props.CONSOLIDATE_DRIVE_BASELINE = ''; delete env.props.CONSOLIDATE_BASE_STARTED; delete env.props.CONSOLIDATE_BASE_CUR; delete env.props.CONSOLIDATE_CUR_DRIVE;
+  env.gs[env.logId()].tabs.State.length = 1;
+  env.say(/electrician/, [taskItem({ title: 'Call the electrician', steps: [{ action: 'Call' }], quote: 'call the electrician today' })]);
+  env.go();
+  ok(env.gemCalls.length === 0 && !env.ledgerObjs().some(r => /electrician/i.test(r.Parent_Task)) && /^done:/.test(env.props.CONSOLIDATE_DRIVE_BASELINE), 'the first run records the baseline, files nothing, and ends the baseline');
 });
 
 t('R2. Drive: a PDF is read through one extraction call; a text file works like a doc', () => {
