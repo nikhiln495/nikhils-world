@@ -1070,6 +1070,34 @@ function partReviewFixes40() {
     e2.twoRuns();
     ok(e2.auto().join('\n').includes('Speaker unsure: and then I went home'), 'below 0.8 it is still "Speaker unsure"');
   }
+
+  console.log('\n[R40-X9. Retrying a part gives the same speaker numbers (the state of the part before is not changed)]');
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_ENABLED: 'false' } });
+    const carry = (n, lines) => env.run('(function () { return nwiCarrySpeakers_("R", ' + n + ', ' + JSON.stringify(lines) + '); })');
+    carry(1, [SEC(1, 1, '00:00:00', '00:02:00'), 'Speaker 1: Hello there.', 'Speaker 2: Hi.']);
+    const p2 = [SEC(1, 1, '00:00:00', '00:02:00'), 'Speaker 1: I just walked in.', 'Speaker 2: Welcome.'];
+    const answer = { mapping: [{ local: 'Speaker 1', global: 'new', confidence: 0.9 }, { local: 'Speaker 2', global: 'Speaker 2', confidence: 0.9 }] };
+    spkReply(env, [JSON.parse(JSON.stringify(answer)), JSON.parse(JSON.stringify(answer))]);
+    const first = carry(2, p2), again = carry(2, p2);
+    eq(first, [p2[0], 'Speaker 3: I just walked in.', 'Speaker 2: Welcome.'], 'part 2: a new person is Speaker 3');
+    eq(again, first, 'the same part again, with the same answer, gives the same numbers');
+    ok(env.spkPrompts.length === 2 && env.spkPrompts[0] === env.spkPrompts[1], '...because it is asked with the same known speakers and last turns as the first time');
+  }
+
+  console.log('\n[R40-C3. A later part with no saved speaker state does not keep the worker\'s numbers unchecked; state is kept for 20 recordings]');
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_ENABLED: 'false' } });
+    const carry = (key, n, lines) => env.run('(function () { return nwiCarrySpeakers_(' + JSON.stringify(key) + ', ' + n + ', ' + JSON.stringify(lines) + '); })');
+    spkReply(env, []);
+    eq(carry('R2', 2, ['Speaker 1: Where were we?', 'Speaker 2: At the shop.']), ['Speaker unsure: Where were we?', 'Speaker unsure: At the shop.'], 'part 2 with nothing saved for part 1: its numbers are written "Speaker unsure"');
+    carry('R3', 1, ['One person talking, no labels.']);
+    eq(carry('R3', 2, ['Speaker 1: Now two of us.', 'Speaker 2: Yes.']), ['Speaker 1: Now two of us.', 'Speaker 2: Yes.'], 'part 1 had no labels (one person): part 2\'s first labelled section is the recording\'s own numbering');
+    for (let i = 0; i < 12; i++) carry('K' + i, 1, ['Speaker 1: a' + i, 'Speaker 2: b' + i]);
+    spkReply(env, [{ mapping: [{ local: 'Speaker 1', global: 'Speaker 1', confidence: 0.9 }] }]);
+    eq(carry('K0', 2, ['Speaker 1: back again']), ['Speaker 1: back again'], 'with 12 recordings in progress the first one still has its state (it was kept for 4)');
+    ok(env.spkPrompts.length === 1 && /Speaker 2: b0/.test(env.spkPrompts[0]), '...and is carried over from its own part 1');
+  }
 }
 partReviewFixes40();
 

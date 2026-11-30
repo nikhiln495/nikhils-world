@@ -465,6 +465,7 @@ function nwiShiftSections_(lines, offset, known) {
 // Script Property VOICE_SPK_JSON (kept in pieces): { "<recording>": { ends: { "<part n>": { next, known: [labels], tail: [{ l, t }] } } } }, so a retry of a part
 // starts from the end of the part before it and gives the same numbers.
 var NWI_SPK_BAR = 0.8;
+var NWI_SPK_KEEP = 20;   // recordings whose speaker state is kept
 var NWI_SPK_RULES = [
   'A recording was transcribed in sections, each on its own, so the numbers in "Speaker 1" and "Speaker 2" may not mean the same person as in the section before.',
   'You get the last turns before the new section (numbered as they are in the whole recording so far) and the new section\'s turns (numbered only within that section).',
@@ -500,7 +501,12 @@ function nwiSpkKnown_(state) { return (state.known || []).map(function (k) { ret
 function nwiCarrySpeakers_(key, partN, lines) {
   var sections = [[]];
   lines.forEach(function (l, i) { if (/^\[Section \d+\/\d+/.test(l) && sections[sections.length - 1].length) sections.push([]); sections[sections.length - 1].push(i); });
-  var spk = nwiSpkLoad_(), rec = spk[key] || { ends: {} }, state = rec.ends[partN - 1] || null, out = lines.slice(), changed = false;
+  // A copy of the state at the end of the part before: until Nov 30, 2026 that saved state itself was changed while this part was
+  // read, so a retry of this part started from this part's own end and could number the same voice differently.
+  // No state for the part before (it was dropped, or that part is not written yet): this part's numbers cannot be checked, so the
+  // first labelled section is "Speaker unsure" (a part with no labels at all still saves a state, so a later part is not unsure for that).
+  var spk = nwiSpkLoad_(), rec = spk[key] || { ends: {} }, prev = rec.ends[partN - 1], out = lines.slice(), changed = false;
+  var state = prev ? JSON.parse(JSON.stringify(prev)) : null, unknown = partN > 1 && !prev;
   if (state) state.known = nwiSpkKnown_(state);
   var addKnown = function (lb) { if (state.known.indexOf(lb) < 0) state.known.push(lb); var n = Number((/^Speaker (\d+)$/.exec(lb) || [])[1]); if (n) state.next = Math.max(state.next, n + 1); };
   sections.forEach(function (idx) {
@@ -508,8 +514,11 @@ function nwiCarrySpeakers_(key, partN, lines) {
     if (!turns.length) return;                                    // no speaker labels in this section: nothing to carry
     var labels = []; turns.forEach(function (x) { if (labels.indexOf(x.l) < 0) labels.push(x.l); });
     var map = {};
-    if (!state || !state.tail.length) {                           // the first labelled section: its labels are the recording's
-      state = { next: 1, known: [], tail: [] };
+    if (unknown) {                                                // the part before is not known: numbers are unsure, names stay
+      state = { next: 1, known: [], tail: [] }; unknown = false;
+      labels.forEach(function (lb) { map[lb] = /^Speaker \d+$/.test(lb) ? 'unsure' : lb; if (map[lb] !== 'unsure') addKnown(lb); });
+    } else if (!state || !state.tail.length) {                    // the first labelled section: its labels are the recording's
+      state = { next: (state && state.next) || 1, known: (state && state.known) || [], tail: [] };
       labels.forEach(function (lb) { map[lb] = lb; addKnown(lb); });
     } else {
       // A name stays as written (the worker writes one only when the recording says it); only numbers are asked about.
@@ -540,14 +549,14 @@ function nwiCarrySpeakers_(key, partN, lines) {
     });
     state.tail = tail.slice(-4);
   });
-  if (state) {
-    rec.ends[partN] = state; rec.at = Date.now();
-    Object.keys(rec.ends).forEach(function (k) { if (Number(k) < partN - 1) delete rec.ends[k]; });
-    spk[key] = rec;
-    var keys = Object.keys(spk).sort(function (a, b) { return spk[b].at - spk[a].at; });
-    keys.forEach(function (k, i) { if (i >= 4) delete spk[k]; });
-    nwiSetText_('VOICE_SPK_JSON', JSON.stringify(spk));
-  }
+  // Saved only under this part's number, also when it had no labels. State is kept for 20 recordings (it was 4 until Nov 30, 2026: a
+  // backlog of more than 4 recordings in parts lost the state of the first ones).
+  rec.ends[partN] = state || { next: 1, known: [], tail: [] }; rec.at = Date.now();
+  Object.keys(rec.ends).forEach(function (k) { if (Number(k) < partN - 1) delete rec.ends[k]; });
+  spk[key] = rec;
+  var keys = Object.keys(spk).sort(function (a, b) { return spk[b].at - spk[a].at; });
+  keys.forEach(function (k, i) { if (i >= NWI_SPK_KEEP) delete spk[k]; });
+  nwiSetText_('VOICE_SPK_JSON', JSON.stringify(spk));
   return out;
 }
 // A later part goes right under its recording's entry (after any parts already there); if that entry is not in the
