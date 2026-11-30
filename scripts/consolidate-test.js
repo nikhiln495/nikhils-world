@@ -1056,6 +1056,31 @@ t('RC4. work and union text never reaches Firestore, by any path either review f
   e9.go(); setCorrect(e9, () => true, 'joy'); e9.go();
   ok(e9.firestoreWrites() === f9, '9. a work item corrected to joy: still nothing in Firestore');
 });
+t('RC5. editing a Brain Dump paragraph (a typo fixed) does not file its reps again; nor does the same rep from a changed Drive paragraph', () => {
+  const env = cEnv().setup();
+  const line = (w) => "I did the Pause, Contain, Return twice at the store when the line was long, it " + w + " (from Nikhil's World, 12:10 PM)";
+  env.setBd([{ h: TODAY }, line('helpd')]);
+  env.say(/Pause, Contain, Return twice at the store/, [item({ kind: 'rep', quote: 'I did the Pause, Contain, Return twice at the store', summary: 'r', practice_id: 'pause-contain-return', count: 2, note: 'at the store' })]);
+  env.go();
+  const reps = () => env.fsVal('practice_log_2026_11_29').entries.filter(e => e.practiceId === 'pause-contain-return').length;
+  ok(reps() === 2, 'two reps filed');
+  env.bd.children[1].text = line('helped');
+  env.go();
+  ok(reps() === 2, 'the paragraph fixed by hand: no new reps (still 2)');
+  env.say(/Pause, Contain, Return twice at the shop/, [item({ kind: 'rep', quote: 'I did the Pause, Contain, Return twice at the shop', summary: 'r', practice_id: 'pause-contain-return', count: 2, note: 'at the shop' })]);
+  env.bd.children[1].text = line('helped').replace('at the store', 'at the shop');
+  env.go();
+  ok(reps() === 2, 'a word in the quote itself changed: no new reps (the same practice, nearly the same words, the same day)');
+  const e2 = cEnv(); const doc = e2.newDoc('Practice notes', ['Old.'], { updated: new Date('2026-11-20T10:00:00Z'), owner: 'me@x.com' });
+  e2.run('setupConsolidator'); e2.props.CONSOLIDATE_DRY_RUN = 'false'; e2.go();
+  doc.children.push({ text: 'I did the Pause, Contain, Return twice at the store today, it helpd.', heading: 'NORMAL', attrs: {}, doc }); e2.drive.files[doc.id].updated = new Date('2026-11-29T23:00:00Z');
+  e2.say(/Pause, Contain, Return twice at the store/, [item({ kind: 'rep', quote: 'I did the Pause, Contain, Return twice at the store', summary: 'r', practice_id: 'pause-contain-return', count: 2, note: '' })]);
+  e2.go();
+  doc.children[1].text = 'I did the Pause, Contain, Return twice at the store today, it helped.'; e2.drive.files[doc.id].updated = new Date('2026-11-29T23:10:00Z');
+  e2.go();
+  const day = Object.keys(e2.fs).filter(k => /^practice_log_/.test(k)).map(k => e2.fsVal(k).entries.filter(e => e.practiceId === 'pause-contain-return').length).reduce((a, b) => a + b, 0);
+  ok(day === 2, 'a changed Drive paragraph: no new reps either → ' + day);
+});
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
 else {

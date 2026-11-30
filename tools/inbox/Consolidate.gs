@@ -675,14 +675,22 @@ function nwcNote_(u, it, live) {
 // Sort.gs puts voice: {...}. Their ids start joy_c, e_c, w_c (Sort.gs: joy_v, e_v, w_v), from the item, so a rerun adds nothing.
 // A Brain Dump line he typed is not copied back as a capture; an email or Drive item gets its Brain Dump line like a voice item does.
 function nwcEntryTexts_(e) { return [e.prediction, e.what, e.voice && e.voice.quote, e.consolidator && e.consolidator.quote, nwiSortStepNote_(e, 1)].filter(Boolean); }
+// Nov 30, 2026: also nearly the same words (5 words or more, 80% of the longer one's words shared), so a paragraph with a typo fixed is not
+// filed again.
 function nwcSeenBefore_(entries, quote) {
   var q = nwcNorm_(quote), qn = q.split(' ').length;
   return entries.some(function (e) {
     return e && !e.deleted && nwcEntryTexts_(e).some(function (t) {
       var n = nwcNorm_(t), nn = n.split(' ').length;
-      return n && (n === q || (qn >= 5 && n.indexOf(q) >= 0) || (nn >= 5 && q.indexOf(n) >= 0));
+      return n && (n === q || (qn >= 5 && n.indexOf(q) >= 0) || (nn >= 5 && q.indexOf(n) >= 0) || (qn >= 5 && nn >= 5 && nwcSameWords_(n, q) >= 0.8));
     });
   });
+}
+function nwcSameWords_(a, b) {
+  var x = {}, y = {}, c = 0;
+  a.split(' ').forEach(function (w) { x[w] = 1; }); b.split(' ').forEach(function (w) { y[w] = 1; });
+  Object.keys(x).forEach(function (w) { if (y[w]) c++; });
+  return c / Math.max(Object.keys(x).length, Object.keys(y).length);
 }
 function nwcApp_(u, it, live) {
   var kind = it.kind, when = u.when, dayKey = nwiFmt_(when, 'yyyy_MM_dd'), dayIso = nwiFmt_(when, 'yyyy-MM-dd'), mk = nwiFmt_(when, 'yyyy_MM');
@@ -737,9 +745,15 @@ function nwcApp_(u, it, live) {
     var ctx = nwcContext_(), pr = ctx.practices.filter(function (p) { return p.id === it.practice_id; })[0];
     if (!pr) return { status: 'check', went: '', note: 'the practice "' + it.practice_id + '" is not in the playbook' };
     key = 'practice:log:' + dayKey; skeleton = { date: dayIso, entries: [] };
+    // Nov 30, 2026: a rep that is already logged that day for this practice, with the same or nearly the same words, is not logged
+    // again; its ids come from the source (the doc, the file or the mail), the practice and the words, not from the paragraph, so an
+    // edited paragraph that is read again gives the same ids.
+    var sameDay = (((nwcFsGet_(key) || {}).entries) || []).filter(function (e) { return e && e.practiceId === pr.id; });
+    if (nwcSeenBefore_(sameDay, it.quote)) return { status: 'ignored', went: 'already filed', note: 'this rep is already logged that day' };
     entry = [];
+    var repSeed = (u.srcId || u.idBase) + ':' + pr.id + ':' + nwcHash_(nwcNorm_(it.quote), 12);
     for (var k = 0; k < it.count; k++) {
-      var re = { id: nwcFsItemId_('e_', nwcItemId_(u, it) + ':rep:' + k), time: time, at: atIso, practiceId: pr.id, source: u.srcKey, consolidator: src, device: NWC_DEVICE, u: now };
+      var re = { id: nwcFsItemId_('e_', repSeed + ':rep:' + k), time: time, at: atIso, practiceId: pr.id, source: u.srcKey, consolidator: src, device: NWC_DEVICE, u: now };
       if (it.note) re.note = it.note;
       entry.push(re);
     }
@@ -804,7 +818,7 @@ function nwcCapture_(mk, caps) {
 // u: { label, from_label, srcKey, link, desc, text, when, idBase, from?, domain?, folder?, head, work, openLines, paras? }
 function nwcUnitPlan_(v) {
   return { label: v.label, from_label: v.from_label, srcKey: v.srcKey, link: v.link, idBase: v.idBase, from: v.from || '', domain: v.domain || '', folder: v.folder || '', folderId: v.folderId || '',
-    work: !!v.work, own: !!v.own, when: v.when.toISOString(), text: nwcClip_(v.text, 600) };
+    work: !!v.work, own: !!v.own, srcId: v.srcId || '', when: v.when.toISOString(), text: nwcClip_(v.text, 600) };
 }
 function nwcUnitFromPlan_(p) {
   var u = {}; Object.keys(p).forEach(function (k) { u[k] = p[k]; });
@@ -956,7 +970,7 @@ function nwcBdDoc_(doc) {
 function nwcBdUnit_(group, openLines, link) {
   var last = group[group.length - 1], whens = group.map(function (p) { return nwcBdWhen_(p.day, p.text); });
   var u = { label: 'Brain Dump', from_label: 'Brain Dump', srcKey: 'braindump', link: link, desc: 'lines he typed into his Brain Dump (' + group[0].day + ')',
-    text: group.map(function (p) { return p.text; }).join('\n\n'), when: whens[whens.length - 1], idBase: 'bd:' + last.h, head: '', work: false, own: true, openLines: openLines, paras: group, logEmpty: false };
+    text: group.map(function (p) { return p.text; }).join('\n\n'), when: whens[whens.length - 1], idBase: 'bd:' + last.h, head: '', work: false, own: true, srcId: 'bd:' + ((/\/document\/d\/([^/]+)/.exec(link) || [])[1] || ''), openLines: openLines, paras: group, logEmpty: false };
   // An item is placed with the paragraph that holds its quote: that gives its date, its id and its work check.
   u.view = function (it) {
     var q = nwcNorm_(it.quote), idx = 0;
@@ -1043,7 +1057,7 @@ function nwcRunGmail_() {
     if (at < cur || (at === cur && tail.indexOf(msg.id) >= 0)) continue;
     var from = nwcHeader_(msg, 'From'), subject = nwcHeader_(msg, 'Subject'), sender = nwcSender_(from), domain = sender.indexOf('@') >= 0 ? sender.split('@')[1] : '';
     var raw = nwcMailText_(msg.payload), body = nwcStripMail_(raw);
-    var u = { label: 'email', from_label: 'email', srcKey: 'email', link: 'https://mail.google.com/mail/u/0/#all/' + (msg.threadId || msg.id), idBase: 'gmail:' + msg.id, from: sender, domain: domain,
+    var u = { label: 'email', from_label: 'email', srcKey: 'email', link: 'https://mail.google.com/mail/u/0/#all/' + (msg.threadId || msg.id), idBase: 'gmail:' + msg.id, srcId: 'gmail:' + msg.id, from: sender, domain: domain,
       subject: nwcClip_(subject, 120), desc: sender === me ? 'an email he sent' : 'an email to him (the sender and subject are at the top of the content)', when: new Date(at), own: sender === me,
       text: 'From: ' + nwcClip_(from, 100) + '\nSubject: ' + nwcClip_(subject, 120) + '\n\n' + nwcClip_(body, NWC_CHARS), head: subject + ' ' + from + '\n' + raw, logEmpty: true, openLines: [],
       work: workDomains.some(function (d) { return domain === d || domain.slice(-d.length - 1) === '.' + d; }) || nwcWorkText_(subject + '\n' + raw) };
@@ -1208,7 +1222,7 @@ function nwcDriveFile_(d, doneAt, link) {
   for (var c = 0; c < chunks.length; c++) {
     if (NWC.stop || nwcOut_()) { ok = false; break; }
     var text = chunks[c].join('\n'), first = nwcHash_(chunks[c][0]);
-    var u = { label: 'Drive', from_label: 'Drive', srcKey: 'drive', link: link, idBase: 'drive:' + d.id + ':' + first, folder: d.folder, folderId: d.folderId, from: '', domain: '', subject: d.name,
+    var u = { label: 'Drive', from_label: 'Drive', srcKey: 'drive', link: link, idBase: 'drive:' + d.id + ':' + first, srcId: 'drive:' + d.id, folder: d.folder, folderId: d.folderId, from: '', domain: '', subject: d.name,
       desc: 'new or changed paragraphs of a ' + typeWord + (own ? ' he owns' : ' someone else owns') + ' (its name is at the top of the content)', text: 'File name: ' + nwcClip_(d.name, 100) + '\n\n' + text, when: d.updated, head: d.name + ' ' + text.slice(0, 3000), logEmpty: false, openLines: [], work: fileWork, own: own };
     if (!nwcHandleUnit_(u)) { ok = false; break; }
     chunks[c].forEach(function (t) { seen.add(nwcHash_(t)); });
