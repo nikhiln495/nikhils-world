@@ -255,12 +255,12 @@ function nwcReadLedger_() {
     rows.push(o);
   });
   var rules = ((vr[1] && vr[1].values) || []).map(function (r) { return (r || []).map(function (c) { return String(c == null ? '' : c).trim(); }).filter(Boolean).join(' — '); }).filter(Boolean);
-  // Formula columns: read once per run (valueRenderOption=FORMULA).
-  if (!NWC.formulaCols) {
-    var fv = nwcValues_(id, 'Ledger', 'FORMULA'), fh = (fv[0] || []).map(function (h) { return String(h == null ? '' : h).trim(); }), cols = {};
-    fv.slice(1).forEach(function (cells) { (cells || []).forEach(function (c, i) { if (typeof c === 'string' && c.charAt(0) === '=' && fh[i]) cols[fh[i]] = 1; }); });
-    NWC.formulaCols = cols;
-  }
+  // Formula columns (valueRenderOption=FORMULA), read again with every read of the Ledger, so the check is fresh before each write.
+  // Every row is scanned, the heading row too, and a formula is named by the heading shown in its column (Nov 30, 2026: row 1 was
+  // skipped and the names came from the formula view, so an array formula in the heading cell left its column writable).
+  var fv = nwcValues_(id, 'Ledger', 'FORMULA'), cols = {};
+  fv.forEach(function (cells) { (cells || []).forEach(function (c, i) { if (typeof c === 'string' && c.charAt(0) === '=' && head[i]) cols[head[i]] = 1; }); });
+  NWC.formulaCols = cols;
   NWC.ledger = { id: id, head: head, idx: idx, rows: rows, rules: rules, lastRow: vals.length };
   return NWC.ledger;
 }

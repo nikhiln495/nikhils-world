@@ -51,7 +51,7 @@ function installSheets(env) {
     else if (r.c1) rows = rows.map(row => row.slice(r.c1));
     return trim(rows.map(row => row.map(c => view(c, render))));
   };
-  const head = (ss, tab) => (ss.tabs[tab] && ss.tabs[tab][0]) || [];
+  const head = (ss, tab) => ((ss.tabs[tab] && ss.tabs[tab][0]) || []).map(c => view(c, 'FORMATTED_VALUE'));
   const put = (ss, id, tab, row, col, value, kind) => {
     const t = ss.tabs[tab];
     while (t.length < row) t.push([]);
@@ -1181,6 +1181,22 @@ t('RX4. "ignore" undoes only what the consolidator added: an outcome on his pred
   ok(dentist().Bucket === WEEK && dentist().Comments === 'old note', 'the task he had keeps its Bucket; only the update line the consolidator added is taken out');
   ok(passport().Done === false && passport().Completed_At === '' && passport().Bucket === WEEK, 'the done mark the consolidator made is taken back; the Bucket is untouched');
   ok(env.ledger().length === LROWS.length + 1, 'no row removed');
+});
+t('RX5. a column whose heading cell holds an array formula is never written', () => {
+  const env = cEnv().setup();
+  const di = LHEAD.indexOf('Domain');
+  env.gs[LEDGER_ID].tabs.Ledger[0][di] = { f: '={"Domain";ARRAYFORMULA(IF(E2:E="","",VLOOKUP(E2:E,Domains!A:B,2,0)))}', v: 'Domain' };
+  env.addMail({ id: 'af1', body: 'Please call the plumber about the sink.' });
+  env.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink', domain: 'Home' })]);
+  env.go();
+  ok(env.ledgerObjs().some(r => r.Parent_Task === 'Call the plumber'), 'the task is filed');
+  ok(!env.ledgerWrites().some(w => w.col === 'Domain'), 'nothing is written to the Domain column → ' + JSON.stringify(env.ledgerWrites().filter(w => /Domain|^$/.test(w.col)).slice(0, 3)));
+  // it is checked again before a write: a formula put into Comments after the run started is seen
+  const e2 = cEnv().setup();
+  e2.addMail({ id: 'af2', from: 'Nikhil <me@x.com>', body: 'Update: the tax office says the tax form is due on the 15th.' });
+  e2.say(/tax office/, () => { e2.gs[LEDGER_ID].tabs.Ledger[0][LHEAD.indexOf('Comments')] = { f: '={"Comments";ARRAYFORMULA(N2:N)}', v: 'Comments' }; return [item({ kind: 'task_update', quote: 'the tax form is due on the 15th', summary: 'due', match_tasks: ['File the tax form'] })]; });
+  e2.go();
+  ok(!e2.ledgerWrites().some(w => w.col === 'Comments'), 'a formula that appears in the heading during the run is seen before writing');
 });
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
