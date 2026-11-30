@@ -259,4 +259,36 @@ with an ElevenLabs transcript of the same audio. Paste `Voice.gs` and `Sort.gs` 
    written (2 or more) is sorted at once; and the sorter now has its own slice of the run (it may start a recording until 5 minutes in)
    instead of what the voice step left of its 4.5, and runs even when the voice step stops (the stop is logged, and thrown at the end so the run
    still shows as failed). A run that finds the lock taken now says so in the log ("voice run skipped: another run is going").
-   A recording with a part still missing waits the 20 minutes after its last part, as before.
+   A recording with a part still missing waits the 20 minutes after its last part, as before. (Changed again on Nov 30; see below.)
+
+### Nov 30, 2026: review fixes
+
+Paste `Code.gs`, `Voice.gs`, `Cloud Bridge.gs`, `Sort.gs` and `Backfill.gs` again (five files: they use each other's functions).
+Nothing to set by hand.
+
+- **Names are speakers too.** "Nikhil:" (the worker writes it for whoever says the tag word) is a known speaker for the speaker step, so his
+  lines in later sections can be carried over as "Nikhil" (at 0.8 or more), not "Speaker 3" or "Speaker unsure".
+- **Speaker state.** A retry of a part gives the same numbers (the state of the part before is copied, not changed). A later part with no
+  state for the part before writes its numbers as "Speaker unsure". State is kept for 20 recordings (it was 4).
+- **Work and private under a section heading.** The tag and the work check read the first spoken words, after any "[Section …]" line or
+  note. The sorter checks work and private again before it files anything.
+- **Part 1 first.** A later part that is ready before part 1 waits for it (up to 6 hours), so part 1 always has the header, the tag and
+  the labels. If part 1 never comes, the part is written to the transcript doc only (not the Brain Dump, not sorted: without part 1 it
+  is not known whether the memo is work), and the log says "part 1 never arrived".
+- **Sort timing.** A recording in parts is sorted at once only when its last part is known to be the last: every part up to it is
+  written and it is more than 5 seconds shorter than part 1 (Recly cuts full-length parts). Otherwise it waits `SORT_SETTLE_MINUTES`
+  after its newest part. A recording is sorted once: a part that comes after it was sorted is not sorted on its own; the log and a line
+  under that part say "this part came after its recording was sorted".
+- **When the sorter runs.** It starts a recording only with at least 90 seconds left before 5:30 into the run. It runs first (for what is
+  waiting, until 1 minute in) and again after the voice step (until 4 minutes in).
+- **No second "(sorted into …)" line, no item filed twice.** A line already under the memo is not written again. The first answer for a
+  recording is saved (`SORT_PLAN_…`) and a retry files from it; item ids come from the quoted words.
+- **A memo is finished in full.** If a run stops after the transcript is saved, the next run adds the missing Brain Dump line and sort
+  queue entry before the audio file is marked done. A Brain Dump or queue failure is retried (3 runs), not swallowed.
+- **Brain Dump lines.** Each voice line has an invisible marker (a named range `nw-voice:<file id>`), so neither the live script nor the
+  backfill adds it twice. A later part's line goes right after the part before, so a recording reads 1, 2, 3. Other lines still go right
+  under the day heading, as the app's own captures do.
+- **Backfill.** A continuation goes with the recording its own file name says. A part whose file name cannot be read is held (not copied,
+  not sorted) or not sorted, and the log says "file name unknown".
+- **Script Properties.** `VOICE_BD_WRITTEN` and `SORT_DONE` keep 1,000 ids (they kept 3,000). Long values are saved all or nothing, so a run
+  stopped during a save leaves the list as it was.

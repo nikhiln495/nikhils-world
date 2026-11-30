@@ -353,6 +353,16 @@ time). Section lines `[Section n/N · hh:mm:ss–hh:mm:ss]` count from the start
 whole recording; `Speaker unsure:` is written where a label could not be carried over with confidence. `VOICE_PARTS[<recording>]` also holds `total`
 and `durs` (`{ "<part n>": seconds }`); `VOICE_SPK_JSON` holds the speaker state; a `SORT_QUEUE` item has `single` (one file) and `total`.
 
+Since Nov 30, 2026 (review fixes): ids of filed items come from the quoted words and which time those words are quoted for that kind
+(`nwiSortSeeds_`), not from the item's place in the answer; the first answer for a recording is kept in `SORT_PLAN_<hash>` until it is
+done, and a retry files from it. `SORT_DONE` holds the recording's key and its part file ids. A `SORT_QUEUE` item has `nums`
+(`{ "<file id>": part n }`, its `ids` in part order) and `final` (its last part is known to be the last) instead of `total`.
+`VOICE_PARTS[<recording>]` also holds `n1` (part 1 is written), `ids` (`{ "<part n>": file id }`) and, for a part whose part 1 never
+came, `orphan: true` and `tag: "unknown"` (kept out of the Brain Dump and Firestore). `VOICE_SPK_JSON` holds `known` as labels
+(`"Speaker 2"`, `"Nikhil"`) for 20 recordings. Each voice line in the Brain Dump Doc has a named range `nw-voice:<audio file id>` (one
+per file it holds), which both writers check before adding a line. Long Script Property texts are stored as `<name>_a_0`, `_a_1`, …
+or `<name>_b_…`, with `<name>_GEN` naming the current set (older `<name>_0`, `_1`, … are still read).
+
 The Brain Dump Doc lines for voice memos are not in Firestore. A voice memo over 1,500 characters or 12 lines is one pointer line
 there, in the shape of the app's own `paste:` line: `<tag: >voice memo, <N> lines, <C> characters, starts '<first 60
 characters>…', full text: <link to the transcript doc> (voice, <h:mm AM/PM>)`.
