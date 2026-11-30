@@ -12082,6 +12082,20 @@ function RejuvenateScreen({ onLog, onClose }) {
   const [topic, setTopic] = useState(null);
   const [lesson, setLesson] = useState({ busy: false, err: '', res: null });
   const [done, setDone] = useState([]);
+  // Notes (Nov 30, his Nov 29, 1:33 PM ask, "everything notable, everything editable"): one optional note per step (1 off the
+  // bed or not, 2 to 5 the orientation steps, 6 the spun topic and its lesson), saved as stepNotes; one for the whole rep
+  // (myNote); and the built note itself, which he can change before saving.
+  const [notes, setNotes, clearNotes] = window.useDraft('practice', 'rejuv-step-notes', {});
+  const [myNote, setMyNote, clearMyNote] = window.useDraft('practice', 'rejuv-my-note', '');
+  const [repNote, setRepNote, clearRepNote] = window.useDraft('practice', 'rejuv-rep-note', { text: '', edited: false });
+  const noteOf = (n) => (notes && notes[n]) || '';
+  const setNoteOf = (n) => (v) => setNotes(cur => ({ ...(cur || {}), [n]: v }));
+  const stepText = (n) => (n === 1 ? (offBed ? "Off the bed: I'm off the bed" : 'Off the bed: not yet, started where I was')
+    : n >= 2 && n <= 5 ? P_ORIENT_STEPS[n - 2]
+    : `Spun: ${topic ? topic.label : '(no topic)'}${lesson.res ? ` · learn: ${lesson.res.title}` : ''}`);
+  const builtNote = [offBed ? 'off the bed' : 'stayed where I was', ...done].join('; ');
+  const repText = repNote && repNote.edited ? repNote.text : builtNote;
+  const StepNote = window.NwStepNote;
   const [busy, wrap] = window.useBusy();
   const online = pOnline();
   const spin = () => { setTopic(t => pRejuvPick(t && t.id)); setLesson({ busy: false, err: '', res: null }); setStage('spin'); };
@@ -12092,10 +12106,12 @@ function RejuvenateScreen({ onLog, onClose }) {
     catch (e) { setLesson({ busy: false, err: e.message || String(e), res: null, saved: e.saved }); }
   };
   const finish = wrap(async () => {
-    const where = offBed ? 'off the bed' : 'stayed where I was';
-    const note = [where, ...done].join('; ');
-    const ok = await onLog({ practiceId: 'rejuvenate', source: 'app-rejuvenate', note });
-    if (ok) onClose();
+    const note = (repText || '').trim() || builtNote;
+    const stepNotes = Object.entries(notes || {}).map(([k, v]) => ({ step: Number(k), text: stepText(Number(k)), note: String(v || '').trim() }))
+      .filter(x => x.note && x.step >= 1 && x.step <= 6).sort((a, b) => a.step - b.step);
+    const mine = (myNote || '').trim();
+    const ok = await onLog({ practiceId: 'rejuvenate', source: 'app-rejuvenate', note, ...(mine ? { myNote: mine } : {}), ...(stepNotes.length ? { stepNotes } : {}) });
+    if (ok) { clearNotes(); clearMyNote(); clearRepNote(); onClose(); }
   });
   const back = <button style={pBtn('ghost', { width: '100%', marginTop: 8 })} onClick={() => setStage('pick')}>Back</button>;
   return (
@@ -12106,6 +12122,7 @@ function RejuvenateScreen({ onLog, onClose }) {
           <div style={{ fontSize: 17, color: PC.text, marginBottom: 12 }}>First, off the bed: the sofa, or somewhere a little less comfy.</div>
           <button style={pBtn('solid', { width: '100%' })} onClick={() => { setOffBed(true); setStage('pick'); }}>I'm off the bed</button>
           <button style={pBtn('ghost', { width: '100%', marginTop: 8 })} onClick={() => { setOffBed(false); setStage('pick'); }}>Not yet, start here</button>
+          {StepNote && <StepNote tab="practice" id="rejuv-1" value={noteOf(1)} onChange={setNoteOf(1)} />}
           <button style={pBtn('ghost', { width: '100%', marginTop: 8 })} onClick={onClose}>Close</button>
         </div>
       )}
@@ -12114,6 +12131,11 @@ function RejuvenateScreen({ onLog, onClose }) {
           {offBed === false && <div style={{ fontSize: 14, color: PC.muted, marginBottom: 10 }}>Start with orientation where you are. Move to the sofa when you can.</div>}
           <button style={pBtn('solid', { width: '100%' })} onClick={() => { setStep(0); setStage('orient'); }}>Mindful orientation, 2 min</button>
           <button style={pBtn('solid', { width: '100%', marginTop: 8 })} onClick={spin}>Spin something to learn</button>
+          <div data-pr-rejuv-save style={{ marginTop: 12 }}>
+            <div style={pLabel}>This rep will be saved as</div>
+            <textarea aria-label="Rep note" rows={2} value={repText} onChange={e => setRepNote({ text: e.target.value, edited: true })} style={{ ...pInput, minHeight: 56 }} />
+            <textarea aria-label="Note for the whole rep" rows={2} value={myNote || ''} onChange={e => setMyNote(e.target.value)} placeholder="Note for the whole rep (optional)" style={{ ...pInput, minHeight: 56, marginTop: 6 }} />
+          </div>
           <button style={pBtn('ghost', { width: '100%', marginTop: 8 })} disabled={busy} onClick={finish}>Done, back to it</button>
         </div>
       )}
@@ -12121,6 +12143,7 @@ function RejuvenateScreen({ onLog, onClose }) {
         <div>
           <div style={pLabel}>Step {step + 1} of {P_ORIENT_STEPS.length}</div>
           <div style={{ fontSize: 18, color: PC.text, marginBottom: 12 }}>{P_ORIENT_STEPS[step]}</div>
+          {StepNote && <div style={{ marginBottom: 8 }}><StepNote key={`rejuv-${step + 2}`} tab="practice" id={`rejuv-${step + 2}`} value={noteOf(step + 2)} onChange={setNoteOf(step + 2)} /></div>}
           {step < P_ORIENT_STEPS.length - 1
             ? <button style={pBtn('solid', { width: '100%' })} onClick={() => setStep(step + 1)}>Next</button>
             : <button style={pBtn('solid', { width: '100%' })} onClick={() => { setDone(d => (d.includes('mindful orientation') ? d : [...d, 'mindful orientation'])); setStage('pick'); }}>Done</button>}
@@ -12145,6 +12168,7 @@ function RejuvenateScreen({ onLog, onClose }) {
               <PSaved saved={lesson.res.saved} />
             </div>
           )}
+          {StepNote && <StepNote tab="practice" id="rejuv-6" value={noteOf(6)} onChange={setNoteOf(6)} />}
           <button style={pBtn('ghost', { width: '100%', marginTop: 8 })} onClick={spin}>Spin again</button>
           {back}
         </div>

@@ -255,6 +255,59 @@ const checks = {
     ok(/TEST old paste line 14/.test(await oldRow.innerText()) && await oldRow.getByRole('link', { name: 'Open in the Pastes doc' }).count() === 0, 'an old paste: full text in the app, no link made up for it');
     await finish(ctx, 'paste link');
   },
+
+  async 'rejuvenate notes'() {
+    console.log('\n[Part 2 · 8. Rejuvenate: a note on each step and the whole rep; the built note is editable before saving; editable after]');
+    const ctx = await openPage({ now: NOW, fakeFirestore: asDocs(F.base()) });
+    const { page } = ctx;
+    await wait(page, 2500);
+    await page.getByRole('button', { name: 'Practice', exact: true }).click();
+    await page.waitForSelector('text=Rejuvenate');
+    await btn(page, 'Rejuvenate').first().click();
+    const R = page.locator('[data-pr-rejuv]');
+    const note = async (text) => { await R.locator('[data-nw-stepnote]').click(); await R.getByLabel('Note for this step').fill(text); };
+    ok(await R.locator('[data-nw-stepnote]').count() === 1, 'the off-the-bed step has + Note');
+    await note('TEST moved to the floor first');
+    await btn(R, "I'm off the bed").click();
+    await btn(R, 'Mindful orientation, 2 min').click();
+    ok(await R.locator('[data-nw-stepnote]').count() === 1, 'each orientation step has + Note');
+    await note('TEST the sofa, the lamp');
+    await btn(R, 'Next').click();
+    ok(await R.locator('[data-nw-stepnote]').count() === 1 && !(await R.getByLabel('Note for this step').count()), 'the next step starts with its own closed + Note');
+    await btn(R, 'Next').click(); await btn(R, 'Next').click();
+    await btn(R, 'Done').click();
+    await btn(R, 'Spin something to learn').click();
+    const topic = (await R.locator('[data-pr-rejuv-topic]').innerText()).trim();
+    await note('TEST I want this one another day');
+    await btn(R, 'Back').click();
+    const built = R.getByLabel('Rep note');
+    ok(await built.count() === 1 && await built.inputValue() === 'off the bed; mindful orientation', 'before saving, the built note is shown as text he can change → ' + JSON.stringify(await built.inputValue().catch(() => '')));
+    await built.fill('off the bed; mindful orientation; felt my feet');
+    await R.getByLabel('Note for the whole rep').fill('TEST a quiet ten minutes');
+    await btn(R, 'Done, back to it').click();
+    await wait(page, 1500);
+    const lg = await cloud(page, 'practice_log_2026_11_30');
+    const e = lg && lg.entries.find(x => x.practiceId === 'rejuvenate');
+    ok(e && e.note === 'off the bed; mindful orientation; felt my feet' && e.myNote === 'TEST a quiet ten minutes', 'saved: his version of the note, and the whole-rep note as myNote → ' + JSON.stringify(e && { note: e.note, myNote: e.myNote }));
+    const sn = (e && e.stepNotes) || [];
+    ok(sn.length === 3 && sn[0].step === 1 && sn[0].note === 'TEST moved to the floor first' && /off the bed/i.test(sn[0].text)
+      && sn[1].step === 2 && sn[1].note === 'TEST the sofa, the lamp' && /I am on the sofa/.test(sn[1].text)
+      && sn[2].step === 6 && sn[2].note === 'TEST I want this one another day' && sn[2].text === `Spun: ${topic}`, 'step notes saved as stepNotes [{ step, text, note }] → ' + JSON.stringify(sn));
+    // Editable from History, date and time included.
+    await page.getByRole('tab', { name: 'History' }).click();
+    await wait(page, 1200);
+    const row = page.locator('[data-pr-hist-item]').filter({ hasText: 'felt my feet' });
+    ok(await row.count() === 1, 'the rep is in History');
+    await btn(row, 'Edit').click();
+    await row.getByLabel('Entry date and time').fill('2026-11-30T08:15');
+    await row.getByLabel('Entry text').fill('off the bed; mindful orientation');
+    await row.getByLabel('Step 6 note').fill('TEST another day, maybe Sunday');
+    await btn(row, 'Save').click();
+    await wait(page, 1500);
+    const e2 = (await cloud(page, 'practice_log_2026_11_30')).entries.find(x => x.id === e.id);
+    ok(e2.note === 'off the bed; mindful orientation' && e2.time === '08:15' && /^2026-11-30T17:15/.test(e2.happenedAt) && e2.stepNotes[2].note === 'TEST another day, maybe Sunday', 'History edits the note, a step note, and the date and time');
+    await finish(ctx, 'rejuvenate notes');
+  },
 };
 
 async function main() {

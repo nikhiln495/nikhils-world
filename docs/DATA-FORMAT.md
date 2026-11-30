@@ -267,7 +267,9 @@ Practice log entries may also carry (all optional, copied as given):
 - `eyesOpen` — `{ kind: now|15|30|45|60|time, at (ISO), minutesAgo, plus? }` and `minutesEyesToUp`.
 - `sleepAt` — on a `waking-ladder` entry with no `level` and `source: "app-waking-sleep"`: the time he went back to sleep.
 - `rejuvenate` entries (Nov 25, `source: "app-rejuvenate"`, no `level`): `note` is `off the bed` or `stayed where I was`,
-  then what he did, `; `-separated (`mindful orientation`, `learn: <title Claude gave>`). The Rejuvenate button sits next to
+  then what he did, `; `-separated (`mindful orientation`, `learn: <title Claude gave>`). Since Nov 30, 2026 the screen shows that note as
+  text he can change before saving (`note` is then his words), and the rep can carry `myNote` (a note for the whole rep) and
+  `stepNotes` (step 1 off the bed or not, 2 to 5 the orientation steps, 6 `Spun: <topic>` and its lesson). The Rejuvenate button sits next to
   Stuck. "Teach me one thing" saves its Claude answer as `practice:asks` kind `rejuvenate` (words = the topic spun).
 - `pause-contain-return` entries (Nov 25, `source: "app-cascade"`, no `level`): `note` is `Return: <the small action>`, with
   `Cascade parked in the Brain Dump.` in front when he wrote one. The cascade text itself goes only to the Brain Dump
