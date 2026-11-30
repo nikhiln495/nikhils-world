@@ -114,7 +114,7 @@ function nwiBackfillScan_(from) {
           order.push(key);
           var lines = nwiBackfillLines_(t);
           if (!lines.length) rec.skip = 'empty';
-          else if (/^work\b/i.test(lines[0].replace(NWI_LABEL_RE, ''))) rec.skip = 'work';
+          else if (nwiIsWorkMemo_(lines)) rec.skip = 'work';
           else if (nwiSpokenTag_(lines) === 'private') rec.skip = 'private';
         }
       } else if (cur) rec = cur;

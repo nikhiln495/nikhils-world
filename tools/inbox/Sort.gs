@@ -121,6 +121,9 @@ function nwiSortOne_(key, it) {
   if (!blocks.length) return { error: 'its transcript is not in the transcript doc' };
   var text = nwiSortText_(blocks);
   if (!text) { nwiSortNote_(it, '(sorted into Nikhil\'s World: nothing to file)'); return { done: true }; }
+  // Checked again here, whatever put it in the queue (the voice run, the backfill, by hand): a work or private memo never reaches Firestore.
+  var said = text.split('\n'), skip = nwiIsWorkMemo_(said) ? 'work' : nwiSpokenTag_(said) === 'private' ? 'private' : '';
+  if (skip) { nwiSortNote_(it, '(not sorted into Nikhil\'s World: ' + skip + ' memo)'); nwiLog_(key, '', '', '', 'sort: not sorted (' + skip + ' memo)'); return { done: true }; }
   var when = new Date(it.at);
   var ctx = nwiSortContext_(when);
   var asked = nwiSortAsk_(text, when, ctx, key);

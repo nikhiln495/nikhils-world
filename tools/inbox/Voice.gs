@@ -21,7 +21,7 @@ var NWI_PROMPT = 'Transcribe this audio recording verbatim. Use light punctuatio
 // Everyone else is "Speaker 2", "Speaker 3"… in the order they first speak, unless the recording names them. Applied here
 // as well as asked of the worker, so it holds whatever the worker returned. map: { "<label as written>": "<new label>" }.
 function nwiNikhilMap_(lines) {
-  var first = NWI_LABEL_RE.exec(String(lines[0] || ''));
+  var first = NWI_LABEL_RE.exec(String(lines[nwiFirstSpoken_(lines)] || ''));
   if (!first) return null;
   var map = {}, n = 2;
   map[first[1]] = 'Nikhil';
@@ -371,9 +371,24 @@ function nwiIsEmptyMemo_(text, seconds) {
   var rest = String(text || '').split(/\n+/).map(function (l) { return l.replace(NWI_LABEL_RE, '').replace(/\[[^\]]*\]/g, '').replace(/[\s.,…-]+/g, ''); }).join('');
   return !rest;
 }
-// The tag word a memo starts with (after any speaker label), or null.
+// The worker's own lines, not words said: "[Section 2/4 · 00:02:00–00:04:00]", "Section times refer to …", "Automatic draft …",
+// "Acoustic observations …", and a line that is only "[inaudible]" or "[No intelligible speech]".
+function nwiIsWorkerLine_(l) {
+  l = String(l || '').replace(NWI_LABEL_RE, '').trim();
+  return !l || /^\[Section \d+\/\d+/.test(l) || /^Section times refer/.test(l) || /^Automatic draft/.test(l) || /^Acoustic observations/.test(l) || /^(\[[^\]]*\][\s.,…-]*)+$/.test(l);
+}
+// Where the memo's first spoken words are (after any section heading or note the worker wrote above them); -1 for none.
+// Until Nov 30, 2026 the tag and the work check read the first line, so a memo whose first line was a section heading lost its
+// tag, and a work memo went to the Brain Dump and Firestore.
+function nwiFirstSpoken_(lines) {
+  for (var i = 0; i < lines.length; i++) if (!nwiIsWorkerLine_(lines[i])) return i;
+  return -1;
+}
+// True when the memo's first spoken words are "work" (after any heading, note or speaker label).
+function nwiIsWorkMemo_(lines) { return /^work\b/i.test(String(lines[nwiFirstSpoken_(lines)] || '').replace(NWI_LABEL_RE, '').trim()); }
+// The tag word a memo starts with (after any section heading, note or speaker label), or null.
 function nwiSpokenTag_(lines) {
-  var first = String(lines[0] || '').replace(NWI_LABEL_RE, '');
+  var first = String(lines[nwiFirstSpoken_(lines)] || '').replace(NWI_LABEL_RE, '').trim();
   var m = /^([A-Za-z]+)\b/.exec(first);
   var w = m ? m[1].toLowerCase() : '';
   return NWI_TAGS.indexOf(w) >= 0 ? w : null;
@@ -407,7 +422,7 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds) {
   }
   lines.push('Source audio: https://drive.google.com/file/d/' + f.id + '/view');
   // Every memo goes to the Brain Dump (Nov 16: untagged ones too), except one that begins with "work".
-  var work = later ? first.tag === 'work' : /^work\b/i.test(String(body[0] || '').replace(NWI_LABEL_RE, ''));
+  var work = later ? first.tag === 'work' : nwiIsWorkMemo_(body);
   var tag = later ? (first.tag === 'work' ? null : first.tag) : nwiSpokenTag_(body);
   if (part) {
     var rec = parts[part.base] || (parts[part.base] = { id: f.id, tag: work ? 'work' : (tag || ''), labels: labels || null, at: Date.now() });
@@ -623,10 +638,10 @@ function nwiToBrainDump_(f, tag, lines, later, docId) {
 // forcePointer: write the pointer line even for a short memo (a Brain Dump that is nearly full).
 var NWI_BD_MAX_CHARS = 1500, NWI_BD_MAX_LINES = 12;
 function nwiBrainDumpText_(when, tag, lines, later, docId, forcePointer) {
-  var out = lines.slice();
-  var label = (NWI_LABEL_RE.exec(out[0]) || [''])[0];
-  if (tag && !later) out[0] = label + out[0].slice(label.length).replace(/^[A-Za-z]+\b[\s,.:;!-]*/, '');
-  if (!out[0].slice(label.length).trim()) out.shift(); // the memo was only the tag word on its first line
+  var out = lines.slice(), fi = Math.max(0, nwiFirstSpoken_(out));
+  var label = (NWI_LABEL_RE.exec(out[fi] || '') || [''])[0];
+  if (tag && !later) out[fi] = label + String(out[fi] || '').slice(label.length).replace(/^[A-Za-z]+\b[\s,.:;!-]*/, '');
+  if (!String(out[fi] || '').slice(label.length).trim()) out.splice(fi, 1); // the memo was only the tag word on its first spoken line
   var multi = out.some(function (l) { return NWI_LABEL_RE.test(l); });
   // Tagged: "task: …". Untagged: the text as said (Nov 16). Either way speaker labels stay on their own lines.
   var head = tag ? tag + ':' + (later ? ' (continued)' : '') : (later ? '(continued)' : '');

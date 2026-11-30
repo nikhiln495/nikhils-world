@@ -1098,6 +1098,28 @@ function partReviewFixes40() {
     eq(carry('K0', 2, ['Speaker 1: back again']), ['Speaker 1: back again'], 'with 12 recordings in progress the first one still has its state (it was kept for 4)');
     ok(env.spkPrompts.length === 1 && /Speaker 2: b0/.test(env.spkPrompts[0]), '...and is carried over from its own part 1');
   }
+
+  console.log('\n[R40-X1. A work tag keeps a memo out of Firestore wherever its first words are, also under a section heading]');
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
+    env.sortAnswer = { joys: [{ what: 'the meeting with the mentors went well', who: [], quote: 'the meeting with the mentors went really well today' }], predictions: [], outcomes: [], wrong: [], reps: [] };
+    const fs0 = JSON.stringify(env.fs);
+    env.addAudio('20261129 112000-WK.m4a', ['Section times refer to this source file.', SEC(1, 1, '00:00:00', '00:01:00'), 'Speaker 1: Work, the meeting with the mentors went really well today.'].join('\n'), 60);
+    env.addAudio('20261129 112500-PV.m4a', [SEC(1, 1, '00:00:00', '00:01:00'), 'Private, the meeting with the mentors went really well today.'].join('\n'), 60);
+    env.twoRuns(); env.run('sortVoiceNow');
+    ok(JSON.stringify(env.fs) === fs0 && env.gemCalls.filter(c => /sort one voice memo/.test(c.body.systemInstruction.parts[0].text)).length === 0, 'nothing reaches Firestore and the sorter is never asked');
+    ok(!env.bdTexts().some(x => /mentors/.test(x)) || env.bdTexts().filter(x => /mentors/.test(x)).every(x => /^private:/.test(x)), 'the work memo is not copied to the Brain Dump');
+    ok(env.logRows().filter(r => /^sort: not sorted \((work|private) memo\)$/.test(r[5])).length === 2, 'the log says "not sorted (work memo)" and "(private memo)"');
+    const e2 = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_ENABLED: 'false' } });
+    e2.addAudio('20261129 113000-JY.m4a', [SEC(1, 1, '00:00:00', '00:01:00'), 'Speaker 2: Joy, Corky made soup.', 'Speaker 1: The lentil one.'].join('\n'), 60);
+    e2.twoRuns();
+    const e3 = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_ENABLED: 'false' } });
+    const w3 = e3.addAudio('20261129 114000-W3.m4a', [SEC(1, 1, '00:00:00', '00:01:00'), 'Work, the meeting with the mentors went really well today.'].join('\n'), 60);
+    e3.twoRuns(); e3.props.SORT_ENABLED = 'true'; e3.sortAnswer = env.sortAnswer; const f3 = JSON.stringify(e3.fs);
+    e3.run(`(function () { nwiSortQueue_({ id: ${JSON.stringify(w3.id)}, recorded: new Date('2026-11-29T20:40:00Z') }, null, ''); })`); e3.run('sortVoiceNow');
+    ok(JSON.stringify(e3.fs) === f3 && e3.gemCalls.length === 0 && /^\(not sorted into Nikhil's World: work memo\)$/.test(sortedLines(e3)[0] || ''), 'a work memo that reaches the sort queue some other way (the backfill, by hand) is checked again and not sorted');
+    ok(e2.bdTexts().some(x => /^joy:\n/.test(x) && /Nikhil: Corky made soup\./.test(x) && /Speaker 2: The lentil one\./.test(x)), 'a tag under a section heading is still the tag: "joy:" in front, the one who said it is Nikhil → ' + JSON.stringify(e2.bdTexts().filter(x => /soup/.test(x))));
+  }
 }
 partReviewFixes40();
 
