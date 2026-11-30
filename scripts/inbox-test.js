@@ -102,7 +102,14 @@ function makeEnv(opts = {}) {
       findText: (pattern) => { const re = new RegExp(pattern); const r = d.children.find(c => re.test(c.text)); return r ? { getElement: () => ({ getParent: () => wrap(r) }) } : null; },
       setText: (t) => { d.children = t.split('\n').map(x => mk(x)); },
     };
-    return { getId: () => d.id, getName: () => d.name, getBody: () => body, saveAndClose: () => {}, _d: d };
+    // Named ranges (Docs keeps them with the doc; one whose paragraph is deleted goes with it).
+    d.named = d.named || [];
+    const live = () => { d.named = d.named.filter(n => d.children.includes(n.r)); return d.named; };
+    const named = (n) => ({ getName: () => n.name, getRange: () => ({ getRangeElements: () => [{ getElement: () => wrap(n.r) }] }), remove: () => { d.named = d.named.filter(x => x !== n); } });
+    return { getId: () => d.id, getName: () => d.name, getBody: () => body, saveAndClose: () => {}, _d: d,
+      newRange: () => { const els = []; const b = { addElement: (el) => { els.push(el._r); return b; }, build: () => ({ _els: els }) }; return b; },
+      addNamedRange: (name, range) => { const n = { name, r: range._els[0] }; d.named.push(n); return named(n); },
+      getNamedRanges: (name) => live().filter(n => name === undefined || n.name === name).map(named) };
   }
   const newDoc = (name, lines, extra = {}) => {
     const d = { id: 'doc' + n++, name, children: [] };
@@ -1245,6 +1252,39 @@ function partReviewFixes40() {
     ok(!/Automatic draft saved/.test(f.desc || '') && env.logRows().some(r => r[1] === f.name && /not finished: Brain Dump/.test(r[5])), 'a Brain Dump write that fails is not swallowed: the file is not finished and the log says why');
     env.twoRuns();
     ok(env.bdTexts().filter(x => /closes at six/.test(x)).length === 1 && /Automatic draft saved/.test(f.desc || ''), 'the next run adds the line, then finishes the file');
+  }
+
+  console.log('\n[R40-X5. A Brain Dump line carries a marker for its audio files; neither writer adds a line whose marker is there]');
+  {
+    const env = bfEnv();
+    const orig = env.ctx.nwiSetList_; let cut = true;
+    env.ctx.nwiSetList_ = function (name) { if (name === 'VOICE_BD_WRITTEN' && cut) { cut = false; throw new Error('Exceeded maximum execution time'); } return orig.apply(this, arguments); };
+    try { env.run('backfillVoiceMemos'); } catch (e) { /* stopped */ }
+    env.ctx.nwiSetList_ = orig;
+    const n1 = env.bdTexts().filter(x => /call the bank about the card/.test(x)).length;
+    ok(n1 === 1, 'the backfill wrote the line, then stopped before VOICE_BD_WRITTEN was saved');
+    delete env.props.BACKFILL_CURSOR; Object.keys(env.props).filter(k => /^BACKFILL_INDEX/.test(k)).forEach(k => delete env.props[k]);
+    for (let i = 0; i < 6; i++) env.run('backfillVoiceMemos');
+    ok(env.bdTexts().filter(x => /call the bank about the card/.test(x)).length === 1, 'run again: the line is not added a second time (its marker is in the doc)');
+    ok(env.bd.named.some(n => n.name === 'nw-voice:idT1'), 'the marker is a named range on the line, named after the audio file id');
+  }
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_ENABLED: 'false' } });
+    const orig = env.ctx.nwiSetList_; let cut = true;
+    env.ctx.nwiSetList_ = function (name) { if (name === 'VOICE_BD_WRITTEN' && cut) { cut = false; throw new Error('Exceeded maximum execution time'); } return orig.apply(this, arguments); };
+    env.addAudio('20261129 112000-BM.m4a', 'Note, the library opens at ten tomorrow.', 20);
+    env.twoRuns(); env.ctx.nwiSetList_ = orig; env.twoRuns();
+    ok(env.bdTexts().filter(x => /library opens at ten/.test(x)).length === 1, 'the live writer: stopped before VOICE_BD_WRITTEN was saved, the retry finds the marker and adds no second line');
+  }
+
+  console.log('\n[R40-X8. The lines of a recording in parts are in part order in the Brain Dump]');
+  {
+    const env = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_ENABLED: 'false' } });
+    env.addAudio(MONO(1), 'Part one words here.', 300); env.addAudio(MONO(2), 'Part two words here.', 300); env.addAudio(MONO(3), 'Part three words here.', 120);
+    env.twoRuns();
+    const bd = env.bdTexts(), at = (w) => bd.findIndex(x => x.includes('Part ' + w + ' words here.'));
+    ok(at('one') >= 0 && at('two') === at('one') + 1 && at('three') === at('two') + 1, 'parts 1, 2, 3 are three lines in that order, one after the other → ' + [at('one'), at('two'), at('three')].join(','));
+    ok(bd[at('two')].startsWith('(continued)') && bd[at('three')].startsWith('(continued)'), 'parts 2 and 3 say (continued)');
   }
 }
 partReviewFixes40();

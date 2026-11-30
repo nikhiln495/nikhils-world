@@ -219,21 +219,22 @@ function nwiBackfillWriteLines_(jobs, written) {
     var doc = nwiBrainDumpDoc_(byMonth[m][0].when);
     if (!doc) { byMonth[m].forEach(function (j) { nwiLog_(j.r.k, '', '', '', 'Brain Dump not updated: no doc named "Brain Dump ' + m + '"'); }); return; }
     var body = doc.getBody(), paras = body.getParagraphs(), texts = paras.map(function (p) { return p.getText(); }), size = body.getText().length;
-    var okIds = [], n = 0;
+    var okIds = [], n = 0, marked = 0;
     byMonth[m].forEach(function (j) {
+      // Written before (its marker is in the doc; a run stopped before VOICE_BD_WRITTEN was saved): not again (Nov 30, 2026).
+      if (j.ids.some(function (id) { return nwiBdMarked_(doc, id); })) { j.ids.forEach(function (id) { okIds.push(id); }); marked++; return; }
       var line = nwiBrainDumpText_(j.when, j.tag, j.lines, j.later, j.docId, size > NWI_BD_NEARLY_FULL);
       if (size + line.length > NWI_DOC_FULL) { nwiLog_(j.r.k, '', '', '', 'Brain Dump not updated: "Brain Dump ' + m + '" is full (' + size + ' characters)'); return; }
-      nwiBackfillInsert_(doc, paras, texts, j.when, line);
+      nwiBdMark_(doc, nwiBackfillInsert_(doc, paras, texts, j.when, line), j.ids);
       size += line.length + 1;
       j.ids.forEach(function (id) { okIds.push(id); });
       n++;
       nwiLog_(j.r.k, '', '', '', 'backfill: Brain Dump ' + (j.tag || 'untagged') + ' line added' + (/ voice memo, \d[\d,]* lines, /.test(line) ? ' (pointer line: long memo)' : ''));
     });
-    if (!n) return;
-    doc.saveAndClose();
-    var list = nwiGetList_('VOICE_BD_WRITTEN');
-    okIds.forEach(function (id) { if (list.indexOf(id) < 0) list.push(id); written[id] = 1; });
-    nwiSetList_('VOICE_BD_WRITTEN', list.slice(-NWI_LIST_KEEP));
+    if (!n && !marked) return;
+    if (n) doc.saveAndClose();
+    okIds.forEach(function (id) { written[id] = 1; });
+    nwiBdWritten_(okIds);
     added += n;
   });
   return added;
@@ -252,6 +253,7 @@ function nwiBackfillInsert_(doc, paras, texts, when, line) {
     var idx = childAt(pos), p = idx >= body.getNumChildren() ? body.appendParagraph(t) : body.insertParagraph(idx, t);
     p.setHeading(h);
     paras.splice(pos, 0, p); texts.splice(pos, 0, t);
+    return p;
   };
   var hi = -1, j;
   for (j = 0; j < paras.length; j++) if (texts[j].trim() === heading && isHead(j)) { hi = j; break; }
@@ -270,5 +272,5 @@ function nwiBackfillInsert_(doc, paras, texts, when, line) {
     var m = /\(voice, (\d{1,2}):(\d{2}) ([AP]M)\)\s*$/.exec(texts[j]);
     if (m && (Number(m[1]) % 12) * 60 + (m[3] === 'PM' ? 720 : 0) + Number(m[2]) <= mins) at = j + 1;
   }
-  put(at, line, DocumentApp.ParagraphHeading.NORMAL);
+  return put(at, line, DocumentApp.ParagraphHeading.NORMAL);
 }

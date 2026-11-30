@@ -439,7 +439,7 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds, orphan) {
   var tag = work ? null : later ? first.tag : nwiSpokenTag_(body);
   if (part) {
     var rec = parts[part.base] || (parts[part.base] = { id: f.id, n1: part.n === 1, orphan: !!orphan, tag: unknown ? 'unknown' : work ? 'work' : (tag || ''), labels: labels || null, at: Date.now() });
-    rec.total = total; rec.durs = rec.durs || {};
+    rec.total = total; rec.durs = rec.durs || {}; rec.ids = rec.ids || {}; rec.ids[part.n] = f.id;
     if (Number(seconds) > 0) rec.durs[part.n] = Math.round(Number(seconds));
     var keys = Object.keys(parts).sort(function (a, b) { return parts[b].at - parts[a].at; });
     keys.forEach(function (k, i) { if (i >= 40 || Date.now() - parts[k].at > 3 * 86400000) delete parts[k]; });
@@ -457,7 +457,9 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds, orphan) {
 function nwiMemoDestinations_(f, part, body, later, route, docId) {
   var failed = [];
   if (!route.work) {
-    try { nwiToBrainDump_(f, route.tag || '', body, later, docId); } catch (e) { failed.push('Brain Dump: ' + e.message); }
+    var rec = part ? nwiJson_('VOICE_PARTS', {})[part.base] : null, prevIds = [];
+    if (rec && rec.ids) for (var k = 1; k < part.n; k++) if (rec.ids[k]) prevIds.push(rec.ids[k]);
+    try { nwiToBrainDump_(f, route.tag || '', body, later, docId, prevIds); } catch (e) { failed.push('Brain Dump: ' + e.message); }
   }
   try { nwiSortQueue_(f, part, route.unknown ? 'part 1 missing' : route.work ? 'work' : route.tag === 'private' ? 'private' : ''); }
   catch (e) { failed.push('sort queue: ' + e.message); }
@@ -651,23 +653,45 @@ function nwiBrainDumpDoc_(when) {
 // app's own captures. The spoken tag becomes "task:" in front; speaker labels stay on their own lines; it ends
 // "(voice, 2:39 AM)". Written once per audio file. A memo over 1,500 characters or 12 lines (the app's own limit for long
 // text, D_PASTE_CHARS and D_PASTE_LINES in index.html) is one pointer line instead (nwiBrainDumpText_).
-function nwiToBrainDump_(f, tag, lines, later, docId) {
+// prevIds: the file ids of the recording's earlier parts, last one last. A later part's line goes right after the line of the part
+// before it (Nov 30, 2026: each line went right under the day heading, so a three-part memo read 3, 2, 1); any other line goes
+// right under the day heading, as the app puts its own captures (nwDumpPlan in index.html).
+function nwiToBrainDump_(f, tag, lines, later, docId, prevIds) {
   var written = nwiGetList_('VOICE_BD_WRITTEN');
   if (written.indexOf(f.id) >= 0 || !lines.length) return;
   var doc = nwiBrainDumpDoc_(f.recorded);
   if (!doc) { nwiLog_(f.name, '', '', '', 'Brain Dump not updated: no doc named "Brain Dump ' + nwiFmt_(f.recorded, 'MMM yyyy') + '"'); return; }
+  if (nwiBdMarked_(doc, f.id)) { nwiBdWritten_([f.id]); return; } // written before; the run stopped before VOICE_BD_WRITTEN was saved
   var text = nwiBrainDumpText_(f.recorded, tag, lines, later, docId || nwiProp_('TRANSCRIPTS_DOC_ID'));
   var heading = Utilities.formatDate(f.recorded, nwiTz_(), 'EEEE, MMM d, yyyy');
   var body = doc.getBody(), paras = body.getParagraphs(), at = -1;
-  for (var i = 0; i < paras.length; i++) if (nwiIsH1_(paras[i]) && paras[i].getText().trim() === heading) { at = body.getChildIndex(paras[i]) + 1; break; }
+  for (var k = (prevIds || []).length - 1; k >= 0 && at < 0; k--) { var prev = nwiBdMarkedPara_(doc, prevIds[k]); if (prev) at = body.getChildIndex(prev) + 1; }
+  for (var i = 0; at < 0 && i < paras.length; i++) if (nwiIsH1_(paras[i]) && paras[i].getText().trim() === heading) { at = body.getChildIndex(paras[i]) + 1; break; }
   if (at < 0) { body.insertParagraph(0, heading).setHeading(DocumentApp.ParagraphHeading.HEADING1); at = 1; }
   var p = at >= body.getNumChildren() ? body.appendParagraph(text) : body.insertParagraph(at, text);
   p.setHeading(DocumentApp.ParagraphHeading.NORMAL);
+  nwiBdMark_(doc, p, [f.id]);
   doc.saveAndClose();
-  written.push(f.id);
-  nwiSetList_('VOICE_BD_WRITTEN', written.slice(-NWI_LIST_KEEP));
+  nwiBdWritten_([f.id]);
   nwiLog_(f.name, '', '', '', 'Brain Dump: ' + (tag || 'untagged') + ' line added' + (/ voice memo, \d[\d,]* lines, /.test(text) ? ' (pointer line: long memo)' : ''));
 }
+function nwiBdWritten_(ids) {
+  var list = nwiGetList_('VOICE_BD_WRITTEN');
+  ids.forEach(function (id) { if (list.indexOf(id) < 0) list.push(id); });
+  nwiSetList_('VOICE_BD_WRITTEN', list.slice(-NWI_LIST_KEEP));
+}
+// The marker of a Brain Dump line (Nov 30, 2026): a named range "nw-voice:<audio file id>" on the paragraph, added with the paragraph
+// and saved with it in the same save, so it holds when a run stops before VOICE_BD_WRITTEN is saved. It shows nothing in the doc, and
+// it goes away by itself if he deletes the line. Both writers (this one and the backfill) look for it before adding a line.
+function nwiBdMarkName_(id) { return 'nw-voice:' + id; }
+function nwiBdMarkedPara_(doc, id) {
+  try {
+    var r = doc.getNamedRanges(nwiBdMarkName_(id))[0];
+    return r ? r.getRange().getRangeElements()[0].getElement() : null;
+  } catch (e) { return null; }
+}
+function nwiBdMarked_(doc, id) { return !!nwiBdMarkedPara_(doc, id); }
+function nwiBdMark_(doc, p, ids) { ids.forEach(function (id) { doc.addNamedRange(nwiBdMarkName_(id), doc.newRange().addElement(p).build()); }); }
 // The text of one Brain Dump paragraph for a memo: the memo in full, or, when it is over NWI_BD_MAX_CHARS characters or
 // NWI_BD_MAX_LINES lines, one pointer line in the app's own shape (nwDumpShape):
 //   "<tag: >voice memo, <N> lines, <C> characters, starts '<first 60 characters>…', full text: <link> (voice, 2:39 AM)"
