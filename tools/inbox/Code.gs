@@ -88,6 +88,18 @@ function nwiTz_() {
   });
   return pick ? pick.tz : base;
 }
+// Seconds the voice runs used today (Script Property NWI_VOICE_SECONDS = { day, seconds }), so the consolidator's daily budget counts the
+// whole project's trigger time, not only its own (Nov 30, 2026).
+function nwiAddVoiceSeconds_(seconds) {
+  var day = Utilities.formatDate(new Date(), nwiTz_(), 'yyyy-MM-dd'), used = nwiJson_('NWI_VOICE_SECONDS', {});
+  if (used.day !== day) used = { day: day, seconds: 0 };
+  used.seconds = Math.round((Number(used.seconds) + seconds) * 10) / 10;
+  nwiSet_('NWI_VOICE_SECONDS', JSON.stringify(used));
+}
+function nwiVoiceSecondsToday_() {
+  var used = nwiJson_('NWI_VOICE_SECONDS', {});
+  return used.day === Utilities.formatDate(new Date(), nwiTz_(), 'yyyy-MM-dd') ? Number(used.seconds) || 0 : 0;
+}
 function nwiFmt_(date, pattern) { return Utilities.formatDate(date, nwiTz_(), pattern); }
 function nwiToken_() { return ScriptApp.getOAuthToken(); }
 

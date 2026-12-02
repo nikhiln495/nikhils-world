@@ -49,6 +49,7 @@ function makeEnv(opts = {}) {
   function folderObj(rec) {
     return {
       getId: () => rec.id, getName: () => rec.name, isTrashed: () => false,
+      getParents: () => mkIter(rec.parent && drive.folders[rec.parent] ? [folderObj(drive.folders[rec.parent])] : []),
       getFiles: () => mkIter(Object.values(drive.files).filter(f => f.parent === rec.id).map(fileObj)),
       getFolders: () => mkIter(Object.values(drive.folders).filter(f => f.parent === rec.id).map(folderObj)),
       getFoldersByName: (nm) => mkIter(Object.values(drive.folders).filter(f => f.parent === rec.id && f.name === nm).map(folderObj)),
@@ -63,7 +64,8 @@ function makeEnv(opts = {}) {
       setDescription: (d) => { rec.desc = d; }, moveTo: (fo) => { rec.parent = fo.getId(); },
       getOwner: () => ({ getEmail: () => rec.owner || 'me@x.com' }),
       getParents: () => mkIter(rec.parent && drive.folders[rec.parent] ? [folderObj(drive.folders[rec.parent])] : []),
-      getBlob: () => ({ getBytes: () => Array.from(Buffer.alloc(rec.size || 0)) }),
+      getBlob: () => ({ getBytes: () => Array.from(Buffer.alloc(rec.size || 0)), getDataAsString: () => String(rec.text || '') }),
+      getUrl: () => 'https://drive.google.com/file/d/' + rec.id + '/view',
       _rec: rec,
     };
   }
@@ -85,6 +87,8 @@ function makeEnv(opts = {}) {
       getHeading: () => r.heading, setHeading: (h) => { r.heading = h; return p; },
       getAttributes: () => Object.assign({}, r.attrs), setAttributes: (a) => { r.attrs = Object.assign({}, a); return p; },
       removeFromParent: () => { const d = r.doc; d.children = d.children.filter(c => c !== r); },
+      // Text editing in place (appendText keeps what is there; used by Consolidate.gs to add " - DONE").
+      editAsText: () => { const t = { getText: () => r.text, appendText: (x) => { r.text += x; return t; }, setLinkUrl: () => t }; return t; },
     };
     return p;
   }
@@ -155,7 +159,8 @@ function makeEnv(opts = {}) {
   const ctx = {
     console, Date: SDate, JSON, isFinite, Buffer, Math, Object, Array, String, Number, Error, RegExp, Promise,
     PropertiesService: { getScriptProperties: () => ({
-      getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { if (env.propFail && env.propFail(k, v)) throw new Error('Exceeded maximum execution time'); props[k] = String(v); }, deleteProperty: (k) => { delete props[k]; },
+      // Apps Script holds at most 9 KB in one Script Property value: a bigger one throws, as the real service does.
+      getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { if (env.propFail && env.propFail(k, v)) throw new Error('Exceeded maximum execution time'); if (Buffer.byteLength(String(v)) > 9216) throw new Error('Argument too large: value'); props[k] = String(v); }, deleteProperty: (k) => { delete props[k]; },
       getProperties: () => Object.assign({}, props),
     }) },
     LockService: { getScriptLock: () => ({ tryLock: () => env.lockOk !== false, releaseLock: () => {} }) },
@@ -1057,7 +1062,6 @@ function partVoiceFixes() {
     ok(env.logRows().length === n + 1 && /skipped: another run is going/.test(env.logRows().slice(-1)[0][5]), 'a run that finds the lock taken says so in the log');
   }
 }
-partVoiceFixes();
 
 // ── Review fixes for PR 40 (Claude's and Codex's reviews, Nov 30, 2026). One block per finding; each was written to fail first. ──
 const spkReply = (env, answers) => { env.spkPrompts = []; env.gemReply = (c) => { if (!/sections, each on its own/.test(c.body.systemInstruction.parts[0].text)) return null; env.spkPrompts.push(c.body.contents[0].parts[0].text); return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify(answers.shift() || { mapping: [] }) }] } }] } }; }; };
@@ -1337,7 +1341,6 @@ function partReviewFixes40() {
     eq(w.run('(function () { return nwiVoiceWritten_(); })'), ['x1', 'x2', 'x3'], 'VOICE_WRITTEN is read the same way');
   }
 }
-partReviewFixes40();
 
 // ── Part 2 ──
 const ID1 = '01M645GYVS32HBSTPRKCN34EWA', ID2 = '01AAAAAAAAAAAAAAAAAAAAAAA2', ID3 = '01AAAAAAAAAAAAAAAAAAAAAAA3', ID4 = '01AAAAAAAAAAAAAAAAAAAAAAA4', ID5 = '01AAAAAAAAAAAAAAAAAAAAAAA5';
@@ -1486,10 +1489,17 @@ function part3() {
   }
 }
 
-part1();
-partSort();
-partRoll();
-partBackfill();
-part3();
-console.log(`\n${passes} passed, ${failures} failed`);
-process.exit(failures ? 1 : 0);
+// scripts/consolidate-test.js loads this file for the sandbox and the fakes below; the checks run only when it is started directly.
+if (require.main === module) {
+  partVoiceFixes();
+  partReviewFixes40();
+  part1();
+  partSort();
+  partRoll();
+  partBackfill();
+  part3();
+  console.log(`\n${passes} passed, ${failures} failed`);
+  process.exit(failures ? 1 : 0);
+} else {
+  module.exports = { makeEnv, cloudEnv, sortEnv, fmt, parseLocal, DOC, SHEET, DAY, FS_RE, GEM_RE, AUTO_DOC };
+}
