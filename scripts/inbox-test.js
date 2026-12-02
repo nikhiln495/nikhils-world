@@ -458,7 +458,8 @@ function partSort() {
     ok(old.outcome === 'I skied and enjoyed it' && old.result === "didn't" && old.edits.length === 2 && old.stepNotes.map(s => s.step).join() === '1,3,4' && old.before === 3, 'outcome: the waiting prediction gets what happened and the result, with edits, like "Add what happened"');
     const caps = env.fsVal('dump_captures_2026_11').entries.filter(c => c.id !== 'd_old');
     eq(caps.map(c => c.tag), ['joy:', 'wrong:', 'predict:', 'predict outcome:'], 'Brain Dump lines: one capture each for the joy, Went wrong, prediction and outcome');
-    ok(caps.every(c => c.status === 'device' && !('dev' in c) && c.day === '2026-11-26' && c.at === '2026-11-27T00:45:00.000Z'), '...waiting to be written by whichever device opens the app next, under Thursday');
+    // Dec 2 (his Dec 1 feedback): the NW Inbox writes these lines into the Brain Dump itself (BdSend.gs); until then they waited for a device.
+    ok(caps.every(c => c.status === 'sent' && c.dev === 'NW Inbox' && Array.isArray(c.sentParas) && c.day === '2026-11-26' && c.at === '2026-11-27T00:45:00.000Z'), '...written into the Brain Dump by the NW Inbox itself, for Thursday (no device needed)');
     eq(caps.map(c => c.text), ['making the garlic bread and just laughing together, Corky, Sophie and I in the kitchen · with Corky, Sophie', 'I left the bathroom window open and Corky yelled at me about it · with: Corky', SKI_ANSWER.predictions[0].prediction, "I skied and enjoyed it (didn't)"], "...in the app's own line shapes");
     ok(joy.bd === caps[0].id && pred.bd === caps[2].id && wrong.bd === caps[1].id, 'each entry points to its line (bd), as in the app');
     eq(sortedLines(env), ["(sorted into Nikhil's World: Joys 1 · Predictions 1 · Prediction outcomes 1 · Went wrong 1 · Pause, Contain, Return (for a cascade) ×2; left out 1 (its words were not in the memo))"], 'one line under the memo says what was filed and what was left out (a joy whose words are not in the memo)');
@@ -852,7 +853,7 @@ function partBackfill() {
     const joy = e2.fsVal('practice_joy_2026_11').entries.filter(j => j.source === 'voice');
     ok(joy.length === 1 && joy[0].at === '2026-11-16T23:39:00.000Z' && joy[0].time === '14:39' && joy[0].voice.file === 'idW1', 'a joy from a backfilled memo is filed with that memo\'s own time and day (Nov 16, 2:39 PM), not today\'s');
     const cap = e2.fsVal('dump_captures_2026_11').entries.find(c => c.tag === 'joy:' && c.id === joy[0].bd);
-    ok(cap && cap.day === '2026-11-16' && cap.status === 'device', 'and its Brain Dump capture is for Nov 16');
+    ok(cap && cap.day === '2026-11-16' && cap.status === 'sent', 'and its Brain Dump capture is for Nov 16 (written by the NW Inbox itself since Dec 2)');
   }
   {
     // No Brain Dump doc for the month: the line is not added, the log says why, the memo is still sorted, the backfill finishes.

@@ -979,11 +979,15 @@ function nwcBdDoc_(doc) {
   var id = doc.getId(), paras = doc.getBody().getParagraphs(), st = nwcStateRead_(id), seen = nwcSeen_(st.list);
   NWC.bdSeen = NWC.bdSeen || {}; NWC.bdSeen[id] = seen;
   var fromKey = nwcDay_(nwcFromStart_()), day = null, fresh = [], openLines = [], link = 'https://docs.google.com/document/d/' + id + '/edit', duet = null;
+  // Dec 2: lines the NW Inbox wrote for an entry it already filed (BdSend.gs, marked "nw-cap:<id>") are never read back.
+  var ours = {};
+  try { (doc.getNamedRanges() || []).forEach(function (n) { if (/^nw-cap:/.test(n.getName())) { var el = n.getRange().getRangeElements()[0].getElement(); ours[(el.asParagraph ? el.asParagraph() : el).getText()] = 1; } }); } catch (e) { /* no named ranges */ }
   paras.forEach(function (p) {
     var text = p.getText(), t = text.trim();
     if (nwiIsH1_(p) && nwiHeadingDateKey_(text)) { day = nwiHeadingDateKey_(text); duet = null; return; }
     if (!t) return;
     var h = nwcHash_((day || '') + '|' + text), finished = /\bDONE\s*$/i.test(t);
+    if (ours[text]) { if (!seen.map[h]) seen.add(h); return; }
     if (NWC_DUET_HEAD.test(t)) { duet = { claude: false }; if (!seen.map[h]) seen.add(h); return; }
     if (duet && (nwcIsHeading_(p) || /\((from Nikhil's World|voice|consolidator), \d{1,2}:\d{2} [AP]M[^)]*\)\s*$/i.test(t))) duet = null;
     if (duet) {
@@ -1533,6 +1537,8 @@ function nwcRun_(fromTrigger) {
     });
     if (nwcOut_()) NWC.notes.unshift('stopped at the time limit; the next run carries on from the cursors');
     nwcFlush_();
+    // Dec 2: its Brain Dump lines go into the Brain Dump now (BdSend.gs), not when a device opens the app.
+    if (nwcIsLive_() && !nwcOut_()) { try { nwiBdSendRun_(); } catch (e) { NWC.notes.push('Brain Dump lines: ' + e.message); } }
   } catch (e) { note = ' error: ' + e.message; }
   finally {
     var secs = (Date.now() - t0) / 1000;

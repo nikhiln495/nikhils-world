@@ -735,7 +735,7 @@ t('W3. a joy, a wrong and a rep are filed the way Sort.gs files them, with sourc
   const logd = env.fsVal('practice_log_2026_11_29');
   ok(logd && logd.entries.filter(e => e.practiceId === 'pause-contain-return').length === 2, 'two reps filed');
   const caps = env.fsVal('dump_captures_2026_11').entries.filter(c => /^d_c/.test(c.id));
-  ok(caps.length >= 2 && caps.every(c => c.status === 'device' && c.day === '2026-11-29'), 'their Brain Dump lines are captures with status "device" (as Sort.gs does for non-typed sources)');
+  ok(caps.length >= 2 && caps.every(c => c.status === 'sent' && c.dev === 'NW Inbox' && c.day === '2026-11-29'), 'their Brain Dump lines are captures, written into the Brain Dump by the NW Inbox itself at the end of the run (Dec 2; until then they waited for a device)');
   const n = env.fsWrites.length; env.go();
   ok(env.fsWrites.length === n, 'a second run writes nothing');
 });
