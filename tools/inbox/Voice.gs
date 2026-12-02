@@ -64,6 +64,8 @@ function runVoiceInbox() {
     // The sorter has its own slice of the 6 minutes: a voice step that used its whole 4.5 minutes no longer leaves it no time.
     NWI_DEADLINE = runStart + NWI_SORT_BUDGET_MS;
     try { nwiSortRun_(); } catch (e) { nwiLog_('', '', '', '', 'sort run stopped: ' + e.message); }
+    // Dec 2: the Brain Dump lines the sorter (and the Consolidator) made go into the Brain Dump now, not when a device opens the app.
+    try { nwiBdSendRun_(); } catch (e) { nwiLog_('brain dump lines', '', '', '', 'stopped: ' + e.message); }
   } finally {
     lock.releaseLock();
     try { nwiAddVoiceSeconds_((Date.now() - runStart) / 1000); } catch (e) { /* the consolidator's budget just misses this run */ }

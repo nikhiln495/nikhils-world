@@ -461,3 +461,30 @@ Nothing to set by hand.
   not sorted) or not sorted, and the log says "file name unknown".
 - **Script Properties.** `VOICE_BD_WRITTEN` and `SORT_DONE` keep 1,000 ids (they kept 3,000). Long values are saved all or nothing, so a run
   stopped during a save leaves the list as it was.
+
+## Dec 2, 2026: Brain Dump lines without waiting for a device (BdSend.gs), and deleting by instruction (Delete.gs)
+
+His Dec 1 feedback: the voice pipeline's Brain Dump lines (the joys, predictions, outcomes and Went wrong entries it files) waited
+until he opened the app and sent them. Now the NW Inbox writes them into the Brain Dump itself, on every voice run (every 15
+minutes) and every live Consolidator run. They still show in the app's Brain Dump list and History, where Edit and Mark DONE change
+the line in the Doc. The details are in `docs/DATA-FORMAT.md` ("Entries filed from voice memos").
+
+**Needs:** a doc named exactly "Brain Dump <Mon yyyy>" (for December: **Brain Dump Dec 2026**), the same name `Voice.gs` already
+needs. With no doc of that name, the lines are left for the app, and the "NW Inbox log" says `left for the app: no doc named …`.
+
+### Install steps (about 6 minutes; estimates, not measured)
+
+1. **Paste the files (4 minutes).** In the NW Inbox project, add two script files: **+** next to Files, **Script**, name it
+   `BdSend`, paste `tools/inbox/BdSend.gs`; again for `Delete` with `tools/inbox/Delete.gs`. Replace `Voice.gs` and `Consolidate.gs`
+   with the repo's copies (each calls the new sender at the end of its run). Press Ctrl+S (Cmd+S).
+2. **Send what is waiting now (1 minute).** Pick **sendBrainDumpLinesNow** and click **Run**. The Execution log returns something
+   like "sent 4". From then on the voice timer does it.
+3. **Look (1 minute).** The lines are in the Brain Dump under their days; in the app's Brain Dump list they read "sent".
+
+To turn it off: Script Property `BD_SEND_ENABLED` = `false` (the app sends them again, as before).
+
+**Deleting by instruction (his Nov 30 feedback).** In the editor, run `deleteNwEntry('practice:log:2026_11_28', 'e_…')` (the key
+and the entry's id; Day history's Edit shows neither, so ask Claude or read them with the REST recipe in `docs/DATA-FORMAT.md`). It
+keeps the entry, marks it deleted (the app hides it and lists it under "Deleted from this day" with Restore) and writes one line to
+the "NW Inbox log". `restoreNwEntry(key, id)` brings it back. Feedback is never deleted.
+
