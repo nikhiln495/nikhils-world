@@ -364,6 +364,16 @@ and `voice: { file (the memo's Drive id), memoAt (ISO), quote (the memo's own wo
 recording, so a retry never adds a second copy). Their Brain Dump lines are captures with `status: "device"`, no `dev`
 (so any device sends them) and `day` set to the memo's day. They follow "Writing from outside the app" below.
 
+**Since Dec 2, 2026 the NW Inbox sends those lines itself** (`tools/inbox/BdSend.gs`, on every voice run and every live
+Consolidator run). A capture with `status: "device"` and no `dev` (only outside writers make those; the app always sets `dev`) is
+claimed by setting `dev: "NW Inbox"` and `claimedAt`, written into "Brain Dump <Mon yyyy>" exactly as the app would
+(`<tag> <text> (from Nikhil's World, <time>)`, under its `day`'s heading, else under today's at the top) with a named range
+`nw-cap:<id>` on the paragraph, then marked `status: "sent"` with `sentAt`, `sentParas` and `sentDoc`. A capture claimed by the
+NW Inbox but not yet sent is finished by its next run. If the Doc write fails, `dev` and `claimedAt` are removed again. A paste (over
+12 lines or 1,500 characters) or a capture of more than one line is left for the app. With no doc of that exact name, nothing is
+claimed (the app, which falls back to the newest Brain Dump doc, still sends it). The Consolidator never reads back a paragraph
+that carries an `nw-cap:` named range. `BD_SEND_ENABLED = false` turns it off.
+
 Since Nov 29, 2026 `tools/inbox/Backfill.gs` also queues the memos recorded from Nov 16 on that were transcribed before `Sort.gs` was
 installed. They go through the same code and give the same shapes; `at`, `time`, `voice.memoAt` and the capture's `day` are the memo's
 own day, days before `u` (the day it was filed). The ids come from the recording's key (its Recly base name, or its Drive file id),
@@ -751,6 +761,21 @@ async function readAll(key, auth) {
 
 Skip docs whose ID contains `__part_`, `__split_` or `__conflict_` when listing keys: they belong to
 another doc.
+
+## Deleting an entry (Dec 2, 2026)
+
+Delete (History, Predictions, the Brain Dump list) keeps the entry in its doc with every word and adds `deleted: true` and
+`deletedAt` (ISO); the save gives it a newer `u`, so the merge by id takes the delete on every device. Every reader leaves it out
+(`pLive`, and `!e.deleted` elsewhere); a backup keeps it. Restore (History, "Deleted from this day") and Undo remove `deleted` and
+`deletedAt` and add `restoredAt` with a newer `u`. Keys: `practice:log|asks|ramp:<day>`, `practice:joy|three|wrong:<month>`,
+`dump:captures:<month>` (and the device-only confidential: captures) — the `entries` docs — and `notes:<day>` (`notes`). A deleted
+joy, prediction, outcome or Went wrong entry also deletes its Brain Dump capture when that is not sent yet (so it is never sent); a
+line already in the Brain Dump Doc stays there (the app never removes a paragraph from the Doc). Feedback is never deleted.
+(Older removals, Undo of a new entry and the Note panel's remove, still leave only `{ id, deleted: true, u }`.)
+
+**From outside the app** (anything with access to Firestore, when he asks): the same, by the rules below: set `deleted: true`,
+`deletedAt`, `deletedBy` (who did it) and a newer `u` on the entry, keep every other field, never remove the entry. The NW Inbox
+has this as `deleteNwEntry(key, id)` and `restoreNwEntry(key, id)` (`tools/inbox/Delete.gs`; run from the Apps Script editor).
 
 **Writing from outside the app:** write only plain docs (`key`, `value`, `updatedAt`) under 900,000
 bytes. Never write a part, piece or conflict doc, and never remove `parts`, `split` or `deleted` from a doc

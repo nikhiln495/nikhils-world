@@ -2669,6 +2669,24 @@ function nwRemoveNote(key, id) {
     return where;
   });
 }
+// Delete (Dec 2, his Nov 30 feedback): the note stays in its doc with its words, marked deleted, so Restore can bring it back.
+// (nwRemoveNote, used by the Note panel, still leaves only { id, deleted, u }.)
+function nwSoftDeleteNote(key, id) {
+  return nwSerial(key, async () => {
+    const doc = await nwReadNotes(key);
+    if (!doc?.notes?.some(n => n?.id === id && !n.deleted)) return false;
+    const notes = doc.notes.map(n => (n?.id === id ? { ...n, deleted: true, deletedAt: new Date().toISOString(), u: Date.now() } : n));
+    try { return await window.storage.set(key, JSON.stringify(Object.assign({}, doc, { notes }))); } catch (_) { return false; }
+  });
+}
+function nwRestoreNote(key, id) {
+  return nwSerial(key, async () => {
+    const doc = await nwReadNotes(key);
+    if (!doc?.notes?.some(n => n?.id === id && n.deleted && n.text)) return false;
+    const notes = doc.notes.map(n => { if (n?.id !== id) return n; const { deleted, deletedAt, ...rest } = n; return { ...rest, restoredAt: new Date().toISOString(), u: Date.now() }; });
+    try { return await window.storage.set(key, JSON.stringify(Object.assign({}, doc, { notes }))); } catch (_) { return false; }
+  });
+}
 function nwEditNote(key, id, patch) {
   return nwSerial(key, async () => {
     const doc = await nwReadNotes(key);
@@ -2809,7 +2827,8 @@ function NwSavedBar() {
     if (fresh()) return;
     let where = false;
     try { where = await cur.undo(); } catch (_) { where = false; }
-    setMsg(where === 'cloud' ? 'Removed' : where === 'device-only' ? 'Removed on this device only, not in the cloud yet' : "Undo didn't work. Nothing was changed.");
+    const done = cur.undoDone || 'Removed';
+    setMsg(where === 'cloud' ? done : where === 'device-only' ? `${done} on this device only, not in the cloud yet` : "Undo didn't work. Nothing was changed.");
   });
   const again = wrap(async () => { if (fresh()) return; await cur.again(); });
   const bar = { flexShrink: 0, padding: '8px 16px', background: '#10201f', borderTop: '1px solid #1f3f3c', color: '#e4e4e7', fontSize: 14, fontFamily: "'DM Sans', system-ui, sans-serif", position: 'relative', zIndex: 9997 };
@@ -2922,12 +2941,25 @@ function NwStepNote({ tab, id, value, onChange, label = '+ Note', dark = true })
   return <textarea aria-label="Note for this step" rows={2} value={value || ''} onChange={e => onChange(e.target.value)} placeholder="Note for this step" style={{ ...nwBarInput, marginTop: 8, ...(dark ? {} : { background: '#faf7f2', color: '#1a1814', borderColor: '#e8e0d0' }) }} />;
 }
 
+// Delete with two taps (Dec 2): the first shows "Tap again to delete" for 5 seconds, the second deletes.
+function NwDeleteButton({ onDelete, style }) {
+  const [armed, setArmed] = _nS(false);
+  const [busy, wrap] = useBusy();
+  _nE(() => { if (!armed) return undefined; const t = setTimeout(() => setArmed(false), 5000); return () => clearTimeout(t); }, [armed]);
+  return <button style={style || nwBarBtn} disabled={busy} onClick={armed ? wrap(async () => { setArmed(false); await onDelete(); }) : () => setArmed(true)}>{armed ? 'Tap again to delete' : 'Delete'}</button>;
+}
+
+function NwRestoreButton({ onRestore, style }) {
+  const [busy, wrap] = useBusy();
+  return <button style={style || nwBarBtn} disabled={busy} onClick={wrap(onRestore)}>Restore</button>;
+}
+
 // Entries of one day in time order (entries with no time last); what's stored is not reordered.
 const nwByTime = (entries, timeOf) => (entries || []).map((e, i) => ({ e, i, t: timeOf(e) }))
   .sort((a, b) => (a.t == null) - (b.t == null) || (a.t != null && b.t != null && a.t !== b.t ? (a.t < b.t ? -1 : 1) : a.i - b.i))
   .map(x => x.e);
 
-Object.assign(window, { nwContext, useDraft, useDraftForm, nwDrafts, nwAddNote, nwListNotes, nwRemoveNote, nwNotesKey, nwSetContext, nwLog, nwShowBar, useBusy, nwWhereText, nwByTime, nwDayKey, nwHM, nwNewId, NwSavedBar, NwQuickNote, NwStepNote });
+Object.assign(window, { nwSoftDeleteNote, nwRestoreNote, NwDeleteButton, NwRestoreButton, nwContext, useDraft, useDraftForm, nwDrafts, nwAddNote, nwListNotes, nwRemoveNote, nwNotesKey, nwSetContext, nwLog, nwShowBar, useBusy, nwWhereText, nwByTime, nwDayKey, nwHM, nwNewId, NwSavedBar, NwQuickNote, NwStepNote });
   </script>
 
   <!-- KaizenApp -->
@@ -10472,6 +10504,29 @@ function pUpdateEntries(key, makeEmpty, mutate) {
   }).then(async (shown) => { await nwMovedSync(key, beforeList, afterList); return shown; });
 }
 
+// ── Delete (Dec 2, his Nov 30 feedback: "need to be able to delete a prediction...or anything with a button manually") ──
+// The entry stays in its doc with every word, marked deleted: true with deletedAt; the save stamps a newer u, so the merge by id
+// takes it on every device and every reader (pLive) leaves it out. pRestoreEntry takes the mark off again (Undo, Restore).
+const pDelMark = () => ({ deleted: true, deletedAt: new Date().toISOString() });
+function pSoftDelete(key, ref) {
+  return pUpdate(key, null, (d) => {
+    const hit = pFindEntry(d, ref);
+    if (!hit) throw new Error('That entry is no longer there.');
+    Object.assign(hit, pDelMark());
+    return d;
+  }).then(doc => pWhere.get(doc) || 'cloud');
+}
+function pRestoreEntry(key, id) {
+  return pSerial(async () => {
+    const cur = await pRead(key, { withRemoved: true });
+    if (cur.error || !cur.data) throw new Error(`${key} could not be read; nothing was changed.`);
+    const list = Array.isArray(cur.data.entries) ? cur.data.entries : [];
+    if (!list.some(e => e && e.id === id && e.deleted === true && e.deletedAt)) throw new Error('That entry is not in the deleted list any more.');
+    const entries = list.map(e => { if (!(e && e.id === id)) return e; const { deleted, deletedAt, ...rest } = e; return { ...rest, restoredAt: new Date().toISOString(), u: Date.now() }; });
+    return pWrite(key, { ...cur.data, entries });
+  });
+}
+
 // What an entry says, without when it was logged (for "Already logged").
 const pEntrySig = (e) => JSON.stringify(['practiceId', 'level', 'before', 'after', 'note', 'myNote', 'stepNotes', 'source', 'place', 'sleepAt']
   .map(k => (e && e[k] !== undefined && e[k] !== null && e[k] !== '' ? e[k] : null)));
@@ -13043,7 +13098,7 @@ function pRepLines(e) {
 // (practice:moved:<YYYY_MM>) points to for that day. Never a scan of every doc with the prefix.
 async function pHistoryDocs(prefix, direct, moved = []) {
   const keys = [direct, ...new Set(moved.filter(p => p.key.startsWith(prefix) && p.key !== direct).map(p => p.key))];
-  const reads = await Promise.all(keys.map(k => pRead(k)));
+  const reads = await Promise.all(keys.map(k => pRead(k, { withRemoved: true })));
   return { docs: keys.map((key, i) => ({ key, data: reads[i].data })), error: reads[0].error };
 }
 // Joys as the Joys screen lists them, from one month's doc.
@@ -13078,7 +13133,7 @@ async function pDayItems(iso, playbook) {
   const mk = dk.slice(0, 7);
   const moved = await nwMovedFor(iso);
   const movedMonths = (prefix) => [...new Set(moved.filter(p => p.key.startsWith(prefix)).map(p => p.key.slice(prefix.length)))].filter(m => m !== mk);
-  const [lg, ak, nt, rp, th, jy, wrongs, caps] = await Promise.all([
+  const [lg, ak, nt, rp, th, jy, wrongs, caps, wrongDoc] = await Promise.all([
     pHistoryDocs('practice:log:', P_KEYS.log(dk), moved),
     pHistoryDocs('practice:asks:', P_KEYS.asks(dk), moved),
     pHistoryDocs('notes:', `notes:${dk}`, moved),
@@ -13087,7 +13142,21 @@ async function pDayItems(iso, playbook) {
     pHistoryDocs('practice:joy:', P_KEYS.joy(mk), moved),
     pReadWrongs(iso, movedMonths('practice:wrong:')).catch(() => []),
     window.nwBrainDump.capturesFor(iso, movedMonths('dump:captures:')),
+    pRead(P_KEYS.wrong(mk), { withRemoved: true }).catch(() => ({ data: null })),
   ]);
+  // Deleted from this day (Dec 2): entries kept with deleted: true and deletedAt, each with a Restore.
+  const deleted = [];
+  const gone = (e, day, kind, title, restore) => { if (e && e.deleted === true && e.deletedAt && pWhenDay(e, day) === iso) deleted.push({ t: pHM(e.happenedAt || e.at) || pTimeOf(e) || null, kind, title: String(title || '').slice(0, 200), deletedAt: e.deletedAt, id: e.id, restore }); };
+  const goneIn = (set, field, kind, titleOf, dayOf) => set.docs.forEach(({ key, data }) => (data?.[field] || []).forEach(e => gone(e, dayOf ? dayOf(e) : pHistoryDay(key), kind, titleOf(e), field === 'notes' ? () => window.nwRestoreNote(key, e.id) : () => pRestoreEntry(key, e.id))));
+  goneIn(lg, 'entries', 'Practice', (e) => (pIsPrediction(e) ? e.prediction || pStepNote(e, 1) : `${pPracticeName(playbook, e.practiceId)}${e.note ? ` · ${e.note}` : ''}`));
+  goneIn(ak, 'entries', 'Asked Claude', (e) => e.words);
+  goneIn(nt, 'notes', 'Note', (e) => e.text);
+  goneIn(rp, 'entries', 'What now?', (e) => e.words);
+  goneIn(th, 'entries', "Today's three", (e) => nwThreeTitle(e), (e) => e.date);
+  jy.docs.forEach(({ key, data }) => (data?.entries || []).forEach(e => gone(e, pLocalISO(new Date(e.happenedAt || e.at)), 'Joy', e.what, () => pRestoreEntry(key, e.id))));
+  (wrongDoc?.data?.entries || []).forEach(e => gone(e, pLocalISO(new Date(e.happenedAt || e.at)), 'Went wrong', e.what, () => pRestoreEntry(P_KEYS.wrong(mk), e.id)));
+  Object.entries(NWC.cloud).forEach(([m, list]) => (list || []).forEach(c => gone(c, pLocalISO(new Date(c.happenedAt || c.at)), 'Brain Dump', `${c.tag ? c.tag + ' ' : ''}${c.text}`, () => nwCapRestore({ ...c, storageMonth: m }))));
+  nwCapDevice().forEach(c => gone(c, pLocalISO(new Date(c.happenedAt || c.at)), 'Brain Dump', `${c.tag ? c.tag + ' ' : ''}${c.text}`, () => nwCapRestore({ ...c, onlyHere: true })));
   const joys = jy.docs.flatMap(({ key, data }) => pJoyRows(key.slice(-7), data));
   const each = (set, field, fn) => set.docs.forEach(({ key, data }) => (data?.[field] || []).forEach((e, index) => {
     if (e && !e.deleted) fn(e, index, key, pHistoryDay(key));
@@ -13114,7 +13183,36 @@ async function pDayItems(iso, playbook) {
   joys.filter(j => j.iso === iso).forEach(j => items.push({ t: j.time || null, kind: 'Joy', title: (j.who || []).join(', ') || 'Joy', lines: [j.what, ...(j.myNote ? [`Note: ${j.myNote}`] : [])], editor: { type: 'joy', entry: j, key: P_KEYS.joy(j.mk) } }));
   wrongs.forEach(w => items.push({ t: w.time || null, kind: 'Went wrong', title: w.what, lines: [w.did ? `What I did next: ${w.did}` : '', (w.who || []).length ? `Who was there: ${w.who.join(', ')}` : '', w.part ? `Which part: ${w.part}` : '', w.myNote ? `Note: ${w.myNote}` : ''].filter(Boolean), editor: { type: 'wrong', entry: w, key: P_KEYS.wrong(w.mk) } }));
   caps.forEach(c => items.push({ t: pHM(c.happenedAt || c.at) || null, kind: 'Brain Dump', title: c.status === 'sent' ? 'sent' : 'waiting', lines: [nwCapLong(c) ? nwCapLongLine(c) : `${c.tag ? c.tag + ' ' : ''}${c.text}`], editor: { type: 'dump', entry: c, key: c.storageMonth || 'device' } }));
-  return { items: window.nwByTime(items, (x) => x.t), errors: [lg, ak, nt, rp, th, jy].filter(r => r.error).length };
+  return { items: window.nwByTime(items, (x) => x.t), errors: [lg, ak, nt, rp, th, jy].filter(r => r.error).length, deleted: window.nwByTime(deleted, (x) => x.t) };
+}
+// Deletes one History item (Dec 2). Returns { where, undo, note }: note says when a line already in the Brain Dump Doc stays.
+async function pHistoryDelete(ed) {
+  const { type, entry, key, index } = ed;
+  if (type === 'note') {
+    const where = await window.nwSoftDeleteNote(key, entry.id);
+    return { where, undo: () => window.nwRestoreNote(key, entry.id), note: '' };
+  }
+  if (type === 'dump') {
+    const where = await nwCapDelete(entry);
+    return { where, undo: () => nwCapRestore(entry), note: entry.status === 'sent' ? NW_DOC_LINE_STAYS : '' };
+  }
+  const id = entry.id || window.storage.entryIdOf(entry);
+  const where = await pSoftDelete(key, entry.id ? { id: entry.id } : { index });
+  // Its Brain Dump line (joy, prediction, outcome, Went wrong): not sent yet, deleted too, so it is never sent; sent, it stays.
+  const linked = [entry.bd, entry.outcomeBd].filter(Boolean).map(b => nwCaptures().find(c => c.id === b)).filter(Boolean);
+  const took = [];
+  let note = '';
+  for (const c of linked) {
+    if (c.status === 'device') { try { await nwCapDelete(c); took.push(c); } catch (_) {} }
+    else if (c.status === 'sent') note = NW_DOC_LINE_STAYS;
+  }
+  if (key.startsWith('practice:three:')) nwThreeLoad();
+  return { where, note, undo: async () => {
+    const w = await pRestoreEntry(key, id);
+    for (const c of took) { try { await nwCapRestore({ ...c, storageMonth: c.storageMonth }); } catch (_) {} }
+    if (key.startsWith('practice:three:')) nwThreeLoad();
+    return w;
+  } };
 }
 const P_THREE_KIND = { checkin: 'Check-in', pick: 'Picked', done: 'Done', undone: 'Undone', appreciate: 'I appreciate that I', park: 'Parked', ack: 'Acknowledged' };
 const nwThreeTitle = (e) => `${P_THREE_KIND[e.kind] || e.kind}${e.slot ? ` · ${(P_SLOTS.find(s => s.id === e.slot) || {}).label || e.slot}` : ''}: ${String(e.text || '').slice(0, 200)}`;
@@ -13184,7 +13282,10 @@ function HistoryScreen({ data }) {
   const [iso, setIso] = useState(pLocalISO());
   const [editing, setEditing] = useState(null);
   const [refresh, setRefresh] = useState(0);
-  const [st, setSt] = useState({ loading: true, items: [], errors: 0 });
+  const [st, setSt] = useState({ loading: true, items: [], errors: 0, deleted: [] });
+  const [showDel, setShowDel] = useState(false);
+  const [delMsg, setDelMsg] = useState('');
+  const bar = (what, r, undoDone) => window.nwShowBar({ tab: 'practice', mode: 'saved', what, where: r.where, error: r.error, undoDone, undo: r.undo && (async () => { const w = await r.undo(); setRefresh(n => n + 1); return w; }) });
   // A capture changed somewhere else (an Undo from the Saved bar, a Doc edit sent at sign-in): read the day again.
   useEffect(() => { let t = null; const f = () => { clearTimeout(t); t = setTimeout(() => setRefresh(n => n + 1), 150); }; NWC.subs.add(f); return () => { clearTimeout(t); NWC.subs.delete(f); }; }, []);
   useEffect(() => {
@@ -13204,6 +13305,7 @@ function HistoryScreen({ data }) {
       {st.loading && <div style={{ fontSize: 14, color: PC.muted }}>Reading the day…</div>}
       {!st.loading && st.errors > 0 && <PNote msg="❌ Part of this day couldn't be read." />}
       {!st.loading && !st.items.length && <div style={{ fontSize: 14, color: PC.muted }}>Nothing saved for this day.</div>}
+      {delMsg && <div role="status" style={{ fontSize: 13, color: PC.muted, marginBottom: 8 }}>{delMsg}</div>}
       {st.items.map((it) => {
         const ed = it.editor;
         const k = `${ed.type}:${ed.key}:${ed.entry.id || ed.index}`;
@@ -13213,10 +13315,34 @@ function HistoryScreen({ data }) {
           <div style={{ fontSize: 15, color: PC.text, fontWeight: 600, lineHeight: 1.4, overflowWrap: 'anywhere' }}>{it.title}</div>
           {it.lines.map((l, j) => <div key={j} style={{ fontSize: 13, color: PC.text, lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{l}</div>)}
           {editing === k ? <HistoryEntryEdit editor={ed} onClose={() => setEditing(null)} onChanged={() => setRefresh(n => n + 1)} /> :
-            <button style={pBtn('ghost', { marginTop: 4 })} onClick={() => setEditing(k)}>Edit</button>}
+            <span><button style={pBtn('ghost', { marginTop: 4 })} onClick={() => setEditing(k)}>Edit</button>{' '}
+              {ed.type !== 'outcome' && window.NwDeleteButton && <window.NwDeleteButton style={pBtn('ghost', { marginTop: 4 })} onDelete={async () => {
+                let r;
+                try { r = await pHistoryDelete(ed); } catch (e) { r = { where: false, error: e.message }; }
+                bar(`Deleted: ${it.kind}`, r, 'Restored');
+                setDelMsg(r.where ? r.note || '' : '');
+                setRefresh(n => n + 1);
+              }} />}</span>}
           {ed.type === 'dump' && editing !== k && <NwCapExtras capture={ed.entry} tab="practice" onChanged={() => setRefresh(n => n + 1)} />}
         </div>
       ); })}
+      {!st.loading && (st.deleted || []).length > 0 && (
+        <div data-pr-hist-deleted style={{ marginTop: 12 }}>
+          <button style={pBtn('ghost')} aria-expanded={showDel} onClick={() => setShowDel(!showDel)}>Deleted from this day ({st.deleted.length})</button>
+          {showDel && st.deleted.map((d) => (
+            <div key={`${d.kind}:${d.id}`} data-pr-hist-deleted-item style={pCard({ marginTop: 8, padding: 12, opacity: 0.85 })}>
+              <div style={{ fontSize: 12, color: PC.muted, fontFamily: pMono }}>{d.t ? pAMPM(d.t) : 'no time'} · {d.kind} · deleted {new Date(d.deletedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</div>
+              <div style={{ fontSize: 14, color: PC.text, lineHeight: 1.4, overflowWrap: 'anywhere' }}>{d.title}</div>
+              <window.NwRestoreButton onRestore={async () => {
+                let where = false, error;
+                try { where = await d.restore(); } catch (e) { error = e.message; }
+                window.nwShowBar({ tab: 'practice', mode: 'saved', what: `Restored: ${d.kind}`, where, error });
+                setRefresh(n => n + 1);
+              }} style={pBtn('ghost', { marginTop: 4 })} />
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   );
 }
@@ -14554,6 +14680,21 @@ async function nwCapMark(c, patch) {
   });
 }
 // Since Nov 30 a sent capture also keeps exactly what the app wrote (`sentParas`) and where (`sentDoc`), so an edit can find it.
+// Delete (Dec 2): a capture stays where it is kept with its words, marked deleted (so it is never sent, and Restore brings it back).
+// A line already in the Brain Dump Doc stays there: the app never removes a paragraph from the Doc.
+function nwCapDelete(c) {
+  const cur = nwCaptures().find(x => x.id === c.id) || c;
+  return nwCapMark(cur, { deleted: true, deletedAt: new Date().toISOString() });
+}
+function nwCapRestore(c) {
+  const strip = (x) => { const { deleted, deletedAt, ...rest } = x; return { ...rest, restoredAt: new Date().toISOString(), u: Date.now() }; };
+  if (c.onlyHere) {
+    if (!nwCapDeviceSet(nwCapDevice().map(x => (x.id === c.id ? strip(x) : x)))) throw new Error('Nothing was stored. Try again.');
+    return Promise.resolve('device-only');
+  }
+  return nwCapUpdate(c.storageMonth || nwCapMonth(c), (list) => list.map(x => (x?.id === c.id && x.deleted ? strip(x) : x)));
+}
+const NW_DOC_LINE_STAYS = 'The line already in the Brain Dump Doc stays (the app never removes a line from the Doc).';
 const nwCapMarkSent = (c, w, paras) => nwCapMark(c, { status: 'sent', sentAt: new Date().toISOString(), ...(paras ? { sentParas: paras } : {}), ...(w && w.id ? { sentDoc: { id: w.id, title: w.title } } : {}) });
 // The captures this device sends: its own (and its confidential: captures), oldest first, so the newest ends up on top.
 const nwCapMine = () => { const me = nwCapMe(); return nwCaptures().filter(c => c.status === 'device' && (c.onlyHere || !c.dev || c.dev === me)); };
@@ -14922,7 +15063,13 @@ function DumpPanel({ tab, onDone }) {
       {!list.length ? <div style={{ fontSize: 13, color: '#9ca3af' }}>None yet.</div> : list.slice(0, shown).map(c => (
         <div key={c.id} data-nw-capture style={{ fontSize: 13, padding: '4px 0', borderBottom: '1px solid #262626', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
           <span style={{ color: c.status === 'sent' ? '#86efac' : '#fbbf24' }}>{c.status === 'sent' ? 'sent' : c.onlyHere ? 'waiting, on this device only' : c.dev === 'NW Inbox' ? 'saved · the NW Inbox is adding it to the Brain Dump doc (it runs every 15 minutes)' : c.dev && c.dev !== me ? `saved · waiting for ${nwDevName(c.dev)} to add it to the Brain Dump doc (next time it opens this app with Google connected)` : 'saved · waiting to go in the Brain Dump doc'}</span> · {new Date(c.happenedAt || c.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} {nwDumpStamp(new Date(c.happenedAt || c.at))}{c.words && c.words !== 'mine' ? ` · ${c.words === 'ai' ? 'AI draft' : `words: ${c.words}`}` : ''} · {nwCapLong(c) ? nwCapLongLine(c) : `${c.tag ? c.tag + ' ' : ''}${c.text}`}
-          {editing === c.id ? <DumpEdit capture={c} tab={tab} onClose={() => setEditing(null)} /> : <div><button style={nwQuickBtn} onClick={() => setEditing(c.id)}>Edit</button></div>}
+          {editing === c.id ? <DumpEdit capture={c} tab={tab} onClose={() => setEditing(null)} /> : <div><button style={nwQuickBtn} onClick={() => setEditing(c.id)}>Edit</button>{' '}
+            {window.NwDeleteButton && <window.NwDeleteButton style={nwQuickBtn} onDelete={async () => {
+              let where = false, error;
+              try { where = await nwCapDelete(c); } catch (e) { error = e.message; }
+              window.nwShowBar({ tab, mode: 'saved', what: 'Deleted: Brain Dump capture', where, error, undoDone: 'Restored', undo: () => nwCapRestore(c) });
+              if (where && c.status === 'sent') setMsg(NW_DOC_LINE_STAYS);
+            }} />}</div>}
           {editing !== c.id && <NwCapExtras capture={c} tab={tab} />}
         </div>
       ))}
@@ -15972,6 +16119,13 @@ function PredictionsScreen({ refreshKey }) {
             <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
               <button style={pBtn('ghost')} onClick={() => setEditing(key)}>Edit prediction</button>
               {!pPredWaiting(p) && <button style={pBtn('ghost')} onClick={() => setEditing(`outcome:${key}`)}>Edit outcome</button>}
+              {window.NwDeleteButton && <window.NwDeleteButton style={pBtn('ghost')} onDelete={async () => {
+                let r;
+                try { r = await pHistoryDelete({ type: 'rep', entry: p.entry, index: p.index, key: P_KEYS.log(p.storageDay.replace(/-/g, '_')) }); } catch (e) { r = { where: false, error: e.message }; }
+                window.nwShowBar({ tab: 'practice', mode: 'saved', what: `Deleted prediction: ${String(p.prediction || '').slice(0, 40)}`, where: r.where, error: r.error, undoDone: 'Restored',
+                  undo: r.undo && (async () => { const w = await r.undo(); setTick(t => t + 1); return w; }) });
+                setTick(t => t + 1);
+              }} />}
             </div>}
         </div>
       ); })}
