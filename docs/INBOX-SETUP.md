@@ -1,7 +1,7 @@
 # NW Inbox setup (voice memos to text, Fireflies to Drive)
 
 This is a separate Google Apps Script project named **NW Inbox**. It is not part of the app and not part of the Drive backup script.
-Code: `tools/inbox/` (`Code.gs`, `Voice.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Fireflies.gs`, `reque-held.gs`, `appsscript.json`). It makes no Claude or Anthropic calls. Since Nov 27, 2026 it writes to Firestore in one place only: `Sort.gs` (see the last section).
+Code: `tools/inbox/` (`Code.gs`, `Voice.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Backfill.gs`, `Fireflies.gs`, `reque-held.gs`, `appsscript.json`). It makes no Claude or Anthropic calls. Since Nov 27, 2026 it writes to Firestore in one place only: `Sort.gs` (see the last section).
 Transcription is Gemini on Vertex AI, billed to the Google Cloud project `nikhils-world` (Blaze plan, your cloud credits). Google does not train on Vertex AI data. The free Gemini API tier is never used.
 
 ## 1. Create the project
@@ -32,7 +32,9 @@ Project Settings → **Script Properties** → **Add script property**. Names mu
 | `DAILY_CAP_MINUTES` | Optional | Audio minutes per day, default 180. |
 | `BUCKET_NAME` | Optional | Default `nikhils-world-nw-inbox-temp`. Used for long memos, emptied after 1 day. |
 | `FIREFLIES_START_DATE` | Optional | `YYYY-MM-DD`. Fireflies meetings before this are ignored. Default: the day you run setup. |
-| `TRANSCRIPTS_DOC_ID` | Optional | The id of "Transcripts of Voice Recordings" (the long text in its web address between `/d/` and `/edit`). Use it only if the doc is not found by its exact title. |
+| `TRANSCRIPTS_DOC_ID` | Optional | The id of "Transcripts of Voice Recordings" (the long text in its web address between `/d/` and `/edit`). Use it only if the doc is not found by its exact title. Since Nov 29, 2026 this is the transcript doc being written now; the script changes it by itself when it makes the next one (see the last section), and it must be one of the docs in `TRANSCRIPTS_DOC_IDS`. |
+| `TRANSCRIPTS_DOC_IDS` | Made by the script | Every transcript doc, oldest first, separated by commas. Not needed by hand: the first time it is used it is made from `18IPx6CCBQF9otXvNJt7fbMQ5bNfDSFwcuvey_II6Rxs` followed by the current `TRANSCRIPTS_DOC_ID`. A new doc is added at the end by the script. |
+| `BACKFILL_FROM` | Optional | `YYYY-MM-DD`. The first day `backfillVoiceMemos()` reads from the old transcript docs. Default `2026-11-16`. |
 | `VOICE_INBOX_FOLDER_ID`, `FIREFLIES_FOLDER_ID` | Optional | Folder ids (the text after `/folders/` in the address). When set, used instead of searching by name. |
 
 Keys and ids live only here. Nothing secret is in the repo.
@@ -117,3 +119,176 @@ without me having to go in and do it all over again manually." And Nov 27: "it j
   "NW Inbox — Automatic Voice Memo Transcripts": `(sorted into Nikhil's World: Joys 1 · Predictions 2 · …)`.
 - **Turn off:** Script Property `SORT_ENABLED` = `false`.
 - **Check after installing:** run `checkVoiceSorting()` (reads the app and asks Gemini one made-up line; writes nothing).
+
+## Nov 29, 2026: a full transcript doc, long memos in the Brain Dump, and the memos from Nov 16 on (Backfill.gs)
+
+Why: until Nov 28, 2026 the live script was the version from before `Sort.gs`. The voice memos from Nov 16 until `Sort.gs` was
+installed (Nov 28, about 11:55 AM Alaska time) were written into "NW Inbox — Automatic Voice Memo Transcripts" (id
+`18IPx6CCBQF9otXvNJt7fbMQ5bNfDSFwcuvey_II6Rxs`), but never copied to the Brain Dump and never sorted. A Google Doc holds about 1.02
+million characters at most, and that doc is near the limit. On Nov 28 (about 12:17 PM) the doc "… (from Nov 28)" (id
+`1R3Ga1ifgPAv8fXTJXP4YC88X2Wj66aP78h_A09cgKmY`) was made and `TRANSCRIPTS_DOC_ID` points at it. "Brain Dump Nov 2026" has about 700,000
+characters, and the Nov 16 to 26 memos add up to about 820,000, so they cannot be copied into it in full.
+
+What changed:
+- **A new transcript doc by itself.** Before each memo is written, the current transcript doc is measured. Past 900,000 characters
+  the script makes "NW Inbox — Automatic Voice Memo Transcripts (n)" in the same folder (n = how many transcript docs there are,
+  counting the new one), saves its id as `TRANSCRIPTS_DOC_ID`, adds it to the end of `TRANSCRIPTS_DOC_IDS`, writes the log sheet line
+  "transcript doc passed 900000 characters …", and writes there. The old docs stay as they are.
+- **Looking in the earlier docs.** The only docs the script writes to or reads memos from are the ones in `TRANSCRIPTS_DOC_IDS`
+  (this replaces the single pinned id; a `TRANSCRIPTS_DOC_ID` that is not in the list is still refused). When a retry asks "is this
+  memo already saved?", and when the sorter looks for a memo, it looks in the current doc first and then in the earlier ones, newest
+  first. A later part of a recording goes right under its first part, also when that part is in an earlier doc, as long as that doc
+  has room (it stays under 1,000,000 characters); otherwise it goes in the current doc under its day. The line "(sorted into
+  Nikhil's World: …)" goes under the memo in whichever doc holds it, and is left out (the log sheet has it) when that doc is full.
+- **A long memo is one line in the Brain Dump.** A memo over 1,500 characters or over 12 lines (the app's own limit for long text) is
+  copied as one pointer line, in the shape the app uses: `<tag: >voice memo, <N> lines, <C> characters, starts '<first 60
+  characters>…', full text: <link to the transcript doc> (voice, 2:39 PM)`. The "…" comes only when the first line is longer than 60
+  characters, as in the app. A later part of a recording starts with "(continued)". A shorter memo is copied in full, as before. The
+  full text stays in the transcript doc. If you would rather have the full text of long memos in the Brain Dump too, say so: it needs
+  a second doc, "Brain Dump <Mon yyyy> (2)", and the app finds the Brain Dump by its exact title, so it also needs a change in the
+  app (a separate change).
+- **The lists keep more ids.** `VOICE_BD_WRITTEN` and `SORT_DONE` keep 3,000 ids (they kept 300), so that running the backfill again
+  cannot add a memo twice. Also fixed: a long list is stored in pieces of 8,000 characters, and an id that fell on the edge of two
+  pieces was lost when the list was read. The pieces are now joined before the ids are separated.
+- **`backfillVoiceMemos()`** (new file `Backfill.gs`), described next.
+
+### What the backfill does
+
+You run `backfillVoiceMemos()` once, by hand. It:
+1. Puts the Drive file `1aHGONsGrOGFR8DZ4egWr8YMQHDCgqyYj` (Nov 26, 3:45 PM) in `SORT_DONE`, before anything else. Its items were filed
+   by hand with other ids, so sorting it again would make duplicates. Its Brain Dump line still goes in.
+2. Reads every transcript doc in `TRANSCRIPTS_DOC_IDS` and makes a list of the recordings from `BACKFILL_FROM` (default 2026-11-16) on,
+   oldest first. The parts of one recording are one recording: Recly `…_p001`, `…_p002`; older entries say "(voice memo, 3:45 PM,
+   auto-transcribed from <file name>)"; newer ones are followed by "(continued, part n…)" lines; every entry ends with "Source
+   audio: …/d/<id>/view". A memo that starts with "work" or "private" is left out (not copied, not sorted). The list is kept in the
+   Script Properties `BACKFILL_INDEX_0`, `_1`, … and how far it got in `BACKFILL_CURSOR`.
+3. For each recording that still needs it:
+   - **its Brain Dump line** goes under that day's heading in that month's "Brain Dump <Mon yyyy>", in time order among that day's
+     voice lines (a day with no heading gets one, in date order, newest day first), as one line for the whole recording (the memo in
+     full, or the pointer line when it is long), ending "(voice, 3:45 PM)". Its files are added to `VOICE_BD_WRITTEN`.
+     It is not added when every file of the recording is in `VOICE_BD_WRITTEN` already;
+   - **it is put in the sort queue** (`SORT_QUEUE`), ready to be sorted by `Sort.gs` at once, with the memo's own date and time (so a
+     joy from Nov 16 is filed on Nov 16, not today). It is not queued when the recording is in `SORT_DONE` or `SORT_QUEUE` already
+     (or any of its files is).
+   A recording with both done is skipped. So running it twice, or starting it again from nothing, adds nothing twice.
+4. `SORT_QUEUE` must stay under about 8,000 characters, so the backfill keeps at most 8 recordings in it. The first 8 are handled by
+   the manual run; after that every voice run (the timer, every 15 minutes) handles more, up to 8 waiting in the queue, then sorts
+   them, until the list is used up. Each step writes a line to the sheet "NW Inbox log" (file `backfill`):
+   "backfill: 24 of 112 recordings handled (8 Brain Dump lines added, 8 queued for sorting, 0 already done)". The last line is
+   **backfill done**.
+
+### Install steps (about 20 minutes of your time, then the timer does the rest)
+
+The minutes are estimates; they were not measured on the real Apps Script.
+
+1. **Paste the files (5 minutes).** Open the NW Inbox project at https://script.google.com. For each file below, click its name in
+   the file list, select all, delete, and paste in the contents of the file of the same name from `tools/inbox/` in the repo:
+   `Code.gs`, `Voice.gs`, `Cloud Bridge.gs`, `Sort.gs`. Then click **+** next to Files, choose **Script**, name it `Backfill`, and paste
+   in `tools/inbox/Backfill.gs`. Press Ctrl+S (Cmd+S). Paste all five: they use each other's functions. You do not need to change
+   `TRANSCRIPTS_DOC_ID` or any id in `Code.gs` by hand any more. Do not paste `Fireflies.gs` or `reque-held.gs` again unless you want to.
+2. **Check the setup (2 minutes).** Pick **checkVoiceInbox** in the function dropdown and click **Run**. The Execution log should end
+   with "Configuration readable." Then open **Project Settings → Script Properties**. `TRANSCRIPTS_DOC_IDS` should now be there, with
+   two ids separated by a comma: `18IPx6CCBQF9otXvNJt7fbMQ5bNfDSFwcuvey_II6Rxs,1R3Ga1ifgPAv8fXTJXP4YC88X2Wj66aP78h_A09cgKmY`. If
+   the first is missing, the second is not the current `TRANSCRIPTS_DOC_ID`: fix `TRANSCRIPTS_DOC_ID`, delete `TRANSCRIPTS_DOC_IDS`,
+   and run `checkVoiceInbox` again. Make sure a doc named exactly "Brain Dump Nov 2026" is in your Drive.
+3. **Check the sorter (1 minute).** Run **checkVoiceSorting**. It should answer with a line that starts "Nikhil's World read:". It
+   writes nothing.
+4. **Run the backfill (2 to 5 minutes).** Pick **backfillVoiceMemos** and click **Run**. It reads the old transcript docs (the big one
+   takes the most time), writes the first Brain Dump lines and queues the first recordings. The Execution log ends with a line like
+   "Backfill: 7 of 112 recordings handled. The voice timer (every 15 minutes) carries on until the log says "backfill done"." If it
+   says "Exceeded maximum execution time", run it again: it carries on and adds nothing twice.
+5. **Wait for the timer (about 15 to 20 minutes for every 8 recordings).** Each voice run handles up to 8 more recordings, then sorts
+   them (about 10 to 25 seconds each, so 2 to 4 minutes of the run). 100 recordings take about 3 hours. You do not have to do
+   anything. `sortVoiceNow()` sorts what is waiting at once if you want it faster.
+6. **Look at the log (1 minute, any time).** Open the sheet "NW Inbox log" and look at the rows where the file is `backfill`. The
+   progress line shows "n of N recordings handled". When the last one says **backfill done**, it is finished.
+7. **Look at the result (5 minutes).** In "Brain Dump Nov 2026" each day from Nov 16 has its voice lines under its heading, oldest
+   first, and long memos are a line that starts "voice memo, 20 lines, …" with a link to the transcript doc. In the app, Joys,
+   Predictions, Went wrong and Day history show what was sorted, on the day of the memo.
+
+To stop the backfill before it is done, delete the Script Property `BACKFILL_CURSOR`. Lines already added stay. To start it again
+from nothing, delete `BACKFILL_CURSOR` and the `BACKFILL_INDEX_…` properties and run `backfillVoiceMemos()`; the lists keep it from
+adding a memo twice. When it is done the `BACKFILL_INDEX_…` properties can be deleted.
+
+What to look for if it goes wrong:
+- "Brain Dump not updated: no doc named "Brain Dump Nov 2026"": the Brain Dump doc is not in your Drive under that exact title. The
+  recording is still sorted; its Brain Dump line is not added.
+- "Brain Dump … is full": the month's Brain Dump is close to 1,000,000 characters. Lines go in as pointer lines from 950,000
+  characters, and none after 1,000,000.
+- "its transcript is not in the transcript docs; skipped": a memo in the list is no longer in any doc of `TRANSCRIPTS_DOC_IDS`.
+- "too many parts to queue for sorting; not sorted": a recording with more than about 180 parts does not fit the sort queue. Its
+  Brain Dump line is added.
+- `SORT_ENABLED` = `false` makes the backfill add Brain Dump lines only.
+
+## Nov 29, 2026: voice fixes (split recordings, one speaker numbering, the stray day line, sort timing)
+
+They come from comparing one 15-minute memo (Nov 29, recorded 11:36 to 11:51 AM, three files `…_p001_mono.m4a`, `_p002_`, `_p003_`)
+with an ElevenLabs transcript of the same audio. Paste `Voice.gs` and `Sort.gs` again (two files); nothing else changes.
+
+1. **Split recordings.** A file name that ends `_p001_mono.m4a` did not match the part-name pattern (it had to end `_p001`), so every part
+   was its own entry, each headed with the recording's start time (11:36 AM three times) and each with section times from 00:00. Now a word
+   after the part number is allowed. A recording is one entry: the first part's header says `part 1 of 3`; a later part is
+   `(continued, part 2 of 3, 11:41 AM, 5 min 0 s)`, with its own clock time (the recording's start plus the length of the parts before it). The
+   lines `[Section 1/2 · 00:00:00–00:02:30]` of part 2 are shifted to count from the start of the whole recording (part 2 starts at 05:00,
+   part 3 at 10:00), and the line under them says "Section times refer to the whole recording." The number of parts is the most that this
+   run's files show (kept in `VOICE_PARTS`); a part that lands later still goes under the same entry and says `of N` with the larger N. If an
+   earlier part's length is not known, the clock time is left out and the section times are not shifted (the note says so).
+2. **One speaker numbering.** The worker (its source is not in this project) transcribes a recording in sections of about 2 minutes, each
+   on its own, so `Speaker 1` is not always the same person in the next section, and not in the next part. After the first numbered
+   section, each section is compared with the last 4 turns before it by one text-only Gemini call (the `SORT_MODEL`, no audio): "which
+   known speaker is each of these, or a new one, or unsure", from the words alone (who answers whom, names, the topic). The answer is used only at
+   confidence 0.8 or more; otherwise the label is written **`Speaker unsure`**. Two labels given the same speaker are both unsure. If the
+   model is busy, the section is written as unsure. A recording with no speaker numbers makes no call. State is in `VOICE_SPK_JSON`
+   (the last 4 recordings). **How well this works on real audio is not measured**; the tests show the mechanism (a flipped section put right,
+   a new speaker, unsure on low confidence, a part carrying the numbering from the part before). The ElevenLabs transcript of the Nov 29
+   memo would be the way to measure it.
+3. **Closing speaker guess.** No code in this project writes one. The script's rule to the worker says "Never guess a name". The one
+   closing block the script can write is "Acoustic observations — AI estimates", and only when a caller passes `notes`, which nothing
+   does (`ENABLE_ACOUSTIC_NOTES` is not read). If a closing speaker guess is wanted, it has to come from the worker or be built here.
+4. **The stray day line.** The only code that writes a day heading as text is `nwiInsertEntry_` (`Voice.gs`). In the branch for a doc that is
+   still empty it did `paras[0].setText(heading).setHeading(HEADING1)`, a chain. In Google's reference `Paragraph.setText` returns nothing
+   (I could not run it live to confirm); then the chain throws after the text is written, the day stays a plain line, the retry finds no
+   heading and writes a real one below it, and later days are put above it. The test fake returned the paragraph from `setText`, so no
+   test saw it. The two calls are now separate statements, and the fake can be set to return nothing. The live doc was not touched; the
+   plain line already in it can be deleted by hand.
+5. **Sort timing.** Part 3 (transcribed 12:18) and the 24-second memo (12:23) had no "(sorted into …)" line at 12:41 because of how the
+   sorter waits, not because it failed: `SORT_SETTLE_MINUTES` (20) after a recording's last part, and then the next voice run
+   (every **15** minutes in `Code.gs`: `setupInbox` sets 15; if the live trigger is every 5 minutes, it was changed by hand). 12:18 + 20 is 12:38 and
+   12:23 + 20 is 12:43; the first voice run after that was after 12:41. Three things made it longer than it had to be, and are changed:
+   a memo that is one file has no later part to wait for, so it is now sorted in the run that writes it; a recording whose parts are all
+   written (2 or more) is sorted at once; and the sorter now has its own slice of the run (it may start a recording until 5 minutes in)
+   instead of what the voice step left of its 4.5, and runs even when the voice step stops (the stop is logged, and thrown at the end so the run
+   still shows as failed). A run that finds the lock taken now says so in the log ("voice run skipped: another run is going").
+   A recording with a part still missing waits the 20 minutes after its last part, as before. (Changed again on Nov 30; see below.)
+
+### Nov 30, 2026: review fixes
+
+Paste `Code.gs`, `Voice.gs`, `Cloud Bridge.gs`, `Sort.gs` and `Backfill.gs` again (five files: they use each other's functions).
+Nothing to set by hand.
+
+- **Names are speakers too.** "Nikhil:" (the worker writes it for whoever says the tag word) is a known speaker for the speaker step, so his
+  lines in later sections can be carried over as "Nikhil" (at 0.8 or more), not "Speaker 3" or "Speaker unsure".
+- **Speaker state.** A retry of a part gives the same numbers (the state of the part before is copied, not changed). A later part with no
+  state for the part before writes its numbers as "Speaker unsure". State is kept for 20 recordings (it was 4).
+- **Work and private under a section heading.** The tag and the work check read the first spoken words, after any "[Section …]" line or
+  note. The sorter checks work and private again before it files anything.
+- **Part 1 first.** A later part that is ready before part 1 waits for it (up to 6 hours), so part 1 always has the header, the tag and
+  the labels. If part 1 never comes, the part is written to the transcript doc only (not the Brain Dump, not sorted: without part 1 it
+  is not known whether the memo is work), and the log says "part 1 never arrived".
+- **Sort timing.** A recording in parts is sorted at once only when its last part is known to be the last: every part up to it is
+  written and it is more than 5 seconds shorter than part 1 (Recly cuts full-length parts). Otherwise it waits `SORT_SETTLE_MINUTES`
+  after its newest part. A recording is sorted once: a part that comes after it was sorted is not sorted on its own; the log and a line
+  under that part say "this part came after its recording was sorted".
+- **When the sorter runs.** It starts a recording only with at least 90 seconds left before 5:30 into the run. It runs first (for what is
+  waiting, until 1 minute in) and again after the voice step (until 4 minutes in).
+- **No second "(sorted into …)" line, no item filed twice.** A line already under the memo is not written again. The first answer for a
+  recording is saved (`SORT_PLAN_…`) and a retry files from it; item ids come from the quoted words.
+- **A memo is finished in full.** If a run stops after the transcript is saved, the next run adds the missing Brain Dump line and sort
+  queue entry before the audio file is marked done. A Brain Dump or queue failure is retried (3 runs), not swallowed.
+- **Brain Dump lines.** Each voice line has an invisible marker (a named range `nw-voice:<file id>`), so neither the live script nor the
+  backfill adds it twice. A later part's line goes right after the part before, so a recording reads 1, 2, 3. Other lines still go right
+  under the day heading, as the app's own captures do.
+- **Backfill.** A continuation goes with the recording its own file name says. A part whose file name cannot be read is held (not copied,
+  not sorted) or not sorted, and the log says "file name unknown".
+- **Script Properties.** `VOICE_BD_WRITTEN` and `SORT_DONE` keep 1,000 ids (they kept 3,000). Long values are saved all or nothing, so a run
+  stopped during a save leaves the list as it was.

@@ -340,6 +340,33 @@ and `voice: { file (the memo's Drive id), memoAt (ISO), quote (the memo's own wo
 recording, so a retry never adds a second copy). Their Brain Dump lines are captures with `status: "device"`, no `dev`
 (so any device sends them) and `day` set to the memo's day. They follow "Writing from outside the app" below.
 
+Since Nov 29, 2026 `tools/inbox/Backfill.gs` also queues the memos recorded from Nov 16 on that were transcribed before `Sort.gs` was
+installed. They go through the same code and give the same shapes; `at`, `time`, `voice.memoAt` and the capture's `day` are the memo's
+own day, days before `u` (the day it was filed). The ids come from the recording's key (its Recly base name, or its Drive file id),
+so a recording sorted by the live script and again by the backfill would give the same ids; the backfill does not queue a recording
+that is already in `SORT_DONE` or `SORT_QUEUE`. Nothing else in Firestore changes: the backfill itself writes only to the Brain Dump
+Doc, to the transcript docs (the sorter's line under a memo) and to Script Properties.
+
+Since Nov 29, 2026 a recording in parts (`…_p001_mono.m4a` too) is one entry in the transcript doc: the first part's header ends
+`, part 1 of 3, automatic draft, speakers as heard)` and a later part is headed `(continued, part 2 of 3, 11:41 AM, 5 min 0 s)` (its own clock
+time). Section lines `[Section n/N · hh:mm:ss–hh:mm:ss]` count from the start of the whole recording. Speaker labels are one numbering for the
+whole recording; `Speaker unsure:` is written where a label could not be carried over with confidence. `VOICE_PARTS[<recording>]` also holds `total`
+and `durs` (`{ "<part n>": seconds }`); `VOICE_SPK_JSON` holds the speaker state; a `SORT_QUEUE` item has `single` (one file) and `total`.
+
+Since Nov 30, 2026 (review fixes): ids of filed items come from the quoted words and which time those words are quoted for that kind
+(`nwiSortSeeds_`), not from the item's place in the answer; the first answer for a recording is kept in `SORT_PLAN_<hash>` until it is
+done, and a retry files from it. `SORT_DONE` holds the recording's key and its part file ids. A `SORT_QUEUE` item has `nums`
+(`{ "<file id>": part n }`, its `ids` in part order) and `final` (its last part is known to be the last) instead of `total`.
+`VOICE_PARTS[<recording>]` also holds `n1` (part 1 is written), `ids` (`{ "<part n>": file id }`) and, for a part whose part 1 never
+came, `orphan: true` and `tag: "unknown"` (kept out of the Brain Dump and Firestore). `VOICE_SPK_JSON` holds `known` as labels
+(`"Speaker 2"`, `"Nikhil"`) for 20 recordings. Each voice line in the Brain Dump Doc has a named range `nw-voice:<audio file id>` (one
+per file it holds), which both writers check before adding a line. Long Script Property texts are stored as `<name>_a_0`, `_a_1`, …
+or `<name>_b_…`, with `<name>_GEN` naming the current set (older `<name>_0`, `_1`, … are still read).
+
+The Brain Dump Doc lines for voice memos are not in Firestore. A voice memo over 1,500 characters or 12 lines is one pointer line
+there, in the shape of the app's own `paste:` line: `<tag: >voice memo, <N> lines, <C> characters, starts '<first 60
+characters>…', full text: <link to the transcript doc> (voice, <h:mm AM/PM>)`.
+
 ## "Left to myself, I'd ___" (asks)
 
 An answer to his own try is saved in `practice:asks:<day>` like any answer, with `kind: "compare"`, `of` (the screen: `stuck`,
