@@ -1305,6 +1305,18 @@ t('DU1. a "… from Claude Duet (nightly, verbatim)" section: only his "<time> N
   ok(pred && pred.time === '21:20', 'dated by the time on his line (9:20 PM)');
   ok(/a line he typed later/.test(sent), 'a line he typed after the section is read as usual');
 });
+t('RX12b. voice runs count toward the day\'s 45 minutes too (the project shares one daily trigger time)', () => {
+  const env = cEnv().setup();
+  env.addMail({ id: 'vt1', body: 'Hello there.' });
+  env.addAudio('20261129 112000-VT.m4a', 'Note, a short memo.', 20);
+  const base = env.route; let once = true;
+  env.route = (c) => { const r = base(c); if (once && /result\.json/.test(c.url) && r.code === 200) { once = false; env.advance(2700000); } return r; }; // one voice run takes 45 minutes
+  env.run('runVoiceInbox'); env.run('runVoiceInbox');
+  env.route = base;
+  env.run('runConsolidator');
+  ok(env.gemCalls.filter(c => /ONE piece of text/.test(c.body.systemInstruction.parts[0].text)).length === 0 && !env.gmailCalls.length, 'after 45 minutes of voice runs today, the consolidator\'s trigger run does nothing');
+  ok(env.logRows().some(r => r[1] === 'consolidator' && /skipped: daily time budget/.test(r[5])), '...and says so');
+});
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
 else {

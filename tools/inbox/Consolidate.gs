@@ -1499,7 +1499,8 @@ function nwcBudgetOk_() {
 // Seconds of the day's budget left (CONSOLIDATE_BUDGET_MINUTES). Exactly used up is none left (Nov 30, 2026: it was > , so a run started).
 function nwcBudgetLeft_(used, day) {
   used = used || nwcGetJson_('CONSOLIDATE_USED', {}); day = day || nwcDay_(new Date());
-  return Number(nwcCfg_('CONSOLIDATE_BUDGET_MINUTES')) * 60 - (used.day === day ? Number(used.seconds) || 0 : 0);
+  var voice = 0; try { voice = nwiVoiceSecondsToday_(); } catch (e) { voice = 0; } // voice runs count too: one daily trigger time for the project
+  return Number(nwcCfg_('CONSOLIDATE_BUDGET_MINUTES')) * 60 - (used.day === day ? Number(used.seconds) || 0 : 0) - voice;
 }
 function nwcAddUsed_(seconds) {
   var used = nwcGetJson_('CONSOLIDATE_USED', {}), day = nwcDay_(new Date());
@@ -1517,7 +1518,7 @@ function nwcRun_(fromTrigger) {
   var t0 = Date.now(), note = '';
   NWC = nwcFresh_();
   try {
-    if (fromTrigger && !nwcBudgetOk_()) { nwcInboxLog_('', 'skipped: daily time budget (' + nwcCfg_('CONSOLIDATE_BUDGET_MINUTES') + ' minutes used today)'); return; }
+    if (fromTrigger && !nwcBudgetOk_()) { nwcInboxLog_('', 'skipped: daily time budget (' + nwcCfg_('CONSOLIDATE_BUDGET_MINUTES') + ' minutes used today, voice runs included)'); return; }
     if (!nwcLogId_()) { nwiLog_('consolidator', '', '', '', 'not set up: run setupConsolidator() first'); return; }
     // The smaller of 4.5 minutes and what is left of the day's budget (a run by hand is not held to the day's budget).
     NWC_DEADLINE = t0 + (fromTrigger ? Math.max(0, Math.min(NWC_RUN_MS, nwcBudgetLeft_() * 1000)) : NWC_RUN_MS);
