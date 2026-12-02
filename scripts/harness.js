@@ -17,6 +17,7 @@
 // 11. v6-test.js all         — build v6 (Nov 25 2026): Today's three from the latest session, the confidential: tag
 // 13. review-fixes-test.js all — fixes from the reviews of PR #36: Ledger Done/Undone, What now? partial saves, dates,
 //                             Brain Dump Undo, Google sign-in expiry, History reads, Arc sessions
+// 14. phase0-test.js all  — FABLE 04 Phase 0: feedback statuses on the System tab, the opening time
 // 15. part2-test.js all  — FABLE 04 Part 2: sent Brain Dump captures edited in the Doc, Mark DONE, prediction consequences,
 //                             paste links, Rejuvenate and Pause Contain Return step notes, notes on Joy, Went wrong and Today's three
 // 12. v7-test.js all         — build v7 (Nov 25 2026, session with Dr. Shobha): Rejuvenate, Pause Contain Return, the up cheer
@@ -44,6 +45,7 @@ const steps = [
   ['build v7: Rejuvenate, Pause Contain Return, the up cheer', ['v7-test.js', 'all']],
   ['editable entries and feedback', ['edit-entries-test.js']],
   ['review fixes for editable entries (Ledger Undone, What now?, dates, History reads)', ['review-fixes-test.js', 'all']],
+  ['Phase 0: feedback statuses, opening time', ['phase0-test.js', 'all']],
   ['Part 2: Doc edits, Mark DONE, consequences, paste links, step notes', ['part2-test.js', 'all']],
 ];
 const results = [];
