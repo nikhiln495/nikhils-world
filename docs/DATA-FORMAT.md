@@ -267,7 +267,9 @@ Practice log entries may also carry (all optional, copied as given):
 - `eyesOpen` — `{ kind: now|15|30|45|60|time, at (ISO), minutesAgo, plus? }` and `minutesEyesToUp`.
 - `sleepAt` — on a `waking-ladder` entry with no `level` and `source: "app-waking-sleep"`: the time he went back to sleep.
 - `rejuvenate` entries (Nov 25, `source: "app-rejuvenate"`, no `level`): `note` is `off the bed` or `stayed where I was`,
-  then what he did, `; `-separated (`mindful orientation`, `learn: <title Claude gave>`). The Rejuvenate button sits next to
+  then what he did, `; `-separated (`mindful orientation`, `learn: <title Claude gave>`). Since Nov 30, 2026 the screen shows that note as
+  text he can change before saving (`note` is then his words), and the rep can carry `myNote` (a note for the whole rep) and
+  `stepNotes` (step 1 off the bed or not, 2 to 5 the orientation steps, 6 `Spun: <topic>` and its lesson). The Rejuvenate button sits next to
   Stuck. "Teach me one thing" saves its Claude answer as `practice:asks` kind `rejuvenate` (words = the topic spun).
 - `pause-contain-return` entries (Nov 25, `source: "app-cascade"`, no `level`): `note` is `Return: <the small action>`, with
   `Cascade parked in the Brain Dump.` in front when he wrote one. The cascade text itself goes only to the Brain Dump
@@ -305,6 +307,28 @@ they stay in `__nw_dump_queue` on the device that made them. Work captures (`wor
 like any other since Nov 25, 2026 (his ask: only confidential: stays on a device). Captures from before were in
 `__nw_dump_queue`; the first load moves all but the confidential: ones here with their status. `words` is who said it: absent or `mine`, `ai` (an AI draft) or a person's name. `pasted: true` means the
 full text of a long capture is already in the Pastes doc (so a retry only writes the pointer line).
+
+### Editing a sent capture (Nov 30, 2026)
+
+Fields added (all optional): `sentParas` (the exact paragraphs the app wrote, set when it is sent, or on the first edit of a
+capture sent before this), `sentDoc: { id, title }` (the Doc it went to), `edits: [{ at, from: { text, tag, words,
+happenedAt?, day? } }]` (one per edit, what it said before; Undo is one more edit back) and `docEdit: { from, to, at, dev,
+status, why?, doneAt? }`. `status`: `waiting` (to be sent by the device `dev`, at its next online sign-in), `sent` (the Doc
+now says `to`, and `sentParas` is `to`), `not-changed` (left alone; `why` says why), `same` (nothing to change).
+The paragraphs are found by their exact text, which ends with the app's time stamp. The Doc is changed only when each one
+matches exactly one paragraph and they are still next to each other; then the text inside each paragraph is replaced (its
+newline kept) and extra lines are added right after the last one. A paragraph is never removed (an edit with fewer lines
+is `not-changed`), and nothing else in the Doc is touched. A paste is not changed in either Doc. Mark DONE appends
+` - DONE` to that line of the text (task: captures, and task: lines of a cascade). In the Doc, a line whose text ends in
+` - DONE` gets its stamp before the DONE (`task: buy oat milk (from Nikhil's World, 1:18 PM) - DONE`), so DONE is the
+last thing on the line, as he types it and as the NW Inbox Consolidator writes it.
+
+**Paste links (Nov 30, 2026).** A paste sent from now on starts in the Pastes doc with its own heading (`paste (from
+Nikhil's World, <time>)`, Heading 3), and its pointer line in the Brain Dump is a link to that heading
+(`https://docs.google.com/document/d/<Pastes doc id>/edit#heading=<headingId>`, read back from the Pastes doc after the
+write; the Pastes doc itself when the heading cannot be told apart). The capture keeps it as `pasteLink`. Pointer lines
+written before stay as they are. In the app, a paste shows its pointer line, with "Show full text" and the link. Joy, prediction, outcome and Went wrong
+edits keep adding an `edit:` line, as before.
 
 ## Went wrong (practice:wrong:<YYYY_MM>)
 
@@ -743,12 +767,19 @@ paths still stamp `u` when a changed entry is written.
 
 - Practice reps and their count attempts can each have `happenedAt`. Prediction outcomes use
   `outcomeAt` on the prediction entry. `outcomeBd` links a new outcome to its Brain Dump capture.
+- Since Nov 30, 2026, a prediction whose `result` is `came true` or `partly` can also carry `consequence` (what happened
+  because of it, text) and `consequenceBad` (how bad it was, 0 to 10, or null), both optional and written by the outcome
+  form. Nothing else about outcomes changed. The Predictions screen counts them by the month of the prediction's day.
 - `practice:joy:<YYYY_MM>`, `practice:wrong:<YYYY_MM>`, `practice:three:<YYYY_MM>`,
   `practice:asks:<day>`, `practice:ramp:<day>` and `notes:<day>` keep their existing shapes.
+  Since Nov 30, 2026 an entry in `practice:joy`, `practice:wrong`, `practice:three`, `practice:asks` and `practice:ramp`
+  can also carry `myNote` (his note, added or changed from its edit form; a joy or Went wrong edit keeps the old value in
+  `edits`). `pause-contain-return` reps can carry `stepNotes` (1 Pause, 2 Contain, 3 the gesture, 4 Return).
 - `dump:captures:<YYYY_MM>` and the device-only capture queue use `happenedAt` for display and
   the Brain Dump time stamp. A capture with `cascade: true` keeps mixed notes and tasks together
-  in the app and supplies each `task:` line as a separate paragraph when sent. An already-sent
-  direct capture stays as written in the Google Doc. Its app copy remains editable.
+  in the app and supplies each `task:` line as a separate paragraph when sent. Since Nov 30, 2026 an edit
+  of an already-sent capture (Edit, or Mark DONE on a task line) also changes its paragraphs in the Google
+  Doc; see "Editing a sent capture" under Brain Dump captures. (Before that, the Doc copy stayed as written.)
 - `creative-log-v2`, `creative-log` and `creative-catch` keep `date` as the stored entry stamp.
   `transition-log`, Kaizen Ta-da items and Fuel meals can carry `happenedAt` on the entry.
   Ta-da items and meals keep their original day for existing totals. Arc session notes in
