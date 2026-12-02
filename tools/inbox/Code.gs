@@ -1,6 +1,6 @@
 // NW Inbox — a separate Apps Script project ("NW Inbox"), not part of tools/drive-backup.gs.
 // Code.gs: settings, helpers, setupInbox(). Voice.gs: voice memos to text. Fireflies.gs: Fireflies to Drive.
-// Secrets are Script Properties. The dedicated transcript destination is pinned below. See INSTALL.md.
+// Secrets are Script Properties. The transcript destinations are the docs listed in TRANSCRIPTS_DOC_IDS (Voice.gs). See INSTALL.md.
 // No Anthropic / Claude API is called anywhere here. Transcription is Gemini on Vertex AI only.
 
 var NWI_DEFAULTS = {
@@ -16,6 +16,8 @@ var NWI_DEFAULTS = {
   FIREFLIES_DOC_NAME: 'Fireflies Transcript {date} {context}'
 };
 var NWI_TRANSCRIPTS_TITLE = 'NW Inbox — Automatic Voice Memo Transcripts';
+// The first transcript doc. Since Nov 29, 2026 it is no longer the only allowed one: the docs that may be written are the
+// ones in TRANSCRIPTS_DOC_IDS (Voice.gs, nwiTranscriptIds_), which starts with this one.
 var NWI_AUTO_DOC_ID = '18IPx6CCBQF9otXvNJt7fbMQ5bNfDSFwcuvey_II6Rxs';
 var NWI_ROLLING_TITLE = "Nikhil's World \u2014 Voice, last 7 days";
 var NWI_LOG_TITLE = 'NW Inbox log';
@@ -41,18 +43,38 @@ function nwiJson_(name, fallback) {
   if (!v) return fallback;
   try { return JSON.parse(v); } catch (e) { return fallback; }
 }
-// Script Properties hold 9 KB per value: long id lists are stored in pieces of 8,000 characters.
+// Script Properties hold 9 KB per value: long text and long id lists are stored in pieces of 8,000 characters. The pieces are joined
+// BEFORE the text is split, because a piece boundary can cut an id in two (until Nov 29, 2026 each piece was split on its own, which
+// lost the id at every boundary of a long list). The pieces are read as stored (not trimmed), so a space at the end of a piece is kept.
+// Since Nov 30, 2026 a save is all or nothing: the new pieces are written under a new name (<name>_a_0, _a_1, … or <name>_b_0, …),
+// then <name>_GEN is switched to them, and only then are the old pieces removed. A run stopped part way through a save leaves the
+// list as it was (until then the pieces were overwritten in place, so a stop could leave pieces from two versions). A list saved
+// the old way (<name>_0, <name>_1, …, no <name>_GEN) is still read, and is removed at its next save.
+function nwiGetText_(name) {
+  var props = PropertiesService.getScriptProperties(), gen = props.getProperty(name + '_GEN');
+  var prefix = gen ? name + '_' + gen + '_' : name + '_', text = '', i = 0, v;
+  while ((v = props.getProperty(prefix + i)) !== null && v !== undefined) { text += v; i++; }
+  return text;
+}
+function nwiSetText_(name, text) {
+  var props = PropertiesService.getScriptProperties(), old = props.getProperty(name + '_GEN');
+  var drop = function (prefix) { for (var j = 0; props.getProperty(prefix + j) !== null && props.getProperty(prefix + j) !== undefined; j++) props.deleteProperty(prefix + j); };
+  text = String(text);
+  if (!text) { drop(old ? name + '_' + old + '_' : name + '_'); props.deleteProperty(name + '_GEN'); return; }
+  var gen = old === 'a' ? 'b' : 'a', prefix = name + '_' + gen + '_';
+  drop(prefix); // left over from a save that was stopped
+  for (var i = 0; text.length > 0; i++) { props.setProperty(prefix + i, text.slice(0, 8000)); text = text.slice(8000); }
+  props.setProperty(name + '_GEN', gen);
+  drop(old ? name + '_' + old + '_' : name + '_');
+}
 function nwiGetList_(name) {
-  var out = [], i = 0, v;
-  while ((v = nwiProp_(name + '_' + i)) !== null) { out = out.concat(v.split(',')); i++; }
-  return out.filter(function (x) { return x; });
+  return nwiGetText_(name).split(',').map(function (x) { return x.trim(); }).filter(function (x) { return x; });
 }
-function nwiSetList_(name, arr) {
-  var props = PropertiesService.getScriptProperties();
-  var text = arr.join(','), i = 0;
-  for (; text.length > 0; i++) { props.setProperty(name + '_' + i, text.slice(0, 8000)); text = text.slice(8000); }
-  while (props.getProperty(name + '_' + i) !== null) { props.deleteProperty(name + '_' + i); i++; }
-}
+function nwiSetList_(name, arr) { nwiSetText_(name, arr.join(',')); }
+// How many ids VOICE_BD_WRITTEN and SORT_DONE keep (the oldest go first). 1,000 (Nov 30, 2026; it was 3,000, up to about 250 KB of the
+// 500 KB that every Script Property of the project shares). The backfill of Nov 16 to 28 found far fewer recordings, and a Brain Dump
+// line also has its own marker in the doc (Voice.gs, nwiBdMarked_), so an id that drops off the list is not written twice.
+var NWI_LIST_KEEP = 1000;
 // Time zone by date (Nov 15): Script Property TZ_SCHEDULE, e.g.
 // [{"from":"2026-12-16","tz":"Asia/Kolkata"},{"from":"2027-03-06","tz":"America/Anchorage"}].
 // The latest entry whose date is not after today wins; with none (or an unreadable list) it is TIME_ZONE.
@@ -65,6 +87,18 @@ function nwiTz_() {
     if (s && s.tz && /^\d{4}-\d{2}-\d{2}$/.test(s.from || '') && s.from <= today && (!pick || s.from >= pick.from)) pick = s;
   });
   return pick ? pick.tz : base;
+}
+// Seconds the voice runs used today (Script Property NWI_VOICE_SECONDS = { day, seconds }), so the consolidator's daily budget counts the
+// whole project's trigger time, not only its own (Nov 30, 2026).
+function nwiAddVoiceSeconds_(seconds) {
+  var day = Utilities.formatDate(new Date(), nwiTz_(), 'yyyy-MM-dd'), used = nwiJson_('NWI_VOICE_SECONDS', {});
+  if (used.day !== day) used = { day: day, seconds: 0 };
+  used.seconds = Math.round((Number(used.seconds) + seconds) * 10) / 10;
+  nwiSet_('NWI_VOICE_SECONDS', JSON.stringify(used));
+}
+function nwiVoiceSecondsToday_() {
+  var used = nwiJson_('NWI_VOICE_SECONDS', {});
+  return used.day === Utilities.formatDate(new Date(), nwiTz_(), 'yyyy-MM-dd') ? Number(used.seconds) || 0 : 0;
 }
 function nwiFmt_(date, pattern) { return Utilities.formatDate(date, nwiTz_(), pattern); }
 function nwiToken_() { return ScriptApp.getOAuthToken(); }
