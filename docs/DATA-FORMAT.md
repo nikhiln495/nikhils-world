@@ -319,7 +319,9 @@ The paragraphs are found by their exact text, which ends with the app's time sta
 matches exactly one paragraph and they are still next to each other; then the text inside each paragraph is replaced (its
 newline kept) and extra lines are added right after the last one. A paragraph is never removed (an edit with fewer lines
 is `not-changed`), and nothing else in the Doc is touched. A paste is not changed in either Doc. Mark DONE appends
-` - DONE` to that line of the text (task: captures, and task: lines of a cascade).
+` - DONE` to that line of the text (task: captures, and task: lines of a cascade). In the Doc, a line whose text ends in
+` - DONE` gets its stamp before the DONE (`task: buy oat milk (from Nikhil's World, 1:18 PM) - DONE`), so DONE is the
+last thing on the line, as he types it and as the NW Inbox Consolidator writes it.
 
 **Paste links (Nov 30, 2026).** A paste sent from now on starts in the Pastes doc with its own heading (`paste (from
 Nikhil's World, <time>)`, Heading 3), and its pointer line in the Brain Dump is a link to that heading

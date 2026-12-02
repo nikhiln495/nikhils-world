@@ -14337,14 +14337,17 @@ function nwDumpShape(text, tag, d = new Date(), words, cascade = false) {
   const lines = String(text || '').split('\n').map(x => x.trim()).filter(Boolean);
   if (!lines.length) return { paras: [], paste: null };
   const t = tag ? tag + ' ' : '', sfx = nwDumpSuffix(d, words);
-  if (nwTagList(tag).some(x => D_SPLIT_TAGS.includes(x))) return { paras: lines.map((x, i) => `${t}${x}${i === lines.length - 1 ? ' ' + sfx : ''}`), paste: null };
+  // The stamp goes at the end, before a closing " - DONE" (Dec 2): DONE is the last thing on the line, the way he types it by
+  // hand in the Doc and the way the NW Inbox Consolidator marks a line done (it reads a line ending in DONE as finished).
+  const stamped = (body) => { const m = /^([\s\S]*?)(\s+-\s*DONE)$/.exec(body); return m ? `${m[1]} ${sfx}${m[2]}` : `${body} ${sfx}`; };
+  if (nwTagList(tag).some(x => D_SPLIT_TAGS.includes(x))) return { paras: lines.map((x, i) => (i === lines.length - 1 ? stamped(`${t}${x}`) : `${t}${x}`)), paste: null };
   if (cascade && lines.some(x => /^task:/i.test(x))) {
     const paras = lines.map((line, i) => i === 0 && !/^task:/i.test(line) ? t + line : line);
-    paras[paras.length - 1] += ' ' + sfx;
+    paras[paras.length - 1] = stamped(paras[paras.length - 1]);
     return { paras, paste: null };
   }
   const chars = lines.join('\n').length;
-  if (lines.length <= D_PASTE_LINES && chars <= D_PASTE_CHARS) return { paras: [`${t}${lines.join(D_LINE_BREAK)} ${sfx}`], paste: null };
+  if (lines.length <= D_PASTE_LINES && chars <= D_PASTE_CHARS) return { paras: [stamped(`${t}${lines.join(D_LINE_BREAK)}`)], paste: null };
   const start = lines[0].length > 60 ? lines[0].slice(0, 60) + '…' : lines[0];
   return {
     paras: [`${t}paste: ${lines.length} lines, ${chars.toLocaleString('en-US')} characters, starts '${start}' ${sfx}`],

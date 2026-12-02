@@ -52,12 +52,12 @@ const checks = {
     ok(await btn(row, 'Mark DONE').count() === 1, 'a task: line has a one-tap Mark DONE');
     await btn(row, 'Mark DONE').click();
     await wait(page, 1500);
-    ok(JSON.stringify(docTexts(fake)) === JSON.stringify([HEAD, `task: TEST buy oat milk - DONE ${STAMP}`, 'TEST a line he typed in the Doc himself']), 'the Doc: only that paragraph changed, " - DONE" added, the stamp kept → ' + JSON.stringify(docTexts(fake)));
+    ok(JSON.stringify(docTexts(fake)) === JSON.stringify([HEAD, `task: TEST buy oat milk ${STAMP} - DONE`, 'TEST a line he typed in the Doc himself']), 'the Doc: only that paragraph changed, " - DONE" added at its very end, after the stamp (as he types it, and as the Consolidator writes it) → ' + JSON.stringify(docTexts(fake)));
     ok(forbidden(fake) === 0 && fake.writes.every(w => w.api !== 'docs' || ['insertText', 'deleteText'].includes(w.kind)), 'no paragraph removed: only text inside the paragraph was replaced');
     let c = (await cloud(page, 'dump_captures_2026_11')).entries.find(e => e.id === 'd_test1');
     ok(c.text === 'TEST buy oat milk - DONE', "the app's copy says DONE too");
     ok(Array.isArray(c.edits) && c.edits.length === 1 && c.edits[0].from.text === 'TEST buy oat milk', 'the revision record keeps what it said before → ' + JSON.stringify(c.edits));
-    ok(c.docEdit && c.docEdit.status === 'sent' && JSON.stringify(c.sentParas) === JSON.stringify([`task: TEST buy oat milk - DONE ${STAMP}`]), 'the capture records that the Doc was changed and what the Doc now says');
+    ok(c.docEdit && c.docEdit.status === 'sent' && JSON.stringify(c.sentParas) === JSON.stringify([`task: TEST buy oat milk ${STAMP} - DONE`]), 'the capture records that the Doc was changed and what the Doc now says');
     const t = await histRow(page, 'TEST buy oat milk').innerText();
     ok(/Brain Dump Doc changed too/.test(t), 'History says the Doc copy changed too → ' + (t.match(/Brain Dump Doc[^\n]*/) || [''])[0]);
     ok(await btn(histRow(page, 'TEST buy oat milk'), 'Mark DONE').count() === 0, 'a line already marked DONE has no Mark DONE');
@@ -127,6 +127,11 @@ const checks = {
     await wait(page, 1500);
     ok(JSON.stringify(docTexts(fake)) === JSON.stringify([HEAD, 'task: TEST line one', 'task: TEST line two', `task: TEST line three ${STAMP}`, 'TEST his own line']), 'one more line: added right after, the stamp moves to the last line → ' + JSON.stringify(docTexts(fake)));
     ok(forbidden(fake) === 0, 'no paragraph removed');
+    await btn(histRow(page, 'TEST line three'), 'Mark DONE: TEST line one').click();
+    await wait(page, 1500);
+    await btn(histRow(page, 'TEST line three'), 'Mark DONE: TEST line three').click();
+    await wait(page, 1500);
+    ok(JSON.stringify(docTexts(fake)) === JSON.stringify([HEAD, 'task: TEST line one - DONE', 'task: TEST line two', `task: TEST line three ${STAMP} - DONE`, 'TEST his own line']), 'Mark DONE on a line: " - DONE" at the end of that paragraph, after the stamp on the last one → ' + JSON.stringify(docTexts(fake)));
     await finish(ctx, 'doc edit lines');
   },
 
@@ -145,7 +150,7 @@ const checks = {
     ok(c.docEdit && c.docEdit.status === 'waiting' && c.docEdit.dev, 'the waiting Doc edit is kept with the capture, for this device to send');
     await page.evaluate(() => window.nwGoogle.connect());
     await wait(page, 2000);
-    ok(docTexts(fake)[1] === `task: TEST buy oat milk - DONE ${STAMP}`, 'after signing in: sent → ' + docTexts(fake)[1]);
+    ok(docTexts(fake)[1] === `task: TEST buy oat milk ${STAMP} - DONE`, 'after signing in: sent → ' + docTexts(fake)[1]);
     c = (await cloud(page, 'dump_captures_2026_11')).entries.find(e => e.id === 'd_test1');
     ok(c.docEdit.status === 'sent', 'the capture records it was sent');
     await finish(ctx, 'doc edit waiting');
@@ -163,7 +168,7 @@ const checks = {
     ok(await btn(row, 'Edit').count() === 1 && await btn(row, 'Mark DONE').count() === 1, 'Edit and Mark DONE on the capture');
     await btn(row, 'Mark DONE').click();
     await wait(page, 1500);
-    ok(docTexts(fake)[1] === `task: TEST buy oat milk - DONE ${STAMP}`, 'the Doc paragraph changed');
+    ok(docTexts(fake)[1] === `task: TEST buy oat milk ${STAMP} - DONE`, 'the Doc paragraph changed');
     await finish(ctx, 'doc edit dump panel');
   },
 
