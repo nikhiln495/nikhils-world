@@ -10541,7 +10541,7 @@ const pEntryMs = (e, dateISO) => {
 
 // Structured fields an entry may carry beyond the basics (copied as given): the waking step record, count-to-60
 // attempts, when his eyes opened, the going-back-to-sleep time, place for lights out, and the flow's opening line.
-const P_EXTRA_FIELDS = ['wake', 'counts', 'eyesOpen', 'minutesEyesToUp', 'sleepAt', 'place', 'situation', 'seeded', 'dateUnknown', 'prediction', 'outcome', 'result', 'tags', 'actualMins', 'plannedMins', 'rampId', 'stepIndex', 'ledgerStep', 'bd'];
+const P_EXTRA_FIELDS = ['wakeDone', 'wake', 'counts', 'eyesOpen', 'minutesEyesToUp', 'sleepAt', 'place', 'situation', 'seeded', 'dateUnknown', 'prediction', 'outcome', 'result', 'tags', 'actualMins', 'plannedMins', 'rampId', 'stepIndex', 'ledgerStep', 'bd'];
 
 // Append one rep to today's per-day log (created on first rep). Each new entry gets an id (for Undo and
 // edits) and `at` (when it was logged). An entry identical to the previous one within 60 seconds is not
@@ -10809,6 +10809,7 @@ function PracticeEntryEdit({ e, dayKey, index, onSave, onClose }) {
     prediction: e.prediction || pStepNote(e, 1) || '', tags: (e.tags || []).join(', '),
     stepNotes: e.stepNotes || [],
     counts: (e.counts || []).map(c => ({ ...c, when: countStart(c) })),
+    wakeDone: Array.isArray(e.wakeDone) ? e.wakeDone : null,
   });
   const [busy, wrap] = window.useBusy();
   const f = form || {};
@@ -10832,6 +10833,14 @@ function PracticeEntryEdit({ e, dayKey, index, onSave, onClose }) {
         </select>
       </div>;
     })}
+    {Array.isArray(f.wakeDone) && f.wakeDone.length > 0 && <div data-pr-edit-wakedone style={{ margin: '6px 0' }}>
+      <div style={{ fontSize: 13, color: PC.muted }}>What you did</div>
+      {f.wakeDone.map((x, i) => <div key={i} data-pr-edit-wakedone-item style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', margin: '4px 0' }}>
+        <span style={{ flex: '1 1 100%', fontSize: 14, color: PC.text, overflowWrap: 'anywhere' }}>{x.text}</span>
+        {[['did', 'Did it'], ['tried', 'Tried'], ['none', 'Not done']].map(([how, label]) => <button key={how} aria-pressed={x.how === how} style={pBtn(x.how === how ? 'solid' : 'ghost', { minHeight: 36, fontSize: 13 })}
+          onClick={() => setForm({ ...f, wakeDone: f.wakeDone.map((y, j) => (j === i ? { ...y, how } : y)) })}>{label}</button>)}
+      </div>)}
+    </div>}
     {(f.stepNotes || []).map((step, i) => (!pred || ![1, 3, 4].includes(Number(step.step))) && <textarea key={i} aria-label={`Step ${step.step} note`} value={step.note} onChange={ev => setForm({ ...f, stepNotes: f.stepNotes.map((x, j) => j === i ? { ...x, note: ev.target.value } : x) })} style={pInput} />)}
     <div style={{ display: 'flex', gap: 8 }}>
       <button style={pBtn('solid', { flex: 1 })} disabled={busy || !f.when || (f.counts || []).some(c => !c.when || c.seconds === '' || Number(c.seconds) < 0)} onClick={wrap(async () => {
@@ -10843,6 +10852,7 @@ function PracticeEntryEdit({ e, dayKey, index, onSave, onClose }) {
         if (typeof e.words === 'string') patch.words = (f.words || '').trim();
         const steps = (f.stepNotes || []).map(step => pred && Number(step.step) === 1 ? { ...step, note: patch.prediction } : step);
         if (JSON.stringify(steps) !== JSON.stringify(e.stepNotes || [])) patch.stepNotes = steps;
+        if (Array.isArray(f.wakeDone)) { const wd = f.wakeDone.filter(x => x.how === 'did' || x.how === 'tried'); if (JSON.stringify(wd) !== JSON.stringify(e.wakeDone || [])) patch.wakeDone = wd; }
         if (f.counts?.length) {
           const counts = f.counts.map(({ when, seconds, ...count }, i) => {
             const initial = countStart(e.counts[i]);
@@ -11825,7 +11835,7 @@ function pWakeRecord(rec, upAt) {
 
 // Waking up in progress (answers, step, notes) is a draft in practice:drafts ("waking"): closing or
 // reloading keeps it; "I'm up and moving" clears it (after the entry with its full record is saved).
-const P_WAKING_START = { where: null, blocks: [], other: '', stage: 'q1', queue: [], idx: 0, tried: [], noMore: false, notes: {}, rec: null, prevStage: null, situation: '' };
+const P_WAKING_START = { where: null, blocks: [], other: '', stage: 'q1', queue: [], idx: 0, tried: [], noMore: false, notes: {}, rec: null, prevStage: null, situation: '', did: {}, didOther: '', upNote: '', upWhen: '' };
 const P_WAKING_Q = { q1: 'Where are you?', q2: "What's in the way?" };
 function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, onStart, onClose }) {
   const [wk, setWk, clearWk] = window.useDraft('practice', 'waking', P_WAKING_START);
@@ -11903,6 +11913,34 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
     if (ok) { clearWk({ ...P_WAKING_START, stage: 'up' }); }
   });
 
+  // "I'm up and moving" on the first two screens (Dec 2, his ask): before logging, "What did you do?" — each waking step with
+  // Did it / Tried, something else, a note, and when he was up (now, or earlier, another day: a wake-up logged later). Saved on
+  // the waking-ladder entry as wakeDone: [{ text, how: 'did' | 'tried', from }] and myNote; the day and time are the ones picked.
+  const did = st.did || {};
+  const upItems = (() => { const seen = new Set(); return pWakingSteps(where || 'closed', blocks, playbook, today, homework).filter(x => x && x.text && !seen.has(x.text) && seen.add(x.text)); })();
+  const openUpCheck = () => upd(c => ({ prevStage: c.stage, stage: 'upcheck', upWhen: c.upWhen || pDateTime() }));
+  const setDid = (text, how) => upd(c => { const d = { ...(c.did || {}) }; if (d[text] === how) delete d[text]; else d[text] = how; return { did: d }; });
+  const logUpCheck = wrap(async () => {
+    const upAt = st.upWhen ? new Date(st.upWhen) : new Date();
+    if (!Number.isFinite(upAt.getTime())) return;
+    const wakeDone = upItems.filter(x => did[x.text]).map(x => ({ text: x.text, how: did[x.text], from: x.from || 'app' }));
+    if ((st.didOther || '').trim()) wakeDone.push({ text: st.didOther.trim(), how: 'did', from: 'typed' });
+    const list = (how) => { const t = wakeDone.filter(x => x.how === how).map(x => x.text).join('; '); return t ? `${t}${/[.!?]$/.test(t) ? '' : '.'}` : ''; };
+    const didT = list('did'), triedT = list('tried');
+    const note = [where ? answers() : '', didT ? `Did: ${didT}` : '', triedT ? `Tried: ${triedT}` : '', !didT && !triedT ? 'Up.' : ''].filter(Boolean).join(' ');
+    // Times not measured are not used: when he was up before this screen opened (logged later), no minutes are worked out.
+    const later = rec.startedAt && upAt.getTime() < Date.parse(rec.startedAt);
+    const eyes = rec.eyes && Date.parse(rec.eyes.at) <= upAt.getTime() ? rec.eyes : null;
+    const ok = await onLog({
+      practiceId: 'waking-ladder', level: 4, note, source: 'app-waking', stepNotes: stepNotes(), wakeDone,
+      myNote: (st.upNote || '').trim() || undefined,
+      wake: pWakeRecord(later ? { ...rec, startedAt: null } : rec, upAt), counts: rec.counts, eyesOpen: eyes || undefined,
+      situation: (st.situation || '').trim() || undefined,
+      minutesEyesToUp: eyes && !later ? Math.round((upAt.getTime() - Date.parse(eyes.at)) / 60000) : undefined,
+    }, { when: upAt });
+    if (ok) clearWk({ ...P_WAKING_START, stage: 'up' });
+  });
+
   // Done / Not today / Back on a step: each is recorded with its time, then the screen moves.
   const stepDone = () => upd(c => ({ idx: c.idx + 1, rec: withEv(c, recEv('done', c.idx)) }));
   const stepSkip = () => upd(c => ({ idx: c.idx + 1, rec: withEv(c, recEv('skipped', c.idx)) }));
@@ -11978,6 +12016,7 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
           <div style={{ fontSize: 26, fontWeight: 700, color: PC.text, marginBottom: 14 }}>Where are you?</div>
           {P_WHERE_Q.map(o => <button key={o.id} style={big()} onClick={() => upd({ where: o.id, stage: 'q2' })}>{o.label}</button>)}
           <window.NwStepNote key="q1" value={noteOf('q1')} onChange={v => setNote('q1', P_WAKING_Q.q1, v)} />
+          <button data-pr-up-early style={pBtn('warn', { width: '100%', minHeight: 56, fontSize: 18, marginTop: 14 })} onClick={openUpCheck}>I'm up and moving</button>
         </div>
       )}
 
@@ -11996,6 +12035,7 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
             <button style={pBtn('ghost', { flex: 1 })} onClick={() => setStage('q1')}>Back</button>
             <button style={pBtn('solid', { flex: 2, minHeight: 56, fontSize: 17 })} onClick={begin}>Next</button>
           </div>
+          <button data-pr-up-early style={pBtn('warn', { width: '100%', minHeight: 56, fontSize: 18, marginTop: 14 })} onClick={openUpCheck}>I'm up and moving</button>
         </div>
       )}
 
@@ -12013,6 +12053,29 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
           <button style={pBtn('warn', { width: '100%', minHeight: 64, fontSize: 20, marginBottom: 10 })} disabled={busy} onClick={imUp}>I'm up and moving</button>
           <button style={pBtn('ghost', { width: '100%', marginBottom: 10 })} onClick={() => upd({ idx: queue.length - 1 })}>Back</button>
           <button style={pBtn('ghost', { width: '100%' })} onClick={startOver}>Not yet, start over</button>
+        </div>
+      )}
+
+      {stage === 'upcheck' && (
+        <div data-pr-wake-did>
+          <div style={{ fontSize: 26, fontWeight: 700, color: PC.text, marginBottom: 4 }}>What did you do?</div>
+          <div style={{ fontSize: 14, color: PC.muted, marginBottom: 12 }}>Tap what you did, or what you tried. Both count.</div>
+          {upItems.map(x => (
+            <div key={x.text} data-pr-wake-did-item style={pCard({ marginBottom: 8, padding: 10 })}>
+              <div style={{ fontSize: 15, color: PC.text, marginBottom: 6, overflowWrap: 'anywhere' }}>{x.text}</div>
+              <div style={{ display: 'flex', gap: 6 }}>
+                {[['did', 'Did it'], ['tried', 'Tried']].map(([how, label]) => <button key={how} aria-pressed={did[x.text] === how} style={pBtn(did[x.text] === how ? 'solid' : 'ghost', { flex: 1, minHeight: 44 })} onClick={() => setDid(x.text, how)}>{label}</button>)}
+              </div>
+            </div>
+          ))}
+          <input aria-label="Something else I did" value={st.didOther || ''} onChange={e => upd({ didOther: e.target.value })} placeholder="Something else I did (optional)" style={{ ...pInput, marginBottom: 8 }} />
+          <textarea aria-label="Note" rows={2} value={st.upNote || ''} onChange={e => upd({ upNote: e.target.value })} placeholder="Note (optional)" style={{ ...pInput, minHeight: 60, marginBottom: 8 }} />
+          <EntryDateTime label="When were you up?" value={st.upWhen || ''} onChange={v => upd({ upWhen: v })} />
+          <div style={{ fontSize: 12, color: PC.muted, marginBottom: 10 }}>Change the date and time to log a wake-up from earlier, or another day.</div>
+          <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 8 }}>
+            <button style={pBtn('ghost', { minHeight: 56 })} onClick={() => upd(c => ({ stage: c.prevStage || 'q1', prevStage: null }))}>Back</button>
+            <button style={pBtn('warn', { minHeight: 56, fontSize: 18 })} disabled={busy || !st.upWhen} onClick={logUpCheck}>Log it</button>
+          </div>
         </div>
       )}
 
@@ -13084,6 +13147,11 @@ function pRepLines(e) {
   if (e.situation) lines.push(`Going on: ${e.situation}`);
   if (e.note || e.text) lines.push(String(e.note || e.text));
   if (e.myNote) lines.push(`My note: ${e.myNote}`);
+  if (Array.isArray(e.wakeDone) && e.wakeDone.length) {
+    const of = (how) => e.wakeDone.filter(x => x && x.how === how).map(x => x.text).join(', ');
+    if (of('did')) lines.push(`Did: ${of('did')}`);
+    if (of('tried')) lines.push(`Tried: ${of('tried')}`);
+  }
   if (e.eyesOpen) lines.push(`Eyes first opened about ${pHM(e.eyesOpen.at)}${e.minutesEyesToUp != null ? ` · ${e.minutesEyesToUp} min from eyes open to up` : ''}`);
   if (e.wake) {
     lines.push(`Waking flow ${pHM(e.wake.startedAt)} to ${pHM(e.wake.upAt)}${e.wake.minutesBetween != null ? ` · ${e.wake.minutesBetween} min` : ''}`);
@@ -17312,7 +17380,7 @@ function PracticeApp() {
     const r = await window.nwLog({
       tab: 'practice', what, scope: 'practice-log', sig: pEntrySig({ ...entry, source: entry.source || 'app' }), force: opts.force,
       run: async (o) => {
-        const when = repWhen ? new Date(repWhen) : new Date();
+        const when = opts.when ? new Date(opts.when) : repWhen ? new Date(repWhen) : new Date();
         const dayKey = pDayKey(when);
         try {
           const doc = await pAppendLog(entry, when, { force: opts.force || (o && o.force) });

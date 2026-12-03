@@ -265,6 +265,11 @@ Practice log entries may also carry (all optional, copied as given):
   every event on that step with its time (`shown`, `done`, `skipped`, `back`, `tried-another`). A Back is
   recorded on the step it was pressed on.
 - `eyesOpen` — `{ kind: now|15|30|45|60|time, at (ISO), minutesAgo, plus? }` and `minutesEyesToUp`.
+- `wakeDone` — on a `waking-ladder` level-4 entry logged from "What did you do?" (Dec 2, 2026: "I'm up and moving" on the first
+  two waking screens): `[{ text, how: did|tried, from }]`, the waking steps he did or tried (`from` the practice, or `typed` for
+  "Something else I did"), in the order shown. The note there is `myNote`; `note` reads `Did: …. Tried: ….`. The entry's day and
+  time are the "When were you up?" he picked (so a wake-up can be logged later, on another day); when that is before the screen
+  opened, `wake.startedAt`, `wake.minutesBetween` and `minutesEyesToUp` are left out (not measured). Editable in History.
 - `sleepAt` — on a `waking-ladder` entry with no `level` and `source: "app-waking-sleep"`: the time he went back to sleep.
 - `rejuvenate` entries (Nov 25, `source: "app-rejuvenate"`, no `level`): `note` is `off the bed` or `stayed where I was`,
   then what he did, `; `-separated (`mindful orientation`, `learn: <title Claude gave>`). Since Nov 30, 2026 the screen shows that note as
