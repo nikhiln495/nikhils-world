@@ -29,7 +29,9 @@ async function finish(ctx, label, { allowProxyFailure = false } = {}) {
   if (allowProxyFailure) ctx.errors = ctx.errors.filter(e => !/Failed to load resource.*cloudfunctions\.net\/anthropic/.test(e));
   const sets = await setsSince(ctx.page, ctx.mark);
   // The Practice tab touches practice: keys, and notes: (its Note button and the Saved bar's Add note), nothing else.
-  const mine = (k) => k.startsWith('practice:') || k.startsWith('notes:');
+  // Since Dec 11 a waking entry also sends its waking: line to the Brain Dump (dump:captures:<YYYY_MM>), so those flows may touch that one key.
+  const wakingFlow = /^(waking|waking-timer|d3-d4)$/.test(label);
+  const mine = (k) => k.startsWith('practice:') || k.startsWith('notes:') || (wakingFlow && k.startsWith('dump:captures:'));
   ok(sets.every(mine), `${label}: every write after opening Practice is a practice: or notes: key (${[...new Set(sets)].join(', ') || 'none'})`);
   const reads = await ctx.page.evaluate(i => window.__storageLog.slice(i).map(x => x[1]), ctx.mark);
   ok(reads.every(mine), `${label}: every read/write after opening Practice is a practice: or notes: key`);
@@ -197,6 +199,13 @@ async function stepsThrough(page) { // collect step texts in the waking flow, st
   return seen;
 }
 
+// Dec 11: "I'm up and moving" on a step screen opens "What did you do?" first; this taps it and then Log it (when it opened).
+async function upAndLog(page) {
+  await clickName(page, "I'm up and moving");
+  await page.waitForTimeout(200);
+  const log = page.getByRole('button', { name: 'Log it', exact: true });
+  if (await log.count()) await log.first().click();
+}
 async function step3() {
   console.log('\n[Guided flow]');
   {
@@ -328,7 +337,7 @@ async function step3() {
     ok(/Where: Eyes closed/.test(call.messages[0].content) && /Context: local time/.test(call.messages[0].content), 'TEXT = answers + local time');
     ok(!/task-drop-reset|grief-release|fall-practice|elbow-prop/.test(sysText(call)) && /countdown \| Countdown 5-4-3-2-1 \| stage:any/.test(sysText(call)), 'index restricted to pre4/stage4/any, no not-working');
     ok(t.includes('Count out loud and sit up on 1.') && !t.includes('post4') && !t.includes('not working'), 'picks filtered in code (post4, not-working, grief dropped)');
-    await clickName(page, "I'm up and moving");
+    await upAndLog(page);
     await page.waitForTimeout(300);
     const lg = await memJSON(page, 'practice:log:2026_10_04');
     const e = lg.entries[lg.entries.length - 1];
@@ -354,7 +363,7 @@ async function step3() {
     ok(t.includes('Prop yourself up on your elbows and stay there for 30 seconds.') && t.includes('0:30'), 'seven-minute-waking (not-working) lends its single step first; a step naming 30 seconds gets a timer');
     ok(!(await ctx.page.getByRole('button', { name: 'Done, next', exact: true }).count()) && (await ctx.page.getByRole('button', { name: "I'm up and moving", exact: true }).count()) === 1, "last step: \"I'm up and moving\" replaces \"Done, next\" (one button, no duplicate)");
     ok(!(await mem(ctx.page, 'practice:log:2026_10_04')), 'nothing logged before tapping it');
-    await clickName(ctx.page, "I'm up and moving");
+    await upAndLog(ctx.page);
     await ctx.page.waitForTimeout(300);
     const lg = await memJSON(ctx.page, 'practice:log:2026_10_04');
     t = await visibleText(ctx.page);
@@ -920,7 +929,7 @@ async function step5() {
     await clickName(page, 'Standing'); await clickName(page, 'Dizzy or lightheaded'); await clickName(page, 'Next');
     let t = await visibleText(page);
     ok(t.includes('Step 1 of 2') && t.includes('Sit down on the nearest surface or hold something solid. 5 slow breaths, then stand up slowly with a hand on something.'), 'D4: Standing + dizzy → sit down or hold something solid');
-    await clickName(page, "I'm up and moving"); await page.waitForTimeout(300);
+    await upAndLog(page); await page.waitForTimeout(300);
     await clickName(page, 'Back to Today');
     ok(!(await page.getByRole('button', { name: 'Waking up', exact: true }).count()), 'D2: hidden once up');
     // Fresh start from Stuck → in bed → Waking up (the Today button is gone now).
@@ -957,7 +966,7 @@ async function step5() {
     await clickName(page, 'Eyes closed'); await clickName(page, 'Next');
     for (let i = 0; i < 12 && (await page.getByRole('button', { name: "Didn't work, try another", exact: true }).count()); i++) await clickName(page, "Didn't work, try another");
     const before = (await memJSON(page, k('2026-10-04'))).entries.length;
-    await clickName(page, "I'm up and moving"); await page.waitForTimeout(300);
+    await upAndLog(page); await page.waitForTimeout(300);
     const lg = await memJSON(page, k('2026-10-04'));
     ok(lg.entries.length === before + 1 && lg.entries[before].level === 4 && lg.entries[before].source === 'app-waking', 'D3: "I\'m up and moving" on the No more alternates screen logs level 4');
     await finish(ctx, 'd3-d4');
