@@ -348,7 +348,9 @@ async function askClaudeOnce(html, myTry, o = {}) {
   await wait(page, 1500);
   return ctx;
 }
-const norm = (b) => JSON.stringify(b).replace(/\d\d:\d\d/g, 'HH:MM');
+// Dec 11: P_VOICE gained one rule (strip the weight; scripts/voice-rule-test.js checks it). The snapshot from before then leaves it out.
+const STRIP_RULE = /\\n- Before steps, name the thing.*?(?=\\n\\n)/g;
+const norm = (b) => JSON.stringify(b).replace(STRIP_RULE, '').replace(/\d\d:\d\d/g, 'HH:MM');
 
 async function part3() {
   console.log('\n[v5 3a. Went wrong: saved offline, on a second device, one Brain Dump line; work entries are saved like any other (Nov 25); old device-only ones move]');
@@ -385,7 +387,7 @@ async function part3() {
     ok((await page.evaluate(() => window.nwBrainDump.captures().filter(c => /VINE consent/.test(c.text) && !c.onlyHere).length)) === 1 && /VINE consent/.test(all), 'its Brain Dump line waits in the database like any work capture (Nov 25)');
     ok(!(await page.evaluate(() => window.storage.dev.getItem('__nw_wrong_work'))), 'nothing is kept in the old device-only key');
     const lines = fake.doc.paras.map(p => p.text);
-    ok(lines.filter(x => /^wrong: Missed the 3:30 class · did: Nothing yet · with: Corky \(from Nikhil's World, 9:1\d AM\)$/.test(x)).length === 1, 'exactly one Brain Dump line for it, after the reconnect');
+    ok(lines.filter(x => /^wrong: Missed the 3:30 class · did: Nothing yet · with: Corky · which part: Leaving the dorm \(from Nikhil's World, 9:1\d AM\)$/.test(x)).length === 1, 'exactly one Brain Dump line for it, after the reconnect (it now carries the part, Dec 11)');
     ok(lines.filter(x => /VINE consent/.test(x)).length === 1, 'the work entry also gets its line (from this device; the Brain Dump is his own doc)');
     await page.evaluate(() => window.dispatchEvent(new Event('online'))); await wait(page, 1200);
     ok(fake.doc.paras.filter(p => /^wrong: Missed the 3:30/.test(p.text)).length === 1, 'and only one');
@@ -438,7 +440,7 @@ async function part3() {
     await waitFor(page, () => window.nwBrainDump.captures().every(c => c.status === 'sent'), null, 15000);
     let lines = fake.doc.paras.map(p => p.text);
     ok(lines.filter(x => /^joy: Corky laughed at my joke · with Corky \(from Nikhil's World, 9:1\d AM\)$/.test(x)).length === 1, 'one joy: line, written after the reconnect');
-    ok(lines.filter(x => /^predict: The meeting will run long \(from Nikhil's World/.test(x)).length === 1, 'one predict: line');
+    ok(lines.filter(x => /^predict: The meeting will run long( · how sure or bad: \d+\/10)? \(from Nikhil's World/.test(x)).length === 1, 'one predict: line');
     ok(!lines.some(x => /TEST joy to undo/.test(x)), 'Undo before sending: no line for that joy');
     // The outcome, online.
     await page.getByRole('button', { name: 'Practice', exact: true }).click();
@@ -621,6 +623,9 @@ async function part4() {
     await wait(page, 300);
     ok((await page.locator('.pr-root').innerText()).includes('Breathe out slowly 3 times'), 'Overwhelm adds a breath-out step that can be done in place');
     await page.getByRole('button', { name: "I'm up and moving" }).click();
+    await wait(page, 300);
+    // Dec 11: on a step screen it opens "What did you do?" first; Log it saves.
+    if (await page.getByRole('button', { name: 'Log it', exact: true }).count()) await page.getByRole('button', { name: 'Log it', exact: true }).first().click();
     await wait(page, 800);
     const log = await page.evaluate(() => JSON.parse(window.storage.dev.getItem('practice:log:2026_11_15')).entries);
     const rec = log.find(e => e.source === 'app-waking');

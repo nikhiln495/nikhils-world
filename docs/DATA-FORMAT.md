@@ -270,6 +270,17 @@ Practice log entries may also carry (all optional, copied as given):
   "Something else I did"), in the order shown. The note there is `myNote`; `note` reads `Did: …. Tried: ….`. The entry's day and
   time are the "When were you up?" he picked (so a wake-up can be logged later, on another day); when that is before the screen
   opened, `wake.startedAt`, `wake.minutesBetween` and `minutesEyesToUp` are left out (not measured). Editable in History.
+  **Since Dec 11, 2026** every "I'm up and moving" (any step screen too) opens "What did you do?", and `wakeDone` lists every
+  step of that morning's routine, each with a status: `how: did | tried | none | unmarked` (`none` is Not done; `unmarked` is a
+  step he did not mark, saved so History shows what was and was not done). Steps tapped Done in the flow are `did`; steps he
+  skipped with Not today are `none`. Typed items are `{ how: "did", from: "typed" }`. Old entries (only `did` and `tried`, no
+  `none` or `unmarked`) read as before. In History any step can be changed, including to Not done, and the routine's own steps
+  that are not in the entry yet can be added. `wake` (steps with times, counts, sleeps) is unchanged.
+- `inTheWay` — on the same entries (Dec 11): the "What's in the way?" answers as an array of labels (the same words as in `note`).
+- `wentBetter` — on a `prediction-log` entry (Dec 11): free text, what went better than predicted. Written from "Edit outcome"
+  when the result is `didn't` or `partly`. Optional; every other prediction field keeps its meaning. `before` and `after` (0 to 10)
+  can be changed from the Predictions screen and from History (an edit keeps the old value in `edits`; clearing a rating sets it
+  to null).
 - `sleepAt` — on a `waking-ladder` entry with no `level` and `source: "app-waking-sleep"`: the time he went back to sleep.
 - `rejuvenate` entries (Nov 25, `source: "app-rejuvenate"`, no `level`): `note` is `off the bed` or `stayed where I was`,
   then what he did, `; `-separated (`mindful orientation`, `learn: <title Claude gave>`). Since Nov 30, 2026 the screen shows that note as
@@ -359,6 +370,28 @@ Brain Dump line: `joy: <what> · with <who>`, `predict: <prediction>`, `predict 
 capture's id as `bd`. Undo before sending marks the capture `status: "removed"` (never sent); an edit before sending changes the
 capture's text; an edit after sending adds `edit: <tag> <new text>` under that entry's day (`day` on the capture). Lines
 already in the Doc are never rewritten.
+
+### Line shapes since Dec 11, 2026 (ratings, part, notes, waking)
+
+A part he did not fill is left out, with its ` · ` separator. A note on the entry (`myNote`) is added last as ` · note: <note>`
+(line breaks in it become ` / `). The shapes, before the tag and the stamp the app adds:
+
+| Tag | Text |
+| --- | --- |
+| `predict:` | `<prediction> · how sure or bad: <before>/10 · note: <note>` |
+| `predict outcome:` | `<outcome> (<came true\|partly\|didn't>) · after: <after>/10 · because of it: <consequence> (how bad <n>/10) · went better: <wentBetter>` |
+| `wrong:` | `<what> · did: <did> · with: <who, who> · which part: <part> · note: <note>` |
+| `waking:` | `<what's going on, word for word> · up: <h:mm AM> · eyes open: <h:mm AM> · in the way: <a, b> · Did: <a; b> · Tried: <a; b> · Not done: <a; b> · note: <note>` |
+
+- `<before>/10` and `<after>/10` are whole numbers 0 to 10. `because of it:` is `<consequence> (how bad <n>/10)`, either half
+  alone when only one was filled. `went better:` is only for a prediction that did not come true or came true partly.
+- `waking:` is written once per waking entry logged from the flow (`practiceId: "waking-ladder"`, `source: "app-waking"`); going
+  back to sleep and a quick "Up at" log send no line. `Did`, `Tried` and `Not done` list the `wakeDone` steps with that `how`
+  (`unmarked` steps are left out of the line). Times are in his local time.
+- Every edit of the entry (text, a rating, the note, the waking steps) changes its line while the capture is still `device` (waiting to be sent)
+  (same capture id, kept on the entry as `bd` / `outcomeBd`); after it was sent it adds `edit: <tag> <new text>`, as above. Undo and
+  Delete take a line that was not sent back (`status: "removed"`). Lines already written before this build are not rewritten, so an old
+  line can lack the new parts. NW Inbox (`tools/inbox/`) is not changed by this build; match these shapes there.
 
 ## Entries filed from voice memos (NW Inbox, Nov 27, 2026)
 

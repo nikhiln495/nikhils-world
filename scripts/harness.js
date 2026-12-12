@@ -24,6 +24,9 @@
 // 16. delete-test.js all  — Delete on History, Predictions and the Brain Dump list; Undo; Deleted from this day with Restore
 // 15. part2-test.js all  — FABLE 04 Part 2: sent Brain Dump captures edited in the Doc, Mark DONE, prediction consequences,
 //                             paste links, Rejuvenate and Pause Contain Return step notes, notes on Joy, Went wrong and Today's three
+// 20. babel-split-test.js — no Babel script past 500,000 characters; the second Practice part has no object-rest pattern
+// 19. pred-dump-test.js — went better, editable before/after ratings, Brain Dump lines for ratings, part and notes
+// 18. voice-rule-test.js — the strip-the-weight rule is in P_VOICE and in the system text of every Claude call
 // 12. v7-test.js all         — build v7 (Nov 25 2026, session with Dr. Shobha): Rejuvenate, Pause Contain Return, the up cheer
 // Plus: index.html must not call api.anthropic.com directly (everything goes through the AI proxy), and must never
 // send tool_choice of type 'tool' or 'any'.
@@ -55,6 +58,9 @@ const steps = [
   ['Part 2: Doc edits, Mark DONE, consequences, paste links, step notes', ['part2-test.js', 'all']],
   ['Delete any entry (feedback 38)', ['delete-test.js', 'all']],
   ['Waking up: what did you do, logged later', ['wake-log-test.js', 'all']],
+  ['Strip the weight: P_VOICE rule in every Claude call', ['voice-rule-test.js']],
+  ['Babel scripts: size and the split Practice script', ['babel-split-test.js']],
+  ['Predictions: went better, editable ratings, Brain Dump lines', ['pred-dump-test.js']],
 ];
 const results = [];
 const html = fs.readFileSync(path.join(dir, '..', 'index.html'), 'utf8');

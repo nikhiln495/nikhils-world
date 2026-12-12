@@ -175,6 +175,9 @@ async function part2() {
   await click(page, '+ Note');
   await page.getByLabel('Note for this step').fill('Counting helped');
   await click(page, "I'm up and moving");
+  await page.waitForTimeout(300);
+  // Dec 11: on a step screen it opens "What did you do?" first; Log it saves.
+  if (await page.getByRole('button', { name: 'Log it', exact: true }).count()) await page.getByRole('button', { name: 'Log it', exact: true }).first().click();
   await page.waitForTimeout(800);
   log = await cloud(page, `practice_log_${DAY}`);
   const up = log.entries.filter(e => e.practiceId === 'waking-ladder').pop();
