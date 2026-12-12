@@ -66,6 +66,8 @@ function runVoiceInbox() {
     try { nwiSortRun_(); } catch (e) { nwiLog_('', '', '', '', 'sort run stopped: ' + e.message); }
     // Dec 2: the Brain Dump lines the sorter (and the Consolidator) made go into the Brain Dump now, not when a device opens the app.
     try { nwiBdSendRun_(); } catch (e) { nwiLog_('brain dump lines', '', '', '', 'stopped: ' + e.message); }
+    // Dec 12: once a day, log rows older than 30 days move to "NW Inbox log archive" (Code.gs).
+    try { nwiArchiveLog_(); } catch (e) { nwiLog_('log archive', '', '', '', 'stopped: ' + e.message + ' (no row lost; finished next run)'); }
   } finally {
     lock.releaseLock();
     try { nwiAddVoiceSeconds_((Date.now() - runStart) / 1000); } catch (e) { /* the consolidator's budget just misses this run */ }

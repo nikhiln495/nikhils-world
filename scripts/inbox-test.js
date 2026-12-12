@@ -140,7 +140,7 @@ function makeEnv(opts = {}) {
         getValues: () => sh.rows.slice(row - 1, row - 1 + (nr || 1)).map(r => { const x = r.slice(col - 1, col - 1 + (nc || 1)); while (x.length < (nc || 1)) x.push(''); return x; }),
         setValues: (vals) => { vals.forEach((v, k) => { while (sh.rows.length < row + k) sh.rows.push([]); sh.rows[row - 1 + k] = v.slice(); }); },
       }),
-      deleteRows: (start, count) => { sh.deletes = (sh.deletes || 0) + count; sh.rows.splice(start - 1, count); },
+      deleteRows: (start, count) => { if (env.sheetDeleteFail && env.sheetDeleteFail(id)) throw new Error('Service Spreadsheets failed'); sh.deletes = (sh.deletes || 0) + count; sh.rows.splice(start - 1, count); },
     };
     return o;
   };
@@ -859,7 +859,8 @@ function partBackfill() {
   Object.keys(env.props).filter(k => /^BACKFILL_/.test(k)).forEach(k => delete env.props[k]);
   env.run('backfillVoiceMemos'); env.run('runVoiceInbox');
   ok(JSON.stringify(env.bdTexts()) === before.bd && env.gemCalls.length === before.gem && JSON.stringify(env.fs) === before.fs && JSON.stringify(texts(env.docs[AUTO_DOC])) === before.old && before.props === ptext(env, 'VOICE_BD_WRITTEN') + '|' + ptext(env, 'SORT_DONE'), 'started again from nothing: no Brain Dump line, no sorting, no entry in Nikhil\'s World twice');
-  eq(bfLog(env).slice(-1), ['backfill done'], '...and it ends with "backfill done"');
+  // Dec 12, 2026: the same log row is written once a day, so the second "backfill done" of the day is not written again.
+  ok(/22 already done\)$/.test(bfLog(env).slice(-1)[0]) && bfLog(env).filter(x => x === 'backfill done').length === 1, '...it says all 22 were already done ("backfill done" is in the log once today)');
 
   console.log('\n[V12. Backfill: what it files carries the memo\'s own day, and a step that was cut short carries on]');
   {
@@ -1078,7 +1079,7 @@ function partVoiceFixes() {
     ok(stopped && /Cloud worker not configured/.test(stopped.message), 'the stop is still thrown, so the run shows as failed');
     ok(sortedLines(env).length === 1 && env.logRows().some(r => /voice step stopped: Cloud worker not configured/.test(r[5])), 'when the voice step stops, the queue is still sorted and the log says why');
     env.lockOk = false; const n = env.logRows().length; env.run('runVoiceInbox');
-    ok(env.logRows().length === n + 1 && /skipped: another run is going/.test(env.logRows().slice(-1)[0][5]), 'a run that finds the lock taken says so in the log');
+    ok(env.logRows().length === n + 1 && /skipped: another run is going/.test(env.logRows().slice(-1)[0][5]), 'a run that finds the lock taken says so in the log → ' + JSON.stringify(env.logRows().slice(n - 2)));
   }
 }
 
@@ -1806,11 +1807,82 @@ function partDec12Partial() {
   }
 }
 
+function partDec12Log() {
+  console.log('\n[G1. The NW Inbox log keeps only rows that mean something: no "nothing to file" row, and the same row for the same file once a day]');
+  const logSheet = (env) => env.sheets[env.props.NW_LOG_SHEET_ID].rows;
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
+    const a = env.addAudio('20261206 112000-AB12.m4a', 'Hello there, this is a test.', 24);
+    env.twoRuns();
+    ok(env.auto().includes("(sorted into Nikhil's World: nothing to file)"), 'the memo still gets its line "(sorted into Nikhil\'s World: nothing to file)"');
+    ok(!env.logRows().some(r => /nothing to file/.test(r[5])), '...but the log sheet gets no row for it');
+    env.sortAnswer = { joys: [{ what: 'a walk', who: [], quote: 'we had a good walk' }], predictions: [], outcomes: [], wrong: [], reps: [] };
+    env.addAudio('20261206 113000-CD34.m4a', 'Joy, we had a good walk.', 24);
+    env.twoRuns();
+    ok(env.logRows().some(r => /^sort: \(sorted into Nikhil's World: Joys 1\)$/.test(r[5])), 'a sort that filed something is logged');
+  }
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.lockOk = false;
+    for (let i = 0; i < 4; i++) { env.run('runVoiceInbox'); env.advance(15 * 60000); }
+    ok(env.logRows().filter(r => /another run is going/.test(r[5])).length === 1, 'a run skipped four times in a day: one row');
+    for (let i = 0; i < 3; i++) env.run(`(function () { nwiLog_('x.m4a', 2.5, '', '', 'waiting: daily submission allowance'); })`);
+    env.run(`(function () { nwiLog_('y.m4a', 2.5, '', '', 'waiting: daily submission allowance'); nwiLog_('x.m4a', '', '', '', 'cloud worker queued; original retained until complete'); })`);
+    eq(env.logRows().filter(r => /^(waiting|cloud worker)/.test(r[5])).map(r => r[1] + ' ' + r[5]), ['x.m4a waiting: daily submission allowance', 'y.m4a waiting: daily submission allowance', 'x.m4a cloud worker queued; original retained until complete'], 'the same row for the same file is written once a day; another file or another status is written');
+    env.advance(24 * 3600000); env.run(`(function () { nwiLog_('x.m4a', 2.5, '', '', 'waiting: daily submission allowance'); })`);
+    ok(env.logRows().filter(r => r[1] === 'x.m4a' && /waiting/.test(r[5])).length === 2, 'the next day it is written again (once)');
+  }
+
+  console.log('\n[G2. Rows older than 30 days move to "NW Inbox log archive": copied, read back, and only then taken out of the log; nothing is lost]');
+  {
+    const env = sortEnv({ now: '2026-12-12T21:00:00Z' });
+    env.run(`(function () { nwiLog_('start', '', '', '', 'first row'); })`); // makes the log sheet
+    const rows = logSheet(env), at = (days) => env.fmt(new Date(Date.parse('2026-12-12T21:00:00Z') - days * 86400000 + 3600000), 'yyyy-MM-dd HH:mm:ss'); // an hour younger than d days
+    rows.splice(1); // header only
+    const old = [];
+    for (let d = 45; d >= 1; d--) { const r = [at(d), 'f' + d + '.m4a', '', '', '', 'row ' + d + ' days ago']; rows.push(r); if (d > 30) old.push(r.slice()); }
+    // Sheets gives a time it recognised back as a date: one of the old rows is a Date.
+    rows[3][0] = new Date(Date.parse('2026-12-12T21:00:00Z') - 43 * 86400000);
+    const before = rows.map(r => r.slice());
+    env.run('runVoiceInbox');
+    const archId = Object.keys(env.sheets).find(id => env.drive.files[id] && env.drive.files[id].name === 'NW Inbox log archive');
+    ok(archId, 'an archive spreadsheet "NW Inbox log archive" is made');
+    const arch = env.sheets[archId].rows;
+    eq(arch[0], ['time', 'file', 'minutes', 'input tokens', 'output tokens', 'status'], 'it has the same heading');
+    eq(arch.slice(1).map(r => r[5]), old.map(r => r[5]), 'the 15 rows older than 30 days are in it, in order → ' + JSON.stringify(arch.slice(0,4)));
+    ok(String(arch[3][0]) === String(before[3][0]), 'cells are copied as they were');
+    eq(logSheet(env)[0], before[0], 'the log keeps its heading');
+    ok(logSheet(env).slice(1).every(r => !/^row (3[1-9]|4\d) days ago$/.test(r[5])) && logSheet(env).some(r => r[5] === 'row 30 days ago') && logSheet(env).some(r => r[5] === 'row 1 days ago'), 'the log keeps the last 30 days');
+    const all = arch.slice(1).concat(logSheet(env).slice(1)).map(r => r[5]);
+    ok(before.slice(1).every(r => all.includes(r[5])), 'every row is in the log or the archive: nothing lost');
+    env.run('runVoiceInbox');
+    ok(env.sheets[archId].rows.length === 16, 'run again the same day: nothing more is moved');
+  }
+  {
+    const env = sortEnv({ now: '2026-12-12T21:00:00Z' });
+    env.run(`(function () { nwiLog_('start', '', '', '', 'first row'); })`);
+    const rows = logSheet(env), at = (days) => env.fmt(new Date(Date.parse('2026-12-12T21:00:00Z') - days * 86400000 + 3600000), 'yyyy-MM-dd HH:mm:ss'); // an hour younger than d days
+    rows.splice(1);
+    for (let d = 40; d >= 25; d--) rows.push([at(d), 'f' + d, '', '', '', 'row ' + d]);
+    let fail = 1; env.sheetDeleteFail = () => fail-- > 0;   // the copy is made, then taking the rows out fails
+    env.run('runVoiceInbox');
+    const archId = Object.keys(env.sheets).find(id => env.drive.files[id] && env.drive.files[id].name === 'NW Inbox log archive');
+    ok(env.sheets[archId].rows.length === 11 && logSheet(env).filter(r => /^row/.test(r[5])).length === 16, 'taking the rows out failed: they are in both, none lost');
+    env.advance(24 * 3600000); env.run('runVoiceInbox');
+    const archRows = env.sheets[archId].rows.slice(1).map(r => r[5]);
+    ok(archRows.length === new Set(archRows).size, 'next day: no row is copied twice → ' + archRows.length);
+    eq(archRows, ['row 40', 'row 39', 'row 38', 'row 37', 'row 36', 'row 35', 'row 34', 'row 33', 'row 32', 'row 31', 'row 30'], 'the archive is in order');
+    ok(!logSheet(env).some(r => ['row 40', 'row 31', 'row 30'].includes(r[5])), 'the copied rows are taken out of the log, and the row that is now 31 days old is moved too');
+  }
+}
+
 // scripts/consolidate-test.js loads this file for the sandbox and the fakes below; the checks run only when it is started directly.
 if (require.main === module) {
   partDec12Late();
   partDec12Unreadable();
   partDec12Partial();
+  partDec12Log();
   partVoiceFixes();
   partReviewFixes40();
   part1();

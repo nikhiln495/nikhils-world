@@ -137,8 +137,86 @@ function nwiLogSheet_() {
 }
 function nwiLog_(file, minutes, inTok, outTok, status) {
   try {
+    if (!nwiLogOnce_(file, status)) return;
     nwiLogSheet_().appendRow([nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm:ss'), file, minutes === '' ? '' : Math.round(minutes * 10) / 10, inTok, outTok, status]);
   } catch (e) { Logger.log('log sheet failed: ' + e.message); }
+}
+
+// Dec 12, 2026: the log had grown to about 66,000 rows, mostly rows that say nothing new. The same status for the same file is
+// written once a day (a memo waiting on the daily allowance was logged every 15 minutes; so was "another run is going").
+function nwiLogOnce_(file, status) {
+  var day = nwiFmt_(new Date(), 'yyyy-MM-dd'), h = nwiSortHash_(String(file) + '|' + String(status)).slice(0, 10);
+  var seen = nwiJson_('NWI_LOG_TODAY', {});
+  if (seen.day !== day || !seen.h) seen = { day: day, h: [] };
+  if (seen.h.indexOf(h) >= 0) return false;
+  seen.h.push(h);
+  if (seen.h.length > 500) seen.h = seen.h.slice(-500);
+  try { nwiSet_('NWI_LOG_TODAY', JSON.stringify(seen)); } catch (e) { /* the row is written anyway */ }
+  return true;
+}
+
+// Dec 12, 2026: rows older than 30 days move to the spreadsheet "NW Inbox log archive" (next to the log), once a day, at most 5,000
+// rows a run. The rows are copied, read back and compared; only then are they taken out of the log. If a run stops between the two,
+// NWI_LOG_ARCHIVE_PENDING says what was copied, and the next run finishes it without copying anything twice. No row is lost.
+var NWI_LOG_KEEP_DAYS = 30, NWI_LOG_ARCHIVE_MAX = 5000, NWI_LOG_ARCHIVE_TITLE = 'NW Inbox log archive';
+var NWI_LOG_HEAD = ['time', 'file', 'minutes', 'input tokens', 'output tokens', 'status'];
+function nwiLogArchiveSheet_(logId) {
+  var id = nwiProp_('NW_LOG_ARCHIVE_ID'), ss = null;
+  if (id) { try { ss = SpreadsheetApp.openById(id); } catch (e) { ss = null; } }
+  if (!ss) {
+    var it = DriveApp.getFilesByName(NWI_LOG_ARCHIVE_TITLE);
+    while (it.hasNext()) { var f = it.next(); if (f.getMimeType() === 'application/vnd.google-apps.spreadsheet') { ss = SpreadsheetApp.openById(f.getId()); break; } }
+  }
+  if (!ss) {
+    ss = SpreadsheetApp.create(NWI_LOG_ARCHIVE_TITLE);
+    ss.getSheets()[0].appendRow(NWI_LOG_HEAD);
+    try { DriveApp.getFileById(ss.getId()).moveTo(DriveApp.getFileById(logId).getParents().next()); } catch (e) { /* stays in My Drive */ }
+  }
+  nwiSet_('NW_LOG_ARCHIVE_ID', ss.getId());
+  return ss.getSheets()[0];
+}
+function nwiLogRowsSig_(rows) {
+  return nwiSortHash_(JSON.stringify(rows.map(function (r) { return r.map(function (c) { return nwiIsDate_(c) ? c.toISOString() : String(c); }); })));
+}
+function nwiIsDate_(v) { return Object.prototype.toString.call(v) === '[object Date]'; }
+function nwiLogRowTime_(v) {
+  if (nwiIsDate_(v)) return v.getTime();
+  var s = String(v || '');
+  if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) return NaN;
+  try { return Utilities.parseDate(s, nwiTz_(), 'yyyy-MM-dd HH:mm:ss').getTime(); } catch (e) { return NaN; }
+}
+function nwiArchiveLog_() {
+  var day = nwiFmt_(new Date(), 'yyyy-MM-dd'), pend = nwiJson_('NWI_LOG_ARCHIVE_PENDING', null);
+  if (!pend && nwiProp_('NWI_LOG_ARCHIVE_DAY') === day) return;
+  var log = nwiLogSheet_(), logId = nwiProp_('NW_LOG_SHEET_ID'), arch = null, W = NWI_LOG_HEAD.length; // the archive is made only when a row moves
+  if (pend) {
+    arch = nwiLogArchiveSheet_(logId);
+    var copied = arch.getLastRow() >= pend.at + pend.n ? arch.getRange(pend.at + 1, 1, pend.n, W).getValues() : [];
+    if (copied.length && nwiLogRowsSig_(copied) === pend.sig) {
+      var still = log.getLastRow() >= pend.n + 1 ? log.getRange(2, 1, pend.n, W).getValues() : [];
+      if (still.length && nwiLogRowsSig_(still) === pend.sig) log.deleteRows(2, pend.n);
+    }
+    PropertiesService.getScriptProperties().deleteProperty('NWI_LOG_ARCHIVE_PENDING');
+  }
+  var last = log.getLastRow();
+  if (last < 2) { nwiSet_('NWI_LOG_ARCHIVE_DAY', day); return; }
+  var cutoff = Date.now() - NWI_LOG_KEEP_DAYS * 86400000, look = Math.min(last - 1, NWI_LOG_ARCHIVE_MAX), times = log.getRange(2, 1, look, 1).getValues(), k = 0;
+  while (k < times.length) { var t = nwiLogRowTime_(times[k][0]); if (!(t < cutoff)) break; k++; } // the log is in time order; stop at the first newer (or unreadable) time
+  if (!k) { nwiSet_('NWI_LOG_ARCHIVE_DAY', day); return; }
+  arch = arch || nwiLogArchiveSheet_(logId);
+  var vals = log.getRange(2, 1, k, W).getValues(), at = arch.getLastRow(), sig = nwiLogRowsSig_(vals);
+  nwiSet_('NWI_LOG_ARCHIVE_PENDING', JSON.stringify({ at: at, n: k, sig: sig }));
+  arch.getRange(at + 1, 1, k, W).setValues(vals);
+  if (nwiLogRowsSig_(arch.getRange(at + 1, 1, k, W).getValues()) !== sig) {
+    PropertiesService.getScriptProperties().deleteProperty('NWI_LOG_ARCHIVE_PENDING');
+    nwiSet_('NWI_LOG_ARCHIVE_DAY', day);
+    nwiLog_('log archive', '', '', '', 'the copy to ' + NWI_LOG_ARCHIVE_TITLE + ' did not read back the same; nothing was taken out of the log (tried again tomorrow)');
+    return;
+  }
+  log.deleteRows(2, k);
+  PropertiesService.getScriptProperties().deleteProperty('NWI_LOG_ARCHIVE_PENDING');
+  if (k < NWI_LOG_ARCHIVE_MAX) nwiSet_('NWI_LOG_ARCHIVE_DAY', day);
+  nwiLog_('log archive', '', '', '', 'moved ' + k + ' row' + (k === 1 ? '' : 's') + ' older than ' + NWI_LOG_KEEP_DAYS + ' days to ' + NWI_LOG_ARCHIVE_TITLE);
 }
 
 // Every row of "NW Inbox log" (the heading row first), for the catch-up and the archive (Dec 12, 2026).
