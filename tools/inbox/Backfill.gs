@@ -179,7 +179,7 @@ function nwiBackfillStep_() {
     var needSort = sortOn && !(done[r.k] || queued[r.k] || r.ids.some(function (id) { return done[id] || queued[id]; }));
     if (needSort && r.nosort) { nwiLog_(r.k, '', '', '', 'backfill: not sorted: file name unknown (a recording in parts)'); needSort = false; }
     if (!needBd && !needSort) { already++; continue; }
-    var item = { ids: r.ids, at: r.at, first: now, last: now - settle - 1000 };
+    var item = { ids: r.ids, at: r.at, first: now, last: now - settle - 1000, ready: true };
     var size = JSON.stringify(item).length + r.k.length + 10;
     if (needSort) {
       if (size > NWI_BACKFILL_QUEUE_CHARS) { // can never fit: its Brain Dump line still goes in

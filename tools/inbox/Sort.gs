@@ -35,23 +35,29 @@ function nwiSortCfg_(name) {
 
 // ── The queue: one item per recording (its parts together), sorted once it has settled ──
 // SORT_QUEUE = { "<recording>": { ids: [file ids, in part order], nums: { "<file id>": part n }, at: ISO recorded, first: ms, last: ms,
-//   single?: true (one file, no parts), final?: true (its last part is known to be the last), tries? } }
-// Nov 30, 2026: a recording in parts is sorted at once only when its last part is known to be the last: Recly cuts a recording into
-// parts of one full length, so a part more than NWI_SORT_SHORT_S seconds shorter than part 1, with every part before it written, ends
-// it. Otherwise it waits SORT_SETTLE_MINUTES after its newest part. (Nov 29 to 30 it was sorted once the parts seen so far were all
-// written, so parts 1 and 2 could be sorted before part 3 was uploaded, and part 3 was then sorted again on its own.) A recording is
-// sorted once: a part that comes after it was sorted is logged and has a line under it, and is not sorted.
-var NWI_SORT_SHORT_S = 5;
+//   single?: true (one file, no parts), ready?: true (the backfill: sort at once), late?: [file ids of parts that came after the
+//   recording was sorted], tries? } }
+// Dec 12, 2026 (the Dec 6 late parts): a recording in parts is sorted only once it has been quiet for SORT_QUIET_MINUTES (default 60)
+// since its newest part was written, and while no part of it that was seen in Drive is still being transcribed (up to 6 hours after
+// its first part). Until then it was sorted at once when its highest part so far was more than 5 seconds shorter than part 1 (a rule
+// that did not look at the parts already seen in Drive, so a part 2 a few seconds short ended a 4-part recording), else 20 minutes
+// (SORT_SETTLE_MINUTES) after its newest part was written; a Recly recording uploads one part per part length, and the worker takes
+// two parts at a time, so parts 3 and 4 were written more than 20 minutes after part 2.
+// A part that still comes after its recording was sorted is sorted with it again: the whole recording is read, and only items quoted
+// from the late part are filed (ids come from the recording and the words, so nothing is filed twice). The line under that part says so.
+var NWI_SORT_QUIET_DEFAULT = 60;
+var NWI_SORT_INFLIGHT_MAX_MS = 6 * 3600000;
+function nwiSortQuietMs_() {
+  var v = Number(nwiProp_('SORT_QUIET_MINUTES'));
+  return (isFinite(v) && v >= 0 && nwiProp_('SORT_QUIET_MINUTES') !== null ? v : NWI_SORT_QUIET_DEFAULT) * 60000;
+}
 function nwiSortQueue_(f, part, skip) {
   if (nwiSortCfg_('SORT_ENABLED') === 'false') return;
   if (skip) { nwiLog_(f.name, '', '', '', 'sort: not sorted (' + skip + (/ /.test(skip) ? ')' : ' memo)')); return; }
   var done = nwiGetList_('SORT_DONE'), key = part ? part.base : f.id;
-  if (done.indexOf(key) >= 0 || done.indexOf(f.id) >= 0) {
-    if (part && done.indexOf(key) >= 0 && done.indexOf(f.id) < 0) {
-      nwiLog_(f.name, '', '', '', 'sort: not sorted: part ' + part.n + ' came after its recording was sorted');
-      try { nwiSortNote_({ ids: [f.id] }, '(not sorted into Nikhil\'s World: this part came after its recording was sorted; add anything from it in the app)'); } catch (e) { /* the log has it */ }
-      done.push(f.id); nwiSetList_('SORT_DONE', done.slice(-NWI_LIST_KEEP));
-    }
+  if (done.indexOf(f.id) >= 0) return;            // this file was sorted already (a retry)
+  if (done.indexOf(key) >= 0) {
+    if (part) nwiSortQueueLate_(f, part);         // a part that came after its recording was sorted
     return;
   }
   var q = nwiJson_('SORT_QUEUE', {});
@@ -61,20 +67,61 @@ function nwiSortQueue_(f, part, skip) {
   // The parts in number order (Nov 30, 2026: they were in the order they were written, so a part that finished first was read first).
   it.nums = it.nums || {}; it.nums[f.id] = part ? part.n : 1;
   it.ids.sort(function (a, b) { return (it.nums[a] || 0) - (it.nums[b] || 0); });
-  if (fresh || !it.last) it.last = Date.now();   // the settle time counts from the newest part (a retry of a part queued already does not move it)
+  if (fresh || !it.last) it.last = Date.now();   // the quiet time counts from the newest part (a retry of a part queued already does not move it)
   it.single = !part;
-  it.final = !!part && nwiSortLastKnown_(part.base, it);
-  delete it.total;
+  if (it.late && fresh && part) it.late.push(f.id);
+  delete it.total; delete it.final;
   q[key] = it;
   nwiSortSave_(q);
 }
-// True when every part from 1 to the highest one queued is in, and that highest part is shorter than part 1 (VOICE_PARTS durs).
-function nwiSortLastKnown_(base, it) {
-  var rec = nwiJson_('VOICE_PARTS', {})[base], durs = (rec && rec.durs) || {}, have = {}, top = 0;
-  Object.keys(it.nums || {}).forEach(function (id) { have[it.nums[id]] = 1; top = Math.max(top, it.nums[id]); });
-  if (top < 2) return false;
-  for (var k = 1; k <= top; k++) if (!have[k]) return false;
-  return Number(durs[1]) > 0 && Number(durs[top]) > 0 && Number(durs[top]) < Number(durs[1]) - NWI_SORT_SHORT_S;
+// A late part: the recording goes back in the queue with every part it is known to have (part 1 first, so work and private are
+// checked on the whole recording), and the late part named, so only what it says is filed.
+function nwiSortQueueLate_(f, part) {
+  var key = part.base, q = nwiJson_('SORT_QUEUE', {}), it = q[key];
+  var known = nwiSortPartIds_(part, f);
+  if (!it) {
+    it = { ids: [], nums: {}, at: (f.recorded || new Date()).toISOString(), first: Date.now(), late: [] };
+    nwiLog_(f.name, '', '', '', 'sort: part ' + part.n + ' came after its recording was sorted; it is sorted with its recording, and only what is new is filed');
+  }
+  it.late = it.late || [];
+  if (it.late.indexOf(f.id) < 0) it.late.push(f.id);
+  Object.keys(known).forEach(function (n) { var id = known[n]; if (it.ids.indexOf(id) < 0) it.ids.push(id); it.nums[id] = Number(n); });
+  it.ids.sort(function (a, b) { return (it.nums[a] || 0) - (it.nums[b] || 0); });
+  it.last = Date.now(); it.single = false;
+  q[key] = it;
+  nwiSortSave_(q);
+}
+// The file ids of a recording's parts, by part number: what VOICE_PARTS remembers, else the same file name with another part number
+// (Recly names them <base>_p001…, the same word after the number), found in Drive. Always includes this part.
+function nwiSortPartIds_(part, f) {
+  var out = {}, rec = nwiJson_('VOICE_PARTS', {})[part.base];
+  if (rec && rec.ids) Object.keys(rec.ids).forEach(function (n) { out[n] = rec.ids[n]; });
+  out[part.n] = f.id;
+  var m = /^(.*_p)(\d{2,4})(.*)$/.exec(f.name || '');
+  if (m) {
+    for (var n = 1; n < part.n; n++) {
+      if (out[n]) continue;
+      var name = m[1] + ('0000' + n).slice(-m[2].length) + m[3];
+      try { var it = DriveApp.getFilesByName(name); while (it.hasNext()) { var x = it.next(); if (!x.isTrashed || !x.isTrashed()) { out[n] = x.getId(); break; } } } catch (e) { /* not found: left out */ }
+    }
+  }
+  return out;
+}
+// Parts of this recording seen in Drive that are not written yet: a part still at the worker (NWI_CLOUD_…), or a part count higher
+// than the parts queued (VOICE_PARTS total, from the file names listed in a run).
+function nwiSortInFlight_(key, it) {
+  var props = PropertiesService.getScriptProperties().getProperties(), busy = false;
+  Object.keys(props).forEach(function (k) {
+    if (busy || k.indexOf('NWI_CLOUD_') !== 0) return;
+    var s; try { s = JSON.parse(props[k]); } catch (e) { return; }
+    if (!s || s.phase === 'held') return;
+    var p = nwiPartOf_(s.name || '');
+    if (p && p.base === key && (it.ids || []).indexOf(k.slice('NWI_CLOUD_'.length)) < 0) busy = true;
+  });
+  if (busy) return true;
+  var rec = nwiJson_('VOICE_PARTS', {})[key], top = 0;
+  Object.keys(it.nums || {}).forEach(function (id) { top = Math.max(top, it.nums[id]); });
+  return !!(rec && Number(rec.total) > top);
 }
 function nwiSortSave_(q) {
   var keys = Object.keys(q).sort(function (a, b) { return q[a].last - q[b].last; });
@@ -90,14 +137,16 @@ function nwiSortSave_(q) {
 function nwiSortRun_(settleMs) {
   if (nwiSortCfg_('SORT_ENABLED') === 'false') return;
   var q = nwiJson_('SORT_QUEUE', {});
-  var settle = settleMs !== undefined ? settleMs : Number(nwiSortCfg_('SORT_SETTLE_MINUTES')) * 60000;
+  var quiet = nwiSortQuietMs_();
   var keys = Object.keys(q).sort(function (a, b) { return q[a].last - q[b].last; });
   for (var i = 0; i < keys.length; i++) {
     if (NWI_DEADLINE && Date.now() > NWI_DEADLINE) break;
     var key = keys[i], it = q[key];
     if (!it) continue;
-    var wait = settleMs !== undefined ? settle : (it.single || it.final ? 0 : settle);
-    if (Date.now() - it.last < wait) continue;
+    if (settleMs === undefined && !it.single && !it.ready) {
+      if (Date.now() - it.last < quiet) continue;
+      if (Date.now() - it.first < NWI_SORT_INFLIGHT_MAX_MS && nwiSortInFlight_(key, it)) continue;
+    }
     var res;
     try { res = nwiSortOne_(key, it); }
     catch (e) { res = { error: e.message }; }
@@ -115,7 +164,7 @@ function nwiSortRun_(settleMs) {
     nwiSetList_('SORT_DONE', done.slice(-NWI_LIST_KEEP));
     delete q[key];
     nwiSortSave_(q);
-    nwiSortPlan_(key, null);
+    nwiSortPlan_(nwiSortPlanKey_(key, it), null);
   }
 }
 // Run by hand from the editor: sorts every waiting recording now, without waiting for it to settle.
@@ -124,6 +173,47 @@ function sortVoiceNow() {
   if (!lock.tryLock(30000)) { Logger.log('A voice run is going; try again in a minute.'); return; }
   try { NWI_DEADLINE = Date.now() + NWI_RUN_BUDGET_MS; nwiSortRun_(0); } finally { lock.releaseLock(); }
   Logger.log('Waiting to be sorted: ' + Object.keys(nwiJson_('SORT_QUEUE', {})).length);
+}
+
+// Run by hand once after installing the Dec 12, 2026 fixes: finds earlier voice parts that were never filed and puts them back in line.
+//   1. parts that came after their recording was sorted ("not sorted: part 3 came after its recording was sorted" in NW Inbox log): each
+//      is queued again with its recording, and only what it says is filed;
+//   2. parts whose audio file could not be found ("pending source unavailable"): each goes on the waiting list (Cloud Bridge.gs).
+// Safe to run twice: a part handled once is remembered (SORT_LATE_REDONE), and the ids keep anything from being filed twice.
+function catchUpVoiceParts() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { Logger.log('A voice run is going; try again in a minute.'); return; }
+  var report = [];
+  try {
+    var rows = nwiLogRows_();
+    var late = nwiSortCatchUpLate_(rows);
+    report.push('Late parts put back in line to be sorted with their recording: ' + late.queued + (late.names.length ? ' (' + late.names.join(', ') + ')' : '') +
+      (late.missing.length ? '. Not found in Drive: ' + late.missing.join(', ') : '') + (late.already ? '. Already done before: ' + late.already : '') + '.');
+    var w = nwiCloudSweepUnavailable_(rows);
+    report.push('Parts whose file could not be read, now on the waiting list: ' + w.added + (w.names.length ? ' (' + w.names.join(', ') + ')' : '') +
+      '. Waiting in all: ' + w.waiting + '.');
+    report.push('The voice timer sorts the late parts within the hour (or run sortVoiceNow). Nothing was deleted.');
+  } finally { lock.releaseLock(); }
+  Logger.log(report.join('\n'));
+  return report;
+}
+function nwiSortCatchUpLate_(rows) {
+  var out = { queued: 0, names: [], missing: [], already: 0 }, seen = {}, redone = nwiGetList_('SORT_LATE_REDONE');
+  (rows || []).forEach(function (r) {
+    var name = String(r[1] || ''), m = /not sorted: part (\d+) came after its recording was sorted/.exec(String(r[5] || ''));
+    if (!m || !name || seen[name]) return;
+    seen[name] = 1;
+    var part = nwiPartOf_(name);
+    if (!part) return;
+    var file = null;
+    try { var it = DriveApp.getFilesByName(name); while (it.hasNext()) { var x = it.next(); if (!x.isTrashed || !x.isTrashed()) { file = x; break; } } } catch (e) { file = null; }
+    if (!file) { out.missing.push(name); return; }
+    if (redone.indexOf(file.getId()) >= 0) { out.already++; return; }
+    nwiSortQueueLate_({ id: file.getId(), name: name, recorded: nwiRecordedDate_(name, file.getLastUpdated()) }, part);
+    redone.push(file.getId()); out.queued++; out.names.push(name);
+  });
+  nwiSetList_('SORT_LATE_REDONE', redone.slice(-NWI_LIST_KEEP));
+  return out;
 }
 
 // Run by hand once after installing: reads Nikhil's World and asks Gemini about one made-up line. Writes nothing.
@@ -140,28 +230,60 @@ function checkVoiceSorting() {
 }
 
 // ── One recording ──
+// The name its saved plan is kept under: a late part's sort has its own (the first plan was removed when the recording was done).
+function nwiSortPlanKey_(key, it) { return it && it.late && it.late.length ? key + '#late:' + it.late.join(',') : key; }
 function nwiSortOne_(key, it) {
-  var blocks = [], missing = 0, found = nwiFindMemoBlocks_(it.ids); // the current transcript doc first, then the earlier ones
-  it.ids.forEach(function (id) { if (found[id]) blocks.push(found[id].text); else missing++; });
+  var blocks = [], lateBlocks = [], missing = 0, found = nwiFindMemoBlocks_(it.ids); // the current transcript doc first, then the earlier ones
+  var late = it.late || [];
+  it.ids.forEach(function (id) { if (found[id]) { blocks.push(found[id].text); if (late.indexOf(id) >= 0) lateBlocks.push(found[id].text); } else missing++; });
   if (missing && Date.now() - it.first < 6 * 3600000) return { wait: true };
   if (!blocks.length) return { error: 'its transcript is not in the transcript doc' };
+  var lateLine = function (inner) {
+    var ns = late.map(function (id) { return (it.nums || {})[id]; }).filter(function (n) { return n; }).sort(function (a, b) { return a - b; });
+    var which = ns.length > 1 ? 'parts ' + ns.slice(0, -1).join(', ') + ' and ' + ns[ns.length - 1] + ' came' : 'part ' + (ns[0] || '') + ' came';
+    return '(sorted into Nikhil\'s World: ' + which + ' after the rest was sorted; from it: ' + inner + ')';
+  };
+  var note = function (line) { nwiSortNote_(late.length ? { ids: late } : it, line); };
+  if (late.length) {
+    // Work and private are said in part 1: without it, a late part is not sorted.
+    var one = it.ids.filter(function (id) { return (it.nums || {})[id] === 1 && found[id]; })[0];
+    var rec = nwiJson_('VOICE_PARTS', {})[key];
+    if (!one && !(rec && rec.n1 !== false && rec.tag && rec.tag !== 'unknown')) {
+      note('(not sorted into Nikhil\'s World: this part came after its recording was sorted, and part 1 was not found, so it is not known whether the memo is work)');
+      nwiLog_(key, '', '', '', 'sort: late part not sorted: part 1 not found');
+      return { done: true };
+    }
+    if (rec && (rec.tag === 'work' || rec.tag === 'private')) { note('(not sorted into Nikhil\'s World: ' + rec.tag + ' memo)'); return { done: true }; }
+  }
   var text = nwiSortText_(blocks);
-  if (!text) { nwiSortNote_(it, '(sorted into Nikhil\'s World: nothing to file)'); return { done: true }; }
+  if (!text) { note(late.length ? lateLine('nothing new to file') : '(sorted into Nikhil\'s World: nothing to file)'); return { done: true }; }
   // Checked again here, whatever put it in the queue (the voice run, the backfill, by hand): a work or private memo never reaches Firestore.
   var said = text.split('\n'), skip = nwiIsWorkMemo_(said) ? 'work' : nwiSpokenTag_(said) === 'private' ? 'private' : '';
-  if (skip) { nwiSortNote_(it, '(not sorted into Nikhil\'s World: ' + skip + ' memo)'); nwiLog_(key, '', '', '', 'sort: not sorted (' + skip + ' memo)'); return { done: true }; }
+  if (skip) { note('(not sorted into Nikhil\'s World: ' + skip + ' memo)'); nwiLog_(key, '', '', '', 'sort: not sorted (' + skip + ' memo)'); return { done: true }; }
   var when = new Date(it.at);
-  var ctx = nwiSortContext_(when);
+  var ctx = nwiSortContext_(when, text);
   // The first answer is saved (SORT_PLAN_<hash>) before anything is filed, and a retry files from it: asking again could give the
   // items in another order or new ones (Nov 30, 2026).
-  var plan = nwiSortPlan_(key), asked = plan ? { out: plan, usage: {} } : nwiSortAsk_(text, when, ctx, key);
-  if (!plan) nwiSortPlan_(key, asked.out);
-  var filed = nwiSortFile_(asked.out, text, when, ctx, key, it.ids[0]);
-  var note = nwiSortSummary_(filed);
-  nwiSortNote_(it, note);
+  var pk = nwiSortPlanKey_(key, it), plan = nwiSortPlan_(pk), asked = plan ? { out: plan, usage: {} } : nwiSortAsk_(text, when, ctx, pk);
+  if (!plan) nwiSortPlan_(pk, asked.out);
+  var out = asked.out;
+  // A late part: only the items whose words are in the late part (the rest were filed, or left out, when the recording was sorted).
+  if (late.length) out = nwiSortOnlyFrom_(out, nwiSortText_(lateBlocks));
+  var filed = nwiSortFile_(out, text, when, ctx, key, it.ids[0]);
+  var line = nwiSortSummary_(filed);
+  if (late.length) line = lateLine(line.slice('(sorted into Nikhil\'s World: '.length, -1).replace(/^nothing to file/, 'nothing new to file'));
+  note(line);
   var u = asked.usage || {};
-  nwiLog_(key, '', u.promptTokenCount || '', u.candidatesTokenCount || '', 'sort: ' + note);
+  if (!/^\(sorted into Nikhil's World: nothing to file\)$/.test(line)) nwiLog_(key, '', u.promptTokenCount || '', u.candidatesTokenCount || '', 'sort: ' + line);
   return { done: true };
+}
+// The answer's items that quote the given words (a late part's text).
+function nwiSortOnlyFrom_(out, words) {
+  var o = {};
+  ['joys', 'predictions', 'outcomes', 'wrong', 'reps'].forEach(function (k) {
+    o[k] = ((out && out[k]) || []).filter(function (x) { return x && nwiSortQuoted_(x.quote, words); });
+  });
+  return o;
 }
 
 // The saved plan of one recording: read (no value), save (value), or remove (null).
@@ -465,7 +587,9 @@ function nwiSortNote_(it, line) {
   var body = doc.getBody(), at = body.getChildIndex(p) + 1;
   // Already there (a run stopped after writing it, before the queue was saved): not written again (Nov 30, 2026).
   var next = at < body.getNumChildren() ? body.getChild(at) : null, nextText = next && next.getText ? next.getText() : '';
-  if (nextText === line || (/^\(sorted into Nikhil's World/.test(line) && /^\(sorted into Nikhil's World/.test(nextText))) return;
+  // A late part's line (Dec 12, 2026) is matched exactly: the recording's own line may sit right under the late part.
+  var lateLine = / after the rest was sorted; from it: /.test(line);
+  if (nextText === line || (!lateLine && /^\(sorted into Nikhil's World/.test(line) && /^\(sorted into Nikhil's World/.test(nextText) && !/ after the rest was sorted; from it: /.test(nextText))) return;
   var np = at >= body.getNumChildren() ? body.appendParagraph(line) : body.insertParagraph(at, line);
   np.setHeading(DocumentApp.ParagraphHeading.NORMAL);
   doc.saveAndClose();

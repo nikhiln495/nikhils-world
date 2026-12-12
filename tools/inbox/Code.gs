@@ -141,6 +141,9 @@ function nwiLog_(file, minutes, inTok, outTok, status) {
   } catch (e) { Logger.log('log sheet failed: ' + e.message); }
 }
 
+// Every row of "NW Inbox log" (the heading row first), for the catch-up and the archive (Dec 12, 2026).
+function nwiLogRows_() { return nwiLogSheet_().getDataRange().getValues(); }
+
 // ── Setup: safe to run twice ──
 function setupInbox() {
   nwiPilotPreflight_();

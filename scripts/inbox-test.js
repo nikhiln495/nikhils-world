@@ -130,9 +130,23 @@ function makeEnv(opts = {}) {
 
   // Sheets
   const sheets = {};
+  // A sheet: appendRow, and (Dec 12, 2026) reading and moving rows: getDataRange, getRange(row, col, rows, cols), getLastRow, deleteRows.
+  const sheetObj = (id) => {
+    const sh = sheets[id], o = {
+      appendRow: (r) => { sh.rows.push(r.slice()); return o; },
+      getLastRow: () => sh.rows.length,
+      getDataRange: () => ({ getValues: () => sh.rows.map(r => r.slice()) }),
+      getRange: (row, col, nr, nc) => ({
+        getValues: () => sh.rows.slice(row - 1, row - 1 + (nr || 1)).map(r => { const x = r.slice(col - 1, col - 1 + (nc || 1)); while (x.length < (nc || 1)) x.push(''); return x; }),
+        setValues: (vals) => { vals.forEach((v, k) => { while (sh.rows.length < row + k) sh.rows.push([]); sh.rows[row - 1 + k] = v.slice(); }); },
+      }),
+      deleteRows: (start, count) => { sh.deletes = (sh.deletes || 0) + count; sh.rows.splice(start - 1, count); },
+    };
+    return o;
+  };
   const SpreadsheetApp = {
-    create: (name) => { const id = 'sh' + n++; sheets[id] = { rows: [] }; addFile({ id, name, mime: SHEET }); return { getId: () => id, getSheets: () => [{ appendRow: (r) => sheets[id].rows.push(r) }] }; },
-    openById: (id) => { if (!sheets[id]) throw new Error('no sheet'); return { getId: () => id, getSheets: () => [{ appendRow: (r) => sheets[id].rows.push(r) }] }; },
+    create: (name) => { const id = 'sh' + n++; sheets[id] = { rows: [] }; addFile({ id, name, mime: SHEET }); return { getId: () => id, getSheets: () => [sheetObj(id)] }; },
+    openById: (id) => { if (!sheets[id]) throw new Error('no sheet'); return { getId: () => id, getSheets: () => [sheetObj(id)] }; },
   };
 
   // Web calls: tests set env.route(call) -> { code, body, headers, bytes }
@@ -434,8 +448,10 @@ function partSort() {
     env.addAudio(SKI_A, SKI_TEXT_A, 300);
     env.addAudio(SKI_B, SKI_TEXT_B, 120);
     env.twoRuns();
-    // Nov 29: part 1 alone waits for part 2 (the recording has 2 parts); once both are written it is sorted as one recording, with no further wait.
-    ok(env.gemCalls.length === 1 && !('20261127T004500Z_Ski' in JSON.parse(env.props.SORT_QUEUE || '{}')) && env.run('(function () { return nwiGetList_("SORT_DONE").indexOf("20261127T004500Z_Ski") >= 0; })'), 'both parts are sorted as one recording, once the last part is written, with one Gemini call');
+    // Dec 12, 2026: a recording in parts waits until it has been quiet 60 minutes (it was sorted at once when part 2 was shorter than part 1).
+    ok(env.gemCalls.length === 0, 'both parts written: it waits for the recording to be quiet (Dec 12)');
+    env.advance(61 * 60000); env.run('runVoiceInbox');
+    ok(env.gemCalls.length === 1 && !('20261127T004500Z_Ski' in JSON.parse(env.props.SORT_QUEUE || '{}')) && env.run('(function () { return nwiGetList_("SORT_DONE").indexOf("20261127T004500Z_Ski") >= 0; })'), 'both parts are sorted as one recording, once it has been quiet 60 minutes, with one Gemini call');
     const g = env.gemCalls[0], user = g.body.contents[0].parts[0].text;
     ok(g.model === 'gemini-3.5-flash-lite' && g.headers.Authorization === 'Bearer gas-token' && g.body.generationConfig.responseMimeType === 'application/json' && g.body.generationConfig.temperature === 0, 'Gemini on Vertex (global, VERTEX_MODEL), as his account, JSON answer, temperature 0');
     ok(user.includes(SKI_TEXT_A.split('\n')[0]) && user.includes('the bathroom window') && !/Source audio|\(voice memo,|\(continued, part/.test(user), 'it gets the spoken words of both parts, without header and source lines');
@@ -765,7 +781,7 @@ function bfEnv(opts = {}) {
   // What the live script has already done: idLive fully, idHalf its Brain Dump line, idQ its place in the sort queue.
   env.props.VOICE_BD_WRITTEN_0 = 'idLive,idHalf';
   env.props.SORT_DONE_0 = '20261128T213000Z_Live'; // the live script's key for a Recly recording is its base name
-  env.props.SORT_QUEUE = JSON.stringify({ '20261128T215000Z_Q': { ids: ['idQ'], at: '2026-11-28T21:50:00.000Z', first: BF_NOW - 1800000, last: BF_NOW - 1500000 } });
+  env.props.SORT_QUEUE = JSON.stringify({ '20261128T215000Z_Q': { ids: ['idQ'], at: '2026-11-28T21:50:00.000Z', first: BF_NOW - 4200000, last: BF_NOW - 3900000 } }); // queued over an hour ago (quiet time since Dec 12)
   return env;
 }
 const bdHeads = (env) => env.bd.children.filter(c => c.heading === 'HEADING1').map(c => c.text);
@@ -1028,8 +1044,8 @@ function partVoiceFixes() {
     const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
     env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
     env.addAudio(MONO(1), 'Part one words here.', 300); env.addAudio(MONO(2), 'Part two words here.', 300); env.addAudio(MONO(3), 'Part three words here.', 120);
-    env.twoRuns();
-    ok(sortedLines(env).length === 1 && /nothing to file/.test(sortedLines(env)[0]), 'a recording whose parts are all written is sorted at once, as one recording');
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    ok(sortedLines(env).length === 1 && /nothing to file/.test(sortedLines(env)[0]), 'a recording whose parts are all written is sorted as one recording once it has been quiet 60 minutes (Dec 12: no longer at once)');
     const e2 = sortEnv({ now: '2026-11-29T21:00:00Z' });
     e2.sortAnswer = env.sortAnswer;
     e2.addAudio(MONO(1), 'Part one words here.', 300); e2.addAudio(MONO(2), 'Part two words here.', 300);
@@ -1037,7 +1053,9 @@ function partVoiceFixes() {
     e2.twoRuns();
     ok(sortedLines(e2).length === 0, 'two of three parts written: it waits the settle time for the third');
     e2.advance(21 * 60000); e2.run('runVoiceInbox');
-    ok(sortedLines(e2).length === 1, 'and sorts after the settle time if the third never comes');
+    ok(sortedLines(e2).length === 0, 'Dec 12: 21 minutes is not enough (a part seen but not written keeps it waiting)');
+    e2.advance(6 * 3600000); e2.run('runVoiceInbox');
+    ok(sortedLines(e2).length === 1, 'and sorts after at most 6 hours if the third never comes');
   }
   {
     const env = sortEnv({ now: '2026-11-29T21:00:00Z', props: { SORT_SETTLE_MINUTES: '0' } });
@@ -1055,7 +1073,7 @@ function partVoiceFixes() {
     env.props.VOICE_PARTS = JSON.stringify({ '20261129T203609Z_watch_01M8MGBD': { id: 'x', tag: '', labels: null, at: Date.now(), total: 3, durs: {} } });
     env.twoRuns();
     ok(sortedLines(env).length === 0, 'two of three parts are written: waiting');
-    env.advance(21 * 60000); delete env.props.WORKER_BUCKET;  // the voice step now stops (worker not set)
+    env.advance(6 * 3600000 + 60000); delete env.props.WORKER_BUCKET;  // the voice step now stops (worker not set); Dec 12: 6 hours, a part seen in Drive is missing
     let stopped = null; try { env.run('runVoiceInbox'); } catch (e) { stopped = e; }
     ok(stopped && /Cloud worker not configured/.test(stopped.message), 'the stop is still thrown, so the run shows as failed');
     ok(sortedLines(env).length === 1 && env.logRows().some(r => /voice step stopped: Cloud worker not configured/.test(r[5])), 'when the voice step stops, the queue is still sorted and the log says why');
@@ -1145,7 +1163,7 @@ function partReviewFixes40() {
     ok(env.logRows().some(r => r[1] === b.name && /waiting for part 1/.test(r[5])), 'the log says it waits for part 1');
     const a = env.addAudio(MONO(1), 'Speaker 1: Joy, first part words.\nSpeaker 2: Yes.', 300);
     env.gemReply = (c) => /sections, each on its own/.test(c.body.systemInstruction.parts[0].text) ? { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ mapping: [{ local: 'Speaker 1', global: 'Speaker 1', confidence: 0.95 }] }) }] } }] } } : null;
-    env.twoRuns();
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
     const auto = env.auto(), i = auto.findIndex(x => /first part words/.test(x));
     ok(auto[i] && /^\(voice memo, 11:36 AM, 5 min 0 s, part 1 of 2,/.test(auto[i]) && /^\(continued, part 2 of 2, 11:41 AM, 3 min 20 s\)/.test(auto[i + 1] || ''), 'part 1 has the header; part 2 is written under it as part 2 → ' + JSON.stringify(auto.slice(1, 3).map(x => x.split('\n')[0])));
     ok(/Nikhil: second part words/.test(auto[i + 1] || ''), 'part 2 uses part 1\'s labels (the tag speaker is Nikhil)');
@@ -1163,7 +1181,7 @@ function partReviewFixes40() {
     ok(env.logRows().some(r => /part 1 never arrived/.test(r[5])), 'the log says why');
   }
 
-  console.log('\n[R40-C2. Sort timing: at once only when the last part is known to be last; else SORT_SETTLE_MINUTES after the newest part; never twice]');
+  console.log('\n[R40-C2. Sort timing (changed Dec 12): once the recording has been quiet 60 minutes; a late part is sorted with its recording; never twice]');
   {
     const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
     env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
@@ -1174,7 +1192,9 @@ function partReviewFixes40() {
     env.advance(10 * 60000);
     const c = env.addAudio(MONO(3), 'Part three words here.', 120);
     env.twoRuns();
-    ok(sorts().length === 1 && sortedLines(env).length === 1, 'part 3 arrives 10 minutes later, shorter than part 1 (so it is the last): one sort');
+    ok(sorts().length === 0, 'part 3 arrives 10 minutes later, shorter than part 1: Dec 12, still waiting for the recording to be quiet');
+    env.advance(61 * 60000); env.run('runVoiceInbox');
+    ok(sorts().length === 1 && sortedLines(env).length === 1, '...then one sort');
     const user = (sorts()[0] || { body: { contents: [{ parts: [{ text: '' }] }] } }).body.contents[0].parts[0].text;
     ok(['one', 'two', 'three'].every(w => user.includes('Part ' + w + ' words here.')), '...with all three parts');
     const done = env.run('(function () { return nwiGetList_("SORT_DONE"); })');
@@ -1188,15 +1208,15 @@ function partReviewFixes40() {
     const env = sortEnv({ now: '2026-11-29T21:00:00Z' });
     env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
     env.addAudio(MONO(1), 'Part one words here.', 300); env.addAudio(MONO(2), 'Part two words here.', 300);
-    env.twoRuns(); env.advance(19 * 60000); env.run('runVoiceInbox');
-    ok(sortedLines(env).length === 0, 'no part is known to be the last: still waiting 19 minutes after the newest part');
+    env.twoRuns(); env.advance(59 * 60000); env.run('runVoiceInbox');
+    ok(sortedLines(env).length === 0, 'still waiting 59 minutes after the newest part');
     env.advance(2 * 60000); env.run('runVoiceInbox');
-    ok(sortedLines(env).length === 1, '...and sorted once SORT_SETTLE_MINUTES (20) have passed');
+    ok(sortedLines(env).length === 1, '...and sorted once it has been quiet 60 minutes');
     const late = env.addAudio(MONO(3), 'A very late part three.', 60);
-    env.twoRuns(); env.advance(30 * 60000); env.twoRuns(); env.run('sortVoiceNow');
-    ok(env.gemCalls.filter(c => /sort one voice memo/.test(c.body.systemInstruction.parts[0].text)).length === 1, 'a part that comes after its recording was sorted is not sorted on its own (a recording is never sorted twice)');
-    ok(env.logRows().some(r => r[1] === late.name && /not sorted: part 3 came after its recording was sorted/.test(r[5])), 'the log says so');
-    ok(env.auto().some(x => /^\(not sorted into Nikhil's World: this part came after its recording was sorted/.test(x)), '...and so does a line under it');
+    env.twoRuns(); env.advance(61 * 60000); env.twoRuns(); env.run('sortVoiceNow');
+    ok(env.gemCalls.filter(c => /sort one voice memo/.test(c.body.systemInstruction.parts[0].text)).length === 2, 'Dec 12: a part that comes after its recording was sorted is sorted with it, once');
+    ok(env.logRows().some(r => r[1] === late.name && /part 3 came after its recording was sorted; it is sorted with its recording/.test(r[5])), 'the log says so');
+    ok(env.auto().some(x => /^\(sorted into Nikhil's World: part 3 came after the rest was sorted; from it: nothing new to file\)$/.test(x)), '...and so does a line under it');
   }
 
   console.log('\n[R40-C4/X7. A sort stopped after its line was written does not write it twice; a retry files from the first plan; ids come from the words]');
@@ -1490,8 +1510,114 @@ function part3() {
   }
 }
 
+
+// ── Dec 12, 2026: the fixes from the Dec 7 read of the logs. Each block was written to fail on the code before it. ──
+const sortCalls = (env) => env.gemCalls.filter(c => /sort one voice memo/.test(c.body.systemInstruction.parts[0].text));
+const sortUser = (c) => c.body.contents[0].parts[0].text;
+function partDec12Late() {
+  console.log('\n[D1. Why a recording counted as finished: a part 2 a few seconds short of part 1 ended it, and 20 minutes after the newest part was too short]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
+    env.addAudio(MONO(1), 'Part one words here.', 300); env.addAudio(MONO(2), 'Part two words here.', 290);
+    env.twoRuns();
+    ok(sortCalls(env).length === 0, 'parts 1 and 2 are written, part 2 is 10 s shorter than part 1: it is NOT taken as the last part (it was, on Dec 6)');
+    env.advance(25 * 60000);
+    ok((env.run('runVoiceInbox'), sortCalls(env).length === 0), '25 minutes after part 2 (more than the old 20): still waiting');
+    env.addAudio(MONO(3), 'Part three words here.', 300);
+    env.twoRuns(); env.advance(30 * 60000); env.run('runVoiceInbox');
+    ok(sortCalls(env).length === 0, 'part 3 came 25 minutes after part 2; 30 minutes after part 3 it is still waiting (quiet time 60 minutes)');
+    env.addAudio(MONO(4), 'Part four words here.', 120);
+    env.twoRuns(); env.advance(59 * 60000); env.run('runVoiceInbox');
+    ok(sortCalls(env).length === 0, '59 minutes after part 4: still waiting');
+    env.advance(2 * 60000); env.run('runVoiceInbox');
+    ok(sortCalls(env).length === 1 && ['one', 'two', 'three', 'four'].every(w => sortUser(sortCalls(env)[0]).includes('Part ' + w + ' words here.')), 'once the recording has been quiet 60 minutes it is sorted once, with all four parts');
+    ok(!env.logRows().some(r => /came after its recording was sorted/.test(r[5])), 'no part is late');
+  }
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z', props: { SORT_QUIET_MINUTES: '30' } });
+    env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
+    env.addAudio(MONO(1), 'Part one words here.', 300); env.addAudio(MONO(2), 'Part two words here.', 300);
+    env.twoRuns();
+    const vp = JSON.parse(env.props.VOICE_PARTS); vp['20261129T203609Z_watch_01M8MGBD'].total = 4; env.props.VOICE_PARTS = JSON.stringify(vp);
+    env.advance(31 * 60000); env.run('runVoiceInbox');
+    ok(sortCalls(env).length === 0, 'SORT_QUIET_MINUTES can be set (30 here); a part seen in Drive but not written yet (4 parts seen, 2 written) keeps it waiting after the quiet time');
+    env.advance(6 * 3600000); env.run('runVoiceInbox');
+    ok(sortCalls(env).length === 1, '...for at most 6 hours after its first part');
+  }
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = { joys: [{ what: 'a good walk', who: [], quote: 'we had a good walk together' }], predictions: [], outcomes: [], wrong: [], reps: [] };
+    env.addAudio('20261206 112000-AB12.m4a', 'Joy, we had a good walk together today.', 24);
+    env.twoRuns();
+    ok(sortedLines(env).length === 1, 'a memo that is one file is still sorted in the run that writes it');
+  }
+
+  console.log('\n[D2. A part that comes after its recording was sorted is sorted with it: only its new items are filed, and the line under it says so]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    const A = { what: 'making the garlic bread', who: [], quote: 'we were making the garlic bread and laughing' };
+    const B = { what: 'baking cookies with Sophie', who: ['Sophie'], quote: 'then we baked cookies with Sophie in the evening' };
+    env.sortAnswer = { joys: [A], predictions: [], outcomes: [], wrong: [], reps: [] };
+    env.addAudio(MONO(1), 'Joy, we were making the garlic bread and laughing.', 300); env.addAudio(MONO(2), 'Part two words here.', 300);
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    const voiceJoys = () => env.fsVal('practice_joy_2026_11').entries.concat((env.fsVal('practice_joy_2026_12') || { entries: [] }).entries).filter(e => e.source === 'voice');
+    ok(sortCalls(env).length === 1 && voiceJoys().length === 1, 'the recording is sorted (parts 1 and 2): one joy');
+    env.sortAnswer = { joys: [A, B], predictions: [], outcomes: [], wrong: [], reps: [] };
+    const c = env.addAudio(MONO(3), 'And then we baked cookies with Sophie in the evening.', 100);
+    env.twoRuns();
+    ok(!env.logRows().some(r => /not sorted: part 3 came after/.test(r[5])) && env.logRows().some(r => r[1] === c.name && /came after its recording was sorted; it is sorted with its recording/.test(r[5])), 'the late part is not dropped: the log says it is sorted with its recording');
+    env.advance(61 * 60000); env.run('runVoiceInbox');
+    ok(sortCalls(env).length === 2 && ['garlic bread', 'Part two words', 'cookies with Sophie'].every(w => sortUser(sortCalls(env)[1]).includes(w)), 'the whole recording is read again (parts 1, 2 and 3)');
+    eq(voiceJoys().map(e => e.what).sort(), [A.what, B.what].sort(), 'only the new joy is filed: the garlic bread joy is not filed twice');
+    const auto = env.auto(), i = auto.findIndex(x => x.endsWith('/d/' + c.id + '/view'));
+    eq(auto[i + 1], "(sorted into Nikhil's World: part 3 came after the rest was sorted; from it: Joys 1)", 'the line under part 3 says what was filed from it');
+    ok(!auto.some(x => /^\(not sorted into Nikhil's World: this part came after/.test(x)), 'no "not sorted" line');
+    env.advance(61 * 60000); env.twoRuns(); env.run('sortVoiceNow');
+    ok(sortCalls(env).length === 2 && voiceJoys().length === 2, 'nothing is sorted or filed again');
+  }
+
+  console.log('\n[D3. catchUpVoiceParts: the earlier late parts ("not sorted: part 3 came after …") are put back in line and filed]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    const B = { what: 'baking cookies with Sophie', who: ['Sophie'], quote: 'then we baked cookies with Sophie in the evening' };
+    env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
+    env.addAudio(MONO(1), 'Joy, we were making the garlic bread and laughing.', 300); env.addAudio(MONO(2), 'Part two words here.', 300);
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    const c = env.addAudio(MONO(3), 'And then we baked cookies with Sophie in the evening.', 100);
+    env.twoRuns();
+    // What the code before Dec 12 left: part 3 in SORT_DONE, the "not sorted" log row, no queue item; VOICE_PARTS gone after 3 days.
+    const q = JSON.parse(env.props.SORT_QUEUE || '{}'); delete q['20261129T203609Z_watch_01M8MGBD']; env.props.SORT_QUEUE = JSON.stringify(q);
+    env.run(`(function () { var d = nwiGetList_('SORT_DONE'); d.push(${JSON.stringify(c.id)}); nwiSetList_('SORT_DONE', d); })`);
+    env.props.VOICE_PARTS = '{}';
+    env.run(`(function () { nwiLog_(${JSON.stringify(c.name)}, '', '', '', 'sort: not sorted: part 3 came after its recording was sorted'); })`);
+    env.sortAnswer = { joys: [B], predictions: [], outcomes: [], wrong: [], reps: [] };
+    const r1 = env.run('(function () { return nwiSortCatchUpLate_(nwiLogRows_()); })');
+    ok(r1.queued === 1 && r1.names[0] === c.name, 'the part is found from the log row and put back in line');
+    env.run('sortVoiceNow');
+    const joys = env.fsVal('practice_joy_2026_11').entries.filter(e => e.source === 'voice');
+    ok(joys.length === 1 && joys[0].what === B.what, 'its joy is filed');
+    ok(['garlic bread', 'cookies with Sophie'].every(w => sortUser(sortCalls(env).slice(-1)[0]).includes(w)), 'part 1 was found by its file name, so work and private are checked on the whole recording');
+    const r2 = env.run('(function () { return nwiSortCatchUpLate_(nwiLogRows_()); })');
+    ok(r2.queued === 0 && r2.already === 1, 'running it again puts nothing back in line');
+  }
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = { joys: [{ what: 'x', who: [], quote: 'and then we baked cookies with Sophie' }], predictions: [], outcomes: [], wrong: [], reps: [] };
+    const a = env.addAudio(MONO(1), 'Work, the survey reminders.', 300), c = env.addAudio(MONO(3), 'And then we baked cookies with Sophie in the evening.', 100);
+    env.addAudio(MONO(2), 'Part two words here.', 300);
+    env.twoRuns();
+    // Part 1's file was renamed and its record is gone: nothing tells the sorter whether the memo is work.
+    env.drive.files[a.id].name = 'renamed.m4a'; env.props.VOICE_PARTS = '{}'; env.props.SORT_QUEUE = '{}';
+    env.run(`(function () { nwiSortQueueLate_({ id: ${JSON.stringify(c.id)}, name: ${JSON.stringify(c.name)}, recorded: new Date() }, nwiPartOf_(${JSON.stringify(c.name)})); })`);
+    env.run('sortVoiceNow');
+    ok(sortCalls(env).length === 0 && env.auto().some(x => /part 1 was not found, so it is not known whether the memo is work/.test(x)), 'a late part whose part 1 cannot be found is not sorted (it might be work), and the line says why');
+  }
+}
+
 // scripts/consolidate-test.js loads this file for the sandbox and the fakes below; the checks run only when it is started directly.
 if (require.main === module) {
+  partDec12Late();
   partVoiceFixes();
   partReviewFixes40();
   part1();
