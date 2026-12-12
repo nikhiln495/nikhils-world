@@ -836,7 +836,7 @@ async function step5() {
     const { page } = ctx;
     let t = await visibleText(page);
     ok(await page.getByRole('button', { name: 'Waking up', exact: true }).isVisible(), 'D2: 07:00, nothing logged → Waking up button');
-    ok(/LOGGED TODAY \(2\)[^\n]*\n00:40 Bedtime plan\nSelf-compassion break/i.test(t) && noNullish(t), 'D6 + 3b: entries in time order, the entry with no time last, without "null"/"undefined"');
+    ok(/LOGGED TODAY \(2\)[^\n]*\n12:40 AM Bedtime plan\nSelf-compassion break/i.test(t) && noNullish(t), 'D6 + 3b: entries in time order, the entry with no time last, without "null"/"undefined"');
     await clickName(page, 'Waking up'); await clickName(page, 'Eyes closed'); await clickName(page, 'Next');
     await clickName(page, 'Coach me'); await page.waitForTimeout(500);
     const call = ctx.proxyCalls[ctx.proxyCalls.length - 1];

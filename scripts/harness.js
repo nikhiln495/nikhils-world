@@ -6,6 +6,8 @@
 //                             sizes and banners, the device meter, offline reads
 // 5. backup-test.js all     — backup format 3, safe Drive sync, local-time file names, the Apps Script
 // 5b. inbox-test.js        — tools/inbox/*.gs (voice memos through the Cloud Run worker, Fireflies to Drive), every Google service mocked
+// 5d. bd-send-test.js     — tools/inbox/BdSend.gs (the NW Inbox writes its own Brain Dump lines) and Delete.gs (delete by instruction)
+// 5c. consolidate-test.js  — tools/inbox/Consolidate.gs (Brain Dump, Gmail and Drive into the Ledger, Nikhil's World and a private log), every Google service mocked
 // 6. sw-test.js             — opens offline at / and /nikhils-world/ (service worker, manifest, new deploys)
 // 7. notes-test.js all      — drafts in every tab, notes, the Saved / Add note / Undo bar, log tidy, Kaizen
 //                             doneAt, two-device merges, the Claude cost tracker, room on this device, offline
@@ -15,6 +17,13 @@
 // 10. v5-test.js all         — build v5 (Nov 15 2026): captures on every device, the Dump's shape and who said it, Went wrong,
 //                             his own answer first, Wake up, the return card
 // 11. v6-test.js all         — build v6 (Nov 25 2026): Today's three from the latest session, the confidential: tag
+// 13. review-fixes-test.js all — fixes from the reviews of PR #36: Ledger Done/Undone, What now? partial saves, dates,
+//                             Brain Dump Undo, Google sign-in expiry, History reads, Arc sessions
+// 14. phase0-test.js all  — FABLE 04 Phase 0: feedback statuses on the System tab, the opening time
+// 17. wake-log-test.js all — Waking up: "I'm up and moving" early → What did you do? (Did it / Tried, note, date and time)
+// 16. delete-test.js all  — Delete on History, Predictions and the Brain Dump list; Undo; Deleted from this day with Restore
+// 15. part2-test.js all  — FABLE 04 Part 2: sent Brain Dump captures edited in the Doc, Mark DONE, prediction consequences,
+//                             paste links, Rejuvenate and Pause Contain Return step notes, notes on Joy, Went wrong and Today's three
 // 12. v7-test.js all         — build v7 (Nov 25 2026, session with Dr. Shobha): Rejuvenate, Pause Contain Return, the up cheer
 // Plus: index.html must not call api.anthropic.com directly (everything goes through the AI proxy), and must never
 // send tool_choice of type 'tool' or 'any'.
@@ -31,6 +40,8 @@ const steps = [
   ['storage layer', ['storage-test.js', 'all']],
   ['backups and Drive', ['backup-test.js', 'all']],
   ['NW Inbox scripts (voice memos, Fireflies)', ['inbox-test.js', 'all']],
+  ['NW Inbox consolidator (Brain Dump, Gmail, Drive to the Ledger and Nikhil\'s World)', ['consolidate-test.js', 'all']],
+  ['NW Inbox: Brain Dump lines sent by itself, delete by instruction', ['bd-send-test.js', 'all']],
   ['offline (service worker)', ['sw-test.js']],
   ['drafts, notes, saved bar, cost, device room', ['notes-test.js', 'all']],
   ['build v3: waking record, counts, joy, Ledger, Brain Dump, What now, predictions', ['v3-test.js', 'all']],
@@ -38,6 +49,12 @@ const steps = [
   ['build v5: captures on every device, Dump shape, who said it, Went wrong, your answer first', ['v5-test.js', 'all']],
   ['build v6: Today\'s three from the latest session, confidential: tag', ['v6-test.js', 'all']],
   ['build v7: Rejuvenate, Pause Contain Return, the up cheer', ['v7-test.js', 'all']],
+  ['editable entries and feedback', ['edit-entries-test.js']],
+  ['review fixes for editable entries (Ledger Undone, What now?, dates, History reads)', ['review-fixes-test.js', 'all']],
+  ['Phase 0: feedback statuses, opening time', ['phase0-test.js', 'all']],
+  ['Part 2: Doc edits, Mark DONE, consequences, paste links, step notes', ['part2-test.js', 'all']],
+  ['Delete any entry (feedback 38)', ['delete-test.js', 'all']],
+  ['Waking up: what did you do, logged later', ['wake-log-test.js', 'all']],
 ];
 const results = [];
 const html = fs.readFileSync(path.join(dir, '..', 'index.html'), 'utf8');

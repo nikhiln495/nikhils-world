@@ -91,9 +91,14 @@ function nwiCloudPendingFiles_(files) {
 function nwiCloudVoiceOne_(f, folders, docRef) {
   nwiCloudPreflight_();
   var prop = 'NWI_CLOUD_' + f.id, state = nwiJson_(prop, null);
-  var block = nwiSavedMemoBlock_(docRef, f.id);
+  var found = nwiFindMemoBlock_(f.id, docRef), block = found ? found.text : null; // this transcript doc, else an earlier one
   if (block || nwiVoiceWritten_().indexOf(f.id) >= 0) {
-    if (block) nwiStoreMemoBlock_(f, block, docRef);
+    if (block) {
+      nwiStoreMemoBlock_(f, block, docRef);
+      // Nov 30, 2026: the Brain Dump line and the sort queue are finished from the saved transcript before the file is finished.
+      var notDone = nwiCloudFinishStep_(f, state || {}, prop, function () { nwiFinishSavedMemo_(f, block, found.doc.getId()); });
+      if (notDone) return notDone;
+    }
     return nwiCloudFinalize_(f, folders, state || {}, prop);
   }
   if (state && state.phase === 'held') return 'problem';
@@ -101,7 +106,7 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
     var active = PropertiesService.getScriptProperties().getProperties();
     var pending = Object.keys(active).filter(function (key) {
       if (key.indexOf('NWI_CLOUD_') !== 0) return false;
-      try { return JSON.parse(active[key]).phase !== 'held'; } catch (e) { return false; }
+      try { var s = JSON.parse(active[key]); return s.phase !== 'held' && !s.waitSince; } catch (e) { return false; } // a part waiting for part 1 does not hold a slot
     }).length;
     if (pending >= 2) return 'pending'; // keep cloud work bounded; existing jobs are still polled
     var cap = Number(nwiCfg_('DAILY_CAP_MINUTES')), kbps = Number(nwiCfg_('AUDIO_KBPS_ESTIMATE'));
@@ -158,8 +163,35 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
   // Under 3 seconds, or no intelligible speech: nothing is written; the log sheet says so (Nov 15).
   if (nwiIsEmptyMemo_(result.text, result.duration_seconds)) return nwiCloudFinalize_(f, folders, state, prop, true);
   if (!result.text) return nwiCloudHold_(f, folders, prop, state, 'Worker result has no text.');
-  nwiWriteMemo_(f, result.text, docRef, null, result.duration_seconds);
+  // Nov 30, 2026: part 1 is always the start of a recording's entry. A later part that is ready first waits (its result stays in the
+  // bucket) until part 1 is written; until then the first part to finish got the header, the tag and the labels.
+  var part = nwiPartOf_(f.name), orphan = false;
+  if (part && part.n > 1 && !nwiPartOneWritten_(part.base)) {
+    if (!state.waitSince) {
+      state.waitSince = Date.now(); nwiSet_(prop, JSON.stringify(state));
+      nwiLog_(f.name, '', '', '', 'waiting for part 1 of this recording before writing part ' + part.n);
+    }
+    if (Date.now() - state.waitSince < NWI_PART_WAIT_MS) return 'pending';
+    orphan = true; // part 1 never came: written on its own, to the transcript doc only
+  }
+  var notDone = nwiCloudFinishStep_(f, state, prop, function () { nwiWriteMemo_(f, result.text, docRef, null, result.duration_seconds, orphan); });
+  if (notDone) return notDone;
   return nwiCloudFinalize_(f, folders, state, prop);
+}
+// Runs the writing step. When it fails after the transcript was saved (the Brain Dump or the sort queue), the file is not finished: the
+// next run finishes the missing step. After 3 failed runs the file is finished anyway and the log says what is missing.
+function nwiCloudFinishStep_(f, state, prop, step) {
+  try { step(); return null; }
+  catch (e) {
+    state.finishTries = (state.finishTries || 0) + 1;
+    if (state.finishTries < 3) {
+      nwiSet_(prop, JSON.stringify(state));
+      nwiLog_(f.name, '', '', '', 'not finished: ' + e.message + ' (try ' + state.finishTries + ' of 3; tried again next run)');
+      return 'pending';
+    }
+    nwiLog_(f.name, '', '', '', 'finished without: ' + e.message + ' (3 tries)');
+    return null;
+  }
 }
 
 // Run once before changing Voice.gs. Only this pipeline's timer is paused.

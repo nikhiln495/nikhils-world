@@ -104,9 +104,8 @@ The app opens and saves without internet (`sw.js`, registered at the end of `ind
 4. How parts, sealed docs, deleted markers, split values and conflict copies are stored, and the backup
    file format: **`docs/DATA-FORMAT.md`**. Read it before touching the storage layer or reading the data
    from outside the app. The Drive backup that runs on its own is `tools/drive-backup.gs`
-   (setup: `docs/DRIVE-AUTO-BACKUP.md`); its merge must keep matching `getAll`. After each confirmed backup it
-   also rewrites `nikhil-world-digest.txt` (the last 14 days as plain text, one file that keeps its ID, for other
-   assistants to read from Drive); a digest problem never fails or undoes a backup. A separate Apps Script project, "NW Inbox" (voice memos to text, Fireflies to Drive), lives in `tools/inbox/` (setup: `docs/INBOX-SETUP.md`); it never touches Firestore.
+   (setup: `docs/DRIVE-AUTO-BACKUP.md`); its merge must keep matching `getAll`. After each confirmed backup it also rewrites `nikhil-world-digest.txt` (the last 14 days as plain text, one file that keeps its ID, for other assistants to read from Drive); a digest problem never fails or undoes a backup. A separate Apps Script project, "NW Inbox" (voice memos to text, Fireflies to Drive), lives in `tools/inbox/` (setup: `docs/INBOX-SETUP.md`). Since Nov 27, 2026 its `Sort.gs` also files what a voice memo says (joys, predictions and outcomes, Went wrong, practice reps) into `appdata` the way the app does, by the outside-writer rules in `docs/DATA-FORMAT.md`; entries it writes carry `source: "voice"` and `device: "NW Inbox (voice memo)"`.
+   Since Nov 29, 2026 its `Consolidate.gs` reads the Brain Dump, Gmail and Drive once an hour and files tasks into the Ledger and wins, predictions and outcomes into `appdata` (`device: "NW Consolidator"`; never work items), with a dry run on until he turns it off; shapes in `docs/DATA-FORMAT.md`, setup in `docs/INBOX-SETUP.md`.
 
 ## No secrets
 
@@ -130,6 +129,8 @@ as Nikhil's own Google account.
    storage, backup and offline tests, and checks that `index.html` has no direct `api.anthropic.com` calls.
 
 ## Screens
+
+Every entry the app records can be edited later, including the date and time it happened, and can carry a note. A new entry type gets a date-and-time control, a note field and an edit path when it is added.
 
 - Sized for a 390-px phone screen; plain, literal words; fewest taps.
 - **Every text input uses the drafts hook** (`window.useDraft(tab, id, initial)`, or `window.useDraftForm`

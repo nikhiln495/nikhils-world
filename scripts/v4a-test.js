@@ -493,7 +493,7 @@ async function part4() {
     await finish(ctx, 'picks');
   }
 
-  console.log('\n[4.1d Done with "I appreciate that I…" and the Ledger preview]');
+  console.log('\n[4.1d Linked Done and Undone]');
   {
     const fake = newFake();
     const ctx = await openLedger(fake, { seed: START_SEED() });
@@ -502,21 +502,20 @@ async function part4() {
     await slot(page, 'academic').getByRole('button', { name: 'Pick', exact: true }).click();
     await page.locator('[data-pr-three-ledger]').first().click();
     await wait(page, 700);
+    ok((await slot(page, 'academic').innerText()).includes('I appreciate that I… (optional)'), 'the optional line is "I appreciate that I…"');
+    await slot(page, 'academic').getByLabel(/appreciation$/).fill('opened the folder');
     await slot(page, 'academic').getByRole('button', { name: 'Done', exact: true }).click();
-    ok(await page.locator('[data-pr-three-done] label').innerText() === 'I appreciate that I… (optional)', 'the optional line is "I appreciate that I…"');
-    await page.locator('[data-pr-three-done] input').fill('opened the folder');
-    await clickName(page, 'Done, then the Ledger');
-    await page.waitForSelector('[data-pr-ledger-preview]');
-    const pv = await page.locator('[data-pr-ledger-preview]').innerText();
-    ok(/Mark done/.test(pv) && /Done → TRUE/.test(pv) && /Completed_At → 2026-11-03 08:\d\d/.test(pv), 'the existing mark-done preview shows, with Completed_At in the Ledger format');
+    await slot(page, 'academic').getByRole('button', { name: 'Undone', exact: true }).waitFor();
     const doc = await threeDoc(page);
-    ok(doc.entries.some(e => e.kind === 'done' && e.slot === 'academic' && e.ledger) && doc.entries.some(e => e.kind === 'appreciate' && e.slot === 'academic' && e.text === 'opened the folder'), 'a done entry and an appreciate entry are saved');
-    ok(fake.writes.filter(w => w.api === 'sheets').length === 0, 'nothing is written to the Ledger before the confirm');
-    await page.locator('[data-pr-ledger-preview]').getByRole('button', { name: 'Confirm and send' }).click();
-    await wait(page, 1000);
+    ok(doc.entries.some(e => e.kind === 'done' && e.slot === 'academic' && e.ledger), 'one tap saves a done entry');
+    ok(doc.entries.some(e => e.kind === 'appreciate' && e.slot === 'academic' && e.text === 'opened the folder'), 'a done entry and an appreciate entry are saved');
+    ok(await page.locator('[data-pr-ledger-preview]').count() === 0, 'one tap writes without a preview');
     const w = fake.writes.filter(w => w.api === 'sheets' && w.kind === 'update');
-    ok(w.some(x => x.values[0][0] === true) && w.some(x => /^2026-11-03 08:\d\d$/.test(String(x.values[0][0]))), 'after the confirm: Done = TRUE and Completed_At in the Ledger format');
-    ok(/✓/.test(await slot(page, 'academic').innerText()) && await slot(page, 'academic').getByRole('button', { name: 'Done', exact: true }).count() === 0, 'the slot shows done');
+    ok(w.some(x => x.values[0][0] === true) && w.some(x => /^2026-11-03 08:\d\d$/.test(String(x.values[0][0]))), 'Done and Completed_At are set');
+    await slot(page, 'academic').getByRole('button', { name: 'Undone', exact: true }).click();
+    await slot(page, 'academic').getByRole('button', { name: 'Done', exact: true }).waitFor();
+    ok((await threeDoc(page)).entries.some(e => e.kind === 'undone' && e.slot === 'academic'), 'Undone adds an entry without removing Done');
+    ok(fake.sheets.Ledger[1][0] === false && fake.sheets.Ledger[1][12] === '', 'Undone restores the original cells');
     await finish(ctx, 'done');
   }
 
