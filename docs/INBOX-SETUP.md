@@ -293,8 +293,8 @@ or a Drive folder and point the same way, it adds a row to Learned_Rules, and th
 
 - **Time.** One run stops at about 4.5 minutes and carries on from the cursors next run. The trigger is hourly and exits in seconds when
   nothing is new. Each run's length is written to "NW Inbox log" (file `consolidator`). Once the consolidator's own runs add up to 45
-  minutes in a day (`CONSOLIDATE_BUDGET_MINUTES`) the next hourly run is skipped ("skipped: daily time budget"). Voice runs are not
-  timed by this; a consumer Google account gets about 90 minutes of trigger time a day for the whole project. The consolidator and the
+  minutes in a day (`CONSOLIDATE_BUDGET_MINUTES`) the next hourly run is skipped ("skipped: daily time budget"). Since Nov 30 the
+  voice runs' seconds count toward it too (see "Nov 30, 2026: review fixes"); a consumer Google account gets about 90 minutes of trigger time a day for the whole project. The consolidator and the
   voice trigger share one lock, so a voice run that starts while the consolidator is working waits 10 seconds and then skips (it runs
   at the next 15-minute step).
 - **Cost.** Gemini text only, one call per message, per file chunk or per group of up to 8 Brain Dump paragraphs, each clipped to about
@@ -488,3 +488,31 @@ and the entry's id; Day history's Edit shows neither, so ask Claude or read them
 keeps the entry, marks it deleted (the app hides it and lists it under "Deleted from this day" with Restore) and writes one line to
 the "NW Inbox log". `restoreNwEntry(key, id)` brings it back. Feedback is never deleted.
 
+
+## Dec 12, 2026: late parts, failed sections, unreadable parts, a smaller log, practice reps
+
+From a Dec 7 read of the logs and his Dec 11 ask. Shapes: `docs/DATA-FORMAT.md` ("Dec 12, 2026: late parts, …").
+
+- **Late parts.** A recording is sorted once no part has come for 60 minutes (Script Property `SORT_QUIET_MINUTES`, optional) and
+  none is still being transcribed. A part that still comes later is sorted with its recording, and only what is new is filed.
+- **Failed sections.** A part with a section that could not be transcribed is tried again after 1 hour, 6 hours and 24 hours, and the
+  recording is sorted only once it is complete. If it never is, it is not sorted, and the line under the memo says why.
+- **A part whose file cannot be read** waits (nothing is dropped or deleted) and is checked after 1 hour, 6 hours, then once a day for
+  14 days. After that the log has one `check:` row for it; run `clearUnreadableParts` to stop checking it.
+- **NW Inbox log.** A row that says nothing new ("nothing to file", the same file and status twice in a day) is not written. Once a
+  day, rows older than 30 days move to a spreadsheet "NW Inbox log archive" next to the log (copied and checked before they leave the
+  log; never deleted). The archive's id is in `NW_LOG_ARCHIVE_ID`.
+- **Practice reps.** A memo or Brain Dump line that describes doing a practice counts, even without its name ("three cyclic sighs" is
+  Exhale first). Plans, wishes, advice and other people's actions are not reps; a weak match is a `check:` row.
+
+The consolidator's own "NW Consolidator log" is not trimmed: its rows are what it has already filed, and it reads them so it never
+files anything twice.
+
+### Install steps (about 12 minutes; estimates, not measured)
+
+1. **Replace the files (8 minutes).** In the NW Inbox project, replace each of these with the repo's copy, in this order, then Ctrl+S
+   (Cmd+S): `Code.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`, `Consolidate.gs`.
+2. **Optional (1 minute).** Script Property `SORT_QUIET_MINUTES` (default 60) if you want a different wait.
+3. **Catch up (2 minutes).** Pick **catchUpVoiceParts** and click **Run**. The Execution log says how many late parts were sorted again
+   with their recordings and how many parts that could not be read are waiting again.
+4. **Look (1 minute).** The "NW Inbox log" gets one row for each; the next voice run (every 15 minutes) carries on from there.

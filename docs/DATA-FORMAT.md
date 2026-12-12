@@ -439,6 +439,41 @@ The Brain Dump Doc lines for voice memos are not in Firestore. A voice memo over
 there, in the shape of the app's own `paste:` line: `<tag: >voice memo, <N> lines, <C> characters, starts '<first 60
 characters>…', full text: <link to the transcript doc> (voice, <h:mm AM/PM>)`.
 
+### Dec 12, 2026: late parts, failed sections, unreadable parts, line shapes, reps
+
+- **When a recording is sorted.** Only once no part has arrived for `SORT_QUIET_MINUTES` (default 60) and no part of it is still being
+  transcribed (at most 6 hours). A part that lands after its recording was sorted puts the recording back in `SORT_QUEUE` with all its
+  part ids and `late: [part n, …]`; the plan is made again from the whole text and only items whose ids are new are filed (ids come
+  from the quoted words, so nothing is filed twice). The line under that part reads
+  `(sorted into Nikhil's World: part 3 came after the rest was sorted; from it: Joys 1)` or `…; nothing new from it)`.
+  `catchUpVoiceParts()` does this once for the late parts already in the log (`SORT_LATE_REDONE` keeps which).
+- **A failed section.** A part whose transcript has a section that failed (the worker's "no complete draft published", or a
+  placeholder line under a `[Section i/N …]` header) is not sorted. Its cloud state gets `partial: { sections, tries, keys, next }`
+  and is transcribed again after 1 hour, 6 hours and 24 hours (a new job key each time; the old keys are kept). While a try is
+  waiting, the recording is not sorted. After 3 more tries, `VOICE_PARTIAL[<recording>] = { why, at }` (at most 50) and the
+  recording is marked done without sorting; the line under the memo says
+  `(not sorted into Nikhil's World: <why>, so the words are incomplete; nothing from this memo was filed)`. The words that did come
+  through are still in the transcript doc.
+- **A part whose audio file cannot be read** (Drive "No item with the given ID could be found"). Its `NWI_CLOUD_<file id>` state
+  keeps everything it had (`was` holds the phase it was in, the held result too) and gets `phase: "source-waiting"` and
+  `unreadable: { since, first, checks, next, error }`. It is checked again after 1 hour, 6 hours, then once a day for 14 days, and
+  goes on from where it was when the file can be read. After 14 days the log gets one `check:` row naming the recording, the part
+  and the date, and it stays waiting. `clearUnreadableParts()` sets `phase: "cleared"` (nothing is deleted). `VOICE_UNREADABLE_NAMES`
+  holds file names found in the log with no state left.
+- **Brain Dump lines for voice memos** have the app's shapes (`nwPredictLine`, `nwOutcomeLine`, `nwWrongLine`), each part left out
+  when he did not give it: `predict: <prediction> · how sure or bad: <n>/10`; `predict outcome: <outcome> (<result>) · after: <n>/10 ·
+  because of it: <consequence> (how bad <n>/10)` (the prediction gets `consequence` and `consequenceBad`); `wrong: <what> · did: … ·
+  with: … · which part: <part>` (the entry gets `part`). Lines written before Dec 12 are not rewritten.
+- **Practice reps** (voice and the consolidator). The model gets, for every practice not marked reference, retired or not-working,
+  its id, name, `when` and `now` (or its first step), each cut to 120 characters; in-session practices by id and name only. When that
+  passes about 12,000 characters, at most 25 practices that share words with the text go in full and the rest by id and name. A rep
+  is filed only for what he says he did, in his own words (a Brain Dump line, his own memo, mail he sent, a file he owns): never a
+  plan or a wish, advice he was given or what someone else did (those are `ignored` with the reason; a rep from someone else's mail
+  or file is a `check` row). A match below 0.8 is a check row ("check: possible rep of …" in the NW Inbox log). One rep per practice
+  within 60 minutes across the app, voice and the Brain Dump, unless he gave a count; never a second `waking-ladder` rep for a day
+  that has one. One step of a bigger practice is a rep of it with `note: "step: <the step>"`. The entry keeps today's shape in
+  `practice:log:<day>`, with `voice.quote` or `consolidator.quote` and where it was found.
+
 ## Entries filed by the consolidator (NW Inbox `Consolidate.gs`, Nov 29, 2026)
 
 `tools/inbox/Consolidate.gs` reads the Brain Dump, Gmail and Drive and files what it finds. It follows "Writing from outside the app"
