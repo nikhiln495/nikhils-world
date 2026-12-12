@@ -399,7 +399,7 @@ var NWC_RULES = [
   '- prediction: what he expects, fears or imagines will happen. It does not need the word "predict": a worry, a dread, an expectation of how someone will react, or an imagined future outcome is a prediction, also when he calls it "less a prediction and more a fantasy" (then still file it and put his label in "label"). "prediction" and "what" in his exact words; "before": a 0 to 10 number only if he says one.',
   '- outcome: later text that says or clearly implies how an open prediction turned out ("they were indeed outside", "no ticket fortunately"). "prediction_ids": the id(s) from the waiting list that it answers (one if clear, more only if you cannot tell); "outcome" in his words; "result": "came true", "partly" or "didn\'t"; "after": a 0 to 10 distress number only if he says one ("two or three" is 2).',
   '- went_wrong: something he did wrong, that went wrong, or that he wishes he had done differently. "what", "did", "who".',
-  '- rep: a practice from the list that he says he did. "practice_id" from the list only, "count", "note".',
+  '- rep: only what he says he did. A practice from the list counts when he describes doing it, even without its name: match what he did to its name, "when to use it" and "what to do" (for example "three cyclic sighs" is Exhale first, "cold water on my face" is Cold face). Never his plans or wishes ("I should", "I want to", "I\'m going to"), advice he was given, or what someone else did. One step of a bigger practice is a rep of that practice, with "step": that step in the practice\'s words. "practice_id" from the list only, "count", "count_given" (true only when he says a number), "note". "confidence": how sure you are that he did this practice.',
   '- event: something with a date and a time (a meeting, a dinner). "when": the date and time as found. Never created anywhere; it waits for him.',
   '- note: worth keeping but not a task. "summary" is one short line.',
   '- no_action: nothing to do.',
@@ -417,7 +417,8 @@ var NWC_ITEM_PROPS = {
   what: { type: 'STRING', nullable: true }, who: { type: 'ARRAY', items: { type: 'STRING' } }, did: { type: 'STRING', nullable: true }, label: { type: 'STRING', nullable: true },
   prediction: { type: 'STRING', nullable: true }, before: { type: 'INTEGER', nullable: true }, tags: { type: 'ARRAY', items: { type: 'STRING' } },
   prediction_ids: { type: 'ARRAY', items: { type: 'STRING' } }, outcome: { type: 'STRING', nullable: true }, result: { type: 'STRING', nullable: true }, after: { type: 'INTEGER', nullable: true },
-  practice_id: { type: 'STRING', nullable: true }, count: { type: 'INTEGER', nullable: true }, note: { type: 'STRING', nullable: true }, when: { type: 'STRING', nullable: true }
+  practice_id: { type: 'STRING', nullable: true }, count: { type: 'INTEGER', nullable: true }, count_given: { type: 'BOOLEAN', nullable: true }, step: { type: 'STRING', nullable: true },
+  note: { type: 'STRING', nullable: true }, when: { type: 'STRING', nullable: true }
 };
 var NWC_SCHEMA = { type: 'OBJECT', properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', properties: NWC_ITEM_PROPS, required: ['kind', 'confidence', 'quote', 'summary'] } } }, required: ['items'] };
 
@@ -467,8 +468,8 @@ function nwcPrompt_(u) {
     'The Ledger\'s Rules tab: ' + JSON.stringify(L.rules.slice(0, 40)),
     'Open Ledger tasks (Parent_Task, open row ids): ' + JSON.stringify(tasks),
     'Open task lines in the Brain Dump (id, day, text): ' + JSON.stringify((u.openLines || []).map(function (l) { return [l.id, l.day, nwcClip_(l.text, 200)]; })),
-    'Waiting predictions (id, day, what he predicted): ' + JSON.stringify(waiting.map(function (w) { return [w.id, w.day, w.text]; })),
-    'Practices (id, name): ' + JSON.stringify(ctx.practices.map(function (p) { return [p.id, p.name]; })),
+    'Waiting predictions (id, day, what he predicted): ' + JSON.stringify(waiting.map(function (w) { return [w.id, w.day, w.text]; }))
+  ].concat(nwiPracticeLines_(ctx.practices, u.text)).concat([ // Dec 12: with "when" and "now"; a big playbook shortlisted (Sort.gs)
     'Names he uses: ' + JSON.stringify(ctx.names) + '. His prediction tags: ' + JSON.stringify(ctx.tags),
     'Allowed Priority_Labels: ' + JSON.stringify(st.priorities) + '. Allowed Domain names: ' + JSON.stringify(st.domains),
     'Learned rules: ' + JSON.stringify(hints),
@@ -477,7 +478,7 @@ function nwcPrompt_(u) {
     '<<<CONTENT ' + nonce,
     nwcContentSafe_(nwcClip_(u.text, NWC_CHARS * 2).slice(0, NWC_CHARS)),
     'CONTENT ' + nonce + '>>>'
-  ].join('\n');
+  ]).join('\n');
 }
 // Waiting predictions for the days around a date (last 14 days), from per-run cached reads of practice:log:<day>.
 function nwcFsGet_(key) { if (!(key in NWC.fs)) NWC.fs[key] = nwiFsValue_(key); return NWC.fs[key]; }
@@ -512,6 +513,7 @@ function nwcNormItem_(raw) {
   it.prediction = nwcClip_(raw.prediction, 1500); it.before = nwiSortScore_(raw.before); it.tags = nwiSortNames_(raw.tags).slice(0, 2);
   it.prediction_ids = arr(raw.prediction_ids); it.outcome = nwcClip_(raw.outcome, 1500); it.result = str(raw.result).trim(); it.after = nwiSortScore_(raw.after);
   it.practice_id = str(raw.practice_id).trim(); it.count = Math.max(1, Math.min(NWI_SORT_MAX_REPS, Math.round(Number(raw.count) || 1))); it.note = nwcClip_(raw.note, 600);
+  it.count_given = raw.count_given === true || (raw.count_given === undefined && it.count > 1); it.step = nwcClip_(raw.step, 200);
   it.when = nwcClip_(raw.when, 80);
   return it;
 }
@@ -536,7 +538,7 @@ function nwcDecide_(u, it, mode) {
   if (mode === 'corrected') live = nwcIsLive_();
   if (mode !== 'corrected') {
     if (u.inject) return { status: 'check', went: '', note: 'text tried to give instructions; nothing written' };
-    var bar = kind === 'done' ? 0.85 : kind === 'outcome' ? 0.8 : 0.7;
+    var bar = kind === 'done' ? 0.85 : kind === 'outcome' || kind === 'rep' ? 0.8 : 0.7; // Dec 12: a rep below 0.8 is a check row
     if (it.confidence < bar) return { status: 'check', went: '', note: 'confidence ' + it.confidence + ' is below the bar of ' + bar };
     if (u.writes >= 5 && kind !== 'note') return { status: 'check', went: '', note: 'more than 5 items from one source: the rest wait for a look' };
     // A change to a Ledger task he already has (done, or an update) only from his own words: the Brain Dump, mail he sent, a file he
@@ -785,17 +787,27 @@ function nwcApp_(u, it, live) {
   } else if (kind === 'rep') {
     var ctx = nwcContext_(), pr = ctx.practices.filter(function (p) { return p.id === it.practice_id; })[0];
     if (!pr) return { status: 'check', went: '', note: 'the practice "' + it.practice_id + '" is not in the playbook' };
+    // Dec 12, 2026: only what he did, in his own words (a plan, a wish, advice or what someone else did is not a rep).
+    var notRep = nwiRepGuard_(it.quote);
+    if (notRep) return { status: 'ignored', went: 'not a rep: ' + notRep };
+    if (!u.own) return { status: 'check', went: '', note: 'a rep from ' + (u.srcKey === 'drive' ? 'a file he does not own' : 'mail he did not write') + ' is not his own; nothing logged' };
     key = 'practice:log:' + dayKey; skeleton = { date: dayIso, entries: [] };
     // Nov 30, 2026: a rep that is already logged that day for this practice, with the same or nearly the same words, is not logged
     // again; its ids come from the source (the doc, the file or the mail), the practice and the words, not from the paragraph, so an
     // edited paragraph that is read again gives the same ids.
     var sameDay = (((nwcFsGet_(key) || {}).entries) || []).filter(function (e) { return e && e.practiceId === pr.id; });
     if (nwcSeenBefore_(sameDay, it.quote)) return { status: 'ignored', went: 'already filed', note: 'this rep is already logged that day' };
+    // Dec 12: one rep per practice within 60 minutes across every source (the app, voice, the Brain Dump) unless he gave a count;
+    // never a second waking-ladder rep for a morning that has one.
+    var live0 = sameDay.filter(function (e) { return !e.deleted; });
+    if (pr.id === 'waking-ladder' && live0.length) return { status: 'ignored', went: 'already filed', note: pr.name + ' is already logged for this morning' };
+    if (!it.count_given && live0.some(function (e) { return Math.abs(nwiEntryMs_(e, dayIso) - when.getTime()) <= 3600000; })) return { status: 'ignored', went: 'already filed', note: pr.name + ' was logged within 60 minutes (the app, a voice memo or the Brain Dump)' };
     entry = [];
     var repSeed = (u.srcId || u.idBase) + ':' + pr.id + ':' + nwcHash_(nwcNorm_(it.quote), 12);
     for (var k = 0; k < it.count; k++) {
       var re = { id: nwcFsItemId_('e_', repSeed + ':rep:' + k), time: time, at: atIso, practiceId: pr.id, source: u.srcKey, consolidator: src, device: NWC_DEVICE, u: now };
-      if (it.note) re.note = it.note;
+      var rnote = it.step ? 'step: ' + it.step + (it.note ? ' · ' + it.note : '') : it.note;
+      if (rnote) re.note = rnote;
       entry.push(re);
     }
     what = pr.name + ' ×' + it.count;

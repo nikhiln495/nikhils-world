@@ -339,12 +339,20 @@ function nwiSortSpeakers_(text) {
   return Object.keys(seen).length;
 }
 
-// What the model needs to know: the practices (id and name), the predictions still waiting for what happened (last 14
-// days), the names he uses for people and the prediction tags he has used.
-function nwiSortContext_(when) {
+// What the model needs to know: the practices, the predictions still waiting for what happened (last 14 days), the names he
+// uses for people and the prediction tags he has used.
+// Dec 12, 2026 (his Dec 11 ask): a practice is sent with its "when" and "now" (or its first step), each cut to about 120
+// characters, so a practice he describes without naming it ("three cyclic sighs") can be matched. In-session practices are
+// still named (id and name) but not described; reference, retired and not-working ones are left out, as before. The text is
+// used to shortlist a big playbook (nwiPracticeLines_).
+function nwiSortContext_(when, text) {
   var pb = nwiFsValue_('practice:playbook'), practices = [];
   ((pb && pb.practices) || []).forEach(function (p) {
-    if (p && p.id && p.name && !/^(reference|retired|not-working)$/.test(p.status || '')) practices.push({ id: String(p.id), name: String(p.name) });
+    if (!p || !p.id || !p.name || /^(reference|retired|not-working)$/.test(p.status || '')) return;
+    var step = Array.isArray(p.steps) && p.steps.length ? p.steps[0] : '';
+    if (step && typeof step === 'object') step = step.text || step.action || '';
+    practices.push({ id: String(p.id), name: String(p.name), when: nwiSortClip_(p.when || '', 120), now: nwiSortClip_(p.now || step || '', 120),
+      full: p.status !== 'in-session' });
   });
   var waiting = [], tags = [];
   for (var k = 0; k < 14; k++) {
@@ -383,7 +391,7 @@ var NWI_SORT_RULES = [
   '- predictions: what he expects will happen, often a worry about how something will go ("I\'ll probably...", "I\'m sure I\'ll...", "what if... I won\'t be able to"). "prediction" in his own words. "before": a 0 to 10 number only if he says one, else null. "tags": 0 to 2 short tags, reusing his earlier tags when they fit.',
   '- outcomes: he says what actually happened for one of the waiting predictions listed below. "prediction_id" from that list only. "outcome" in his words. "result": "came true", "partly", "didn\'t", or "" when it is not clear. "after": a 0 to 10 number only if he says one, else null. "consequence": what happened because of it, in his words, only if he says, else "". "consequence_bad": how bad that was, 0 to 10, only if he says a number, else null.',
   '- wrong: something he says he did wrong, that went wrong, or that he wishes he had done differently (the app\'s Went wrong). "what" in his words. "did": what he did about it if he says so, else "". "who": the people involved. "part": which part of it was his part, in his words, only if he says, else "".',
-  '- reps: practices from the list below that he says he did. "practice_id" from that list only. "count": the number of times he says; for a range ("two or three") the smaller number; without a number, 1. "note": one line in his words about how it went; for Pause, Contain, Return (a cascade) write "Return: " and the small action he names, when he names one.',
+  '- reps: only what he says he did. A practice from the list below counts when he describes doing it, even without its name: match what he did to its name, "when to use it" and "what to do" (for example "three cyclic sighs" is Exhale first, "cold water on my face" is Cold face). Never his plans or wishes ("I should", "I want to", "I\'m going to"), advice he was given, or what someone else did. One step of a bigger practice is a rep of that practice, with "step": that step in the practice\'s words; else "". "practice_id" from that list only. "count": the number of times he says; for a range ("two or three") the smaller number; without a number, 1. "count_given": true only when he says a number. "confidence": 0 to 1, how sure you are that he did this practice. "note": one line in his words about how it went; for Pause, Contain, Return (a cascade) write "Return: " and the small action he names, when he names one.',
   '',
   'Wording: keep his words and order. Only drop filler ("um", "uh", "you know", "like" used as filler) and fix a name the transcript clearly misheard when the right name is in the names list (for example "Porky" for Corky). No summaries of your own, no praise, no metaphors, no interpretation.',
   '"who": names from the names list when they fit, else the name as said; [] when no one else was part of it.',
@@ -403,7 +411,8 @@ var NWI_SORT_SCHEMA = {
     wrong: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
       what: { type: 'STRING' }, did: { type: 'STRING' }, who: { type: 'ARRAY', items: { type: 'STRING' } }, part: { type: 'STRING' }, quote: { type: 'STRING' } }, required: ['what', 'quote'] } },
     reps: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
-      practice_id: { type: 'STRING' }, count: { type: 'INTEGER' }, note: { type: 'STRING' }, quote: { type: 'STRING' } }, required: ['practice_id', 'count', 'quote'] } }
+      practice_id: { type: 'STRING' }, count: { type: 'INTEGER' }, count_given: { type: 'BOOLEAN' }, confidence: { type: 'NUMBER' }, step: { type: 'STRING' },
+      note: { type: 'STRING' }, quote: { type: 'STRING' } }, required: ['practice_id', 'count', 'confidence', 'quote'] } }
   },
   required: ['joys', 'predictions', 'outcomes', 'wrong', 'reps']
 };
@@ -421,12 +430,12 @@ function nwiSortAsk_(text, when, ctx, key) {
     'Memo recorded ' + nwiFmt_(when, 'EEEE, MMM d, yyyy, h:mm a') + '. Speakers labeled in it: ' + nwiSortSpeakers_(text) + '.',
     'Names list: ' + JSON.stringify(ctx.names),
     'His earlier prediction tags: ' + JSON.stringify(ctx.tags),
-    'Waiting predictions (id, day, what he predicted): ' + JSON.stringify(ctx.waiting),
-    'Practices (id, name): ' + JSON.stringify(ctx.practices.map(function (p) { return [p.id, p.name]; })),
+    'Waiting predictions (id, day, what he predicted): ' + JSON.stringify(ctx.waiting)
+  ].concat(nwiPracticeLines_(ctx.practices, text)).concat([
     '',
     'Transcript:',
     text
-  ].join('\n');
+  ]).join('\n');
   var r = UrlFetchApp.fetch(url, {
     method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() },
     payload: JSON.stringify({
@@ -447,6 +456,62 @@ function nwiSortAsk_(text, when, ctx, key) {
   try { out = JSON.parse(t); } catch (e) { throw new Error('Gemini\'s answer was not JSON'); }
   if (cache) { try { cache.put(ck, JSON.stringify(out), 21600); } catch (e) { /* too big to cache: asked again on a retry */ } }
   return { out: out, usage: d.usageMetadata || {} };
+}
+
+// ── Practices in the request (Dec 12, 2026) ──
+// All of them in full when that is under NWI_PRACTICE_CHARS; otherwise the NWI_PRACTICE_SHORT that share the most words with the
+// text in full, and every other one by id and name.
+var NWI_PRACTICE_CHARS = 12000, NWI_PRACTICE_SHORT = 25, NWI_REP_BAR = 0.8;
+var NWI_STOP = ('the and for with that this then than when what from into onto your you his her him she they them their there here have has had was were ' +
+  'are but not out off its it\'s just like also very some more most over under about after before during while once twice any all each every ' +
+  'one two three day days time times way thing things get got make made did does doing done really maybe today morning').split(' ');
+function nwiPracticeWords_(t) {
+  var out = {};
+  String(t || '').toLowerCase().replace(/[^a-z']+/g, ' ').split(' ').forEach(function (w) {
+    w = w.replace(/'s$/, '').replace(/'/g, '');
+    if (w.length < 3 || NWI_STOP.indexOf(w) >= 0) return;
+    if (w.length > 5 && /ing$/.test(w)) w = w.slice(0, -3); else if (w.length > 4 && /ed$/.test(w)) w = w.slice(0, -2); else if (w.length > 3 && /s$/.test(w) && !/ss$/.test(w)) w = w.slice(0, -1);
+    out[w] = 1;
+  });
+  return out;
+}
+function nwiPracticeLines_(practices, text) {
+  var full = practices.filter(function (p) { return p.full !== false; }), named = practices.filter(function (p) { return p.full === false; });
+  var row = function (p) { return [p.id, p.name, p.when || '', p.now || '']; }, idName = function (p) { return [p.id, p.name]; };
+  var all = JSON.stringify(full.map(row));
+  if (all.length <= NWI_PRACTICE_CHARS) {
+    var out = ['Practices (id, name, when to use it, what to do): ' + all];
+    if (named.length) out.push('Other practices (id, name): ' + JSON.stringify(named.map(idName)));
+    return out;
+  }
+  var words = nwiPracticeWords_(text), chosen = {};
+  var pick = full.map(function (p, i) {
+    var pw = nwiPracticeWords_(p.name + ' ' + p.when + ' ' + p.now), n = 0;
+    Object.keys(pw).forEach(function (w) { if (words[w]) n++; });
+    return { p: p, i: i, n: n };
+  }).filter(function (x) { return x.n > 0; }).sort(function (a, b) { return (b.n - a.n) || (a.i - b.i); }).slice(0, NWI_PRACTICE_SHORT);
+  pick.forEach(function (x) { chosen[x.p.id] = 1; });
+  return ['Practices that may fit (id, name, when to use it, what to do): ' + JSON.stringify(pick.map(function (x) { return row(x.p); })),
+    'Other practices (id, name): ' + JSON.stringify(practices.filter(function (p) { return !chosen[p.id]; }).map(idName))];
+}
+// Not a rep, whatever the model said (''): a plan or a wish with nothing he did, advice he was given, or what someone else did.
+function nwiRepGuard_(quote) {
+  var q = ' ' + String(quote || '').toLowerCase().replace(/[‘’]/g, "'").replace(/[^a-z0-9']+/g, ' ').replace(/\s+/g, ' ').trim() + ' ';
+  if (/ (told me to|telling me to|said i should|says i should|you should|you could|suggested|recommended|advised) /.test(q)) return 'advice he was given';
+  var past = / (did|done|tried|made|took|had|was|were|went|got|felt|put|ran|sat|stood|lay|ate|drank|kept|held|gave|found|left) /.test(q) || /[a-z]{2,}ed /.test(q);
+  if (/ (should|shoulda|want to|wanna|going to|gonna|need to|have to|plan to|planning to|will|i'll|would like to|hope to|wish|might) /.test(q) && !past) return 'a plan or a wish';
+  var first = / (i|i'm|i've|i'd|i was|myself|we|we're|we've) /.test(q); // he (or we) did it; "with me watching" is not
+  if (!first && (/^ (he|she|they|you) /.test(q) || /^ (?!i |we )[a-z]+ (did|does|was|went|tried|had|has|is|got|made) /.test(q))) return 'what someone else did';
+  return '';
+}
+// When an entry happened, in ms: happenedAt or at, else its day and time (his time zone).
+function nwiEntryMs_(x, dayIso) {
+  var t = Date.parse(x.happenedAt || x.at || '');
+  if (isFinite(t)) return t;
+  if (/^\d{1,2}:\d{2}$/.test(String(x.time || ''))) {
+    try { return Utilities.parseDate(dayIso + ' ' + ('0' + x.time).slice(-5) + ':00', nwiTz_(), 'yyyy-MM-dd HH:mm:ss').getTime(); } catch (e) { return NaN; }
+  }
+  return NaN;
 }
 
 // ── Checking and filing ──
@@ -486,7 +551,7 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
   var src = function (quote) { return { file: firstId, memoAt: atIso, quote: nwiSortClip_(quote, 400) }; };
   var practiceName = {}; ctx.practices.forEach(function (p) { practiceName[p.id] = p.name; });
   var waiting = {}; ctx.waiting.forEach(function (w) { waiting[w.id] = w; });
-  var filed = { joys: 0, predictions: 0, outcomes: 0, wrong: 0, reps: {}, left: 0, problems: [] };
+  var filed = { joys: 0, predictions: 0, outcomes: 0, wrong: 0, reps: {}, left: 0, problems: [], checks: 0 };
   var joys = [], wrongs = [], preds = [], reps = [], outcomes = [];
   // Its Brain Dump line, the way the app writes one (nwJoyLine, nwWrongLine, "predict:", "predict outcome:").
   var cap = function (tag, line, idSeed) {
@@ -523,13 +588,24 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
   });
   (out.reps || []).forEach(function (r) {
     if (!r || !practiceName[r.practice_id] || !ok(r)) return;
-    var n = Math.max(1, Math.min(NWI_SORT_MAX_REPS, Math.round(Number(r.count) || 1))), note = nwiSortClip_(r.note, 600), rs = seed('rep:' + r.practice_id, r.quote);
+    if (nwiRepGuard_(r.quote)) return; // Dec 12: a plan, a wish, advice, or what someone else did is not a rep
+    var conf = r.confidence === undefined || r.confidence === null ? 1 : Number(r.confidence);
+    if (!(conf >= NWI_REP_BAR)) { // below the bar: a check row, not a rep
+      filed.checks++;
+      nwiLog_(key, '', '', '', 'check: possible rep of ' + practiceName[r.practice_id] + ' ("' + nwiSortClip_(r.quote, 160) + '", match ' + (Math.round(conf * 100) / 100) + '); not logged');
+      return;
+    }
+    var n = Math.max(1, Math.min(NWI_SORT_MAX_REPS, Math.round(Number(r.count) || 1))), rs = seed('rep:' + r.practice_id, r.quote);
+    var step = nwiSortClip_(r.step, 200), note = nwiSortClip_(r.note, 600);
+    if (step) note = 'step: ' + step + (note ? ' · ' + note : '');
+    var g = { pid: r.practice_id, name: practiceName[r.practice_id], entries: [], countGiven: r.count_given === true || (r.count_given === undefined && n > 1) };
     for (var k = 0; k < n; k++) {
       var e = { id: nwiSortId_('e_', key, 'rep:' + r.practice_id + ':' + rs, k), time: time, at: atIso, practiceId: r.practice_id, source: 'voice',
         voice: src(r.quote), device: NWI_SORT_DEVICE, u: now };
       if (note) e.note = note;
-      reps.push({ e: e, name: practiceName[r.practice_id] });
+      g.entries.push(e);
     }
+    reps.push(g);
   });
   (out.outcomes || []).forEach(function (o) {
     var w = o && waiting[o.prediction_id], said = nwiSortClip_(o && o.outcome, 1500);
@@ -564,9 +640,30 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
   if (wrongs.length && write('Went wrong', 'practice:wrong:' + mk, { month: mk, entries: [] }, addNew(wrongs))) {
     filed.wrong = wrongs.length; wrongs.forEach(function (x) { caps.push(x.c); });
   }
-  if ((preds.length || reps.length) && write('Practice log', 'practice:log:' + dayKey, { date: dayIso, entries: [] }, addNew(preds.concat(reps)))) {
+  // Dec 12: one rep per practice within 60 minutes across every source (the app, voice, the Brain Dump) unless he gave a count,
+  // and never a second waking-ladder rep for a morning that has one. Checked against the doc as it is when written.
+  var memoMs = when.getTime();
+  var addLog = function (v) {
+    v.entries = Array.isArray(v.entries) ? v.entries : [];
+    var have = {}; v.entries.forEach(function (x) { if (x && x.id) have[x.id] = 1; });
+    var n = 0;
+    preds.forEach(function (x) { if (!have[x.e.id]) { v.entries.push(x.e); n++; } });
+    reps.forEach(function (g) {
+      g.added = false; g.skip = '';
+      if (g.entries.some(function (e) { return have[e.id]; })) { g.added = true; return; } // filed by an earlier run of this memo
+      var same = v.entries.filter(function (x) { return x && !x.deleted && x.practiceId === g.pid; });
+      if (g.pid === 'waking-ladder' && same.length) { g.skip = g.name + ' is already logged for this morning'; return; }
+      if (!g.countGiven && same.some(function (x) { return Math.abs(nwiEntryMs_(x, dayIso) - memoMs) <= 3600000; })) { g.skip = g.name + ' was logged within 60 minutes'; return; }
+      g.entries.forEach(function (e) { v.entries.push(e); }); n += g.entries.length; g.added = true;
+    });
+    return n;
+  };
+  if ((preds.length || reps.length) && write('Practice log', 'practice:log:' + dayKey, { date: dayIso, entries: [] }, addLog)) {
     filed.predictions = preds.length; preds.forEach(function (x) { caps.push(x.c); });
-    reps.forEach(function (x) { filed.reps[x.name] = (filed.reps[x.name] || 0) + 1; });
+    reps.forEach(function (g) {
+      if (g.added) filed.reps[g.name] = (filed.reps[g.name] || 0) + g.entries.length;
+      else if (g.skip) nwiLog_(key, '', '', '', 'sort: rep not logged: ' + g.skip);
+    });
   }
   outcomes.forEach(function (o) {
     var changed = false;
@@ -607,6 +704,7 @@ function nwiSortSummary_(f) {
   Object.keys(f.reps).forEach(function (name) { parts.push(name + ' ×' + f.reps[name]); });
   var s = '(sorted into Nikhil\'s World: ' + (parts.length ? parts.join(' · ') : 'nothing to file');
   if (f.left) s += '; left out ' + f.left + ' (its words were not in the memo)';
+  if (f.checks) s += '; ' + f.checks + ' possible rep' + (f.checks === 1 ? '' : 's') + ' to check (NW Inbox log)';
   if (f.problems && f.problems.length) s += '; not filed: ' + f.problems.join('; ');
   return s + ')';
 }

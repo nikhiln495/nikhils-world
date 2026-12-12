@@ -6,7 +6,7 @@
 // Run: NODE_PATH=$(npm root -g) node scripts/consolidate-test.js [all]
 const fs = require('fs');
 const path = require('path');
-const { sortEnv, DOC, SHEET } = require('./inbox-test.js');
+const { sortEnv, DOC, SHEET, bigPlaybook } = require('./inbox-test.js');
 
 let failures = 0, passes = 0;
 const ok = (cond, label) => { if (cond) { passes++; console.log('  ✓', label); } else { failures++; console.log('  ✗', label); } };
@@ -475,7 +475,7 @@ t('DR1 (Dec 12). Proof: a dry run writes nothing outside its own log sheet, for 
   const env = cEnv({ dry: true }).setup();
   env.fsPut('practice_log_2026_11_28', { date: '2026-11-28', entries: [{ id: 'e_ticket', time: '09:00', practiceId: 'prediction-log', prediction: 'I will probably get a parking ticket' }] });
   env.setBd([{ h: TODAY }, "no ticket fortunately, all fine (from Nikhil's World, 12:00 PM)", "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)", "the dentist says to book the dentist for after the 15th (from Nikhil's World, 12:06 PM)"]);
-  env.addMail({ id: 'k1', from: 'Sam <sam@friend.example>', subject: 'Sunday', body: 'We laughed so hard in the kitchen making garlic bread. I left the stove on though and Sam yelled. I did the Pause, Contain, Return twice at the store.' });
+  env.addMail({ id: 'k1', from: 'Nikhil <me@x.com>', subject: 'Sunday', body: 'We laughed so hard in the kitchen making garlic bread. I left the stove on though and Sam yelled. I did the Pause, Contain, Return twice at the store.' });
   env.addMail({ id: 'k2', body: 'Please call the plumber about the sink. Dinner at the lodge on Dec 3 at 6:30 PM. The trail map is at the club site. I am afraid the car will not start tomorrow. We won the trivia night, it went great.' });
   env.addFile({ id: 'dk1', name: 'Notes', mime: DOC, updated: new Date(Date.parse(NOW) - 300000), parent: 'root' });
   env.docs.dk1 = { id: 'dk1', name: 'Notes', children: [{ text: 'Remember to renew the parking permit.', heading: 'NORMAL', attrs: {} }] };
@@ -523,6 +523,68 @@ t('DR1 (Dec 12). Proof: a dry run writes nothing outside its own log sheet, for 
   ok(!env.ledgerObjs().some(r => r.Parent_Task === 'Call the plumber'), '...and the Ledger has no such row');
   const doc = env.fsVal(jp.where.fs.key) || { entries: [] };
   ok(jp.where.fs.added === true && !doc.entries.some(e => jp.where.fs.ids.includes(e.id)), 'a joy\'s Plan: where.fs.added true with the key and ids it would write, and no entry has those ids → ' + JSON.stringify(jp.where.fs));
+});
+
+// ── Dec 12, 2026: practice detection (his Dec 11 ask) ──
+const DEC11 = 'Friday, Dec 11, 2026';
+const DEC11_CAPTURE = "task: picked up poop small - DONE\nnature's miracle those areas and wiped it down - DONE\nstood outside in the cold - DONE\nMADE tea - done\ngot all my stuff upstairs (computer, happy light, chargers) - done\np3t cat (also joy) - done\nbrushed teeth - done\nchatted with flora and Sophie whodunnit poop small enough to be leeloo as usual or cats if big - done (from Nikhil's World, 12:22 PM)";
+const pdEnv = () => {
+  const env = cEnv({ now: '2026-12-11T22:30:00Z' }).setup();
+  env.fsPut('practice_playbook', { version: 'x', practices: bigPlaybook(150) });
+  env.bd.name = 'Brain Dump Dec 2026'; env.drive.files[env.bd.id].name = 'Brain Dump Dec 2026'; // the month's Brain Dump
+  return env;
+};
+const repsOn = (env, day, pid) => ((env.fsVal('practice_log_' + day) || { entries: [] }).entries).filter(e => e.practiceId === pid);
+t('PD1. his Dec 11, 12:22 PM capture: the playbook is shortlisted by its words; "brushed teeth" as Move while you do it at 0.55 is a check row, not a rep', () => {
+  const env = pdEnv();
+  env.setBd([{ h: DEC11 }, DEC11_CAPTURE]);
+  env.say(/brushed teeth/, [item({ kind: 'rep', confidence: 0.55, quote: 'brushed teeth - done', summary: 'r', practice_id: 'move-while-you-do', count: 1 })]);
+  env.go();
+  const user = env.gemCalls.map(c => c.body.contents[0].parts.map(p => p.text || '').join('\n')).find(x => /brushed teeth/.test(x)) || '';
+  const full = user.split('\n').find(l => /^Practices that may fit \(id, name, when to use it, what to do\): /.test(l)) || '';
+  const fl = full ? JSON.parse(full.slice(full.indexOf(': ') + 2)) : [];
+  ok(fl.length > 0 && fl.length <= 25 && fl.some(x => x[0] === 'move-while-you-do' && /brushing teeth/.test(x[2])), 'the request has a shortlist in full, with "Move while you do it" and its "when" (brushing teeth) → ' + fl.map(x => x[0]).slice(0, 8).join(', '));
+  ok(/Other practices \(id, name\): /.test(user) && user.length < 40000, 'the rest by id and name; the request stays small (' + user.length + ')');
+  ok(repsOn(env, '2026_12_11', 'move-while-you-do').length === 0, 'no rep');
+  const row = env.rows().find(r => r.Kind === 'rep');
+  ok(row && row.Status === 'check' && /below the bar of 0.8/.test(row.Went_To), 'a check row → ' + (row && row.Status + ': ' + row.Went_To));
+  ok(/only what he says he did/.test(env.gemCalls[0].body.systemInstruction.parts[0].text) && /cold water on my face/.test(env.gemCalls[0].body.systemInstruction.parts[0].text), 'the model is told the rules, with his examples');
+});
+t('PD2. plans, wishes and someone else\'s actions are not reps; a step is a rep with "step: …"; a rep from mail he did not write waits', () => {
+  const env = pdEnv();
+  env.setBd([{ h: DEC11 }, "I should do my stretches tonight (from Nikhil's World, 9:00 AM)", "Sophie did the cyclic sighs with me watching (from Nikhil's World, 9:05 AM)", "got my feet on the floor right away (from Nikhil's World, 9:10 AM)"]);
+  env.say(/stretches tonight/, [
+    item({ kind: 'rep', confidence: 0.9, quote: 'I should do my stretches tonight', summary: 'r', practice_id: 'daily-ten', count: 1 }),
+    item({ kind: 'rep', confidence: 0.9, quote: 'Sophie did the cyclic sighs with me watching', summary: 'r', practice_id: 'exhale-first', count: 1 }),
+    item({ kind: 'rep', confidence: 0.85, quote: 'got my feet on the floor right away', summary: 'r', practice_id: 'waking-ladder', count: 1, step: 'Feet on the floor' }),
+  ]);
+  env.addMail({ id: 'pm1', from: 'Sam <sam@friend.example>', body: 'I did three cyclic sighs at the bus stop.', internalDate: Date.parse('2026-12-11T22:00:00Z') });
+  env.say(/bus stop/, [item({ kind: 'rep', confidence: 0.95, quote: 'I did three cyclic sighs at the bus stop', summary: 'r', practice_id: 'exhale-first', count: 3, count_given: true })]);
+  env.go();
+  ok(repsOn(env, '2026_12_11', 'daily-ten').length === 0 && repsOn(env, '2026_12_11', 'exhale-first').length === 0, '"I should do my stretches", Sophie\'s sighs and Sam\'s mail: no rep');
+  const wl = repsOn(env, '2026_12_11', 'waking-ladder');
+  ok(wl.length === 1 && wl[0].note === 'step: Feet on the floor' && wl[0].consolidator && /feet on the floor/.test(wl[0].consolidator.quote), 'one step of the waking ladder: a rep with the note "step: Feet on the floor" and the quote');
+  const rows = env.rows().filter(r => r.Kind === 'rep');
+  ok(rows.some(r => /stretches/.test(r.Quote) && r.Status === 'ignored' && /a plan or a wish/.test(r.Went_To)) && rows.some(r => /Sophie/.test(r.Quote) && r.Status === 'ignored' && /someone else/.test(r.Went_To)), 'the log says why → ' + rows.map(r => r.Status + ': ' + r.Went_To).join(' | '));
+  ok(rows.some(r => /bus stop/.test(r.Quote) && r.Status === 'check' && /not his own/.test(r.Went_To)), 'mail from someone else: a check row');
+});
+t('PD3. one rep per practice within 60 minutes across the app, voice and the Brain Dump, unless he gives a count; never a second waking-ladder rep for a morning', () => {
+  const env = pdEnv();
+  env.fsPut('practice_log_2026_12_11', { date: '2026-12-11', entries: [
+    { id: 'v1', time: '12:05', at: '2026-12-11T21:05:00.000Z', practiceId: 'exhale-first', source: 'voice' },
+    { id: 'a1', time: '07:10', at: '2026-12-11T16:10:00.000Z', practiceId: 'waking-ladder', level: 4, source: 'app-waking' },
+  ] });
+  env.setBd([{ h: DEC11 }, "did a cyclic sigh after the walk (from Nikhil's World, 12:22 PM)", "got up with the waking ladder this morning (from Nikhil's World, 12:30 PM)", "did two more cyclic sighs on the couch (from Nikhil's World, 12:40 PM)"]);
+  env.say(/after the walk/, [
+    item({ kind: 'rep', confidence: 0.9, quote: 'did a cyclic sigh after the walk', summary: 'r', practice_id: 'exhale-first', count: 1 }),
+    item({ kind: 'rep', confidence: 0.9, quote: 'got up with the waking ladder this morning', summary: 'r', practice_id: 'waking-ladder', count: 1 }),
+    item({ kind: 'rep', confidence: 0.9, quote: 'did two more cyclic sighs on the couch', summary: 'r', practice_id: 'exhale-first', count: 2, count_given: true }),
+  ]);
+  env.go();
+  ok(repsOn(env, '2026_12_11', 'exhale-first').length === 1 + 2, 'the sigh 17 minutes after the voice memo\'s is not logged; "two more" (a count) are');
+  ok(repsOn(env, '2026_12_11', 'waking-ladder').length === 1, 'the morning\'s waking ladder is not logged twice');
+  const rows = env.rows().filter(r => r.Kind === 'rep');
+  ok(rows.some(r => /after the walk/.test(r.Quote) && r.Status === 'ignored' && /within 60 minutes/.test(r.Went_To)) && rows.some(r => /waking ladder this morning/.test(r.Quote) && r.Status === 'ignored' && /already logged for this morning/.test(r.Went_To)), 'the log says why');
 });
 
 t('M2. running twice files nothing twice, also after a crash that lost the cursors and the log row', () => {
@@ -774,8 +836,8 @@ t('W2. work content never reaches Firestore: joys, predictions, wrong and reps f
 });
 
 t('W3. a joy, a wrong and a rep are filed the way Sort.gs files them, with source email and device NW Consolidator', () => {
-  const env = cEnv().setup();
-  env.addMail({ id: 'j1', from: 'Sam <sam@friend.example>', subject: 'Sunday', body: 'We laughed so hard in the kitchen making garlic bread. I left the stove on though and Sam yelled. I did the Pause, Contain, Return twice at the store.' });
+  const env = cEnv().setup(); // his own mail (since Dec 12 a rep is filed only from his own lines; a rep in someone else's mail: PD2)
+  env.addMail({ id: 'j1', from: 'Nikhil <me@x.com>', subject: 'Sunday', body: 'We laughed so hard in the kitchen making garlic bread. I left the stove on though and Sam yelled. I did the Pause, Contain, Return twice at the store.' });
   env.say(/garlic bread/, [
     item({ kind: 'joy', quote: 'We laughed so hard in the kitchen making garlic bread', summary: 'j', what: 'laughing in the kitchen making garlic bread', who: ['Sam'] }),
     item({ kind: 'went_wrong', quote: 'I left the stove on though and Sam yelled', summary: 'w', what: 'I left the stove on and Sam yelled', who: ['Sam'], did: '' }),

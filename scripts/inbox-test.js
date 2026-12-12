@@ -1922,6 +1922,150 @@ function partDec12Lines() {
   }
 }
 
+// A playbook like his (Dec 11, 2026: 159 practices). filler: how many other practices, each with a long "when" and "now".
+function bigPlaybook(filler = 150) {
+  const pad = ' And a few more words here so that this line runs well past one hundred and twenty characters, as some of his do.';
+  const list = [
+    { id: 'exhale-first', name: 'Exhale first (cyclic sigh)', status: 'new', when: 'When you notice bracing or breath-holding, or before getting up.', now: 'Two inhales through the nose, then one long exhale through the mouth. 1 to 3 times.' + pad },
+    { id: 'cold-face', name: 'Cold face (dive reflex)', status: 'active', when: 'When the alarm is loud in the body and it needs to drop fast.', now: 'Breath in, hold, cool water on your face for a few seconds.' },
+    { id: 'waking-ladder', name: 'Waking ladder', status: 'active', when: 'In the morning, from eyes open to up.', steps: ['Eyes open: name the time', 'Feet on the floor', 'Stand up'] },
+    { id: 'daily-ten', name: 'Daily 10: hips, hamstrings, glutes', status: 'active', when: 'Once a day, any time.', now: 'Ten minutes of stretches: hips, hamstrings, glutes.' },
+    { id: 'move-while-you-do', name: 'Move while you do it', status: 'new', when: 'While brushing teeth, waiting for the kettle or on the phone.', now: 'Add a small movement: calf raises, squats or a stretch.' },
+    { id: 'pause-contain-return', name: 'Pause, Contain, Return (for a cascade)', status: 'homework', when: 'When a cascade starts.', now: 'Pause. Contain it in the Brain Dump. Return to one small action.' },
+    { id: 'sit-model', name: 'SIT model', status: 'reference', when: 'Reading.', now: 'Read it.' },
+    { id: 'therapist-only', name: 'Session-only practice', status: 'in-session', when: 'Only with the therapist.', now: 'Do it in the session.' },
+    { id: 'old-thing', name: 'Old retired thing', status: 'retired', when: 'Never.', now: 'Nothing.' },
+    { id: 'nope', name: 'Not working thing', status: 'not-working', when: 'Never.', now: 'Nothing.' },
+  ];
+  for (let i = 1; i <= filler; i++) list.push({ id: 'filler-' + i, name: 'Filler practice ' + i, status: i % 3 ? 'new' : 'active', when: 'When topic number ' + i + ' comes up during the day.' + pad, now: 'Do the filler thing number ' + i + ' slowly.' + pad });
+  return list;
+}
+const repsOf = (env, day, pid) => ((env.fsVal('practice_log_' + day) || { entries: [] }).entries).filter(e => e.practiceId === pid);
+const repAnswer = (reps) => ({ joys: [], predictions: [], outcomes: [], wrong: [], reps });
+function partDec12Practice() {
+  console.log('\n[P1. Practices are sent with "when" and "now" (each cut to about 120 characters); a big playbook is shortlisted by shared words]');
+  {
+    const env = sortEnv();
+    env.fsPut('practice_playbook', { version: 'x', practices: bigPlaybook(0) });
+    env.sortAnswer = repAnswer([]);
+    env.addAudio('20261126 090000-AB12.m4a', 'This morning I did three cyclic sighs before getting up.', 30);
+    env.twoRuns();
+    const user = sortUser(sortCalls(env)[0]), line = user.split('\n').find(l => /^Practices \(id, name, when to use it, what to do\): /.test(l));
+    ok(line, 'a small playbook: one line with every practice in full');
+    const list = JSON.parse(line.slice(line.indexOf(': ') + 2));
+    const ex = list.find(x => x[0] === 'exhale-first'), cf = list.find(x => x[0] === 'cold-face'), wl = list.find(x => x[0] === 'waking-ladder');
+    ok(ex && ex[2].startsWith('When you notice bracing') && ex[3].startsWith('Two inhales') && ex[3].length <= 120, '"when" and "now" are sent, each cut to about 120 characters → ' + (ex && ex[3].length));
+    ok(cf && /cool water on your face/.test(cf[3]) && wl && wl[3] === 'Eyes open: name the time', 'cold face has its "now"; a practice with no "now" sends its first step');
+    ok(!list.some(x => ['sit-model', 'old-thing', 'nope', 'therapist-only'].includes(x[0])), 'reference, retired, not-working and in-session practices are not sent in full');
+    ok(/Other practices \(id, name\): .*therapist-only/.test(user) && !/sit-model|old-thing|"nope"/.test(user), 'an in-session practice is still named (id and name), as before; reference, retired and not-working are not sent');
+  }
+  {
+    const env = sortEnv();
+    env.fsPut('practice_playbook', { version: 'x', practices: bigPlaybook(150) });
+    env.sortAnswer = repAnswer([]);
+    env.addAudio('20261126 090000-AB12.m4a', 'This morning I did three cyclic sighs before getting up, then I put cold water on my face.', 30);
+    env.twoRuns();
+    const user = sortUser(sortCalls(env)[0]), lines = user.split('\n');
+    const full = lines.find(l => /^Practices that may fit \(id, name, when to use it, what to do\): /.test(l)), rest = lines.find(l => /^Other practices \(id, name\): /.test(l));
+    ok(full && rest, 'a playbook too large to send in full: a shortlist in full, the rest by id and name');
+    const fl = JSON.parse(full.slice(full.indexOf(': ') + 2)), rl = JSON.parse(rest.slice(rest.indexOf(': ') + 2));
+    ok(fl.length <= 25 && fl.some(x => x[0] === 'exhale-first') && fl.some(x => x[0] === 'cold-face'), 'at most 25 in full, chosen by words shared with the memo (cyclic sigh → Exhale first, cold … face → Cold face) → ' + fl.map(x => x[0]).slice(0, 6).join(', '));
+    ok(rl.length + fl.length === 157 && rl.every(x => x.length === 2), 'every other practice is still there by id and name → ' + (rl.length + fl.length));
+    ok(user.length < 30000, 'the request stays small (' + user.length + ' characters)');
+  }
+
+  console.log('\n[P2. A described practice is a rep even when he does not name it; plans, wishes, advice and other people\'s actions are not]');
+  {
+    const env = sortEnv();
+    env.fsPut('practice_playbook', { version: 'x', practices: bigPlaybook(0) });
+    env.sortAnswer = repAnswer([
+      { practice_id: 'exhale-first', count: 3, count_given: true, confidence: 0.92, step: '', note: '', quote: 'I did three cyclic sighs before getting up' },
+      { practice_id: 'cold-face', count: 1, count_given: false, confidence: 0.9, step: '', note: '', quote: 'then I put cold water on my face' },
+    ]);
+    env.addAudio('20261126 090000-AB12.m4a', 'This morning I did three cyclic sighs before getting up, then I put cold water on my face.', 30);
+    env.twoRuns();
+    const ex = repsOf(env, '2026_11_26', 'exhale-first'), cf = repsOf(env, '2026_11_26', 'cold-face');
+    ok(ex.length === 3 && cf.length === 1, '"three cyclic sighs" is 3 reps of Exhale first; "cold water on my face" is a rep of Cold face');
+    ok(cf[0].voice && cf[0].voice.quote === 'then I put cold water on my face' && cf[0].source === 'voice' && cf[0].device === 'NW Inbox (voice memo)', 'today\'s shape, with the quote and where it was found');
+  }
+  {
+    const env = sortEnv();
+    env.fsPut('practice_playbook', { version: 'x', practices: bigPlaybook(0) });
+    env.sortAnswer = repAnswer([{ practice_id: 'daily-ten', count: 1, count_given: false, confidence: 0.85, step: '', note: '', quote: 'I should do my stretches' }]);
+    env.addAudio('20261126 090000-AB12.m4a', 'I should do my stretches later today.', 10);
+    env.twoRuns();
+    ok(repsOf(env, '2026_11_26', 'daily-ten').length === 0, '"I should do my stretches": no rep');
+    ok(/reps: only what he says he did/i.test(sortCalls(env)[0].body.systemInstruction.parts[0].text) || /plans or wishes/.test(sortCalls(env)[0].body.systemInstruction.parts[0].text), 'the model is told the rule');
+  }
+  {
+    const env = sortEnv();
+    env.fsPut('practice_playbook', { version: 'x', practices: bigPlaybook(0) });
+    env.sortAnswer = repAnswer([
+      { practice_id: 'exhale-first', count: 1, count_given: false, confidence: 0.9, step: '', note: '', quote: 'Sophie did the cyclic sighs with her class' },
+      { practice_id: 'cold-face', count: 1, count_given: false, confidence: 0.9, step: '', note: '', quote: 'my therapist told me to put cold water on my face' },
+      { practice_id: 'daily-ten', count: 1, count_given: false, confidence: 0.9, step: '', note: '', quote: 'I want to get back to the stretches' },
+    ]);
+    env.addAudio('20261126 090000-AB12.m4a', 'Sophie did the cyclic sighs with her class. And my therapist told me to put cold water on my face. I want to get back to the stretches.', 30);
+    env.twoRuns();
+    ok(['exhale-first', 'cold-face', 'daily-ten'].every(p => repsOf(env, '2026_11_26', p).length === 0), 'someone else\'s action, advice he was given, and a wish: no rep');
+  }
+
+  console.log('\n[P3. One step of a bigger practice is a rep with "step: …"; a match below 0.8 is a check row, not a rep]');
+  {
+    const env = sortEnv();
+    env.fsPut('practice_playbook', { version: 'x', practices: bigPlaybook(0) });
+    env.sortAnswer = repAnswer([
+      { practice_id: 'waking-ladder', count: 1, count_given: false, confidence: 0.85, step: 'Feet on the floor', note: '', quote: 'I got my feet on the floor right away' },
+      { practice_id: 'move-while-you-do', count: 1, count_given: false, confidence: 0.55, step: '', note: '', quote: 'I brushed my teeth and then made tea' },
+    ]);
+    env.addAudio('20261126 090000-AB12.m4a', 'I got my feet on the floor right away. I brushed my teeth and then made tea.', 30);
+    env.twoRuns();
+    const wl = repsOf(env, '2026_11_26', 'waking-ladder');
+    ok(wl.length === 1 && wl[0].note === 'step: Feet on the floor', 'a step: a rep with the note "step: Feet on the floor"');
+    ok(repsOf(env, '2026_11_26', 'move-while-you-do').length === 0, 'a match of 0.55: no rep');
+    ok(env.logRows().some(r => /^check: possible rep of Move while you do it \("I brushed my teeth and then made tea", match 0\.55\); not logged$/.test(r[5])), 'one check row in the log names the practice, the words and the match');
+    ok(env.auto().some(x => /^\(sorted into Nikhil's World: Waking ladder ×1; 1 possible rep to check \(NW Inbox log\)\)$/.test(x)), 'the line under the memo says there is one to check → ' + env.auto().filter(x => /sorted into/.test(x)));
+  }
+
+  console.log('\n[P4. One rep per practice within 60 minutes across all sources, unless he gives a count; never a second waking-ladder rep for a morning]');
+  {
+    const env = sortEnv();
+    env.fsPut('practice_playbook', { version: 'x', practices: bigPlaybook(0) });
+    // The app logged Exhale first at 8:40 and the waking ladder that morning (Nov 26, Alaska time).
+    env.fsPut('practice_log_2026_11_26', { date: '2026-11-26', entries: [
+      { id: 'app1', time: '08:40', at: '2026-11-26T17:40:00.000Z', practiceId: 'exhale-first', source: 'app' },
+      { id: 'app2', time: '07:10', at: '2026-11-26T16:10:00.000Z', practiceId: 'waking-ladder', level: 4, source: 'app-waking' },
+    ] });
+    env.sortAnswer = repAnswer([
+      { practice_id: 'exhale-first', count: 1, count_given: false, confidence: 0.9, step: '', note: '', quote: 'I did a cyclic sigh in the kitchen' },
+      { practice_id: 'waking-ladder', count: 1, count_given: false, confidence: 0.9, step: '', note: '', quote: 'I got up with the waking ladder this morning' },
+    ]);
+    env.addAudio('20261126 090000-AB12.m4a', 'I did a cyclic sigh in the kitchen. I got up with the waking ladder this morning.', 30); // 9:00 AM
+    env.twoRuns();
+    ok(repsOf(env, '2026_11_26', 'exhale-first').length === 1, 'Exhale first at 9:00 AM, 20 minutes after the app\'s: not logged again');
+    ok(repsOf(env, '2026_11_26', 'waking-ladder').length === 1, 'the waking ladder the app already logged this morning: not logged again');
+    ok(env.logRows().some(r => /rep not logged: Exhale first \(cyclic sigh\) was logged within 60 minutes/.test(r[5])) && env.logRows().some(r => /rep not logged: Waking ladder is already logged for this morning/.test(r[5])), 'the log says why');
+  }
+  {
+    const env = sortEnv();
+    env.fsPut('practice_playbook', { version: 'x', practices: bigPlaybook(0) });
+    env.fsPut('practice_log_2026_11_26', { date: '2026-11-26', entries: [{ id: 'app1', time: '08:40', at: '2026-11-26T17:40:00.000Z', practiceId: 'exhale-first', source: 'app' }] });
+    env.sortAnswer = repAnswer([{ practice_id: 'exhale-first', count: 2, count_given: true, confidence: 0.9, step: '', note: '', quote: 'I did two more cyclic sighs in the kitchen' }]);
+    env.addAudio('20261126 090000-AB12.m4a', 'I did two more cyclic sighs in the kitchen.', 30);
+    env.twoRuns();
+    ok(repsOf(env, '2026_11_26', 'exhale-first').length === 3, 'he gave a count ("two more"): both are logged');
+  }
+  {
+    const env = sortEnv();
+    env.fsPut('practice_playbook', { version: 'x', practices: bigPlaybook(0) });
+    env.fsPut('practice_log_2026_11_26', { date: '2026-11-26', entries: [{ id: 'app1', time: '07:30', at: '2026-11-26T16:30:00.000Z', practiceId: 'exhale-first', source: 'app' }] });
+    env.sortAnswer = repAnswer([{ practice_id: 'exhale-first', count: 1, count_given: false, confidence: 0.9, step: '', note: '', quote: 'I did a cyclic sigh in the kitchen' }]);
+    env.addAudio('20261126 090000-AB12.m4a', 'I did a cyclic sigh in the kitchen.', 30);
+    env.twoRuns();
+    ok(repsOf(env, '2026_11_26', 'exhale-first').length === 2, '90 minutes after the app\'s: logged');
+  }
+}
+
 // scripts/consolidate-test.js loads this file for the sandbox and the fakes below; the checks run only when it is started directly.
 if (require.main === module) {
   partDec12Late();
@@ -1929,6 +2073,7 @@ if (require.main === module) {
   partDec12Partial();
   partDec12Log();
   partDec12Lines();
+  partDec12Practice();
   partVoiceFixes();
   partReviewFixes40();
   part1();
@@ -1939,5 +2084,5 @@ if (require.main === module) {
   console.log(`\n${passes} passed, ${failures} failed`);
   process.exit(failures ? 1 : 0);
 } else {
-  module.exports = { makeEnv, cloudEnv, sortEnv, fmt, parseLocal, DOC, SHEET, DAY, FS_RE, GEM_RE, AUTO_DOC };
+  module.exports = { bigPlaybook, makeEnv, cloudEnv, sortEnv, fmt, parseLocal, DOC, SHEET, DAY, FS_RE, GEM_RE, AUTO_DOC };
 }
