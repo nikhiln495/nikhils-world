@@ -381,8 +381,8 @@ var NWI_SORT_RULES = [
   'File only these kinds. Everything else (tasks, plans, questions, ideas, other notes) stays out: the whole memo is already in his Brain Dump.',
   '- joys: moments he names as joys or plainly enjoyed (laughing with someone, something that felt good). "what" in his own words.',
   '- predictions: what he expects will happen, often a worry about how something will go ("I\'ll probably...", "I\'m sure I\'ll...", "what if... I won\'t be able to"). "prediction" in his own words. "before": a 0 to 10 number only if he says one, else null. "tags": 0 to 2 short tags, reusing his earlier tags when they fit.',
-  '- outcomes: he says what actually happened for one of the waiting predictions listed below. "prediction_id" from that list only. "outcome" in his words. "result": "came true", "partly", "didn\'t", or "" when it is not clear. "after": a 0 to 10 number only if he says one, else null.',
-  '- wrong: something he says he did wrong, that went wrong, or that he wishes he had done differently (the app\'s Went wrong). "what" in his words. "did": what he did about it if he says so, else "". "who": the people involved.',
+  '- outcomes: he says what actually happened for one of the waiting predictions listed below. "prediction_id" from that list only. "outcome" in his words. "result": "came true", "partly", "didn\'t", or "" when it is not clear. "after": a 0 to 10 number only if he says one, else null. "consequence": what happened because of it, in his words, only if he says, else "". "consequence_bad": how bad that was, 0 to 10, only if he says a number, else null.',
+  '- wrong: something he says he did wrong, that went wrong, or that he wishes he had done differently (the app\'s Went wrong). "what" in his words. "did": what he did about it if he says so, else "". "who": the people involved. "part": which part of it was his part, in his words, only if he says, else "".',
   '- reps: practices from the list below that he says he did. "practice_id" from that list only. "count": the number of times he says; for a range ("two or three") the smaller number; without a number, 1. "note": one line in his words about how it went; for Pause, Contain, Return (a cascade) write "Return: " and the small action he names, when he names one.',
   '',
   'Wording: keep his words and order. Only drop filler ("um", "uh", "you know", "like" used as filler) and fix a name the transcript clearly misheard when the right name is in the names list (for example "Porky" for Corky). No summaries of your own, no praise, no metaphors, no interpretation.',
@@ -398,9 +398,10 @@ var NWI_SORT_SCHEMA = {
     predictions: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
       prediction: { type: 'STRING' }, before: { type: 'INTEGER', nullable: true }, tags: { type: 'ARRAY', items: { type: 'STRING' } }, quote: { type: 'STRING' } }, required: ['prediction', 'quote'] } },
     outcomes: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
-      prediction_id: { type: 'STRING' }, outcome: { type: 'STRING' }, result: { type: 'STRING' }, after: { type: 'INTEGER', nullable: true }, quote: { type: 'STRING' } }, required: ['prediction_id', 'outcome', 'quote'] } },
+      prediction_id: { type: 'STRING' }, outcome: { type: 'STRING' }, result: { type: 'STRING' }, after: { type: 'INTEGER', nullable: true },
+      consequence: { type: 'STRING' }, consequence_bad: { type: 'INTEGER', nullable: true }, quote: { type: 'STRING' } }, required: ['prediction_id', 'outcome', 'quote'] } },
     wrong: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
-      what: { type: 'STRING' }, did: { type: 'STRING' }, who: { type: 'ARRAY', items: { type: 'STRING' } }, quote: { type: 'STRING' } }, required: ['what', 'quote'] } },
+      what: { type: 'STRING' }, did: { type: 'STRING' }, who: { type: 'ARRAY', items: { type: 'STRING' } }, part: { type: 'STRING' }, quote: { type: 'STRING' } }, required: ['what', 'quote'] } },
     reps: { type: 'ARRAY', items: { type: 'OBJECT', properties: {
       practice_id: { type: 'STRING' }, count: { type: 'INTEGER' }, note: { type: 'STRING' }, quote: { type: 'STRING' } }, required: ['practice_id', 'count', 'quote'] } }
   },
@@ -504,19 +505,21 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
   (out.predictions || []).forEach(function (p) {
     var said = nwiSortClip_(p && p.prediction, 1500);
     if (!said || !ok(p)) return;
-    var id = nwiSortId_('e_', key, 'predict', seed('predict', p.quote)), c = cap('predict:', said, id);
+    var before = nwiSortScore_(p.before);
+    // Dec 12, 2026: the line has the app's shape (nwPredictLine): "<prediction> · how sure or bad: <n>/10" when he gave a number.
+    var id = nwiSortId_('e_', key, 'predict', seed('predict', p.quote)), c = cap('predict:', said + (before !== null ? ' · how sure or bad: ' + before + '/10' : ''), id);
     var e = { id: id, time: time, at: atIso, practiceId: 'prediction-log', prediction: said, source: 'voice',
       stepNotes: [{ step: 1, text: 'Prediction', note: said }], voice: src(p.quote), device: NWI_SORT_DEVICE, u: now, bd: c.id };
-    var before = nwiSortScore_(p.before); if (before !== null) e.before = before;
+    if (before !== null) e.before = before;
     var tags = nwiSortNames_(p.tags).slice(0, 2); if (tags.length) e.tags = tags;
     preds.push({ e: e, c: c });
   });
   (out.wrong || []).forEach(function (w) {
     var what = nwiSortClip_(w && w.what, 1500);
     if (!what || !ok(w)) return;
-    var did = nwiSortClip_(w.did, 600), who = nwiSortNames_(w.who), id = nwiSortId_('w_', key, 'wrong', seed('wrong', w.quote));
-    var c = cap('wrong:', what + (did ? ' · did: ' + did : '') + (who.length ? ' · with: ' + who.join(', ') : ''), id);
-    wrongs.push({ e: { id: id, at: atIso, time: time, what: what, did: did, who: who, part: '', source: 'voice', voice: src(w.quote), device: NWI_SORT_DEVICE, u: now, bd: c.id }, c: c });
+    var did = nwiSortClip_(w.did, 600), who = nwiSortNames_(w.who), part = nwiSortClip_(w.part, 600), id = nwiSortId_('w_', key, 'wrong', seed('wrong', w.quote));
+    var c = cap('wrong:', what + (did ? ' · did: ' + did : '') + (who.length ? ' · with: ' + who.join(', ') : '') + (part ? ' · which part: ' + part : ''), id); // nwWrongLine
+    wrongs.push({ e: { id: id, at: atIso, time: time, what: what, did: did, who: who, part: part, source: 'voice', voice: src(w.quote), device: NWI_SORT_DEVICE, u: now, bd: c.id }, c: c });
   });
   (out.reps || []).forEach(function (r) {
     if (!r || !practiceName[r.practice_id] || !ok(r)) return;
@@ -532,8 +535,12 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
     var w = o && waiting[o.prediction_id], said = nwiSortClip_(o && o.outcome, 1500);
     if (!w || !said || !ok(o)) return;
     var result = /^(came true|partly|didn't)$/.test(o.result || '') ? o.result : '';
-    outcomes.push({ w: w, said: said, result: result, after: nwiSortScore_(o.after), quote: o.quote,
-      c: cap('predict outcome:', said + (result ? ' (' + result + ')' : ''), w.id + ':outcome') });
+    var after = nwiSortScore_(o.after), cons = nwiSortClip_(o.consequence, 600), bad = nwiSortScore_(o.consequence_bad);
+    // nwOutcomeLine: "<outcome> (<result>) · after: <n>/10 · because of it: <consequence> (how bad <n>/10)", a part not given left out.
+    var oline = said + (result ? ' (' + result + ')' : '') + (after !== null ? ' · after: ' + after + '/10' : '') +
+      (cons || bad !== null ? ' · because of it: ' + cons + (bad !== null ? (cons ? ' ' : '') + '(how bad ' + bad + '/10)' : '') : '');
+    outcomes.push({ w: w, said: said, result: result, after: after, cons: cons, bad: bad, quote: o.quote,
+      c: cap('predict outcome:', oline, w.id + ':outcome') });
   });
 
   // Each doc is written on its own. A doc that can't take it (not plain, too big) is named in the line under the memo and
@@ -569,7 +576,7 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
       var at = new Date(now).toISOString();
       hit.edits = Array.isArray(hit.edits) ? hit.edits : [];
       var set = function (field, to) { if (to === '' || to === null || to === undefined) return; hit.edits.push({ at: at, field: field, from: hit[field] === undefined ? null : hit[field] }); hit[field] = to; };
-      set('outcome', o.said); set('after', o.after); set('result', o.result);
+      set('outcome', o.said); set('after', o.after); set('result', o.result); set('consequence', o.cons); set('consequenceBad', o.bad);
       var sn = Array.isArray(hit.stepNotes) ? hit.stepNotes.slice() : [];
       if (!sn.some(function (s) { return Number(s.step) === 3; })) sn.push({ step: 3, text: 'What happened', note: o.said });
       if (o.result && !sn.some(function (s) { return Number(s.step) === 4; })) sn.push({ step: 4, text: 'Did it come true?', note: o.result });

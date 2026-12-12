@@ -1877,12 +1877,58 @@ function partDec12Log() {
   }
 }
 
+function partDec12Lines() {
+  console.log('\n[H1. Voice Brain Dump lines carry the same numbers as the app\'s lines, when the memo gave them]');
+  const caps = (env) => ((env.fsVal('dump_captures_2026_11') || { entries: [] }).entries).filter(c => /^d_v/.test(c.id)).map(c => c.tag + ' ' + c.text);
+  {
+    const env = sortEnv();
+    env.sortAnswer = {
+      joys: [],
+      predictions: [{ prediction: 'the car will not start tomorrow', before: 7, tags: [], quote: 'I think the car will not start tomorrow, like a seven' }],
+      outcomes: [{ prediction_id: 'e_wait1', outcome: 'I made the sun window', result: "didn't", after: 3, consequence: 'I had to rush lunch', consequence_bad: 4, quote: 'I did make the sun window for skiing, after was a three' }],
+      wrong: [{ what: 'I left the bathroom window open', did: 'closed it', who: ['Corky'], part: 'not checking before I left', quote: 'I left the bathroom window open and Corky yelled, the part was not checking' }],
+      reps: [],
+    };
+    env.addAudio('20261126 154500-AB12.m4a', 'I think the car will not start tomorrow, like a seven. I did make the sun window for skiing, after was a three, I had to rush lunch. I left the bathroom window open and Corky yelled, the part was not checking before I left.', 60);
+    env.twoRuns();
+    eq(caps(env).sort(), [
+      "predict outcome: I made the sun window (didn't) · after: 3/10 · because of it: I had to rush lunch (how bad 4/10)",
+      'predict: the car will not start tomorrow · how sure or bad: 7/10',
+      'wrong: I left the bathroom window open · did: closed it · with: Corky · which part: not checking before I left',
+    ], 'predict "how sure or bad", outcome "after" and "because of it … (how bad)", wrong "which part"');
+    const w = env.fsVal('practice_wrong_2026_11').entries.find(e => e.source === 'voice');
+    ok(w && w.part === 'not checking before I left', 'the Went wrong entry has its part');
+    const o = env.fsVal('practice_log_2026_11_24').entries.find(e => e.id === 'e_wait1');
+    ok(o && o.consequence === 'I had to rush lunch' && o.consequenceBad === 4 && o.after === 3, 'the outcome sets consequence and consequenceBad on the prediction, as the app does');
+    const sys = env.gemCalls[0].body.generationConfig.responseSchema.properties;
+    ok(sys.wrong.items.properties.part && sys.outcomes.items.properties.consequence && sys.outcomes.items.properties.consequence_bad, 'the model is asked for them');
+  }
+  {
+    const env = sortEnv();
+    env.sortAnswer = {
+      joys: [],
+      predictions: [{ prediction: 'the car will not start tomorrow', before: null, tags: [], quote: 'I think the car will not start tomorrow' }],
+      outcomes: [{ prediction_id: 'e_wait1', outcome: 'I made the sun window', result: '', after: null, consequence: '', consequence_bad: 5, quote: 'I did make the sun window for skiing' }],
+      wrong: [{ what: 'I left the bathroom window open', did: '', who: [], part: '', quote: 'I left the bathroom window open and Corky yelled' }],
+      reps: [],
+    };
+    env.addAudio('20261126 154500-AB12.m4a', 'I think the car will not start tomorrow. I did make the sun window for skiing. I left the bathroom window open and Corky yelled.', 60);
+    env.twoRuns();
+    eq(caps(env).sort(), [
+      'predict outcome: I made the sun window · because of it: (how bad 5/10)',
+      'predict: the car will not start tomorrow',
+      'wrong: I left the bathroom window open',
+    ], 'a part not given is left out, with its separator (how bad alone when only it was given)');
+  }
+}
+
 // scripts/consolidate-test.js loads this file for the sandbox and the fakes below; the checks run only when it is started directly.
 if (require.main === module) {
   partDec12Late();
   partDec12Unreadable();
   partDec12Partial();
   partDec12Log();
+  partDec12Lines();
   partVoiceFixes();
   partReviewFixes40();
   part1();
