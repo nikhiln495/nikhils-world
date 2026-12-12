@@ -107,6 +107,21 @@ function nwiSortPartIds_(part, f) {
   }
   return out;
 }
+// 'retrying' while a part of this recording (or this memo) has a failed section that is being transcribed again; the reason when one
+// never completed; else null.
+function nwiSortPartial_(key, it) {
+  var props = PropertiesService.getScriptProperties().getProperties(), out = null;
+  Object.keys(props).forEach(function (k) {
+    if (out || k.indexOf('NWI_CLOUD_') !== 0) return;
+    var s; try { s = JSON.parse(props[k]); } catch (e) { return; }
+    if (!s || !s.partial || s.partial.gaveUp || s.phase === 'held' || s.phase === 'cleared') return;
+    var p = nwiPartOf_(s.name || ''), id = k.slice('NWI_CLOUD_'.length);
+    if ((p && p.base === key) || id === key || (it.ids || []).indexOf(id) >= 0) out = 'retrying';
+  });
+  if (out) return out;
+  var mark = nwiJson_('VOICE_PARTIAL', {})[key];
+  return mark ? mark.why : null;
+}
 // Parts of this recording seen in Drive that are not written yet: a part still at the worker (NWI_CLOUD_…), or a part count higher
 // than the parts queued (VOICE_PARTS total, from the file names listed in a run).
 function nwiSortInFlight_(key, it) {
@@ -143,13 +158,23 @@ function nwiSortRun_(settleMs) {
     if (NWI_DEADLINE && Date.now() > NWI_DEADLINE) break;
     var key = keys[i], it = q[key];
     if (!it) continue;
-    if (settleMs === undefined && !it.single && !it.ready) {
+    // Dec 12, 2026: a part with a failed section is being transcribed again: the recording waits (even for sortVoiceNow); one that
+    // never completed is not sorted at all (VOICE_PARTIAL), and the line under it says why.
+    var partial = nwiSortPartial_(key, it);
+    if (partial === 'retrying') continue;
+    if (partial) {
+      try { nwiSortNote_(it, '(not sorted into Nikhil\'s World: ' + partial + ', so the words are incomplete; nothing from this memo was filed)'); } catch (e) { /* the log has it */ }
+      nwiLog_(key, '', '', '', 'sort: not sorted: ' + partial);
+    }
+    if (!partial && settleMs === undefined && !it.single && !it.ready) {
       if (Date.now() - it.last < quiet) continue;
       if (Date.now() - it.first < NWI_SORT_INFLIGHT_MAX_MS && nwiSortInFlight_(key, it)) continue;
     }
-    var res;
-    try { res = nwiSortOne_(key, it); }
-    catch (e) { res = { error: e.message }; }
+    var res = { skipped: true };
+    if (!partial) {
+      try { res = nwiSortOne_(key, it); }
+      catch (e) { res = { error: e.message }; }
+    }
     q = nwiJson_('SORT_QUEUE', {});
     if (res.wait) continue;
     if (res.error) {

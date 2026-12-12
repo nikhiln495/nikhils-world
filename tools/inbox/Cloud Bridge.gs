@@ -216,12 +216,13 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
     return nwiCloudFinalize_(f, folders, state || {}, prop);
   }
   if (state && (state.phase === 'held' || state.phase === 'cleared')) return 'problem';
-  if (state && state.phase === 'source-waiting') return 'pending'; // Dec 12: its file could not be read; nwiCloudPendingFiles_ checks it
+  if (state && state.phase === 'source-waiting') return 'pending';
+  if (state && state.retryAt && Date.now() < state.retryAt) return 'pending'; // Dec 12: a failed section, tried again later // Dec 12: its file could not be read; nwiCloudPendingFiles_ checks it
   if (!state) {
     var active = PropertiesService.getScriptProperties().getProperties();
     var pending = Object.keys(active).filter(function (key) {
       if (key.indexOf('NWI_CLOUD_') !== 0) return false;
-      try { var s = JSON.parse(active[key]); return s.phase !== 'held' && s.phase !== 'source-waiting' && s.phase !== 'cleared' && !s.waitSince; } catch (e) { return false; } // a part waiting for part 1 does not hold a slot
+      try { var s = JSON.parse(active[key]); return s.phase !== 'held' && s.phase !== 'source-waiting' && s.phase !== 'cleared' && !s.waitSince && !(s.retryAt > Date.now()); } catch (e) { return false; } // a part waiting for part 1 does not hold a slot
     }).length;
     if (pending >= 2) return 'pending'; // keep cloud work bounded; existing jobs are still polled
     var cap = Number(nwiCfg_('DAILY_CAP_MINUTES')), kbps = Number(nwiCfg_('AUDIO_KBPS_ESTIMATE'));
@@ -268,7 +269,12 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
     }
     return 'pending';
   }
-  if (result.status !== 'complete') return nwiCloudHold_(f, folders, prop, state, result.error || 'Worker did not finish every section.');
+  // Dec 12, 2026: a failed section is never sorted. The job is run again (up to 3 more times); the recording waits for it.
+  if (result.status !== 'complete') {
+    var failedJob = nwiFailedFromError_(result.error);
+    if (failedJob) return nwiCloudPartial_(f, folders, prop, state, failedJob, result, docRef);
+    return nwiCloudHold_(f, folders, prop, state, result.error || 'Worker did not finish every section.');
+  }
   if (result.pipeline !== NWI_CLOUD_PIPELINE || result.source_id !== f.id || String(result.source_generation) !== String(state.source_generation) ||
       !result.intervals_verified || result.completed_sections !== result.expected_sections || !(result.completed_sections > 0)) {
     return nwiCloudHold_(f, folders, prop, state, 'Worker result does not match this source or has incomplete interval coverage.');
@@ -278,6 +284,8 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
   // Under 3 seconds, or no intelligible speech: nothing is written; the log sheet says so (Nov 15).
   if (nwiIsEmptyMemo_(result.text, result.duration_seconds)) return nwiCloudFinalize_(f, folders, state, prop, true);
   if (!result.text) return nwiCloudHold_(f, folders, prop, state, 'Worker result has no text.');
+  var failedText = nwiFailedSections_(result.text);
+  if (failedText && !(state.partial && state.partial.gaveUp)) return nwiCloudPartial_(f, folders, prop, state, failedText, result, docRef);
   // Nov 30, 2026: part 1 is always the start of a recording's entry. A later part that is ready first waits (its result stays in the
   // bucket) until part 1 is written; until then the first part to finish got the header, the tag and the labels.
   var part = nwiPartOf_(f.name), orphan = false;
@@ -290,6 +298,64 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
     orphan = true; // part 1 never came: written on its own, to the transcript doc only
   }
   var notDone = nwiCloudFinishStep_(f, state, prop, function () { nwiWriteMemo_(f, result.text, docRef, null, result.duration_seconds, orphan); });
+  if (notDone) return notDone;
+  return nwiCloudFinalize_(f, folders, state, prop);
+}
+// ── Dec 12, 2026: failed sections ──
+// The worker transcribes in sections. When one fails, the job ends "failed" with an error like "Section 3 failed after 3 attempts; no
+// complete draft published", or (seen once) the text carries the section's placeholder line. Until Dec 12 the other parts of the
+// recording were sorted anyway, from the partial words. Now the part is marked partial, its recording is not sorted, and the job is
+// run again as a new job (the old one and its result stay in the bucket) after 1 hour, 6 hours and a day. When it completes, it is
+// written and the recording is sorted as normal. After 3 more tries: a text with a failed section is written (so the words are kept)
+// and the job that never gave text is held as before; either way the recording is not sorted (VOICE_PARTIAL), and the line under
+// the memo says why.
+var NWI_PARTIAL_RETRY_MS = [3600000, 6 * 3600000, 24 * 3600000];
+function nwiFailedFromError_(err) {
+  err = String(err || '');
+  var m = /Section (\d+)(?:\/(\d+))? failed/i.exec(err);
+  if (m) return ['section ' + m[1] + (m[2] ? ' of ' + m[2] : '')];
+  return /no complete draft published/i.test(err) ? ['a section'] : null;
+}
+// The worker's placeholder for a section it could not transcribe, under its "[Section 2/3 · …]" line.
+function nwiFailedSections_(text) {
+  var out = [], sec = null;
+  String(text || '').split('\n').forEach(function (l) {
+    var h = /^\[Section (\d+)\/(\d+)/.exec(l);
+    if (h) { sec = 'section ' + h[1] + ' of ' + h[2]; if (/\b(failed|not transcribed|could not be transcribed|no complete draft)/i.test(l)) out.push(sec); return; }
+    if (/no complete draft published|^\[(section \d+ )?(transcription )?failed[^\]]*\]$/i.test(l.trim())) { var lab = sec || 'a section'; if (out.indexOf(lab) < 0) out.push(lab); }
+  });
+  return out.length ? out : null;
+}
+function nwiCloudPartial_(f, folders, prop, state, failed, result, docRef) {
+  var p = state.partial || { tries: 0, first: Date.now(), keys: [] };
+  var part = nwiPartOf_(f.name), what = failed.join(', ');
+  p.sections = failed; p.error = String(result.error || '').slice(0, 300);
+  if (p.tries < NWI_PARTIAL_RETRY_MS.length) {
+    var wait = NWI_PARTIAL_RETRY_MS[p.tries];
+    p.tries++; p.keys.push(state.key);
+    state.partial = p;
+    state.key = Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, state.key + ':retry:' + p.tries, Utilities.Charset.UTF_8)
+      .map(function (b) { return ('0' + ((b + 256) % 256).toString(16)).slice(-2); }).join('');
+    state.phase = 'uploading'; state.attempts = 0; state.launches = 0;
+    delete state.submittedAt; delete state.operation; delete state.source_generation; delete state.waitSince;
+    state.retryAt = Date.now() + wait;
+    nwiSet_(prop, JSON.stringify(state));
+    nwiLog_(f.name, '', '', '', what + ' could not be transcribed' + (p.error ? ' (' + p.error + ')' : '') + '; not written or sorted yet; transcribed again in ' +
+      (wait < 86400000 ? (wait / 3600000) + ' hour' + (wait === 3600000 ? '' : 's') : '1 day') + ' (try ' + p.tries + ' of ' + NWI_PARTIAL_RETRY_MS.length + ')');
+    return 'pending';
+  }
+  p.gaveUp = Date.now(); state.partial = p; delete state.retryAt;
+  nwiSet_(prop, JSON.stringify(state));
+  var marks = nwiJson_('VOICE_PARTIAL', {}), key = part ? part.base : f.id;
+  marks[key] = { why: (part ? 'part ' + part.n + ', ' : '') + what + ' could not be transcribed after ' + p.tries + ' more tries', at: Date.now() };
+  var keys = Object.keys(marks).sort(function (a, b) { return marks[a].at - marks[b].at; });
+  while (keys.length > 50) delete marks[keys.shift()];
+  nwiSet_('VOICE_PARTIAL', JSON.stringify(marks));
+  nwiLog_(f.name, '', '', '', 'not sorted: ' + marks[key].why + '; the words are incomplete');
+  if (result.status !== 'complete' || !result.text) return nwiCloudHold_(f, folders, prop, state, (result.error || 'A section failed.') + ' Tried ' + p.tries + ' more times.');
+  // The words it has are kept: written as usual (the sorter does not sort this recording).
+  state.duration_seconds = result.duration_seconds;
+  var notDone = nwiCloudFinishStep_(f, state, prop, function () { nwiWriteMemo_(f, result.text, docRef, null, result.duration_seconds, false); });
   if (notDone) return notDone;
   return nwiCloudFinalize_(f, folders, state, prop);
 }

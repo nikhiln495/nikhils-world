@@ -1721,10 +1721,96 @@ function partDec12Unreadable() {
   }
 }
 
+// The worker fails a section of this source: n times (Infinity: always). how 'status': the job ends "failed" with the worker's error;
+// how 'text': the job ends "complete" but the text has the failed section's placeholder line.
+function failSections(env, id, n, how) {
+  const base = env.route, st = { left: n, runs: 0 };
+  env.route = (c) => {
+    const r = base(c);
+    if (/^https:\/\/run\.googleapis\.com\/v2\/.+:run$/.test(c.url)) {
+      const key = c.body.overrides.containerOverrides[0].env[0].value, req = env.objects['jobs/' + key + '/request.json'].json;
+      if (req.source_id === id) {
+        st.runs++;
+        if (st.left-- > 0) {
+          const head = { pipeline: 'nw-cloud-v1', source_id: req.source_id, source_generation: req.source_generation, duration_seconds: 300 };
+          env.objects['jobs/' + key + '/result.json'] = { json: how === 'text'
+            ? Object.assign(head, { status: 'complete', intervals_verified: true, completed_sections: 3, expected_sections: 3, text: '[Section 1/3 · 00:00:00–00:02:00]\nI think the car will not charge tonight.\n[Section 2/3 · 00:02:00–00:04:00]\n[no complete draft published]\n[Section 3/3 · 00:04:00–00:05:00]\nAnyway that is it.' })
+            : Object.assign(head, { status: 'failed', error: 'Section 3 failed after 3 attempts; no complete draft published' }) };
+        }
+      }
+    }
+    return r;
+  };
+  return st;
+}
+function partDec12Partial() {
+  console.log('\n[F1. A part with a failed section ("no complete draft published") holds its recording back: it is transcribed again, and the recording is sorted only once it is complete]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = { joys: [], predictions: [{ prediction: 'the car will not charge', before: null, tags: [], quote: 'I think the car will not charge tonight' }], outcomes: [], wrong: [], reps: [] };
+    env.addAudio(MONO(1), 'I think the car will not charge tonight.', 300);
+    const b = env.addAudio(MONO(2), 'And the rest of what I said.', 300);
+    const st = failSections(env, b.id, 1, 'status');
+    env.twoRuns();
+    ok(cloudState(env, b.id) && cloudState(env, b.id).phase !== 'held' && cloudState(env, b.id).partial, 'part 2 is marked partial, not held → ' + JSON.stringify(cloudState(env, b.id) && cloudState(env, b.id).partial));
+    ok(env.logRows().some(r => r[1] === b.name && /section 3 could not be transcribed \(Section 3 failed after 3 attempts; no complete draft published\); not written or sorted yet; transcribed again in 1 hour \(try 1 of 3\)/.test(r[5])), 'the log says why and when it is tried again');
+    env.advance(61 * 60000 - 10 * 60000); env.run('runVoiceInbox');
+    ok(sortCalls(env).length === 0, 'part 1 has been quiet 50 minutes … and the recording is not sorted from part 1 alone');
+    env.advance(11 * 60000); env.twoRuns();
+    ok(st.runs === 2 && env.auto().some(x => x.includes('And the rest of what I said.')), 'after 1 hour part 2 is transcribed again (a new job; the first one is kept) and written');
+    env.advance(30 * 60000); env.run('runVoiceInbox');
+    ok(sortCalls(env).length === 0, '...the recording waits its quiet time after that');
+    env.advance(31 * 60000); env.run('runVoiceInbox');
+    ok(sortCalls(env).length === 1 && sortUser(sortCalls(env)[0]).includes('And the rest of what I said.'), 'then it is sorted once, complete');
+  }
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.addAudio(MONO(1), 'I think the car will not charge tonight.', 300);
+    const b = env.addAudio(MONO(2), 'And the rest.', 300);
+    failSections(env, b.id, 1, 'status');
+    env.twoRuns(); env.advance(7 * 3600000); env.run('sortVoiceNow');
+    ok(sortCalls(env).length === 0 || sortUser(sortCalls(env)[0]).includes('And the rest.'), 'sortVoiceNow does not sort it from part 1 alone either');
+  }
+
+  console.log('\n[F2. A memo whose section never completes is not sorted; its words are kept and the line under it says why]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = { joys: [], predictions: [{ prediction: 'the car will not charge', before: null, tags: [], quote: 'I think the car will not charge tonight' }], outcomes: [], wrong: [], reps: [] };
+    const a = env.addAudio('20261206 112000-AB12.m4a', 'unused', 300);
+    const st = failSections(env, a.id, Infinity, 'text');
+    env.twoRuns();
+    ok(!env.auto().some(x => x.includes('car will not charge')) && cloudState(env, a.id).partial, 'a "complete" result with a "[no complete draft published]" section is not written or sorted yet');
+    env.advance(61 * 60000); env.twoRuns();
+    env.advance(6 * 3600000 + 60000); env.twoRuns();
+    env.advance(24 * 3600000 + 60000); env.twoRuns();
+    ok(st.runs === 4, 'tried 3 more times (after 1 hour, 6 hours, a day) → ' + st.runs + ' jobs');
+    const auto = env.auto(), i = auto.findIndex(x => x.includes('I think the car will not charge tonight.'));
+    ok(i > 0, 'after the last try the words it has are written, so nothing is lost');
+    eq(auto[i + 1], "(not sorted into Nikhil's World: section 2 of 3 could not be transcribed after 3 more tries, so the words are incomplete; nothing from this memo was filed)", 'the line under the memo says why it was not sorted');
+    ok(sortCalls(env).length === 0 && !(env.fsVal('practice_log_2026_12') || { entries: [] }).entries.length, 'nothing was sorted or filed');
+    env.advance(2 * 3600000); env.twoRuns(); env.run('sortVoiceNow');
+    ok(sortCalls(env).length === 0 && env.auto().filter(x => /^\(not sorted into/.test(x)).length === 1, 'never later either, and the line is written once');
+  }
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = { joys: [], predictions: [{ prediction: 'x', before: null, tags: [], quote: 'I think the car will not charge tonight' }], outcomes: [], wrong: [], reps: [] };
+    const a = env.addAudio(MONO(1), 'I think the car will not charge tonight.', 300);
+    const b = env.addAudio(MONO(2), 'And the rest.', 300);
+    failSections(env, b.id, Infinity, 'status');
+    env.twoRuns();
+    [61 * 60000, 6 * 3600000 + 60000, 24 * 3600000 + 60000, 2 * 3600000].forEach(ms => { env.advance(ms); env.twoRuns(); });
+    ok(cloudState(env, b.id).phase === 'held', 'a part whose job keeps failing is held after 3 more tries, as before');
+    const auto = env.auto(), i = auto.findIndex(x => x.includes('I think the car will not charge tonight.'));
+    eq(auto[i + 1], "(not sorted into Nikhil's World: part 2, section 3 could not be transcribed after 3 more tries, so the words are incomplete; nothing from this memo was filed)", 'its recording is not sorted; the line under part 1 says why');
+    ok(sortCalls(env).length === 0, 'nothing sorted');
+  }
+}
+
 // scripts/consolidate-test.js loads this file for the sandbox and the fakes below; the checks run only when it is started directly.
 if (require.main === module) {
   partDec12Late();
   partDec12Unreadable();
+  partDec12Partial();
   partVoiceFixes();
   partReviewFixes40();
   part1();
