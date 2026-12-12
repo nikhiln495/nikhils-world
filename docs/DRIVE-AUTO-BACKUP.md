@@ -19,6 +19,12 @@ What it does each time:
   this is the file to give other assistants (ChatGPT, Gemini, Claude) when they need Nikhil's World. Each
   section says whose words it holds. Brain Dump captures aren't repeated in it, because they're already in
   the Brain Dump docs. If the digest can't be written, the backup still counts and the log says why.
+- It also rewrites this fortnight's **archive file** in a **Digest archive** folder inside the backups
+  folder, named like `nikhil-world-digest-2026-12-07-to-2026-12-20.txt`, so entries older than 14 days stay
+  readable as text. Fortnights run Monday to the Sunday after next. When a new fortnight starts, the one that
+  ended is written one last time (so its final days are in it) and then never touched again. Archive files
+  hold only that fortnight's dated entries, oldest first. **runDigestBackfill** writes the earlier
+  fortnights (run it once). If the archive can't be written, the backup still counts and the log says why.
 - It never changes anything in the app's database.
 
 The files are the same kind of file the app's **Sync to Drive** button writes, so **Restore from backup**
@@ -79,16 +85,19 @@ ran and whether it wrote a file ("No changes since the last backup" means nothin
 
 ## Update the script (when `tools/drive-backup.gs` changes)
 
-About 5 minutes, on a laptop or desktop browser. There are no new permission screens, and the timer
+About 7 minutes, on a laptop or desktop browser. There are no new permission screens, and the timer
 stays as it is.
 
 1. Go to **https://script.google.com** and open **Nikhil's World backup**. (1 min)
 2. In the file list, click **Code.gs**. Select everything in it and delete it. Open `tools/drive-backup.gs`
    from this repo, copy all of it, and paste it in. Click **Save**. (2 min)
 3. In the function menu, choose **runDigest** and click **Run**. The log should end with
-   `Digest written to "nikhil-world-digest.txt" (file …).` (1 min)
+   `Digest written to "nikhil-world-digest.txt" (file …). Archive: …` (1 min)
 4. In Drive, search for **nikhil-world-digest.txt** and open it to check it reads well. Its link stays
    the same from now on, so you can give that one link to any assistant. (1 min)
+5. In the function menu, choose **runDigestBackfill** and click **Run**, once. The log should end with
+   `Archive files written in "Nikhil's World Backups/Digest archive": …`. In Drive, open the **Digest archive**
+   folder inside **Nikhil's World Backups** and check there's one file per fortnight. (2 min)
 
 ## If something goes wrong
 

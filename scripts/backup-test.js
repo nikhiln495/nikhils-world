@@ -216,6 +216,8 @@ function gasSandbox({ docs, now, driveFiles }) {
   const folderObj = (f) => ({ ...fileObj(f),
     createFile: (blob) => { const nf = { id: 'GAS' + n++, name: blob.getName(), content: blob.getDataAsString(), parents: [f.id], createdTime: new FakeDate().toISOString() }; files.push(nf); log.created.push(nf.name); return fileObj(nf); },
     getFilesByName: (name) => iter(files.filter(x => x.mimeType !== FOLDER_MIME && x.name === name && (x.parents || []).includes(f.id)).map(fileObj)),
+    getFoldersByName: (name) => iter(files.filter(x => x.mimeType === FOLDER_MIME && x.name === name && (x.parents || []).includes(f.id)).map(folderObj)),
+    createFolder: (name) => { const nf = { id: 'GASFOLDER' + n++, name, mimeType: FOLDER_MIME, parents: [f.id], createdTime: new FakeDate().toISOString() }; files.push(nf); log.created.push('folder:' + name); return folderObj(nf); },
   });
   const restDocs = docs.map(d => ({ name: 'projects/nikhils-world/databases/(default)/documents/appdata/' + encodeURIComponent(d.id), fields: Object.fromEntries(Object.entries(d.fields).map(([k, v]) => [k, typed(v, k)])), updateTime: d.updateTime || '2026-10-01T00:00:00.000000Z' }));
   const resp = (code, body) => ({ getResponseCode: () => code, getContentText: () => (typeof body === 'string' ? body : JSON.stringify(body)) });
@@ -418,6 +420,8 @@ async function part5() {
   const r1 = s1.ctx.runBackup();
   const dg = s1.files.filter(f => f.name === DIGEST);
   const t = (dg[0] && dg[0].content) || '';
+  const arc1 = s1.files.find(f => f.name === 'nikhil-world-digest-2026-11-23-to-2026-12-06.txt');
+  const c1 = (arc1 && arc1.content) || ''; // before later runs rewrite it
   const last = (l) => l.logs[l.logs.length - 1];
   ok(r1.changed && dg.length === 1 && dg[0].parents[0] === 'F1' && s1.log.props.digestFileId === dg[0].id, 'a backup run also writes ' + DIGEST + ', once, in the backups folder, and remembers its file ID');
   ok(/^Backed up \d+ keys to "Nikhil's World Backups\/nikhil-world-backup-2026-11-28-AKST\.json"\. Digest updated\.$/.test(last(s1.log)), 'the run log says the backup and the digest were written → ' + last(s1.log));
@@ -452,6 +456,45 @@ async function part5() {
   ok(s5.files.some(f => f.id === id5 && f.name === DIGEST) && !s5.files.some(f => /\.json$/.test(f.name || '')) && !('lastSignature' in s5.log.props) && s5.log.fetches.every(f => f.method === 'get'), 'runDigest writes the digest without making a backup, and only reads Firestore');
   ok(!/\.setTrashed\(|method:\s*'delete'|removeFile|Files\.remove/i.test(GS.slice(GS.indexOf('// ── The digest'))), 'the digest code never trashes or deletes anything');
   ok([s1, s3, s4, s5].every(s => s.log.trashed.length === 0), 'with no older same-name backup in the folder, nothing at all goes to the trash');
+
+  // The fortnight archive (fortnights run Monday to the Sunday after next, from Mon Jan 5, 2026).
+  const AF = 'Digest archive';
+  const arcFolder = s1.files.filter(f => f.mimeType === FOLDER_MIME && f.name === AF);
+  const arcOf = (s, name) => s.files.filter(f => f.name === name && !f.trashed);
+  const CUR = 'nikhil-world-digest-2026-11-23-to-2026-12-06.txt', PREV = 'nikhil-world-digest-2026-11-09-to-2026-11-22.txt';
+  const cur1 = arcOf(s1, CUR);
+  ok(arcFolder.length === 1 && arcFolder[0].parents[0] === 'F1' && cur1.length === 1 && cur1[0].parents[0] === arcFolder[0].id, 'a backup run also writes this fortnight\'s archive file in "' + AF + '" inside the backups folder');
+  ok(c1.startsWith("NIKHIL'S WORLD: ENTRIES FROM MON NOV 23, 2026 TO SUN DEC 6, 2026") && c1.includes('Laughing in the kitchen') && c1.includes('Count to 60 in your head: Lost count once') && !c1.includes('An old joy from before the window'), 'the archive file holds only that fortnight\'s entries, with a header naming its dates');
+  ok(!c1.includes('Open request: a date and time picker') && !c1.includes('Open homework item') && !c1.includes('EVERYTHING IN THE APP') && !c1.includes('SECRET-TOKEN-VALUE') && !c1.includes('A capture already in the Brain Dump'), 'the archive leaves out the open-now lists (feedback, homework, the key list), tokens and Brain Dump captures');
+  ok(arcOf(s1, PREV).length === 0 && s1.log.props.digestArchiveClosed === '2026-11-09', 'the fortnight before, with no entries, gets no file, and is marked done');
+  ok(t.includes('"' + AF + '"'), 'the 14-day digest says where older entries are');
+  ok(arcOf(s2, CUR).length === 1 && arcOf(s2, CUR)[0].id === cur1[0].id && arcOf(s2, CUR)[0].content.includes('A brand new joy'), 'the next changed run rewrites the same archive file in place');
+  // Into the next fortnight: the ended one is written one last time, then left alone.
+  const docs7 = docs.map(d => ({ ...d, fields: { ...d.fields } }));
+  const joy7 = docs7.find(d => d.id === 'practice_joy_2026_11');
+  joy7.fields.value = JSON.stringify({ entries: [{ id: 'j9', at: '2026-11-28T16:00:00.000Z', what: 'A brand new joy' }, { id: 'j10', at: '2026-12-06T20:00:00.000Z', what: 'Last-evening joy' }, { id: 'j11', at: '2026-12-08T20:00:00.000Z', what: 'Next fortnight joy' }] });
+  joy7.updateTime = '2026-12-08T21:00:00.000000Z';
+  const s7 = gasSandbox({ docs: docs7, now: '2026-12-08T22:00:00Z', driveFiles: s2.files });
+  s7.log.props = s2.log.props;
+  s7.ctx.runBackup();
+  const NEXT = 'nikhil-world-digest-2026-12-07-to-2026-12-20.txt';
+  const ended = arcOf(s7, CUR);
+  ok(ended.length === 1 && ended[0].id === cur1[0].id && ended[0].content.includes('Last-evening joy') && !ended[0].content.includes('Next fortnight joy') && s7.log.props.digestArchiveClosed === '2026-11-23', 'in a new fortnight, the one that ended is written one last time with its final days (same file)');
+  ok(arcOf(s7, NEXT).length === 1 && arcOf(s7, NEXT)[0].content.includes('Next fortnight joy') && !arcOf(s7, NEXT)[0].content.includes('Laughing in the kitchen'), 'and a new file starts for the new fortnight');
+  joy7.updateTime = '2026-12-09T21:00:00.000000Z';
+  const s8 = gasSandbox({ docs: docs7, now: '2026-12-09T22:00:00Z', driveFiles: s7.files });
+  s8.log.props = s7.log.props;
+  s8.ctx.runBackup();
+  ok(!s8.log.setContent.includes(cur1[0].id) && arcOf(s8, CUR).length === 1, 'after that, an ended fortnight\'s file is never touched again');
+  // Backfill: every earlier fortnight with entries, once each, and safe to run twice.
+  const fresh = Object.entries(digestFixture({ recent: '2026-11-27T16:00:00.000Z', old: '2026-11-01T16:00:00.000Z' })).map(([id, fields]) => ({ id, fields }));
+  const s9 = gasSandbox({ docs: fresh, now, driveFiles: [folder()] });
+  const w9 = s9.ctx.runDigestBackfill();
+  const OLD = 'nikhil-world-digest-2026-10-26-to-2026-11-08.txt';
+  ok(w9.join(',') === OLD + ',' + CUR && arcOf(s9, OLD).length === 1 && arcOf(s9, OLD)[0].content.includes('An old joy from before the window') && arcOf(s9, OLD)[0].content.includes('Open request') === false, 'runDigestBackfill writes a file for each earlier fortnight that has entries (and skips empty ones) → ' + w9.join(', '));
+  const before9 = s9.files.length;
+  s9.ctx.runDigestBackfill();
+  ok(s9.files.length === before9 && arcOf(s9, OLD).length === 1 && s9.log.trashed.length === 0, 'running the backfill again rewrites the same files: no duplicates, nothing trashed');
 }
 
 (async () => {

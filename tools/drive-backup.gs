@@ -16,9 +16,12 @@
 //     the same name to Drive's trash.
 //  5. Rewrites nikhil-world-digest.txt: the last two weeks of entries as plain text, in one file that keeps
 //     its ID, for other assistants to read ("The digest" below; runDigest() does it on demand).
+//  6. Rewrites this fortnight's archive file in the "Digest archive" folder, so entries older than two weeks
+//     stay readable as text (one file per two weeks, Monday to Sunday; once a fortnight is over, its file
+//     is written one last time and then left alone). runDigestBackfill() writes the earlier fortnights.
 // It never writes to Firestore, and never deletes or trashes anything in Drive except an older copy with
-// exactly the same file name, after the new one is confirmed. Folders are never deleted. The only file
-// whose content it replaces is the digest.
+// exactly the same file name, after the new one is confirmed. Folders are never deleted. The only files
+// whose content it replaces are the digest and the current (and just-ended) fortnight's archive file.
 
 const PROJECT_ID = 'nikhils-world';            // the projectId in index.html's firebaseConfig
 const INTERVAL_MINUTES = 15;                   // how often the timer runs (Apps Script allows 1, 5, 10, 15 or 30)
@@ -73,9 +76,34 @@ function zoneOf_(docs) {
 function runDigest() {
   const token = ScriptApp.getOAuthToken();
   const docs = listDocs_(token, false);
-  const id = writeDigest_(buildDigest_(nwMergeDocs(docs).entries, zoneOf_(docs), new Date()));
-  console.log('Digest written to "' + DIGEST_NAME + '" (file ' + id + ').');
+  const entries = nwMergeDocs(docs).entries, zone = zoneOf_(docs), now = new Date();
+  const id = writeDigest_(buildDigest_(entries, zone, now));
+  const arch = writeArchives_(entries, zone, now);
+  console.log('Digest written to "' + DIGEST_NAME + '" (file ' + id + '). Archive: ' + arch.join(', ') + '.');
   return id;
+}
+
+// Writes an archive file for every fortnight, from the first dated entry up to now, that has entries.
+// Run it once by hand after installing; safe to run again (it rewrites the same files, never duplicates).
+function runDigestBackfill() {
+  const token = ScriptApp.getOAuthToken();
+  const docs = listDocs_(token, false);
+  const entries = nwMergeDocs(docs).entries, zone = zoneOf_(docs), now = new Date();
+  const stats = {};
+  buildDigest_(entries, zone, now, { stats: stats });
+  const today = Utilities.formatDate(now, zone, 'yyyy-MM-dd');
+  const written = [];
+  if (stats.firstDay) {
+    for (let p = periodOf_(stats.firstDay); p.start <= today; p = periodOf_(addDays_(p.start, DIGEST_PERIOD_DAYS))) {
+      const st = {};
+      const text = buildDigest_(entries, zone, now, { period: p, stats: st });
+      if (!st.count && p.start !== periodOf_(today).start) continue;
+      writeArchiveFile_(p, text);
+      written.push(archiveName_(p));
+    }
+  }
+  console.log('Archive files written in "' + FOLDER_NAME + '/' + DIGEST_ARCHIVE_FOLDER + '": ' + (written.length ? written.length + ' (' + written[0] + ' to ' + written[written.length - 1] + ')' : 'none (no dated entries found)') + '.');
+  return written;
 }
 
 // Installs the timer once. Running it again never adds a second one.
@@ -417,11 +445,75 @@ const DIGEST_TEXT_MAX = 1200;         // longest text kept from one field (the b
 const DIGEST_ANSWER_MAX = 800;        // longest answer from the app's assistant
 const DIGEST_MAX_CHARS = 300000;      // the whole file
 const DIGEST_SKIP_KEY = /^(gdrive_token|firebase|__)|token/i; // the keys the app's own backups leave out
+const DIGEST_ARCHIVE_FOLDER = 'Digest archive'; // inside the backups folder
+const DIGEST_PERIOD_DAYS = 14;                  // one archive file per fortnight
+const DIGEST_PERIOD_ANCHOR = '2026-01-05';      // a Monday: fortnights run Monday to the Sunday after next
 
-// After a backup: writes the digest and returns the end of the run's log line. Never throws.
+// After a backup: writes the digest and the archive, and returns the end of the run's log line. Never throws.
 function digestAfterBackup_(entries, zone, now) {
-  try { writeDigest_(buildDigest_(entries, zone, now)); return ' Digest updated.'; }
-  catch (e) { return ' Digest not updated (the backup is fine): ' + (e && e.message ? e.message : String(e)); }
+  const msg = (e) => (e && e.message ? e.message : String(e));
+  let out;
+  try { writeDigest_(buildDigest_(entries, zone, now)); out = ' Digest updated.'; }
+  catch (e) { out = ' Digest not updated (the backup is fine): ' + msg(e); }
+  try { writeArchives_(entries, zone, now); }
+  catch (e) { out += ' Archive not updated (the backup is fine): ' + msg(e); }
+  return out;
+}
+
+// ── Fortnight archive ──
+// 'yyyy-MM-dd' plus n days (calendar dates, no time zone involved).
+function addDays_(day, n) {
+  const d = new Date(Date.UTC(+day.slice(0, 4), +day.slice(5, 7) - 1, +day.slice(8, 10)) + n * 86400000);
+  return d.toISOString().slice(0, 10);
+}
+// The fortnight a 'yyyy-MM-dd' day falls in: { start, end } (end is the last day, inclusive).
+function periodOf_(day) {
+  const ms = (x) => Date.UTC(+x.slice(0, 4), +x.slice(5, 7) - 1, +x.slice(8, 10));
+  const n = Math.floor((ms(day) - ms(DIGEST_PERIOD_ANCHOR)) / 86400000 / DIGEST_PERIOD_DAYS);
+  const start = addDays_(DIGEST_PERIOD_ANCHOR, n * DIGEST_PERIOD_DAYS);
+  return { start: start, end: addDays_(start, DIGEST_PERIOD_DAYS - 1) };
+}
+function archiveName_(p) { return 'nikhil-world-digest-' + p.start + '-to-' + p.end + '.txt'; }
+
+function archiveFolder_() {
+  const parent = backupFolder_();
+  const it = parent.getFoldersByName(DIGEST_ARCHIVE_FOLDER);
+  while (it.hasNext()) { const f = it.next(); if (!f.isTrashed()) return f; }
+  return parent.createFolder(DIGEST_ARCHIVE_FOLDER);
+}
+
+// Puts the text in that fortnight's one file: its saved ID; else a file with its name in the archive
+// folder; else a new one there. Only ever changes that one file's content.
+function writeArchiveFile_(p, text) {
+  const props = PropertiesService.getScriptProperties();
+  const name = archiveName_(p), propKey = 'digestArchive:' + p.start;
+  const savedId = props.getProperty(propKey);
+  let file = null;
+  if (savedId) { try { const f = DriveApp.getFileById(savedId); if (f && !f.isTrashed()) file = f; } catch (_) { file = null; } }
+  const folder = file ? null : archiveFolder_();
+  if (!file) { const it = folder.getFilesByName(name); while (it.hasNext()) { const f = it.next(); if (!f.isTrashed()) { file = f; break; } } }
+  if (file) file.setContent(text);
+  else file = folder.createFile(Utilities.newBlob(text, 'text/plain', name));
+  if (file.getId() !== savedId) props.setProperty(propKey, file.getId());
+  return file.getId();
+}
+
+// This fortnight's file, and the one before it a last time (so its final days are in it) if that hasn't
+// been done yet. Earlier fortnights are never touched again. Returns the names written.
+function writeArchives_(entries, zone, now) {
+  const props = PropertiesService.getScriptProperties();
+  const cur = periodOf_(Utilities.formatDate(now, zone, 'yyyy-MM-dd'));
+  const prev = periodOf_(addDays_(cur.start, -1));
+  const written = [];
+  if (props.getProperty('digestArchiveClosed') !== prev.start) {
+    const st = {};
+    const text = buildDigest_(entries, zone, now, { period: prev, stats: st });
+    if (st.count || props.getProperty('digestArchive:' + prev.start)) { writeArchiveFile_(prev, text); written.push(archiveName_(prev)); }
+    props.setProperty('digestArchiveClosed', prev.start);
+  }
+  writeArchiveFile_(cur, buildDigest_(entries, zone, now, { period: cur }));
+  written.push(archiveName_(cur));
+  return written;
 }
 
 // Puts the text in the one digest file: the saved file ID; else a file with that name anywhere in
@@ -444,10 +536,15 @@ function writeDigest_(text) {
 
 // The digest's text. entries: nwMergeDocs(...).entries. Uses nothing but Utilities.formatDate.
 // Every section says whose words it holds: keeping who said what apart matters.
-function buildDigest_(entries, zone, now) {
+// opts.period { start, end } ('yyyy-MM-dd', in the zone): an archive file with only that fortnight's dated
+// entries, oldest first. opts.stats, if given, gets count (dated entries included) and firstDay (earliest of all).
+function buildDigest_(entries, zone, now, opts) {
+  const period = opts && opts.period, stats = (opts && opts.stats) || {};
+  stats.count = 0;
   const byKey = {};
   entries.forEach(e => { if (e && typeof e.key === 'string' && !DIGEST_SKIP_KEY.test(e.key)) byKey[e.key] = e; });
   const cutoff = now.getTime() - DIGEST_DAYS * 86400000;
+  const inWindow = (s) => (period ? s.day >= period.start && s.day <= period.end : s.ms >= cutoff);
   const dayOf = (d) => Utilities.formatDate(d, zone, 'EEE MMM d');
   const when = (iso) => { const d = new Date(iso); return isNaN(d.getTime()) ? String(iso || '') : dayOf(d) + ', ' + Utilities.formatDate(d, zone, 'h:mm a'); };
   const clip = (v, max) => {
@@ -465,12 +562,13 @@ function buildDigest_(entries, zone, now) {
   const stamp = (it, k) => {
     const t = it.at || it.date;
     let ms = t ? new Date(t).getTime() : NaN;
-    if (!isNaN(ms)) return { ms: ms, label: when(t) };
+    if (!isNaN(ms)) return { ms: ms, label: when(t), day: Utilities.formatDate(new Date(ms), zone, 'yyyy-MM-dd') };
     const kd = keyDate(k);
     if (!kd) return null;
     ms = new Date(kd + 'T12:00:00Z').getTime();
-    return { ms: ms, label: dayOf(new Date(ms)) + (it.time ? ', ' + it.time : '') };
+    return { ms: ms, label: dayOf(new Date(ms)) + (it.time ? ', ' + it.time : ''), day: kd };
   };
+  const order = (a, b) => (period ? a.ms - b.ms : b.ms - a.ms); // archive: oldest first; digest: newest first
   // Items from every key starting with prefix, in the window, newest first. list(value) gives the items.
   const recent = (prefix, list) => {
     const found = [];
@@ -479,29 +577,38 @@ function buildDigest_(entries, zone, now) {
       (list || itemsOf)(byKey[k].value).forEach(it => {
         if (!it || typeof it !== 'object' || it.deleted) return;
         const s = stamp(it, k);
-        if (s && s.ms >= cutoff) found.push({ ms: s.ms, label: s.label, it: it, key: k });
+        if (!s) return;
+        if (!stats.firstDay || s.day < stats.firstDay) stats.firstDay = s.day;
+        if (inWindow(s)) found.push({ ms: s.ms, label: s.label, it: it, key: k });
       });
     });
-    return found.sort((a, b) => b.ms - a.ms);
+    return found.sort(order);
   };
   const out = [];
   const section = (title, lines) => { if (lines.length) out.push('', '== ' + title + ' ==', ...lines); };
+  const counted = (list) => { stats.count += list.length; return list; };
   const by = (it) => (it.addedBy ? ' (added by ' + names(it.addedBy) + ')' : '');
   // A step's name: its text up to the first stop, kept short (the full instructions are in the app).
   const stepName = (n) => { const s = String(n.text || '').split(/[.:!?]/)[0].trim(); return s ? (s.length > 48 ? s.slice(0, 47) + '…' : s) : 'Step ' + n.step; };
 
-  out.push("NIKHIL'S WORLD: RECENT ENTRIES",
+  const dayName = (d) => dayOf(new Date(d + 'T12:00:00Z')) + ', ' + d.slice(0, 4);
+  if (period) out.push("NIKHIL'S WORLD: ENTRIES FROM " + dayName(period.start).toUpperCase() + ' TO ' + dayName(period.end).toUpperCase(),
+    'An archive file: one per fortnight, in the "' + DIGEST_ARCHIVE_FOLDER + '" folder inside "' + FOLDER_NAME + '". Written ' + when(now.toISOString()) + ' (' + zone + ') by the "Nikhil\'s World backup" Apps Script; once the fortnight is over it is written one last time and then left as it is.',
+    'Only entries dated in these two weeks, oldest first. Long texts are cut. Everything is in full in the nikhil-world-backup-*.json files in the "' + FOLDER_NAME + '" Drive folder, and read-only at ' + FIRESTORE,
+    'Brain Dump captures are not repeated here: the app writes them to the "Brain Dump <Mon YYYY>" doc, and long pastes in full to "Brain Dump Pastes <Mon YYYY>".',
+    "Who wrote what: each section says whose words it holds. Answers from the app's assistant are labeled.");
+  else out.push("NIKHIL'S WORLD: RECENT ENTRIES",
     'Written ' + when(now.toISOString()) + ' (' + zone + ') by the "Nikhil\'s World backup" Apps Script. It is rewritten whenever something in the app changes; the script checks every ' + INTERVAL_MINUTES + ' minutes.',
-    'Covers the last ' + DIGEST_DAYS + ' days, newest first. Long texts are cut. Everything is in full in the newest nikhil-world-backup-*.json in the "' + FOLDER_NAME + '" Drive folder, and read-only at ' + FIRESTORE,
+    'Covers the last ' + DIGEST_DAYS + ' days, newest first. Older entries: one file per fortnight in the "' + DIGEST_ARCHIVE_FOLDER + '" folder inside "' + FOLDER_NAME + '". Long texts are cut. Everything is in full in the newest nikhil-world-backup-*.json in the "' + FOLDER_NAME + '" Drive folder, and read-only at ' + FIRESTORE,
     'Brain Dump captures are not repeated here: the app writes them to the "Brain Dump <Mon YYYY>" doc, and long pastes in full to "Brain Dump Pastes <Mon YYYY>".',
     "Who wrote what: each section says whose words it holds. Answers from the app's assistant are labeled.");
 
   const fb = byKey['feedback:app'];
-  section("OPEN APP FEEDBACK (Nikhil's requests for the app, oldest first)", itemsOf(fb && fb.value)
+  if (!period) section("OPEN APP FEEDBACK (Nikhil's requests for the app, oldest first)", itemsOf(fb && fb.value)
     .filter(x => x && x.status !== 'done' && x.status !== 'fixed')
     .map(x => '- ' + when(x.at) + (x.screen ? ' · ' + x.screen : '') + (x.status && x.status !== 'new' ? ' · ' + x.status : '') + ': ' + ind(clip(x.text))));
 
-  section("PRACTICE LOG (Nikhil's entries; step names come from the app)", recent('practice:log:').map(r => {
+  section("PRACTICE LOG (Nikhil's entries; step names come from the app)", counted(recent('practice:log:')).map(r => {
     const it = r.it, head = [r.label, it.practiceId || 'practice'];
     if (it.level != null) head.push('level ' + it.level);
     if (it.before != null && it.after != null) head.push('before ' + it.before + ' → after ' + it.after);
@@ -516,26 +623,26 @@ function buildDigest_(entries, zone, now) {
     return s + sub('Note', it.note) + sub('Note', it.myNote);
   }));
 
-  section("JOYS (Nikhil's words)", recent('practice:joy:').map(r =>
+  section("JOYS (Nikhil's words)", counted(recent('practice:joy:')).map(r =>
     '- ' + r.label + (names(r.it.who) ? ' · with ' + names(r.it.who) : '') + ': ' + ind(clip(r.it.what))));
-  section("WENT WRONG (Nikhil's words)", recent('practice:wrong:').map(r =>
+  section("WENT WRONG (Nikhil's words)", counted(recent('practice:wrong:')).map(r =>
     '- ' + r.label + (names(r.it.who) ? ' · with ' + names(r.it.who) : '') + ': ' + ind(clip(r.it.what)) + sub('What he did', r.it.did) + sub('Part', r.it.part)));
-  section("TODAY'S THREE: CHECK-INS (Nikhil's words)", recent('practice:three:').map(r =>
+  section("TODAY'S THREE: CHECK-INS (Nikhil's words)", counted(recent('practice:three:')).map(r =>
     '- ' + r.label + ' · ' + (r.it.kind || 'entry') + (r.it.slot ? ' · ' + clip(r.it.slot, 80) : '') + ': ' + ind(clip(r.it.text))));
-  section("WHAT NOW (Nikhil's words, then the app's assistant)", recent('practice:ramp:').map(r =>
+  section("WHAT NOW (Nikhil's words, then the app's assistant)", counted(recent('practice:ramp:')).map(r =>
     '- ' + r.label + ' · ' + (r.it.kind || 'what-now') + ': ' + ind(clip(r.it.words)) + sub("Assistant's answer", r.it.result, DIGEST_ANSWER_MAX)));
-  section("ASKED IN THE APP (Nikhil's words, then the app's assistant)", recent('practice:asks:').map(r =>
+  section("ASKED IN THE APP (Nikhil's words, then the app's assistant)", counted(recent('practice:asks:')).map(r =>
     '- ' + r.label + ' · ' + (r.it.kind || 'ask') + ': ' + ind(clip(r.it.words)) + sub('His try', r.it.myTry) + sub("Assistant's answer", r.it.text || r.it.tools, DIGEST_ANSWER_MAX)));
-  section("NOTES (Nikhil's words)", recent('notes:', v => (v && Array.isArray(v.notes) ? v.notes : [])).map(r =>
+  section("NOTES (Nikhil's words)", counted(recent('notes:', v => (v && Array.isArray(v.notes) ? v.notes : []))).map(r =>
     '- ' + r.label + (r.it.tab ? ' · ' + r.it.tab : '') + ': ' + ind(clip(r.it.text)) + sub('About', r.it.ref && r.it.ref.what)));
 
   const hw = byKey['practice:homework'] && byKey['practice:homework'].value;
-  section('HOMEWORK STILL OPEN (from his sessions; kept for him by an assistant, not his own words)', (hw && Array.isArray(hw.items) ? hw.items : [])
+  if (!period) section('HOMEWORK STILL OPEN (from his sessions; kept for him by an assistant, not his own words)', (hw && Array.isArray(hw.items) ? hw.items : [])
     .filter(x => x && !/^(done|replaced)/i.test(String(x.status || '')))
     .map(x => '- ' + clip(x.title, 300) + (x.due ? ' · due: ' + clip(x.due, 160) : '') + (x.status ? ' · status: ' + clip(x.status, 200) : '')));
   const sq = byKey['practice:shobha-queue'] && byKey['practice:shobha-queue'].value;
   const sqOpen = (sq && Array.isArray(sq.items) ? sq.items : []).filter(x => x && x.status === 'open');
-  section('TO RAISE WITH DR. SHOBHA: ' + sqOpen.length + ' OPEN, NEWEST 12 (each says who added it)', sqOpen.slice()
+  if (!period) section('TO RAISE WITH DR. SHOBHA: ' + sqOpen.length + ' OPEN, NEWEST 12 (each says who added it)', sqOpen.slice()
     .sort((a, b) => String(b.since || b.added || '').localeCompare(String(a.since || a.added || ''))).slice(0, 12)
     .map(x => '- ' + (x.since ? x.since + ': ' : '') + ind(clip(x.item, 400)) + sub('Added by', x.by)));
 
@@ -550,7 +657,8 @@ function buildDigest_(entries, zone, now) {
       other.push({ ms: r.ms, line: '- ' + r.label + ' · ' + k + ': ' + ind(clip(o, 400)) });
     });
   });
-  section('OTHER RECENT ITEMS (raw, cut short)', other.sort((a, b) => b.ms - a.ms).slice(0, 40).map(x => x.line));
+  stats.count += other.length;
+  section(period ? 'OTHER ITEMS (raw, cut short)' : 'OTHER RECENT ITEMS (raw, cut short)', other.sort(order).slice(0, period ? 400 : 40).map(x => x.line));
 
   const fam = {};
   Object.keys(byKey).forEach(k => {
@@ -560,7 +668,7 @@ function buildDigest_(entries, zone, now) {
     const u = byKey[k].updatedAt ? String(byKey[k].updatedAt) : '';
     if (u > g.newest) g.newest = u;
   });
-  section('EVERYTHING IN THE APP (key · how many · last changed)', Object.keys(fam).sort().map(f =>
+  if (!period) section('EVERYTHING IN THE APP (key · how many · last changed)', Object.keys(fam).sort().map(f =>
     '- ' + f + (fam[f].n > 1 ? ' · ' + fam[f].n + ' keys' : '') + (fam[f].newest ? ' · ' + when(fam[f].newest) : '')));
 
   let text = out.join('\n') + '\n';
