@@ -13278,10 +13278,10 @@ async function pSaveHistoryRep(dayKey, ref, patch, original, onChange) {
     const merged = { ...original, ...patch };
     const lineDay = patch.happenedAt ? pLocalISO(new Date(patch.happenedAt)) : pWhenDay(original, dayKey.replace(/_/g, '-'));
     const lines = [];
-    if (original.bd && original.practiceId === 'prediction-log' && nwPredictLine(merged) !== nwPredictLine(original)) lines.push({ id: original.bd, tag: 'predict:', text: nwPredictLine(merged), was: nwPredictLine(original), day: lineDay, happenedAt: patch.happenedAt });
+    if (original.bd && original.practiceId === 'prediction-log' && (patch.prediction !== undefined || patch.happenedAt || nwPredictLine(merged) !== nwPredictLine(original))) lines.push({ id: original.bd, tag: 'predict:', text: nwPredictLine(merged), was: nwPredictLine(original), day: lineDay, happenedAt: patch.happenedAt });
     if (original.outcomeBd && ['after', 'myNote'].some(k => patch[k] !== undefined) && nwOutcomeLine(merged) !== nwOutcomeLine(original)) lines.push({ id: original.outcomeBd, tag: 'predict outcome:', text: nwOutcomeLine(merged), was: nwOutcomeLine(original), day: original.outcomeAt ? pLocalISO(new Date(original.outcomeAt)) : lineDay, happenedAt: original.outcomeAt });
     if (original.bd && nwIsWakeUp(original) && nwWakingLine(merged) !== nwWakingLine(original)) lines.push({ id: original.bd, tag: 'waking:', text: nwWakingLine(merged), was: nwWakingLine(original), day: lineDay, happenedAt: patch.happenedAt || original.happenedAt });
-    try { await nwCapReady(); } catch (_) {}
+    if (lines.length) await nwCapEnsureMonths(lineDay, original.at, original.outcomeAt);
     const snaps = lines.map(l => nwDumpLineSnap(l.id));
     lines.forEach(l => nwDumpLineEdit(l.id, l.tag, l.text, l.day, l.happenedAt));
     const previous = Object.fromEntries(Object.keys(patch).map(field => [field, original[field] ?? null]));
@@ -16586,9 +16586,20 @@ function nwDumpLineUndo(id, snap, tag, text, iso, happenedAt) {
   nwDumpLine('edit:', `${tag} ${text}`, { ...(snap?.day || iso ? { day: snap?.day || iso } : {}), ...(when ? { happenedAt: when } : {}) });
   return Promise.resolve(true);
 }
+// The capture list loads when the Brain Dump opens. An edit from another screen reads only the month docs its line can be in
+// (the month of the day and of when the entry was made), so it finds its line without reading every month.
+async function nwCapEnsureMonths(...dates) {
+  for (const d of dates) {
+    if (!d) continue;
+    const t = new Date(/^\d{4}-\d{2}-\d{2}$/.test(String(d)) ? `${d}T12:00:00` : d);
+    if (Number.isNaN(t.getTime())) continue;
+    const m = pMonthKey(t);
+    if (NWC.cloud[m]) continue;
+    try { const r = await window.storage.get(nwCapKey(m)); NWC.cloud[m] = r && r.value ? (JSON.parse(r.value).entries || []) : []; } catch (_) {}
+  }
+}
 async function nwDumpLineEdit(id, tag, text, iso, happenedAt) {
-  // The capture list loads when the Brain Dump opens; an edit from another screen waits for it, so it finds its line.
-  try { await nwCapReady(); } catch (_) {}
+  await nwCapEnsureMonths(iso, happenedAt);
   const c = id && nwCaptures().find(x => x.id === id);
   const date = { ...(iso ? { day: iso } : {}), ...(happenedAt ? { happenedAt } : {}) };
   if (c?.status === 'device') return nwCapMark(c, { text, ...date }).catch(() => {});
