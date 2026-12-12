@@ -1615,9 +1615,116 @@ function partDec12Late() {
   }
 }
 
+const NO_ITEM = 'No item with the given ID could be found. Possibly because you have not edited this item or you do not have permission to access it.';
+// Drive cannot find these file ids (Recly replaced or removed the file, or Drive did not answer): getFileById throws, as on Dec 6.
+function unreadable(env, ids) {
+  const gone = new Set(ids), orig = env.DriveApp.getFileById, out = { looks: 0, gone };
+  env.DriveApp.getFileById = (id) => { if (gone.has(id)) { out.looks++; throw new Error(NO_ITEM); } return orig(id); };
+  ids.forEach(id => { out[id] = env.drive.files[id].parent; env.drive.files[id].parent = 'elsewhere'; });
+  out.back = (id) => { gone.delete(id); env.drive.files[id].parent = out[id]; };
+  return out;
+}
+const cloudState = (env, id) => env.props['NWI_CLOUD_' + id] && JSON.parse(env.props['NWI_CLOUD_' + id]);
+function partDec12Unreadable() {
+  console.log('\n[E1. "pending source unavailable": the part is kept waiting (never dropped), logged once, and checked after 1 hour, 6 hours, then once a day]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    const A = { what: 'making the garlic bread', who: [], quote: 'we were making the garlic bread and laughing' };
+    const B = { what: 'baking cookies with Sophie', who: ['Sophie'], quote: 'then we baked cookies with Sophie in the evening' };
+    env.sortAnswer = { joys: [A, B], predictions: [], outcomes: [], wrong: [], reps: [] };
+    env.addAudio(MONO(1), 'Joy, we were making the garlic bread and laughing.', 300);
+    const b = env.addAudio(MONO(2), 'And then we baked cookies with Sophie in the evening.', 300);
+    env.run('runVoiceInbox'); // both parts are at the worker
+    const key = cloudState(env, b.id).key, objects = Object.keys(env.objects).filter(k => k.includes(key)).sort();
+    ok(objects.includes('jobs/' + key + '/result.json'), 'part 2 has a result at the worker');
+    const u = unreadable(env, [b.id]);
+    env.run('runVoiceInbox'); env.run('runVoiceInbox'); env.run('runVoiceInbox');
+    const st = cloudState(env, b.id), rows = () => env.logRows().filter(r => r[1] === b.name && /source unavailable|cannot be read|can be read again/.test(r[5]));
+    ok(st && st.phase === 'source-waiting' && st.key === key && st.was === 'waiting', 'part 2 is marked waiting; its state and job are kept → ' + JSON.stringify(st && { phase: st.phase, was: st.was }));
+    eq(Object.keys(env.objects).filter(k => k.includes(key)).sort(), objects, 'nothing is deleted at the worker (the held result stays)');
+    eq(rows().map(r => r[5]), ['pending source unavailable: ' + NO_ITEM + ' (kept waiting; checked again after 1 hour, 6 hours, then once a day for 14 days)'], 'the error is logged once, not on every run');
+    ok(u.looks === 1, 'Drive is not asked again before the hour is up (' + u.looks + ' look)');
+    env.advance(61 * 60000); env.run('runVoiceInbox');
+    ok(u.looks === 2 && rows().length === 1, 'after 1 hour: checked once more, still unreadable, no new log row');
+    env.advance(3 * 3600000); env.run('runVoiceInbox');
+    ok(u.looks === 2, '...not checked again 3 hours later');
+    env.advance(3 * 3600000); env.run('runVoiceInbox');
+    ok(u.looks === 3, '6 hours after that: checked');
+    env.advance(12 * 3600000); env.run('runVoiceInbox');
+    ok(u.looks === 3, '12 hours later: not yet');
+    // Meanwhile the recording waited (part 2 is still owed) for 6 hours after its first part, then was sorted from part 1.
+    ok(sortCalls(env).length === 1 && !sortUser(sortCalls(env)[0]).includes('cookies'), 'the recording was sorted without the missing part after 6 hours');
+    env.advance(12 * 3600000 + 60000); env.run('runVoiceInbox');
+    ok(u.looks === 4, 'a day after the 6-hour check: checked');
+    u.back(b.id);
+    env.advance(24 * 3600000); env.twoRuns();
+    ok(!cloudState(env, b.id) && env.auto().some(x => x.includes('And then we baked cookies with Sophie')), 'once the file can be read it is processed as normal: part 2 is written from the result that was kept');
+    ok(rows().some(r => /can be read again/.test(r[5])), 'the log says it can be read again');
+    env.advance(61 * 60000); env.run('runVoiceInbox');
+    const joys = env.fsVal('practice_joy_2026_11').entries.concat((env.fsVal('practice_joy_2026_12') || { entries: [] }).entries).filter(e => e.source === 'voice');
+    eq(joys.map(e => e.what).sort(), [A.what, B.what].sort(), 'the late-part rule: only the new joy is filed from it, nothing twice');
+  }
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    const a = env.addAudio('20261206 112000-AB12.m4a', 'Joy, one memo.', 24);
+    const b = env.addAudio('20261206 112500-CD34.m4a', 'Joy, a second memo.', 24);
+    const c = env.addAudio('20261206 113000-EF56.m4a', 'Joy, a third memo.', 24);
+    env.run('runVoiceInbox');
+    unreadable(env, [a.id, b.id]); env.run('runVoiceInbox');
+    ok(cloudState(env, a.id).phase === 'source-waiting' && cloudState(env, b.id).phase === 'source-waiting', 'two parts waiting for their files');
+    env.twoRuns();
+    ok(env.auto().some(x => x.includes('Joy, a third memo.')), 'waiting parts do not take the two places at the worker: the next memo is transcribed');
+  }
+
+  console.log('\n[E2. Still unreadable after 14 days: one check row naming the recording, the part and the date; it stays waiting until he clears it]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.addAudio(MONO(1), 'Part one words here.', 300);
+    const b = env.addAudio(MONO(2), 'Part two words here.', 300);
+    env.run('runVoiceInbox');
+    const u = unreadable(env, [b.id]);
+    env.run('runVoiceInbox');
+    for (let d = 0; d < 16; d++) { env.advance(24 * 3600000); env.run('runVoiceInbox'); env.run('runVoiceInbox'); }
+    const checks = env.logRows().filter(r => /^check: /.test(r[5]));
+    eq(checks.map(r => [r[1], r[5]]), [[b.name, 'check: recording 20261129T203609Z_watch_01M8MGBD, part 2 (' + b.name + ') could not be read since Dec 6, 2026; it stays waiting until you clear it (run clearUnreadableParts)']], 'one check row, not one a day');
+    ok(u.looks <= 17, 'checked at most once a day (' + u.looks + ' looks in 16 days)');
+    ok(cloudState(env, b.id).phase === 'source-waiting', 'it is still waiting');
+    env.run('clearUnreadableParts');
+    const st = cloudState(env, b.id);
+    ok(st && st.phase === 'cleared' && st.key, 'clearUnreadableParts marks it cleared; its state is kept (nothing deleted)');
+    ok(env.log.logs.some(l => /1 part cleared/.test(l)), 'and says how many it cleared → ' + env.log.logs.slice(-1));
+    const looks = u.looks; env.advance(3 * 24 * 3600000); env.run('runVoiceInbox');
+    ok(u.looks === looks, 'a cleared part is not checked again');
+  }
+
+  console.log('\n[E3. catchUpVoiceParts: parts that hit this error before Dec 12 (held for review) join the same waiting list]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.addAudio(MONO(1), 'Joy, we were making the garlic bread and laughing.', 300);
+    const b = env.addAudio(MONO(2), 'And then we baked cookies with Sophie in the evening.', 300);
+    env.run('runVoiceInbox');
+    // What the code before Dec 12 did with the error: held for good, logged.
+    const old = cloudState(env, b.id); old.phase = 'held'; old.reason = 'Source unavailable; retained worker result requires review.';
+    env.props['NWI_CLOUD_' + b.id] = JSON.stringify(old);
+    env.run(`(function () { nwiLog_(${JSON.stringify(b.name)}, '', '', '', 'pending source unavailable: ${NO_ITEM}'); nwiLog_('20261201T100000Z_gone_p003.m4a', '', '', '', 'pending source unavailable: ${NO_ITEM}'); })`);
+    const u = unreadable(env, [b.id]);
+    env.run('catchUpVoiceParts');
+    const st = cloudState(env, b.id);
+    ok(st.phase === 'source-waiting' && st.was === 'waiting' && st.key === old.key, 'the held part is now waiting, with its job kept');
+    ok(env.log.logs.some(l => /2 parts that could not be read are waiting again/.test(l)) && env.log.logs.some(l => /20261201T100000Z_gone_p003\.m4a/.test(l)), 'the output names what it found, and the logged part it has no record of → ' + env.log.logs.join(' | '));
+    const w = JSON.parse(env.props.VOICE_UNREADABLE_NAMES || '[]');
+    ok(w.some(x => x.name === '20261201T100000Z_gone_p003.m4a'), 'a logged part with no record is kept on the waiting list by its name');
+    env.advance(61 * 60000); u.back(b.id); env.twoRuns();
+    ok(env.auto().some(x => x.includes('And then we baked cookies with Sophie')), 'at its next check it is read and written');
+    env.run('catchUpVoiceParts');
+    ok(/\n0 parts that could not be read/.test(env.log.logs.slice(-1)[0]), 'running it again adds nothing → ' + env.log.logs.slice(-1)[0]);
+  }
+}
+
 // scripts/consolidate-test.js loads this file for the sandbox and the fakes below; the checks run only when it is started directly.
 if (require.main === module) {
   partDec12Late();
+  partDec12Unreadable();
   partVoiceFixes();
   partReviewFixes40();
   part1();

@@ -114,7 +114,7 @@ function nwiSortInFlight_(key, it) {
   Object.keys(props).forEach(function (k) {
     if (busy || k.indexOf('NWI_CLOUD_') !== 0) return;
     var s; try { s = JSON.parse(props[k]); } catch (e) { return; }
-    if (!s || s.phase === 'held') return;
+    if (!s || s.phase === 'held' || s.phase === 'cleared') return; // a part waiting for its file (source-waiting) is still owed
     var p = nwiPartOf_(s.name || '');
     if (p && p.base === key && (it.ids || []).indexOf(k.slice('NWI_CLOUD_'.length)) < 0) busy = true;
   });
@@ -190,8 +190,10 @@ function catchUpVoiceParts() {
     report.push('Late parts put back in line to be sorted with their recording: ' + late.queued + (late.names.length ? ' (' + late.names.join(', ') + ')' : '') +
       (late.missing.length ? '. Not found in Drive: ' + late.missing.join(', ') : '') + (late.already ? '. Already done before: ' + late.already : '') + '.');
     var w = nwiCloudSweepUnavailable_(rows);
-    report.push('Parts whose file could not be read, now on the waiting list: ' + w.added + (w.names.length ? ' (' + w.names.join(', ') + ')' : '') +
-      '. Waiting in all: ' + w.waiting + '.');
+    var n = w.waiting + w.noRecord.length;
+    report.push(n + ' part' + (n === 1 ? '' : 's') + ' that could not be read ' + (n === 1 ? 'is' : 'are') + ' waiting again' + (w.names.length ? ' (' + w.names.join(', ') + ')' : '') +
+      '; checked after 1 hour, 6 hours, then once a day for 14 days.' +
+      (w.noRecord.length ? ' Named in the log with no record left, looked for by name: ' + w.noRecord.join(', ') + '.' : ''));
     report.push('The voice timer sorts the late parts within the hour (or run sortVoiceNow). Nothing was deleted.');
   } finally { lock.releaseLock(); }
   Logger.log(report.join('\n'));

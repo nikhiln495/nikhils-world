@@ -63,15 +63,64 @@ function nwiCloudFinalize_(f, folders, state, prop, skipped) {
   return skipped ? 'skipped' : 'done';
 }
 // Poll pending jobs even when the recursive scan is visiting a different folder.
+// Dec 12, 2026: a part whose file Drive cannot find ("No item with the given ID could be found") is no longer held for good. The
+// cause, from this code: any error from DriveApp.getFileById, even once (Drive not answering, or Recly replacing or removing the
+// file), turned the part into a hold that no run ever looked at again, so its words were never written or sorted. Now the part is
+// kept waiting with its state, its job and the worker's result (nothing is deleted), the error is logged once, and Drive is asked
+// again after 1 hour, 6 hours, then once a day for 14 days. When it can be read, the part goes on from where it was (so it is
+// written, and sorted by the late-part rule: only what is new is filed). After 14 days: one "check:" row; it stays waiting until
+// clearUnreadableParts.
+var NWI_SRC_WAIT_STEPS = [3600000, 6 * 3600000]; // then once a day
+var NWI_SRC_WAIT_DAYS = 14;
+function nwiSrcNextCheck_(w) {
+  var step = NWI_SRC_WAIT_STEPS[w.checks || 0] || 24 * 3600000;
+  return (w.last || w.since) + step;
+}
+// One check of a waiting part (w: the state's .unreadable, or a name-only entry). Returns true when it is due and was looked at.
+function nwiSrcDue_(w, now) {
+  if (w.flagged && now - w.since >= NWI_SRC_WAIT_DAYS * 86400000) return false; // after 14 days: no more checks, until cleared
+  return now >= nwiSrcNextCheck_(w);
+}
+function nwiSrcAfterFail_(w, label, name, now) {
+  w.checks = (w.checks || 0) + 1; w.last = now;
+  if (!w.flagged && now - w.since >= NWI_SRC_WAIT_DAYS * 86400000) {
+    w.flagged = true;
+    var p = nwiPartOf_(name || '');
+    nwiLog_(name, '', '', '', 'check: ' + (p ? 'recording ' + p.base + ', part ' + p.n + ' (' + name + ')' : label) + ' could not be read since ' +
+      nwiFmt_(new Date(w.first || w.since), 'MMM d, yyyy') + '; it stays waiting until you clear it (run clearUnreadableParts)');
+  }
+}
+function nwiSrcWait_(state, key, message, since, first) {
+  var now = Date.now();
+  state.unreadable = { since: since || now, first: first || since || now, checks: 0, error: String(message || '').slice(0, 300) };
+  state.was = state.phase;
+  state.phase = 'source-waiting';
+  nwiSet_(key, JSON.stringify(state));
+}
 function nwiCloudPendingFiles_(files) {
-  var seen = {}, props = PropertiesService.getScriptProperties().getProperties();
+  var seen = {}, props = PropertiesService.getScriptProperties().getProperties(), now = Date.now();
   files.forEach(function (f) { seen[f.id] = true; });
   Object.keys(props).forEach(function (key) {
     if (key.indexOf('NWI_CLOUD_') !== 0) return;
     var state;
     try { state = JSON.parse(props[key]); } catch (e) { return; }
     var id = key.slice('NWI_CLOUD_'.length);
-    if (state.phase === 'held' || seen[id]) return;
+    if (state.phase === 'held' || state.phase === 'cleared') return;
+    if (state.phase === 'source-waiting') {
+      if (!seen[id] && !nwiSrcDue_(state.unreadable, now)) return;
+      var back = null;
+      try { back = DriveApp.getFileById(id); if (back.isTrashed()) throw new Error('Source is in Trash'); }
+      catch (e) {
+        nwiSrcAfterFail_(state.unreadable, state.name || id, state.name || id, now);
+        nwiSet_(key, JSON.stringify(state));
+        return;
+      }
+      state.phase = state.was || 'waiting'; delete state.was;
+      state.unreadable.readAt = now; state.lastUnreadable = state.unreadable; delete state.unreadable;
+      nwiSet_(key, JSON.stringify(state));
+      nwiLog_(state.name || id, '', '', '', 'source can be read again; this part goes on from where it was');
+    }
+    if (seen[id]) return;
     try {
       var file = DriveApp.getFileById(id);
       if (file.isTrashed()) throw new Error('Source is in Trash');
@@ -80,12 +129,77 @@ function nwiCloudPendingFiles_(files) {
         recorded: state.recorded ? new Date(state.recorded) : file.getLastUpdated() });
       seen[id] = true;
     } catch (e) {
-      state.phase = 'held'; state.reason = 'Source unavailable; retained worker result requires review.';
-      nwiSet_(key, JSON.stringify(state));
-      nwiLog_(state.name || id, '', '', '', 'pending source unavailable: ' + e.message);
+      nwiSrcWait_(state, key, e.message);
+      nwiLog_(state.name || id, '', '', '', 'pending source unavailable: ' + e.message + ' (kept waiting; checked again after 1 hour, 6 hours, then once a day for 14 days)');
     }
   });
+  nwiSrcNamesCheck_(now);
   return files;
+}
+// Parts the log named with this error but that have no saved state (found by catchUpVoiceParts): looked up by file name on the
+// same schedule. Once found, the voice run's scan takes the file as a new part (its state was gone).
+function nwiSrcNamesCheck_(now) {
+  var list = nwiJson_('VOICE_UNREADABLE_NAMES', []), changed = false;
+  list.forEach(function (w) {
+    if (w.found || w.cleared || !nwiSrcDue_(w, now)) return;
+    var found = null;
+    try { var it = DriveApp.getFilesByName(w.name); while (it.hasNext()) { var x = it.next(); if (!x.isTrashed()) { found = x; break; } } } catch (e) { found = null; }
+    changed = true;
+    if (found) { w.found = now; w.id = found.getId(); nwiLog_(w.name, '', '', '', 'source can be read again; the voice run takes this part as new'); }
+    else nwiSrcAfterFail_(w, w.name, w.name, now);
+  });
+  if (changed) nwiSet_('VOICE_UNREADABLE_NAMES', JSON.stringify(list));
+}
+// Run by hand after reviewing a "check:" row: the parts still unreadable 14 days on are marked cleared. Nothing is deleted: the
+// state, the job and the worker's result stay; a cleared part is just not checked again.
+function clearUnreadableParts() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(30000)) { Logger.log('Voice run in progress; try again in a minute.'); return; }
+  try {
+    var props = PropertiesService.getScriptProperties().getProperties(), n = 0, names = [];
+    Object.keys(props).forEach(function (key) {
+      if (key.indexOf('NWI_CLOUD_') !== 0) return;
+      var s; try { s = JSON.parse(props[key]); } catch (e) { return; }
+      if (s.phase !== 'source-waiting' || !s.unreadable || !s.unreadable.flagged) return;
+      s.phase = 'cleared'; s.unreadable.cleared = Date.now();
+      nwiSet_(key, JSON.stringify(s)); n++; names.push(s.name || key);
+      nwiLog_(s.name || key, '', '', '', 'cleared by hand after 14 days unreadable; kept, not checked again');
+    });
+    var list = nwiJson_('VOICE_UNREADABLE_NAMES', []);
+    list.forEach(function (w) { if (w.flagged && !w.found && !w.cleared) { w.cleared = Date.now(); n++; names.push(w.name); } });
+    nwiSet_('VOICE_UNREADABLE_NAMES', JSON.stringify(list));
+    Logger.log(n + ' part' + (n === 1 ? '' : 's') + ' cleared' + (names.length ? ': ' + names.join(', ') : '') + '. Parts waiting less than 14 days are not cleared.');
+  } finally { lock.releaseLock(); }
+}
+// catchUpVoiceParts: parts that hit this error before Dec 12 (held with "Source unavailable", or only named in the log).
+function nwiCloudSweepUnavailable_(rows) {
+  var props = PropertiesService.getScriptProperties().getProperties(), out = { waiting: 0, names: [], noRecord: [] }, byName = {};
+  Object.keys(props).forEach(function (key) {
+    if (key.indexOf('NWI_CLOUD_') !== 0) return;
+    var s; try { s = JSON.parse(props[key]); } catch (e) { return; }
+    if (s.name) byName[s.name] = true;
+    if (s.phase !== 'held' || !/^Source unavailable/.test(s.reason || '')) return;
+    var first = null;
+    (rows || []).forEach(function (r) { if (r[1] === s.name && /^pending source unavailable/.test(String(r[5]))) { var t = new Date(r[0]).getTime(); if (isFinite(t) && (!first || t < first)) first = t; } });
+    s.phase = s.submittedAt ? 'waiting' : (s.source_generation ? 'ready' : 'uploading'); // the phase it was in before the hold
+    s.heldReason = s.reason; delete s.reason;
+    nwiSrcWait_(s, key, 'held before Dec 12: ' + s.heldReason, Date.now(), first);
+    out.waiting++; out.names.push(s.name || key);
+  });
+  var list = nwiJson_('VOICE_UNREADABLE_NAMES', []), listed = {};
+  list.forEach(function (w) { listed[w.name] = true; });
+  var done = {}; // a part the log shows as written (or read again) later is not waiting
+  (rows || []).forEach(function (r) { if (/^(cloud draft saved|skipped: under 3 seconds|source can be read again)/.test(String(r[5]))) done[String(r[1])] = true; });
+  (rows || []).forEach(function (r) {
+    var name = String(r[1] || '');
+    if (!name || byName[name] || listed[name] || done[name] || !/^pending source unavailable/.test(String(r[5]))) return;
+    listed[name] = true;
+    var t = new Date(r[0]).getTime();
+    list.push({ name: name, since: Date.now(), first: isFinite(t) ? t : Date.now(), checks: 0 });
+    out.noRecord.push(name);
+  });
+  if (out.noRecord.length) nwiSet_('VOICE_UNREADABLE_NAMES', JSON.stringify(list));
+  return out;
 }
 
 function nwiCloudVoiceOne_(f, folders, docRef) {
@@ -101,12 +215,13 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
     }
     return nwiCloudFinalize_(f, folders, state || {}, prop);
   }
-  if (state && state.phase === 'held') return 'problem';
+  if (state && (state.phase === 'held' || state.phase === 'cleared')) return 'problem';
+  if (state && state.phase === 'source-waiting') return 'pending'; // Dec 12: its file could not be read; nwiCloudPendingFiles_ checks it
   if (!state) {
     var active = PropertiesService.getScriptProperties().getProperties();
     var pending = Object.keys(active).filter(function (key) {
       if (key.indexOf('NWI_CLOUD_') !== 0) return false;
-      try { var s = JSON.parse(active[key]); return s.phase !== 'held' && !s.waitSince; } catch (e) { return false; } // a part waiting for part 1 does not hold a slot
+      try { var s = JSON.parse(active[key]); return s.phase !== 'held' && s.phase !== 'source-waiting' && s.phase !== 'cleared' && !s.waitSince; } catch (e) { return false; } // a part waiting for part 1 does not hold a slot
     }).length;
     if (pending >= 2) return 'pending'; // keep cloud work bounded; existing jobs are still polled
     var cap = Number(nwiCfg_('DAILY_CAP_MINUTES')), kbps = Number(nwiCfg_('AUDIO_KBPS_ESTIMATE'));
