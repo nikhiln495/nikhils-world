@@ -471,6 +471,60 @@ t('M1. dry run writes only the log; turning it off files what was planned', () =
   ok(env.ledger().length === n && env.gemCalls.length === 3, 'a third run adds nothing and calls the model no more');
 });
 
+t('DR1 (Dec 12). Proof: a dry run writes nothing outside its own log sheet, for every kind of item and every source, also from the hourly trigger', () => {
+  const env = cEnv({ dry: true }).setup();
+  env.fsPut('practice_log_2026_11_28', { date: '2026-11-28', entries: [{ id: 'e_ticket', time: '09:00', practiceId: 'prediction-log', prediction: 'I will probably get a parking ticket' }] });
+  env.setBd([{ h: TODAY }, "no ticket fortunately, all fine (from Nikhil's World, 12:00 PM)", "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)", "the dentist says to book the dentist for after the 15th (from Nikhil's World, 12:06 PM)"]);
+  env.addMail({ id: 'k1', from: 'Sam <sam@friend.example>', subject: 'Sunday', body: 'We laughed so hard in the kitchen making garlic bread. I left the stove on though and Sam yelled. I did the Pause, Contain, Return twice at the store.' });
+  env.addMail({ id: 'k2', body: 'Please call the plumber about the sink. Dinner at the lodge on Dec 3 at 6:30 PM. The trail map is at the club site. I am afraid the car will not start tomorrow. We won the trivia night, it went great.' });
+  env.addFile({ id: 'dk1', name: 'Notes', mime: DOC, updated: new Date(Date.parse(NOW) - 300000), parent: 'root' });
+  env.docs.dk1 = { id: 'dk1', name: 'Notes', children: [{ text: 'Remember to renew the parking permit.', heading: 'NORMAL', attrs: {} }] };
+  env.docs.dk1.children.forEach(c => { c.doc = env.docs.dk1; });
+  env.say(/no ticket fortunately/, [
+    item({ kind: 'outcome', confidence: 0.9, quote: 'no ticket fortunately', summary: 'o', prediction_ids: ['e_ticket'], outcome: 'no ticket', result: "didn't", after: 2 }),
+    item({ kind: 'done', confidence: 0.95, quote: 'renewed the passport today, it is done', summary: 'passport', match_tasks: ['Renew passport'] }),
+    item({ kind: 'task_update', quote: 'book the dentist for after the 15th', summary: 'Dentist after the 15th', match_tasks: ['Book the dentist'] }),
+  ]);
+  env.say(/garlic bread/, [
+    item({ kind: 'joy', quote: 'We laughed so hard in the kitchen making garlic bread', summary: 'j', what: 'laughing in the kitchen making garlic bread', who: ['Sam'] }),
+    item({ kind: 'went_wrong', quote: 'I left the stove on though and Sam yelled', summary: 'w', what: 'I left the stove on and Sam yelled', who: ['Sam'], did: '' }),
+    item({ kind: 'rep', quote: 'I did the Pause, Contain, Return twice at the store', summary: 'r', practice_id: 'pause-contain-return', count: 2, note: 'at the store' }),
+  ]);
+  env.say(/plumber about the sink/, [
+    taskItem({ quote: 'call the plumber about the sink' }),
+    item({ kind: 'event', quote: 'Dinner at the lodge on Dec 3 at 6:30 PM', summary: 'Dinner at the lodge', when: '2026-12-03 18:30' }),
+    item({ kind: 'note', quote: 'The trail map is at the club site', summary: 'Trail map' }),
+    item({ kind: 'prediction', confidence: 0.9, quote: 'I am afraid the car will not start tomorrow', summary: 'car', what: 'the car will not start tomorrow' }),
+    item({ kind: 'win', confidence: 0.9, quote: 'We won the trivia night, it went great', summary: 'won the trivia night' }),
+  ]);
+  env.say(/parking permit/, [taskItem({ title: 'Renew the parking permit', quote: 'Remember to renew the parking permit' })]);
+  const snap = () => JSON.stringify({
+    fs: env.fs, ledger: env.gs[LEDGER_ID], others: Object.keys(env.gs).filter(id => id !== env.logId()).map(id => env.gs[id]),
+    docs: Object.values(env.docs).map(d => [d.id, d.children.map(c => [c.text, c.heading, JSON.stringify(c.attrs || {})])]),
+    drive: Object.values(env.drive.files).map(f => [f.id, f.name, f.parent, f.desc || '', !!f.trashed]), folders: Object.keys(env.drive.folders),
+    props: Object.keys(env.props).sort().map(k => k + '=' + env.props[k]), inboxLog: env.logRows(), triggers: env.log.triggers.length,
+  });
+  const before = snap(), f0 = env.log.fetches.length, logBefore = JSON.stringify(env.gs[env.logId()].tabs);
+  env.go(); env.run('runConsolidator'); env.advance(3600000); env.run('runConsolidator');
+  const calls = env.log.fetches.slice(f0);
+  const writes = calls.filter(c => c.method !== 'get');
+  const outside = writes.filter(c => !(/^https:\/\/sheets\.googleapis\.com\/v4\/spreadsheets\//.test(c.url) && c.url.includes('/spreadsheets/' + env.logId())) && !/aiplatform\.googleapis\.com\/.+:generateContent/.test(c.url));
+  ok(calls.length > 10 && outside.length === 0, 'every call that is not a read goes to the model (a read: it changes nothing) or to the consolidator\'s own log sheet → ' + writes.length + ' such calls, outside: ' + JSON.stringify(outside.map(c => c.method + ' ' + c.url.split('?')[0])));
+  ok(!calls.some(c => /firestore\.googleapis\.com/.test(c.url) && c.method !== 'get') && !calls.some(c => /gmail\.googleapis\.com/.test(c.url) && c.method !== 'get'), 'no Firestore write and no Gmail change');
+  ok(snap() === before, 'Nikhil\'s World (Firestore), the Ledger, every other sheet, every Doc (the Brain Dump too), Drive, the Script Properties, the NW Inbox log and the triggers are exactly as before');
+  ok(JSON.stringify(env.gs[env.logId()].tabs) !== logBefore, '...and its own log sheet was written');
+  const rows = env.rows(), kinds = new Set(rows.filter(r => r.Status === 'dry-run').map(r => r.Kind));
+  ok(['task', 'done', 'outcome', 'joy', 'went_wrong', 'rep', 'note', 'task_update', 'prediction', 'win'].every(k => kinds.has(k)) && rows.some(r => r.Kind === 'event' && r.Status === 'check'), 'the run did plan every kind (an event is always a check row: none is created) → ' + [...kinds].join(', ') + ' / ' + rows.filter(r => r.Status !== 'dry-run').map(r => r.Kind + ':' + r.Status + ':' + r.Went_To).join(' | '));
+  // The payload asked about: a dry-run row whose Plan says added: true is the plan of what WOULD be added, not a record of a write.
+  const planOf = (r) => JSON.parse(env.gs[env.logId()].tabs.Log[r._row - 1][LOG_HEAD.indexOf('Plan')] || '{}');
+  const taskRow = rows.find(r => r.Status === 'dry-run' && r.Kind === 'task' && /plumber/.test(r.Quote)), joyRow = rows.find(r => r.Status === 'dry-run' && r.Kind === 'joy');
+  const tp = planOf(taskRow), jp = planOf(joyRow);
+  ok(tp.where && tp.where.ledger && tp.where.ledger.added === true && tp.where.ledger.rows[0] === env.ledger().length + 1, 'a task\'s Plan: where.ledger.added true and the row numbers it would take (the next empty rows) → ' + JSON.stringify(tp.where));
+  ok(!env.ledgerObjs().some(r => r.Parent_Task === 'Call the plumber'), '...and the Ledger has no such row');
+  const doc = env.fsVal(jp.where.fs.key) || { entries: [] };
+  ok(jp.where.fs.added === true && !doc.entries.some(e => jp.where.fs.ids.includes(e.id)), 'a joy\'s Plan: where.fs.added true with the key and ids it would write, and no entry has those ids → ' + JSON.stringify(jp.where.fs));
+});
+
 t('M2. running twice files nothing twice, also after a crash that lost the cursors and the log row', () => {
   const env = cEnv().setup();
   env.setBd([{ h: TODAY }, 'wins: asked for cycling directions, which shows me the exact incline and it\'s LESS than goldhill\'s so we should be fine -- that\'s a win (from Nikhil\'s World, 12:00 PM)']);
