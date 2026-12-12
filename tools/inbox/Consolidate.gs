@@ -384,6 +384,57 @@ function nwcHasMark_(task, quote) {
   var mark = nwcQuoteMark_(quote);
   return task.all.some(function (r) { return String(r.Comments || '').indexOf(mark) >= 0; });
 }
+// ── Dec 12, 2026: a Ledger row is found by a stable key, never by a saved row number ──
+// The key is the row's Trello card id when the Ledger has such a column (Trello_Id, Trello_Card, Trello_Card_Id …), else its
+// Parent_Task and Step_Num. Row numbers move when rows are added above, so a saved one is only shown in the log, never written to.
+function nwcTrelloCol_(L) { return Object.keys(L.idx).filter(function (h) { return /^trello[_ ]?(card[_ ]?)?id$|^trello[_ ]?card$/i.test(h); })[0] || ''; }
+function nwcRowKey_(L, r) {
+  var tc = nwcTrelloCol_(L), k = { task: String(r.Parent_Task || ''), step: String(r.Step_Num || '') };
+  if (tc && String(r[tc] || '').trim()) k.trello = String(r[tc]).trim();
+  return k;
+}
+function nwcFindByKey_(L, k) {
+  if (!k) return null;
+  var tc = nwcTrelloCol_(L), hits;
+  if (k.trello && tc) { hits = L.rows.filter(function (r) { return String(r[tc] || '').trim() === k.trello; }); if (hits.length === 1) return hits[0]; }
+  hits = L.rows.filter(function (r) { return nwcNorm_(r.Parent_Task) === nwcNorm_(k.task) && nwcNorm_(r.Step_Num) === nwcNorm_(k.step); });
+  return hits.length === 1 ? hits[0] : null;
+}
+// Every task with that name, done ones too: [{ task, rows (open), all }].
+function nwcAnyTaskNamed_(L, names) {
+  var by = {}, order = [];
+  L.rows.forEach(function (r) {
+    var k = String(r.Parent_Task || '').trim();
+    if (!k) return;
+    if (!by[k]) { by[k] = { task: k, rows: [], all: [] }; order.push(k); }
+    by[k].all.push(r); if (!nwcIsDone_(r)) by[k].rows.push(r);
+  });
+  var hits = [];
+  (names || []).forEach(function (n) {
+    if (!n) return;
+    var exact = order.filter(function (k) { return nwcNorm_(k) === nwcNorm_(n); });
+    (exact.length ? exact : order.filter(function (k) { return nwcSim_(k, n) >= 0.9; })).forEach(function (k) { if (hits.indexOf(by[k]) < 0) hits.push(by[k]); });
+  });
+  return hits;
+}
+// The task already holds what this item says: its comment mark, or the quoted words in its Comments or steps (he wrote it himself).
+function nwcHolds_(t, it) {
+  if (nwcHasMark_(t, it.quote)) return true;
+  var q = nwcNorm_(nwcQuoteWords_(it.quote, 20));
+  return !!q && q.split(' ').length >= 3 && t.all.some(function (r) { return nwcNorm_(r.Comments).indexOf(q) >= 0 || nwcNorm_(r.Step_Action).indexOf(q) >= 0; });
+}
+// Replaying a dry-run plan (the dry run is off now): a task that is already done, or already holds this, is skipped.
+function nwcReplaySkip_(L, it, names, kind) {
+  if (!(NWC && NWC.replaying)) return null;
+  var any = nwcAnyTaskNamed_(L, names);
+  if (!any.length) return null;
+  var open = any.filter(function (t) { return t.rows.length; });
+  if (!open.length) return { status: 'ignored', went: 'already done', note: '"' + any[0].task + '" is already done in the Ledger; nothing written' };
+  if (open.some(function (t) { return nwcHolds_(t, it); })) return { status: 'ignored', went: 'already filed', note: '"' + open[0].task + '" already says this; nothing written' };
+  if (kind === 'task' && NWC.replayPlan && !(NWC.replayPlan.where && NWC.replayPlan.where.ledger && NWC.replayPlan.where.ledger.added === false))
+    return { status: 'ignored', went: 'already in the Ledger', note: '"' + open[0].task + '" is already an open task (the plan was to add it); nothing written' };
+  return null;
+}
 
 // ── The model (Gemini on Vertex AI, text only; a PDF goes through one extraction call) ──
 var NWC_RULES = [
@@ -564,6 +615,8 @@ function nwcResult_(live, did, would, where, note) { return { status: live ? 'fi
 function nwcTask_(u, it, live) {
   var L = nwcReadLedger_(), title = it.title || it.summary;
   if (!title) return { status: 'check', went: '', note: 'the item has no task name' };
+  var skip = nwcReplaySkip_(L, it, it.match_tasks.concat([title]), 'task');
+  if (skip) return skip;
   var cands = nwcTasksNamed_(L, it.match_tasks);
   if (!cands.length) cands = nwcOpenTasks_(L).filter(function (t) { return nwcNorm_(t.task) === nwcNorm_(title); });
   if (cands.length > 1) return { status: 'check', went: '', note: 'two open tasks could match: ' + cands.map(function (t) { return t.task; }).join('; ') };
@@ -574,7 +627,7 @@ function nwcTask_(u, it, live) {
     var row = t.rows[0], cl = nwcCommentLine_(u, it.quote);
     if (live) nwcSetCells_(L, [nwcCommentCell_(row, cl)]);
     NWC.ledger = null;
-    return nwcResult_(live, 'Ledger: comment on "' + t.task + '" (row ' + row.row + ')', 'add a comment to the Ledger task "' + t.task + '" instead of a new task', { ledger: { task: t.task, rows: [row.row], added: false, comment: cl } });
+    return nwcResult_(live, 'Ledger: comment on "' + t.task + '" (row ' + row.row + ')', 'add a comment to the Ledger task "' + t.task + '" instead of a new task', { ledger: { task: t.task, rows: [row.row], keys: [nwcRowKey_(L, row)], added: false, comment: cl } });
   }
   var already = L.rows.some(function (r) { return nwcNorm_(r.Parent_Task) === nwcNorm_(title) && String(r.Comments || '').indexOf(nwcQuoteMark_(it.quote)) >= 0; });
   if (already) return { status: 'ignored', went: 'already filed', note: 'this task is already in the Ledger' };
@@ -601,12 +654,14 @@ function nwcTask_(u, it, live) {
   NWC.ledger = null;
   var rowNums = rows.map(function (r, i) { return first + i; });
   return nwcResult_(live, 'Ledger: new task "' + title + '", rows ' + rowNums[0] + (rowNums.length > 1 ? '–' + rowNums[rowNums.length - 1] : ''),
-    'add ' + rows.length + ' row' + (rows.length > 1 ? 's' : '') + ' to the Ledger for "' + title + '"', { ledger: { task: title, rows: rowNums, added: true } }, notes.join('; '));
+    'add ' + rows.length + ' row' + (rows.length > 1 ? 's' : '') + ' to the Ledger for "' + title + '"', { ledger: { task: title, rows: rowNums, keys: rows.map(function (r) { return { task: title, step: String(r.Step_Num) }; }), added: true } }, notes.join('; '));
 }
 
 // ── task_update ──
 function nwcTaskUpdate_(u, it, live) {
-  var L = nwcReadLedger_(), cands = nwcTasksNamed_(L, it.match_tasks);
+  var L = nwcReadLedger_(), skip = nwcReplaySkip_(L, it, it.match_tasks, 'task_update');
+  if (skip) return skip;
+  var cands = nwcTasksNamed_(L, it.match_tasks);
   if (cands.length !== 1) return { status: 'check', went: '', note: cands.length ? 'two open tasks could match: ' + cands.map(function (t) { return t.task; }).join('; ') : 'no open Ledger task matches this update' };
   var t = cands[0];
   if (nwcHasMark_(t, it.quote)) return { status: 'ignored', went: 'already filed', note: 'this update is already on "' + t.task + '"' };
@@ -615,7 +670,7 @@ function nwcTaskUpdate_(u, it, live) {
   var row = t.rows[0], cl = nwcCommentLine_(u, it.quote);
   if (live) nwcSetCells_(L, [nwcCommentCell_(row, cl)]);
   NWC.ledger = null;
-  return nwcResult_(live, 'Ledger: update added to "' + t.task + '" (row ' + row.row + ')', 'add this update to the Comments of "' + t.task + '"', { ledger: { task: t.task, rows: [row.row], added: false, comment: cl } });
+  return nwcResult_(live, 'Ledger: update added to "' + t.task + '" (row ' + row.row + ')', 'add this update to the Comments of "' + t.task + '"', { ledger: { task: t.task, rows: [row.row], keys: [nwcRowKey_(L, row)], added: false, comment: cl } });
 }
 
 // ── done: an existing task was finished (the word "done" or evidence, such as a pasted conversation) ──
@@ -629,7 +684,10 @@ function nwcDone_(u, it, live) {
   // The bar holds for a correction too: his correction says the kind, not that the match is sure (Nov 30, 2026: it set the score to 1).
   var conf = it.origConfidence !== undefined ? it.origConfidence : it.confidence;
   if (conf < 0.85) return { status: 'check', went: '', note: 'the match was ' + conf + ', below the bar of 0.85 for marking a task done; nothing written' };
-  var line = lines[0] || null, cands = nwcTasksNamed_(L, it.match_tasks);
+  var line = lines[0] || null;
+  var skip = nwcReplaySkip_(L, it, it.match_tasks.concat(line ? [nwcLineTitle_(line.text)] : []), 'done');
+  if (skip) return skip;
+  var cands = nwcTasksNamed_(L, it.match_tasks);
   // The same task named by the Ledger and by its Brain Dump line is one task (until Nov 30, 2026 it counted as two matches).
   if (line) nwcOpenTasks_(L).forEach(function (t) { if (nwcSim_(nwcLineTitle_(line.text), t.task) >= 0.8 && !cands.some(function (c) { return nwcNorm_(c.task) === nwcNorm_(t.task); })) cands.push(t); });
   if (cands.length > 1) return { status: 'check', went: '', note: 'two open tasks could match: ' + cands.map(function (t) { return t.task; }).join('; ') };
@@ -648,7 +706,7 @@ function nwcDone_(u, it, live) {
     cells = [{ col: 'Done', row: row.row, value: true }, { col: 'Completed_At', row: row.row, value: stamp }];
     if (!NWC.formulaCols.Comments) cells.push(nwcCommentCell_(row, dcl));
     went = 'Ledger: "' + t.task + '" row ' + row.row + ' marked done'; would = 'mark the Ledger task "' + t.task + '" (row ' + row.row + ') done';
-    where.ledger = { task: t.task, rows: [row.row], added: false, comment: NWC.formulaCols.Comments ? '' : dcl, done: { stamp: stamp, prev: row.Completed_At || '' } };
+    where.ledger = { task: t.task, rows: [row.row], keys: [nwcRowKey_(L, row)], added: false, comment: NWC.formulaCols.Comments ? '' : dcl, done: { stamp: stamp, prev: row.Completed_At || '' } };
   } else return { status: 'check', went: '', note: 'no open Ledger task matches this finished item' + (line ? '; the task line was left as it is' : '') }; // Nov 30, 2026: no done row is added from a task line alone
   if (live && cells) { nwcSetCells_(L, cells); NWC.ledger = null; }
   if (line) {
@@ -1435,10 +1493,16 @@ function nwcApplyCorrections_() {
 function nwcCorrectFiled_(plan, value, row) {
   var w = plan.where, ignore = /^(ignore|not mine)$/.test(value), undo = /^(ignore|not mine|wrong task)$/.test(value), out = 'corrected: ' + value;
   if (w.ledger && w.ledger.rows && w.ledger.rows.length) {
-    var L = nwcReadLedger_(), cells = [], dropped = nwcBucketList_(L).dropped, took = [];
-    w.ledger.rows.forEach(function (n, i) {
-      var r = L.rows.filter(function (x) { return x.row === n && nwcNorm_(x.Parent_Task) === nwcNorm_(w.ledger.task); })[0];
+    var L = nwcReadLedger_(), cells = [], dropped = nwcBucketList_(L).dropped, took = [], now = [];
+    // Dec 12, 2026: each row is found again by its key (task and step, or Trello id), never by the saved row number. A plan saved
+    // before the keys existed is found by what the consolidator wrote there: its comment, its done stamp, or the task it added.
+    var mine = L.rows.filter(function (x) { return nwcNorm_(x.Parent_Task) === nwcNorm_(w.ledger.task); });
+    var targets = w.ledger.keys ? w.ledger.keys.map(function (k) { return nwcFindByKey_(L, k); })
+      : w.ledger.added === true ? mine.slice(0, w.ledger.rows.length)
+      : [mine.filter(function (x) { return (w.ledger.comment && String(x.Comments || '').indexOf(w.ledger.comment) >= 0) || (w.ledger.done && String(x.Completed_At || '') === w.ledger.done.stamp); })[0] || null];
+    targets.forEach(function (r, i) {
       if (!r) return;
+      var n = r.row; now.push(n);
       if (w.ledger.added === true || !undo) {
         if (i === 0) cells.push(nwcCommentCell_(r, 'Corrected by Nikhil: ' + value));
         if (ignore && dropped && w.ledger.added === true) cells.push({ col: 'Bucket', row: n, value: dropped });
@@ -1456,8 +1520,9 @@ function nwcCorrectFiled_(plan, value, row) {
     });
     if (cells.length) nwcSetCells_(L, cells);
     NWC.ledger = null;
-    out += took.length ? ' (Ledger row ' + w.ledger.rows.join(', ') + ': ' + took.join(' and ') + ' taken back)'
-      : ' (Ledger row' + (w.ledger.rows.length > 1 ? 's' : '') + ' ' + w.ledger.rows.join(', ') + (ignore && dropped && w.ledger.added === true ? ', Bucket set to "' + dropped + '"' : '') + ')';
+    if (!now.length) out += ' (the Ledger row was not found by its task and step; nothing changed there)';
+    else out += took.length ? ' (Ledger row ' + now.join(', ') + ': ' + took.join(' and ') + ' taken back)'
+      : ' (Ledger row' + (now.length > 1 ? 's' : '') + ' ' + now.join(', ') + (ignore && dropped && w.ledger.added === true ? ', Bucket set to "' + dropped + '"' : '') + ')';
   }
   if (w.fs) {
     var now = Date.now(), at = new Date(now).toISOString(), what = '';
@@ -1499,7 +1564,11 @@ function nwcReplay_() {
     if (!plan.it || !plan.u) return;
     var u = nwcUnitFromPlan_(plan.u); u.text = plan.u.text; u.openLines = plan.lines || [];
     var res;
+    // Dec 12, 2026: decided again against the Ledger as it is now (found by task and step, never by the saved row numbers);
+    // a task already done, or already holding this, is skipped.
+    NWC.replaying = true; NWC.replayPlan = plan;
     try { res = nwcDecide_(u, plan.it, 'replay'); } catch (e) { if (e.permanentWrite) res = { status: 'check', went: '', note: e.message }; else { NWC.notes.push('replay: ' + e.message); return; } }
+    finally { NWC.replaying = false; NWC.replayPlan = null; }
     if (res.status === 'dry-run') return;
     plan.where = res.where || null;
     nwcSetLogCells_(r, { Went_To: res.went + (res.note ? (res.went ? ' — ' : '') + res.note : ''), Status: res.status, Plan: nwcPlanCell_(r.Item_Id, plan) });

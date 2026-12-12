@@ -525,6 +525,84 @@ t('DR1 (Dec 12). Proof: a dry run writes nothing outside its own log sheet, for 
   ok(jp.where.fs.added === true && !doc.entries.some(e => jp.where.fs.ids.includes(e.id)), 'a joy\'s Plan: where.fs.added true with the key and ids it would write, and no entry has those ids → ' + JSON.stringify(jp.where.fs));
 });
 
+// ── Dec 12, 2026: turning the dry run off. Nothing is written from a saved plan or a saved row number ──
+const lrowCells = (o) => LHEAD.map(h => cellOf(h, o));
+const dryPlans = () => {
+  const env = cEnv({ dry: true }).setup();
+  env.setBd([{ h: TODAY }, "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)", "the dentist moved my visit to Friday (from Nikhil's World, 12:06 PM)"]);
+  env.addMail({ id: 'pl1', from: 'Nikhil <me@x.com>', body: 'Note to self: call the plumber about the sink.' });
+  env.say(/renewed the passport/, [
+    item({ kind: 'done', confidence: 0.95, quote: 'renewed the passport today, it is done', summary: 'passport', match_tasks: ['Renew passport'] }),
+    item({ kind: 'task_update', confidence: 0.9, quote: 'the dentist moved my visit to Friday', summary: 'moved to Friday', match_tasks: ['Book the dentist'] }),
+  ]);
+  env.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]);
+  env.go();
+  return env;
+};
+const planOfRow = (env, r) => JSON.parse(env.gs[env.logId()].tabs.Log[r._row - 1][LOG_HEAD.indexOf('Plan')] || '{}');
+t('DR2 (Dec 12). turning the dry run off: a drifted row number is never written; each item is found again by its task and step', () => {
+  const env = dryPlans();
+  const doneRow = env.rows().find(r => r.Kind === 'done'), taskRow = env.rows().find(r => r.Kind === 'task');
+  const savedDone = planOfRow(env, doneRow).where.ledger.rows[0], savedNew = planOfRow(env, taskRow).where.ledger.rows[0];
+  ok(doneRow.Status === 'dry-run' && taskRow.Status === 'dry-run' && savedDone === 5 && savedNew === LROWS.length + 2, 'the dry run saved row 5 for the passport and row ' + savedNew + ' for the new task');
+  // Since then: two rows were added at the top, and a work handover step now sits at the row the new task planned to use.
+  env.ledger().splice(1, 0, lrowCells({ Done: false, Bucket: WEEK, Domain: 'Home', Parent_Task: 'Water the plants', Step_Num: 'Step 1', Step_Action: 'Fill the can' }), lrowCells({ Done: false, Bucket: WEEK, Domain: 'Home', Parent_Task: 'Water the plants', Step_Num: 'Step 2', Step_Action: 'Water the window plants' }));
+  env.ledger().splice(savedNew - 1, 0, lrowCells({ Done: false, Bucket: WEEK, Domain: 'Work', Parent_Task: 'Work handover', Step_Num: 'Step 3', Step_Action: 'Send the handover notes' }));
+  const atOld = JSON.stringify(env.ledgerObjs().find(r => r.row === savedDone)), handover = JSON.stringify(env.ledgerObjs().find(r => r.Parent_Task === 'Work handover'));
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  env.go();
+  const objs = env.ledgerObjs();
+  ok(JSON.stringify(objs.find(r => r.row === savedDone)) === atOld, 'the row at the saved number (now another task) is not touched');
+  ok(JSON.stringify(objs.find(r => r.Parent_Task === 'Work handover')) === handover, 'the work handover step at the planned new row is not touched');
+  const pass = objs.find(r => r.Parent_Task === 'Renew passport');
+  ok(pass.Done === true && pass.row === savedDone + 2, 'the passport step is marked done where it is now (row ' + pass.row + ')');
+  const plumb = objs.filter(r => r.Parent_Task === 'Call the plumber');
+  ok(plumb.length === 2 && plumb[0].row > objs.find(r => r.Parent_Task === 'Work handover').row, 'the new task is added at the end of the Ledger as it is now');
+  ok(/row 7/.test(env.rows().find(r => r.Kind === 'done').Went_To), 'the log names the row it was found at now → ' + env.rows().find(r => r.Kind === 'done').Went_To);
+  const pl = planOfRow(env, env.rows().find(r => r.Kind === 'done')).where.ledger;
+  ok(pl.keys && pl.keys[0].task === 'Renew passport' && pl.keys[0].step === 'Step 1', 'the plan keeps the task and step as its key → ' + JSON.stringify(pl.keys));
+});
+t('DR3 (Dec 12). turning the dry run off: a task already done, or already holding the same thing, is skipped; his Correct_To wins', () => {
+  const env = dryPlans();
+  env.addMail({ id: 'pl2', from: 'Nikhil <me@x.com>', body: 'Note to self: fix the gate latch.', internalDate: Date.parse(NOW) - 300000 });
+  env.say(/gate latch/, [taskItem({ title: 'Fix the gate latch', quote: 'fix the gate latch', steps: [{ action: 'Fix the gate latch', minutes: 10 }] })]);
+  env.go();
+  ok(env.rows().filter(r => r.Status === 'dry-run').length === 4, 'four plans');
+  // By hand since: he marked the passport done, did the plumber task, and wrote the dentist news himself.
+  const L = env.ledger(), h = L[0], col = (c) => h.indexOf(c);
+  const passRow = L.findIndex(r => r[col('Parent_Task')] === 'Renew passport');
+  L[passRow][col('Done')] = true; L[passRow][col('Completed_At')] = '2026-11-29 09:15';
+  L.push(lrowCells({ Done: true, Bucket: '7. 🎉 DONE LOG', Domain: 'Home', Parent_Task: 'Call the plumber', Step_Num: 'Step 1', Step_Action: 'Call and book a visit', Completed_At: '2026-11-29 09:30' }));
+  const dRow = L.findIndex(r => r[col('Parent_Task')] === 'Book the dentist');
+  L[dRow][col('Comments')] = 'old note\nthe dentist moved my visit to Friday';
+  setCorrect(env, r => r.Kind === 'task' && /gate latch/.test(r.Quote), 'ignore');
+  const before = JSON.stringify(env.ledger());
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  env.go();
+  ok(JSON.stringify(env.ledger()) === before, 'the Ledger is exactly as he left it: no second done mark, no new plumber task, no repeated update, no gate latch task');
+  const st = (k, re) => env.rows().find(r => r.Kind === k && (!re || re.test(r.Quote)));
+  ok(st('done').Status === 'ignored' && /already done/.test(st('done').Went_To), 'the passport: ignored, already done → ' + st('done').Went_To);
+  ok(st('task', /plumber/).Status === 'ignored' && /already done/.test(st('task', /plumber/).Went_To), 'the plumber task: ignored, already done → ' + st('task', /plumber/).Went_To);
+  ok(st('task_update').Status === 'ignored' && /already/.test(st('task_update').Went_To), 'the dentist update: ignored, the task already says it → ' + st('task_update').Went_To);
+  ok(st('task', /gate latch/).Status === 'corrected', 'the gate latch row he corrected to ignore: his word wins, nothing filed');
+});
+t('DR4 (Dec 12). a correction on a filed row finds its Ledger row by task and step, not by the saved row number', () => {
+  const env = cEnv().setup();
+  env.setBd([{ h: TODAY }, "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)"]);
+  env.say(/renewed the passport/, [item({ kind: 'done', confidence: 0.95, quote: 'renewed the passport today, it is done', summary: 'passport', match_tasks: ['Renew passport'] })]);
+  env.go();
+  ok(env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === true, 'filed: the passport marked done (row 5)');
+  // Since then a row was added at the top; row 5 now holds another task, also marked done with the same minute by hand.
+  const stamp = env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Completed_At;
+  env.ledger().splice(1, 0, lrowCells({ Done: false, Bucket: WEEK, Domain: 'Home', Parent_Task: 'Water the plants', Step_Num: 'Step 1', Step_Action: 'Fill the can' }));
+  setCorrect(env, () => true, 'ignore');
+  env.go();
+  const pass = env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport'), at5 = env.ledgerObjs().find(r => r.row === 5);
+  ok(pass.row === 6 && pass.Done === false && pass.Completed_At === '', 'the done mark is taken back on the passport row where it is now (row 6) → ' + env.rows()[0].Went_To);
+  ok(at5.Parent_Task !== 'Renew passport' && at5.Comments !== undefined && !/Corrected by Nikhil/.test(at5.Comments || ''), 'row 5 (another task now) is not touched');
+  ok(stamp && /row 6/.test(env.rows()[0].Went_To), 'the log names row 6');
+});
+
 // ── Dec 12, 2026: practice detection (his Dec 11 ask) ──
 const DEC11 = 'Friday, Dec 11, 2026';
 const DEC11_CAPTURE = "task: picked up poop small - DONE\nnature's miracle those areas and wiped it down - DONE\nstood outside in the cold - DONE\nMADE tea - done\ngot all my stuff upstairs (computer, happy light, chargers) - done\np3t cat (also joy) - done\nbrushed teeth - done\nchatted with flora and Sophie whodunnit poop small enough to be leeloo as usual or cats if big - done (from Nikhil's World, 12:22 PM)";

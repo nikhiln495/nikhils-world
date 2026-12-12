@@ -474,6 +474,18 @@ characters>…', full text: <link to the transcript doc> (voice, <h:mm AM/PM>)`.
   that has one. One step of a bigger practice is a rep of it with `note: "step: <the step>"`. The entry keeps today's shape in
   `practice:log:<day>`, with `voice.quote` or `consolidator.quote` and where it was found.
 
+### Dec 12, 2026: turning the consolidator's dry run off
+
+A dry-run row's Plan (`where`, with `added: true` or `false`) is a proposal: nothing was written. When `CONSOLIDATE_DRY_RUN` is set
+to `false`, each `dry-run` row that has no Correct_To is decided again against the Ledger (and Nikhil's World) as it is at that
+moment; the saved `where` and its row numbers are never written to. A task is found by its name (the item's `match_tasks` or
+title) and a step by its `Step_Num` or the step's words; a new task is appended after the Ledger's last row. The item is skipped
+(`ignored`) when the task is already done ("already done"), when it already holds the same words ("already filed"), or, for a planned
+new task, when an open task with that name exists by then ("already in the Ledger"). A row with Correct_To is handled by his value only.
+Since Dec 12 a filed row's `where.ledger.keys` holds `{ task, step }` (and `trello` when the Ledger has a Trello card id column) for each
+row; a correction finds its rows by those keys. An older plan without keys is found by what it wrote: its comment line, its done
+stamp, or the rows of the task it added.
+
 ## Entries filed by the consolidator (NW Inbox `Consolidate.gs`, Nov 29, 2026)
 
 `tools/inbox/Consolidate.gs` reads the Brain Dump, Gmail and Drive and files what it finds. It follows "Writing from outside the app"
