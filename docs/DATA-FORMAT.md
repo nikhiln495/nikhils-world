@@ -527,6 +527,43 @@ characters>…', full text: <link to the transcript doc> (voice, <h:mm AM/PM>)`.
   pastes (`Code.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`) every function that is called exists
   (`scripts/gs-refs-check.js`). `Consolidate.gs` is not changed by this PR.
 
+### Dec 14, 2026: the consolidator, conservative rules
+
+An item whose Ledger target is not certain is never written, and stays uncertain through every replay, correction, retry and recovery.
+
+**Keys and identity.**
+- A Ledger key is `{ task, step, action }`, each a non-empty string. `trello` may still be in an old plan; it is never read. `nwcKeyOk_`.
+- `plan.ident = { task, keys, added }`: the first Ledger identity of a plan, saved when a plan names an existing row (`added: false`),
+  or when an addition was really made (`added: true`, status `filed`). First write wins; nothing replaces or clears it
+  (`nwcSaveWhere_`, `nwcPinIdent_`). `plan.where` is what is filed now (a take-back sets it to null; the identity stays). A planned
+  change to a row needs exactly one key (several: `check`).
+- A plan is **uncertain** (`nwcUncertain_`) when `plan.uncertain` is true, or `plan.replan` is set, or `where.ledger` names rows but its
+  keys are missing, empty, not a list or not all whole (`nwcKeyless_`). It is never replayed and never planned again: its log row
+  becomes `check` (Went_To `check: where this item was meant to go in the Ledger is not certain …`) and `plan.uncertain` is set. A
+  Correct_To of `task`, `task_update` or `done` on it gives `check: Correct_To "<value>" was not applied …`; other values apply.
+- Gone: `plan.replan` is no longer written, `NWC.planOnly`, `nwcReplan_`, `nwcReplanDue_` and `CONSOLIDATE_REPLAN_WAIT_HOURS`. Rows
+  already `stale` stay as they are, and a Correct_To typed on one is the item's.
+
+**Rows.** `nwcPickRow_`, `nwcKeyed_`: a planned key finds exactly one row by task, step and action; a row that is done gets an update
+or comment only as `check`. Before every write, `Done` and `Completed_At` of each target row are compared with what was read, with
+the cells being written (`nwcRowsMoved_`).
+
+**Correct_To.** One item = every log row with its Item_Id. `nwcGroupCorrect_` reads Correct_To fresh from each; one value is the item's,
+two are a `check` (Went_To `check: the log rows of this item hold different Correct_To values (…)`). `nwcPrimary_` (the first row that is
+not `stale`) carries it out; the others get Status `corrected` and Went_To `… (this item was handled on log row N)`. A decision of
+`check` stays `check` (the correction is tried again next run).
+
+**Journal.** `NWC_JOURNAL` entries are written first (`nwcSetCells_`, `nwcTask_`): `{ id, row, mode, value, kind, at, where: { ledger:
+{ task, rows, keys, added, comment, done? } }, it?, u?, lines? }`. For an addition, `comment` is the first row's comment line. Recovery
+(`nwcWriteState_`): `yes` = the comment line is on the row (for several keys, each key is exactly one row); `no` = no row for any key
+(or, for a change, no comment line): the entry is dropped; `unproven` = anything else (rows with the same words but not the comment
+line, a key that is not exactly one row, a done mark with no comment line): a `check` row, `plan.uncertain`, nothing recorded as filed.
+An entry that cannot be settled stays and puts the item in `NWC.blocked` for the run (corrections wait, replay skips, a fresh item is a
+`check` row).
+
+**Near matches.** `nwcDupKind_` gives `exact` (normalized words equal), `fuzzy` (contains, or 80% of 5+ words shared) or none; `exact`
+skips as before, `fuzzy` is a `check` row for joy, win, Went wrong, prediction and rep. An earlier joy is only marked a win by an exact match.
+
 ## Entries filed by the consolidator (NW Inbox `Consolidate.gs`, Nov 29, 2026)
 
 `tools/inbox/Consolidate.gs` reads the Brain Dump, Gmail and Drive and files what it finds. It follows "Writing from outside the app"
@@ -570,13 +607,15 @@ any row, the heading row too), `My_*`, `Pin`, `AI_Queue`,
 **The log sheet "NW Consolidator log"** (private, in the root of My Drive since Nov 30, 2026; not the Ledger spreadsheet):
 - `Log`: `Time, Source, Source_Link, Kind, Quote, Went_To, Confidence, Status, Correct_To, Note, Item_Id, Plan`. `Status` is `filed`, `check`
   (the check list), `ignored`, `dry-run` (what would have happened), `pending` (a correction made in the dry run, or one whose write
-  failed: filed later) or `corrected`. `Went_To` says where it went or why it waits. `Note` is
+  failed: filed later), `corrected`, or (kept from Dec 13, 2026) `stale` (an old dry-run plan; a Correct_To typed on it is the item's). `Went_To` says where it went or why it waits. `Note` is
   his (the script never writes it). `Item_Id` is `<source>:<message id | paragraph hash | file id:paragraph hash>:<kind>:<quote hash>`
   (`…:ignored` and `…:none` for set-aside and empty items). `Plan` is JSON: `{ it: the item, u: the source in brief, where: { ledger: { task, rows }
   | fs: { key, id, kind } | bd: { docId, day, text } }, lines? }`, enough to file it later (after a dry run) or to correct it. Since Nov 30,
   2026 `where.ledger` also has `added` (true: rows it added), `comment` (the line it added) and `done: { stamp, prev }`; `where.fs` has
   `added`, `ids`, `values` (an outcome) or `win`. A plan over 45,000 characters is `state:plan:<item id>:<n>` in the cell and its text in
-  n State rows `plan:<item id>#<k>`. A run reads `Log!A2:K` and a row's Plan only when it needs it.
+  n State rows `plan:<item id>#<k>`. A run reads `Log!A2:K` and a row's Plan only when it needs it. Since Dec 14, 2026 a plan can also hold
+  `ident`, `uncertain` and `corr` (see "Dec 14, 2026: the consolidator, conservative rules"); `where.ledger.keys` are `{ task, step, action }` and a
+  new task's `where.ledger` has `comment`.
 - `Learned_Rules`: `Date, Rule, Why`. A rule is `ignore sender: <address>`, `ignore domain: <domain>`, `ignore folder: <name>`, `ignore topic: <word>`;
   any other text is given to the model as a hint.
 - `Wins`: `Time, Source, Quote, Link` (work wins). `State`: `Key, Name, Updated, Count, Hashes` (the paragraph hashes seen per doc or file; a PDF
