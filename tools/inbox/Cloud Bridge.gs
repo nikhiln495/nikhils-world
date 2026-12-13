@@ -134,6 +134,21 @@ function nwiCloudPendingFiles_(files) {
     }
   });
   nwiSrcNamesCheck_(now);
+  // Dec 13, 2026 (Codex review of PR 47): a file the catch-up found with no transcript and no saved state (VOICE_RECOVER; it sits
+  // in a folder no scan reads, like "Voice Inbox - Done") is sent to be transcribed where it is (left in place). Once it has a saved
+  // state the loop above carries it; once its words are written it is not sent again. The list is kept, never emptied.
+  var written = nwiVoiceWritten_();
+  nwiJson_('VOICE_RECOVER', []).forEach(function (w) {
+    if (!w || !w.id || seen[w.id] || written.indexOf(w.id) >= 0 || props['NWI_CLOUD_' + w.id]) return;
+    try {
+      var file = DriveApp.getFileById(w.id);
+      if (file.isTrashed()) throw new Error('Source is in Trash');
+      var name = file.getName(), ext = ((/\.([A-Za-z0-9]+)$/.exec(name) || [])[1] || '').toLowerCase();
+      files.push({ file: file, id: w.id, name: name, mime: NWI_AUDIO_EXT[ext] || file.getMimeType(), size: file.getSize(), keepInPlace: true,
+        recorded: nwiRecordedDate_(name, file.getLastUpdated()) });
+      seen[w.id] = true;
+    } catch (e) { nwiLog_(w.name || w.id, '', '', '', 'not sent to be transcribed yet: ' + e.message + ' (tried again next run)'); }
+  });
   return files;
 }
 // Parts the log named with this error but that have no saved state (found by catchUpVoiceParts): looked up by file name on the
@@ -145,7 +160,15 @@ function nwiSrcNamesCheck_(now) {
     var found = null;
     try { var it = DriveApp.getFilesByName(w.name); while (it.hasNext()) { var x = it.next(); if (!x.isTrashed()) { found = x; break; } } } catch (e) { found = null; }
     changed = true;
-    if (found) { w.found = now; w.id = found.getId(); nwiLog_(w.name, '', '', '', 'source can be read again; the voice run takes this part as new'); }
+    if (found) {
+      // Dec 13, 2026: found by its name, so it is taken only when it is the one file of that name (nwiVoiceIdByName_); with no saved
+      // state and no transcript it is sent to be transcribed where it is, since the folder it sits in may be one no scan reads.
+      var hit = nwiVoiceIdByName_(w.name);
+      if (hit.two) { if (!w.two) { w.two = now; nwiLog_(w.name, '', '', '', 'check: two files are named ' + w.name + '; not guessed which one is the part'); } return; }
+      w.found = now; w.id = hit.id || found.getId();
+      if (!nwiProp_('NWI_CLOUD_' + w.id) && nwiVoiceWritten_().indexOf(w.id) < 0 && !nwiFindMemoBlocks_([w.id])[w.id]) nwiVoiceRecover_(w.id, w.name);
+      nwiLog_(w.name, '', '', '', 'source can be read again; the voice run takes this part as new');
+    }
     else nwiSrcAfterFail_(w, w.name, w.name, now);
   });
   if (changed) nwiSet_('VOICE_UNREADABLE_NAMES', JSON.stringify(list));
@@ -375,12 +398,28 @@ function nwiCloudFinishStep_(f, state, prop, step) {
   }
 }
 
-// Run once before changing Voice.gs. Only this pipeline's timer is paused.
+// Run once before changing Voice.gs (or pasting new files). Dec 13, 2026: it pauses every timed run, not only the voice timer: the
+// voice and Fireflies timers are removed, and the consolidator's hourly run is switched off (CONSOLIDATE_ENABLED false; its value
+// before is kept in NWI_PAUSED). A timed voice run that still fires while paused does nothing. resumeVoiceInbox puts it all back.
 function pauseVoiceInbox() {
   ScriptApp.getProjectTriggers().forEach(function (trigger) {
-    if (trigger.getHandlerFunction() === 'runVoiceInbox') ScriptApp.deleteTrigger(trigger);
+    var fn = trigger.getHandlerFunction();
+    if (fn === 'runVoiceInbox' || fn === 'runFireflies') ScriptApp.deleteTrigger(trigger);
   });
-  Logger.log('Voice timer paused. Existing recordings and transcripts are unchanged.');
+  if (!nwiVoicePaused_()) nwiSet_('NWI_PAUSED', JSON.stringify({ at: Date.now(), consolidate: nwiProp_('CONSOLIDATE_ENABLED') }));
+  nwiSet_('CONSOLIDATE_ENABLED', 'false');
+  Logger.log('Voice timer paused (and Fireflies, and the consolidator\'s hourly run). Existing recordings and transcripts are unchanged. Run resumeVoiceInbox when done.');
+}
+// The pause in effect ({ at, consolidate }), or null.
+function nwiVoicePaused_() { var p = nwiJson_('NWI_PAUSED', null); return p && !p.resumed ? p : null; }
+// Run once after pasting the files: the timers come back (setupInbox's set) and the consolidator runs again as it did before the
+// pause (on, if the pause came from an older copy of this file that did not save it).
+function resumeVoiceInbox() {
+  var p = nwiVoicePaused_(), was = p && p.consolidate;
+  nwiSet_('CONSOLIDATE_ENABLED', was && was !== 'false' ? was : 'true');
+  nwiSetTriggers_();
+  if (p) { p.resumed = Date.now(); nwiSet_('NWI_PAUSED', JSON.stringify(p)); } // kept, marked resumed
+  Logger.log('Voice timer back on' + (nwiProp_('ENABLE_FIREFLIES') === 'true' ? ', Fireflies' : '') + ', and the consolidator\'s hourly run (CONSOLIDATE_ENABLED ' + nwiProp_('CONSOLIDATE_ENABLED') + ').');
 }
 // Run once after installing BOTH Voice.gs and CloudWorker.gs. Preserves history.
 function installCloudInbox() {

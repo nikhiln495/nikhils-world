@@ -167,7 +167,7 @@ function nwiBackfillStep_() {
   if (!Array.isArray(list)) throw new Error('BACKFILL_INDEX cannot be read. Delete BACKFILL_CURSOR and BACKFILL_INDEX_0 (and any BACKFILL_INDEX_1, 2, …) and run backfillVoiceMemos again.');
   var set = function (arr) { var o = {}; arr.forEach(function (x) { o[x] = 1; }); return o; };
   var written = set(nwiGetList_('VOICE_BD_WRITTEN')), done = set(nwiGetList_('SORT_DONE'));
-  var q = nwiJson_('SORT_QUEUE', {}), queued = {};
+  var q = nwiSortQueueRead_(), queued = {};
   Object.keys(q).forEach(function (k) { queued[k] = 1; ((q[k] && q[k].ids) || []).forEach(function (id) { queued[id] = 1; }); });
   var sortOn = nwiSortCfg_('SORT_ENABLED') !== 'false';
   var settle = Number(nwiSortCfg_('SORT_SETTLE_MINUTES')) * 60000, now = Date.now();
@@ -211,7 +211,7 @@ function nwiBackfillStep_() {
     });
     addedBd = nwiBackfillWriteLines_(jobs, written);
     // The queue is read again: it may have changed while the Brain Dump was written.
-    q = nwiJson_('SORT_QUEUE', {});
+    q = nwiSortQueueRead_();
     take.forEach(function (t) { if (t.needSort) { q[t.r.k] = t.item; queuedN++; } });
     if (queuedN) nwiSortSave_(q);
   }

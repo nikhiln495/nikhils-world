@@ -446,7 +446,8 @@ characters>…', full text: <link to the transcript doc> (voice, <h:mm AM/PM>)`.
   part ids and `late: [part n, …]`; the plan is made again from the whole text and only items whose ids are new are filed (ids come
   from the quoted words, so nothing is filed twice). The line under that part reads
   `(sorted into Nikhil's World: part 3 came after the rest was sorted; from it: Joys 1)` or `…; nothing new from it)`.
-  `catchUpVoiceParts()` does this once for the late parts already in the log (`SORT_LATE_REDONE` keeps which).
+  `catchUpVoiceParts()` does this once for the late parts already in the log (`SORT_LATE_REDONE` keeps which). Since Dec 13, 2026 a
+  part goes into `SORT_LATE_REDONE` only after its words are stored and its items saved (see "Dec 13, 2026" below).
 - **A failed section.** A part whose transcript has a section that failed (the worker's "no complete draft published", or a
   placeholder line under a `[Section i/N …]` header) is not sorted. Its cloud state gets `partial: { sections, tries, keys, next }`
   and is transcribed again after 1 hour, 6 hours and 24 hours (a new job key each time; the old keys are kept). While a try is
@@ -485,6 +486,46 @@ new task, when an open task with that name exists by then ("already in the Ledge
 Since Dec 12 a filed row's `where.ledger.keys` holds `{ task, step }` (and `trello` when the Ledger has a Trello card id column) for each
 row; a correction finds its rows by those keys. An older plan without keys is found by what it wrote: its comment line, its done
 stamp, or the rows of the task it added.
+
+### Dec 13, 2026: review of PR 47 (Ledger writes checked first, corrections read fresh, voice catch-up by Drive id)
+
+**Consolidator (`Consolidate.gs`).**
+- **Every Ledger write is checked first.** Right before it writes cells, it reads that row again and compares it with the row it
+  chose: the Trello card id when the row has one, otherwise `Parent_Task`, `Step_Num` and `Step_Action`, and each cell it will write
+  must still hold what it read. If not, it writes nothing and the item's log row is `check` with Went_To
+  `the Ledger changed before the write (…); nothing written`. Before it appends a new task it reads the Ledger again; if a row with
+  that task name came or went in between, the same `check`.
+- **Which step.** A done mark and an update go on the step the source names: the planned row (`where.ledger.keys`, for a replayed
+  dry-run row), else `step_hint` (the step's words, given by the model), else the task's only row. A task with several steps and no
+  step named is a `check` row ("has N steps and the source names none of them"); it never takes "the first open step". A task renamed
+  in the Ledger is still found by its Trello card id.
+- **Duplicates, in every mode** (fresh, replayed and corrected): a done mark on a step already done is `ignored` ("already done"); an
+  update already in Comments adds nothing; a new task is not added when a task with that name was done after the source's time
+  (`Completed_At` at or after it, less one minute). A task of the same name done before the source is a new time and is added.
+- **Correct_To is read again right before each write** (`Log!I<row>:K<row>`, checked against Item_Id). A dry-run row he corrected
+  while a run was going is not replayed. A Plan cell that cannot be read (a failed read, a missing State piece, bad JSON) never
+  marks the row `corrected`; it stays as it is and is tried next run. A `corrected` row can be corrected again: what the last
+  correction filed is taken back the same way (`deleted: true`, never removed), then the new value is filed. Its Plan keeps
+  `corr: { to, was, filed, kind }` (the value, the Went_To before, what it filed and as which kind).
+
+**Voice sorter (`Sort.gs`, `Cloud Bridge.gs`, `Code.gs`, `Voice.gs`).**
+- **`SORT_QUEUE` never drops a recording.** The newest that fit in 8,000 characters stay in `SORT_QUEUE`; the rest are in
+  `SORT_QUEUE_MORE` (stored in pieces like the other long values). The two are read as one.
+- **A recording is marked done only for the parts whose words were stored and sorted.** A part with no stored words stays in the
+  queue as a late part (`late: [ids]`) until they are. A sort that fails 3 times is not marked done: it gets `next` (tried again once
+  a day) and the line under the memo says `(not sorted into Nikhil's World: <why>; it is tried again each day)`.
+- **Files are matched by Drive id.** A name from the log leads to an id only through what this project knows (`VOICE_PARTS`, a saved
+  `NWI_CLOUD_<id>` state, a stored transcript or `VOICE_WRITTEN`), else the one file of that name. Two files of that name that nothing
+  tells apart are a `check:` row; neither is guessed.
+- **`VOICE_RECOVER`** = `[{ id, name, at }]`: files the catch-up found with no transcript and no saved state. Each is sent to be
+  transcribed where it is (left in place). The list is kept, never emptied; a file whose words are written is not sent again.
+- **Quotes that span two parts** (the end of one part and the start of the next) are kept when the later part is sorted late.
+- **The same story told a little shorter** (one quote inside the other, or 80% of the same words, 5 words or more) is a duplicate of
+  an entry from the same recording (`voice.file`), for joys, Went wrong and predictions. The same words in another memo are filed.
+- **`catchUpVoiceParts()` reads "NW Inbox log archive" too** (`NW_LOG_ARCHIVE_ID`, or found by name; never created by it).
+- **`NWI_PAUSED`** = `{ at, consolidate, resumed? }`: set by `pauseVoiceInbox()` (which also removes the Fireflies timer and sets
+  `CONSOLIDATE_ENABLED` to `false`, keeping its value before in `consolidate`). A voice run does nothing while it is set and not
+  `resumed`. `resumeVoiceInbox()` restores the timers and `CONSOLIDATE_ENABLED`, and marks it `resumed` (kept).
 
 ## Entries filed by the consolidator (NW Inbox `Consolidate.gs`, Nov 29, 2026)
 

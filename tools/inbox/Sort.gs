@@ -55,12 +55,13 @@ function nwiSortQueue_(f, part, skip) {
   if (nwiSortCfg_('SORT_ENABLED') === 'false') return;
   if (skip) { nwiLog_(f.name, '', '', '', 'sort: not sorted (' + skip + (/ /.test(skip) ? ')' : ' memo)')); return; }
   var done = nwiGetList_('SORT_DONE'), key = part ? part.base : f.id;
-  if (done.indexOf(f.id) >= 0) return;            // this file was sorted already (a retry)
+  // This file was sorted already (a retry); not a file sent to be transcribed again by the catch-up (its words were never sorted).
+  if (done.indexOf(f.id) >= 0 && !nwiVoiceRecovering_(f.id)) return;
   if (done.indexOf(key) >= 0) {
     if (part) nwiSortQueueLate_(f, part);         // a part that came after its recording was sorted
     return;
   }
-  var q = nwiJson_('SORT_QUEUE', {});
+  var q = nwiSortQueueRead_();
   var it = q[key] || { ids: [], at: (f.recorded || new Date()).toISOString(), first: Date.now() };
   var fresh = it.ids.indexOf(f.id) < 0;
   if (fresh) it.ids.push(f.id);
@@ -77,7 +78,7 @@ function nwiSortQueue_(f, part, skip) {
 // A late part: the recording goes back in the queue with every part it is known to have (part 1 first, so work and private are
 // checked on the whole recording), and the late part named, so only what it says is filed.
 function nwiSortQueueLate_(f, part) {
-  var key = part.base, q = nwiJson_('SORT_QUEUE', {}), it = q[key];
+  var key = part.base, q = nwiSortQueueRead_(), it = q[key];
   var known = nwiSortPartIds_(part, f);
   if (!it) {
     it = { ids: [], nums: {}, at: (f.recorded || new Date()).toISOString(), first: Date.now(), late: [] };
@@ -93,6 +94,8 @@ function nwiSortQueueLate_(f, part) {
 }
 // The file ids of a recording's parts, by part number: what VOICE_PARTS remembers, else the same file name with another part number
 // (Recly names them <base>_p001…, the same word after the number), found in Drive. Always includes this part.
+// Dec 13, 2026: a name is only a way to find an id this project already knows (nwiVoiceIdByName_); a second file with the same name
+// is never taken for the part.
 function nwiSortPartIds_(part, f) {
   var out = {}, rec = nwiJson_('VOICE_PARTS', {})[part.base];
   if (rec && rec.ids) Object.keys(rec.ids).forEach(function (n) { out[n] = rec.ids[n]; });
@@ -101,11 +104,44 @@ function nwiSortPartIds_(part, f) {
   if (m) {
     for (var n = 1; n < part.n; n++) {
       if (out[n]) continue;
-      var name = m[1] + ('0000' + n).slice(-m[2].length) + m[3];
-      try { var it = DriveApp.getFilesByName(name); while (it.hasNext()) { var x = it.next(); if (!x.isTrashed || !x.isTrashed()) { out[n] = x.getId(); break; } } } catch (e) { /* not found: left out */ }
+      var hit = nwiVoiceIdByName_(m[1] + ('0000' + n).slice(-m[2].length) + m[3]);
+      if (hit.id && hit.known) out[n] = hit.id;
     }
   }
   return out;
+}
+// The Drive id of a voice file named in the log (Dec 13, 2026, Codex review of PR 47: files are matched by id, not by name). The id
+// this project has for it (VOICE_PARTS, a saved worker state), else the one file of that name that has a stored transcript or was
+// written; else, when there is exactly one file of that name, that one (known: false, it has no saved state). Two or more files of
+// that name that nothing tells apart: { id: '', two: true }.
+function nwiVoiceIdByName_(name) {
+  var part = nwiPartOf_(name), rec = part ? nwiJson_('VOICE_PARTS', {})[part.base] : null;
+  if (rec && rec.ids && rec.ids[part.n]) return { id: rec.ids[part.n], known: true };
+  var props = PropertiesService.getScriptProperties().getProperties(), byState = [];
+  Object.keys(props).forEach(function (k) {
+    if (k.indexOf('NWI_CLOUD_') !== 0) return;
+    var st; try { st = JSON.parse(props[k]); } catch (e) { return; }
+    if (st && st.name === name) byState.push(k.slice('NWI_CLOUD_'.length));
+  });
+  if (byState.length === 1) return { id: byState[0], known: true };
+  var cands = [];
+  try { var it = DriveApp.getFilesByName(name); while (it.hasNext()) { var x = it.next(); if (!x.isTrashed || !x.isTrashed()) cands.push(x.getId()); } } catch (e) { cands = []; }
+  if (!cands.length) return { id: '' };
+  var written = nwiVoiceWritten_(), found = nwiFindMemoBlocks_(cands);
+  var known = cands.filter(function (id) { return found[id] || written.indexOf(id) >= 0; });
+  if (known.length === 1) return { id: known[0], known: true };
+  if (known.length > 1) return { id: '', two: true };
+  return cands.length === 1 ? { id: cands[0], known: false } : { id: '', two: true };
+}
+// Files sent to be transcribed again by the catch-up (Dec 13): VOICE_RECOVER = [{ id, name, at, written? }]. Kept, never removed.
+function nwiVoiceRecovering_(id) { return nwiJson_('VOICE_RECOVER', []).some(function (w) { return w.id === id; }); }
+function nwiVoiceRecover_(id, name) {
+  var list = nwiJson_('VOICE_RECOVER', []);
+  if (list.some(function (w) { return w.id === id; })) return false;
+  list.push({ id: id, name: name, at: Date.now() });
+  nwiSet_('VOICE_RECOVER', JSON.stringify(list));
+  nwiLog_(name, '', '', '', 'sent to be transcribed: it has no transcript and no saved state');
+  return true;
 }
 // 'retrying' while a part of this recording (or this memo) has a failed section that is being transcribed again; the reason when one
 // never completed; else null.
@@ -138,20 +174,29 @@ function nwiSortInFlight_(key, it) {
   Object.keys(it.nums || {}).forEach(function (id) { top = Math.max(top, it.nums[id]); });
   return !!(rec && Number(rec.total) > top);
 }
+// Dec 13, 2026 (Codex review of PR 47): nothing in the queue is ever dropped. Until then, past 8,000 characters (one Script Property)
+// the oldest recordings were taken out ("queue full; this recording was not sorted") and never sorted. Now the newest that fit stay in
+// SORT_QUEUE and the rest go to SORT_QUEUE_MORE, stored in pieces (nwiSetText_). nwiSortQueueRead_ joins the two.
+function nwiSortQueueRead_() {
+  var more = {}, main = nwiJson_('SORT_QUEUE', {});
+  try { more = JSON.parse(nwiGetText_('SORT_QUEUE_MORE') || '{}') || {}; } catch (e) { more = {}; }
+  Object.keys(main).forEach(function (k) { more[k] = main[k]; });
+  return more;
+}
 function nwiSortSave_(q) {
-  var keys = Object.keys(q).sort(function (a, b) { return q[a].last - q[b].last; });
-  while (keys.length && JSON.stringify(q).length > 8000) {
-    var k = keys.shift();
-    nwiLog_(k, '', '', '', 'sort: queue full; this recording was not sorted');
-    delete q[k];
-  }
-  nwiSet_('SORT_QUEUE', JSON.stringify(q));
+  var keys = Object.keys(q).sort(function (a, b) { return (q[b].last || 0) - (q[a].last || 0); }), main = {}, more = {}, size = 2, nMore = 0;
+  keys.forEach(function (k) {
+    var n = JSON.stringify(k).length + JSON.stringify(q[k]).length + 2;
+    if (size + n <= 8000) { main[k] = q[k]; size += n; } else { more[k] = q[k]; nMore++; }
+  });
+  nwiSetText_('SORT_QUEUE_MORE', nMore ? JSON.stringify(more) : ''); // written first: a stop between the two keeps both copies
+  nwiSet_('SORT_QUEUE', JSON.stringify(main));
 }
 
 // Called by runVoiceInbox after the voice run, inside its lock and time budget.
 function nwiSortRun_(settleMs) {
   if (nwiSortCfg_('SORT_ENABLED') === 'false') return;
-  var q = nwiJson_('SORT_QUEUE', {});
+  var q = nwiSortQueueRead_();
   var quiet = nwiSortQuietMs_();
   var keys = Object.keys(q).sort(function (a, b) { return q[a].last - q[b].last; });
   for (var i = 0; i < keys.length; i++) {
@@ -166,6 +211,7 @@ function nwiSortRun_(settleMs) {
       try { nwiSortNote_(it, '(not sorted into Nikhil\'s World: ' + partial + ', so the words are incomplete; nothing from this memo was filed)'); } catch (e) { /* the log has it */ }
       nwiLog_(key, '', '', '', 'sort: not sorted: ' + partial);
     }
+    if (!partial && settleMs === undefined && it.next && Date.now() < it.next) continue; // failed 3 times: tried again once a day
     if (!partial && settleMs === undefined && !it.single && !it.ready) {
       if (Date.now() - it.last < quiet) continue;
       if (Date.now() - it.first < NWI_SORT_INFLIGHT_MAX_MS && nwiSortInFlight_(key, it)) continue;
@@ -175,21 +221,39 @@ function nwiSortRun_(settleMs) {
       try { res = nwiSortOne_(key, it); }
       catch (e) { res = { error: e.message }; }
     }
-    q = nwiJson_('SORT_QUEUE', {});
-    if (res.wait) continue;
+    q = nwiSortQueueRead_();
+    if (res.wait) {
+      if (res.waitWords && q[key] && !q[key].waitLogged) { q[key].waitLogged = 1; nwiSortSave_(q); nwiLog_(key, '', '', '', 'sort: waiting for the words of ' + res.waitWords + ' (its transcript is not stored yet)'); }
+      continue;
+    }
+    // Dec 13, 2026 (Codex review of PR 47): a recording whose sort keeps failing is never marked done (it was after 3 tries, with
+    // nothing filed): after 3 tries it waits a day and is tried again, every day, until it works. The line under it says so once.
     if (res.error) {
       it.tries = (it.tries || 0) + 1;
       nwiLog_(key, '', '', '', 'sort: try ' + it.tries + ' failed: ' + res.error);
-      if (it.tries < 3) { q[key] = it; nwiSortSave_(q); continue; }
-      try { nwiSortNote_(it, '(not sorted into Nikhil\'s World: ' + res.error + ')'); } catch (e) { /* the log has it */ }
+      if (it.tries >= 3) {
+        it.next = Date.now() + 24 * 3600000;
+        if (!it.noted) { it.noted = 1; try { nwiSortNote_(it, '(not sorted into Nikhil\'s World: ' + res.error + '; it is tried again each day)'); } catch (e) { /* the log has it */ } }
+      }
+      q[key] = it; nwiSortSave_(q); continue;
     }
+    // Done: only the parts whose words were stored and sorted. A part whose transcript is not stored stays in the queue as a part
+    // still to come (it is sorted with its recording, by the late-part rule, once its words are written). Nothing is dropped.
+    var got = res.skipped ? (it.ids || []) : (res.found || []), missing = (it.ids || []).filter(function (id) { return got.indexOf(id) < 0; });
     var done = nwiGetList_('SORT_DONE');
-    done.push(key);
-    (it.ids || []).forEach(function (id) { if (id !== key && done.indexOf(id) < 0) done.push(id); }); // its parts too: a retry of a part sorted with it is not "late"
+    if (done.indexOf(key) < 0) done.push(key);
+    got.forEach(function (id) { if (id !== key && done.indexOf(id) < 0) done.push(id); }); // its parts too: a retry of a part sorted with it is not "late"
     nwiSetList_('SORT_DONE', done.slice(-NWI_LIST_KEEP));
-    delete q[key];
-    nwiSortSave_(q);
+    var lateGot = (it.late || []).filter(function (id) { return got.indexOf(id) >= 0; });
+    if (lateGot.length) { var redone = nwiGetList_('SORT_LATE_REDONE'); lateGot.forEach(function (id) { if (redone.indexOf(id) < 0) redone.push(id); }); nwiSetList_('SORT_LATE_REDONE', redone.slice(-NWI_LIST_KEEP)); }
     nwiSortPlan_(nwiSortPlanKey_(key, it), null);
+    if (missing.length && !it.single) {
+      q[key] = { ids: it.ids, nums: it.nums || {}, at: it.at, first: it.first, last: Date.now(), late: missing, single: false };
+      nwiLog_(key, '', '', '', 'sort: sorted without ' + missing.length + ' part' + (missing.length === 1 ? '' : 's') + ' whose words are not stored yet; ' + (missing.length === 1 ? 'it is' : 'they are') + ' sorted when written');
+    } else if (missing.length && it.single) {
+      q[key] = it; nwiSortSave_(q); continue; // a single memo with no words stored: it waits (nothing to sort yet)
+    } else delete q[key];
+    nwiSortSave_(q);
   }
 }
 // Run by hand from the editor: sorts every waiting recording now, without waiting for it to settle.
@@ -197,7 +261,7 @@ function sortVoiceNow() {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) { Logger.log('A voice run is going; try again in a minute.'); return; }
   try { NWI_DEADLINE = Date.now() + NWI_RUN_BUDGET_MS; nwiSortRun_(0); } finally { lock.releaseLock(); }
-  Logger.log('Waiting to be sorted: ' + Object.keys(nwiJson_('SORT_QUEUE', {})).length);
+  Logger.log('Waiting to be sorted: ' + Object.keys(nwiSortQueueRead_()).length);
 }
 
 // Run by hand once after installing the Dec 12, 2026 fixes: finds earlier voice parts that were never filed and puts them back in line.
@@ -205,15 +269,21 @@ function sortVoiceNow() {
 //      is queued again with its recording, and only what it says is filed;
 //   2. parts whose audio file could not be found ("pending source unavailable"): each goes on the waiting list (Cloud Bridge.gs).
 // Safe to run twice: a part handled once is remembered (SORT_LATE_REDONE), and the ids keep anything from being filed twice.
+// Dec 13, 2026 (Codex review of PR 47): it reads "NW Inbox log archive" too (rows older than 30 days move there); a part is found by
+// its Drive id (a name only leads to an id this project knows, nwiVoiceIdByName_); a part whose words were never stored is sent to be
+// transcribed; and a part counts as handled (SORT_LATE_REDONE) only once its words are stored and its items saved (nwiSortRun_).
 function catchUpVoiceParts() {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(30000)) { Logger.log('A voice run is going; try again in a minute.'); return; }
   var report = [];
   try {
-    var rows = nwiLogRows_();
+    var logRows = nwiLogRows_(), archRows = nwiLogArchiveRows_(), rows = archRows.slice(1).concat(logRows);
+    report.push('Read ' + Math.max(0, logRows.length - 1) + ' rows of "' + NWI_LOG_TITLE + '" and ' + Math.max(0, archRows.length - 1) + ' rows of "' + NWI_LOG_ARCHIVE_TITLE + '" (the log archive).');
     var late = nwiSortCatchUpLate_(rows);
     report.push('Late parts put back in line to be sorted with their recording: ' + late.queued + (late.names.length ? ' (' + late.names.join(', ') + ')' : '') +
-      (late.missing.length ? '. Not found in Drive: ' + late.missing.join(', ') : '') + (late.already ? '. Already done before: ' + late.already : '') + '.');
+      (late.sent.length ? '. Sent to be transcribed first (no words stored): ' + late.sent.join(', ') : '') +
+      (late.missing.length ? '. Not found in Drive: ' + late.missing.join(', ') : '') + (late.two.length ? '. Two files with the same name, not guessed: ' + late.two.join(', ') : '') +
+      (late.waiting ? '. Already waiting: ' + late.waiting : '') + (late.already ? '. Already done before: ' + late.already : '') + '.');
     var w = nwiCloudSweepUnavailable_(rows);
     var n = w.waiting + w.noRecord.length;
     report.push(n + ' part' + (n === 1 ? '' : 's') + ' that could not be read ' + (n === 1 ? 'is' : 'are') + ' waiting again' + (w.names.length ? ' (' + w.names.join(', ') + ')' : '') +
@@ -225,21 +295,26 @@ function catchUpVoiceParts() {
   return report;
 }
 function nwiSortCatchUpLate_(rows) {
-  var out = { queued: 0, names: [], missing: [], already: 0 }, seen = {}, redone = nwiGetList_('SORT_LATE_REDONE');
+  var out = { queued: 0, names: [], missing: [], already: 0, waiting: 0, sent: [], two: [] }, seen = {}, redone = nwiGetList_('SORT_LATE_REDONE');
   (rows || []).forEach(function (r) {
     var name = String(r[1] || ''), m = /not sorted: part (\d+) came after its recording was sorted/.exec(String(r[5] || ''));
     if (!m || !name || seen[name]) return;
     seen[name] = 1;
     var part = nwiPartOf_(name);
     if (!part) return;
-    var file = null;
-    try { var it = DriveApp.getFilesByName(name); while (it.hasNext()) { var x = it.next(); if (!x.isTrashed || !x.isTrashed()) { file = x; break; } } } catch (e) { file = null; }
-    if (!file) { out.missing.push(name); return; }
-    if (redone.indexOf(file.getId()) >= 0) { out.already++; return; }
-    nwiSortQueueLate_({ id: file.getId(), name: name, recorded: nwiRecordedDate_(name, file.getLastUpdated()) }, part);
-    redone.push(file.getId()); out.queued++; out.names.push(name);
+    var hit = nwiVoiceIdByName_(name);
+    if (hit.two) { out.two.push(name); nwiLog_(name, '', '', '', 'check: two files are named ' + name + '; the late part was not guessed (catchUpVoiceParts)'); return; }
+    if (!hit.id) { out.missing.push(name); return; }
+    var id = hit.id;
+    if (redone.indexOf(id) >= 0) { out.already++; return; }
+    var q = nwiSortQueueRead_(), inQ = Object.keys(q).some(function (k) { return ((q[k] && q[k].late) || []).indexOf(id) >= 0; });
+    if (inQ) { out.waiting++; return; }
+    var file = null; try { file = DriveApp.getFileById(id); } catch (e) { file = null; }
+    // Its words were never stored and nothing is transcribing it: it is sent to be transcribed (the voice run takes it as new).
+    if (!nwiFindMemoBlocks_([id])[id] && nwiVoiceWritten_().indexOf(id) < 0 && !nwiProp_('NWI_CLOUD_' + id) && file) { nwiVoiceRecover_(id, name); out.sent.push(name); }
+    nwiSortQueueLate_({ id: id, name: name, recorded: nwiRecordedDate_(name, file ? file.getLastUpdated() : new Date()) }, part);
+    out.queued++; out.names.push(name);
   });
-  nwiSetList_('SORT_LATE_REDONE', redone.slice(-NWI_LIST_KEEP));
   return out;
 }
 
@@ -262,7 +337,11 @@ function nwiSortPlanKey_(key, it) { return it && it.late && it.late.length ? key
 function nwiSortOne_(key, it) {
   var blocks = [], lateBlocks = [], missing = 0, found = nwiFindMemoBlocks_(it.ids); // the current transcript doc first, then the earlier ones
   var late = it.late || [];
-  it.ids.forEach(function (id) { if (found[id]) { blocks.push(found[id].text); if (late.indexOf(id) >= 0) lateBlocks.push(found[id].text); } else missing++; });
+  var earlyBlocks = [], got = [];
+  it.ids.forEach(function (id) { if (found[id]) { got.push(id); blocks.push(found[id].text); if (late.indexOf(id) >= 0) lateBlocks.push(found[id].text); else earlyBlocks.push(found[id].text); } else missing++; });
+  // Dec 13: a late part (or one sent to be transcribed again) is sorted only once its words are stored, however long that takes.
+  var lateMissing = late.filter(function (id) { return !found[id]; });
+  if (late.length && lateMissing.length === late.length) return { wait: true, waitWords: lateMissing.map(function (id) { return 'part ' + ((it.nums || {})[id] || '?'); }).join(', ') };
   if (missing && Date.now() - it.first < 6 * 3600000) return { wait: true };
   if (!blocks.length) return { error: 'its transcript is not in the transcript doc' };
   var lateLine = function (inner) {
@@ -278,15 +357,15 @@ function nwiSortOne_(key, it) {
     if (!one && !(rec && rec.n1 !== false && rec.tag && rec.tag !== 'unknown')) {
       note('(not sorted into Nikhil\'s World: this part came after its recording was sorted, and part 1 was not found, so it is not known whether the memo is work)');
       nwiLog_(key, '', '', '', 'sort: late part not sorted: part 1 not found');
-      return { done: true };
+      return { done: true, found: got };
     }
-    if (rec && (rec.tag === 'work' || rec.tag === 'private')) { note('(not sorted into Nikhil\'s World: ' + rec.tag + ' memo)'); return { done: true }; }
+    if (rec && (rec.tag === 'work' || rec.tag === 'private')) { note('(not sorted into Nikhil\'s World: ' + rec.tag + ' memo)'); return { done: true, found: got }; }
   }
   var text = nwiSortText_(blocks);
-  if (!text) { note(late.length ? lateLine('nothing new to file') : '(sorted into Nikhil\'s World: nothing to file)'); return { done: true }; }
+  if (!text) { note(late.length ? lateLine('nothing new to file') : '(sorted into Nikhil\'s World: nothing to file)'); return { done: true, found: got }; }
   // Checked again here, whatever put it in the queue (the voice run, the backfill, by hand): a work or private memo never reaches Firestore.
   var said = text.split('\n'), skip = nwiIsWorkMemo_(said) ? 'work' : nwiSpokenTag_(said) === 'private' ? 'private' : '';
-  if (skip) { note('(not sorted into Nikhil\'s World: ' + skip + ' memo)'); nwiLog_(key, '', '', '', 'sort: not sorted (' + skip + ' memo)'); return { done: true }; }
+  if (skip) { note('(not sorted into Nikhil\'s World: ' + skip + ' memo)'); nwiLog_(key, '', '', '', 'sort: not sorted (' + skip + ' memo)'); return { done: true, found: got }; }
   var when = new Date(it.at);
   var ctx = nwiSortContext_(when, text);
   // The first answer is saved (SORT_PLAN_<hash>) before anything is filed, and a retry files from it: asking again could give the
@@ -295,20 +374,26 @@ function nwiSortOne_(key, it) {
   if (!plan) nwiSortPlan_(pk, asked.out);
   var out = asked.out;
   // A late part: only the items whose words are in the late part (the rest were filed, or left out, when the recording was sorted).
-  if (late.length) out = nwiSortOnlyFrom_(out, nwiSortText_(lateBlocks));
+  if (late.length) out = nwiSortOnlyFrom_(out, nwiSortText_(lateBlocks), nwiSortText_(earlyBlocks), text);
   var filed = nwiSortFile_(out, text, when, ctx, key, it.ids[0]);
   var line = nwiSortSummary_(filed);
   if (late.length) line = lateLine(line.slice('(sorted into Nikhil\'s World: '.length, -1).replace(/^nothing to file/, 'nothing new to file'));
   note(line);
   var u = asked.usage || {};
   if (!/^\(sorted into Nikhil's World: nothing to file\)$/.test(line)) nwiLog_(key, '', u.promptTokenCount || '', u.candidatesTokenCount || '', 'sort: ' + line);
-  return { done: true };
+  return { done: true, found: got };
 }
-// The answer's items that quote the given words (a late part's text).
-function nwiSortOnlyFrom_(out, words) {
+// The answer's items that quote the late part's words. Dec 13, 2026 (Codex review of PR 47): also an item whose quote starts in the
+// part before and ends in the late part (it is in the whole text, and not all of it is in the parts sorted before); until then it
+// was dropped.
+function nwiSortOnlyFrom_(out, words, earlier, whole) {
   var o = {};
   ['joys', 'predictions', 'outcomes', 'wrong', 'reps'].forEach(function (k) {
-    o[k] = ((out && out[k]) || []).filter(function (x) { return x && nwiSortQuoted_(x.quote, words); });
+    o[k] = ((out && out[k]) || []).filter(function (x) {
+      if (!x) return false;
+      if (nwiSortQuoted_(x.quote, words)) return true;
+      return whole !== undefined && nwiSortQuoted_(x.quote, whole) && !nwiSortQuoted_(x.quote, earlier || '');
+    });
   });
   return o;
 }
@@ -565,7 +650,7 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
     if (!what || !ok(j)) return;
     var who = nwiSortNames_(j.who), id = nwiSortId_('joy_', key, 'joy', seed('joy', j.quote));
     var c = cap('joy:', what + (who.length ? ' · with ' + who.join(', ') : ''), id);
-    joys.push({ e: { id: id, at: atIso, time: time, what: what, who: who, approx: true, source: 'voice', voice: src(j.quote), device: NWI_SORT_DEVICE, u: now, bd: c.id }, c: c });
+    joys.push({ e: { id: id, at: atIso, time: time, what: what, who: who, approx: true, source: 'voice', voice: src(j.quote), device: NWI_SORT_DEVICE, u: now, bd: c.id }, c: c, quote: j.quote });
   });
   (out.predictions || []).forEach(function (p) {
     var said = nwiSortClip_(p && p.prediction, 1500);
@@ -577,14 +662,14 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
       stepNotes: [{ step: 1, text: 'Prediction', note: said }], voice: src(p.quote), device: NWI_SORT_DEVICE, u: now, bd: c.id };
     if (before !== null) e.before = before;
     var tags = nwiSortNames_(p.tags).slice(0, 2); if (tags.length) e.tags = tags;
-    preds.push({ e: e, c: c });
+    preds.push({ e: e, c: c, quote: p.quote });
   });
   (out.wrong || []).forEach(function (w) {
     var what = nwiSortClip_(w && w.what, 1500);
     if (!what || !ok(w)) return;
     var did = nwiSortClip_(w.did, 600), who = nwiSortNames_(w.who), part = nwiSortClip_(w.part, 600), id = nwiSortId_('w_', key, 'wrong', seed('wrong', w.quote));
     var c = cap('wrong:', what + (did ? ' · did: ' + did : '') + (who.length ? ' · with: ' + who.join(', ') : '') + (part ? ' · which part: ' + part : ''), id); // nwWrongLine
-    wrongs.push({ e: { id: id, at: atIso, time: time, what: what, did: did, who: who, part: part, source: 'voice', voice: src(w.quote), device: NWI_SORT_DEVICE, u: now, bd: c.id }, c: c });
+    wrongs.push({ e: { id: id, at: atIso, time: time, what: what, did: did, who: who, part: part, source: 'voice', voice: src(w.quote), device: NWI_SORT_DEVICE, u: now, bd: c.id }, c: c, quote: w.quote });
   });
   (out.reps || []).forEach(function (r) {
     if (!r || !practiceName[r.practice_id] || !ok(r)) return;
@@ -627,18 +712,28 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
     try { nwiFsUpdate_(docKey, skeleton, change); return true; }
     catch (e) { if (e.permanent) filed.problems.push(label + ': ' + e.message); else transient = transient || e; return false; }
   };
-  var addNew = function (list) { return function (v) {
+  // Dec 13, 2026 (Codex review of PR 47): the same story from this recording already in the doc, even quoted a little shorter or
+  // longer (nwiSeenBefore_), is not filed again; until then only the same id counted, and the id comes from the exact words. Only
+  // entries of this recording are compared: the same words in another memo are another time it happened.
+  var sameRec = function (e) { return !!(e && e.voice && e.voice.file === firstId); };
+  var addNew = function (list, story) { return function (v) {
     v.entries = Array.isArray(v.entries) ? v.entries : [];
     var have = {}; v.entries.forEach(function (x) { if (x && x.id) have[x.id] = 1; });
     var n = 0;
-    list.forEach(function (x) { if (!have[x.e.id]) { v.entries.push(x.e); n++; } });
+    list.forEach(function (x) {
+      x.dup = false;
+      if (have[x.e.id]) return;
+      if (story && nwiSeenBefore_(v.entries.filter(sameRec), x.quote)) { x.dup = true; return; }
+      v.entries.push(x.e); n++;
+    });
     return n;
   }; };
-  if (joys.length && write('Joys', 'practice:joy:' + mk, { month: mk, entries: [] }, addNew(joys))) {
-    filed.joys = joys.length; joys.forEach(function (x) { caps.push(x.c); });
+  var kept = function (list) { return list.filter(function (x) { return !x.dup; }); };
+  if (joys.length && write('Joys', 'practice:joy:' + mk, { month: mk, entries: [] }, addNew(joys, true))) {
+    filed.joys = kept(joys).length; kept(joys).forEach(function (x) { caps.push(x.c); });
   }
-  if (wrongs.length && write('Went wrong', 'practice:wrong:' + mk, { month: mk, entries: [] }, addNew(wrongs))) {
-    filed.wrong = wrongs.length; wrongs.forEach(function (x) { caps.push(x.c); });
+  if (wrongs.length && write('Went wrong', 'practice:wrong:' + mk, { month: mk, entries: [] }, addNew(wrongs, true))) {
+    filed.wrong = kept(wrongs).length; kept(wrongs).forEach(function (x) { caps.push(x.c); });
   }
   // Dec 12: one rep per practice within 60 minutes across every source (the app, voice, the Brain Dump) unless he gave a count,
   // and never a second waking-ladder rep for a morning that has one. Checked against the doc as it is when written.
@@ -647,7 +742,12 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
     v.entries = Array.isArray(v.entries) ? v.entries : [];
     var have = {}; v.entries.forEach(function (x) { if (x && x.id) have[x.id] = 1; });
     var n = 0;
-    preds.forEach(function (x) { if (!have[x.e.id]) { v.entries.push(x.e); n++; } });
+    preds.forEach(function (x) {
+      x.dup = false;
+      if (have[x.e.id]) return;
+      if (nwiSeenBefore_(v.entries.filter(function (e) { return sameRec(e) && /prediction/i.test(String(e.practiceId || '')); }), x.quote)) { x.dup = true; return; }
+      v.entries.push(x.e); n++;
+    });
     reps.forEach(function (g) {
       g.added = false; g.skip = '';
       if (g.entries.some(function (e) { return have[e.id]; })) { g.added = true; return; } // filed by an earlier run of this memo
@@ -659,7 +759,7 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
     return n;
   };
   if ((preds.length || reps.length) && write('Practice log', 'practice:log:' + dayKey, { date: dayIso, entries: [] }, addLog)) {
-    filed.predictions = preds.length; preds.forEach(function (x) { caps.push(x.c); });
+    filed.predictions = kept(preds).length; kept(preds).forEach(function (x) { caps.push(x.c); });
     reps.forEach(function (g) {
       if (g.added) filed.reps[g.name] = (filed.reps[g.name] || 0) + g.entries.length;
       else if (g.skip) nwiLog_(key, '', '', '', 'sort: rep not logged: ' + g.skip);
@@ -692,6 +792,26 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
     }
   }
   return filed;
+}
+
+// The same story is already among these entries (Nov 30, 2026 in Consolidate.gs; Dec 13 for voice too): the same words, or 5 words
+// or more that are inside the other's words (a slightly shorter or longer quote), or 80% of the longer one's words shared.
+function nwiEntryTexts_(e) { return [e.prediction, e.what, e.voice && e.voice.quote, e.consolidator && e.consolidator.quote, nwiSortStepNote_(e, 1)].filter(Boolean); }
+function nwiSeenBefore_(entries, quote) {
+  var q = nwiSortNorm_(quote), qn = q.split(' ').length;
+  if (!q) return false;
+  return (entries || []).some(function (e) {
+    return e && !e.deleted && nwiEntryTexts_(e).some(function (t) {
+      var n = nwiSortNorm_(t), nn = n.split(' ').length;
+      return n && (n === q || (qn >= 5 && n.indexOf(q) >= 0) || (nn >= 5 && q.indexOf(n) >= 0) || (qn >= 5 && nn >= 5 && nwiSameWords_(n, q) >= 0.8));
+    });
+  });
+}
+function nwiSameWords_(a, b) {
+  var x = {}, y = {}, c = 0;
+  a.split(' ').forEach(function (w) { x[w] = 1; }); b.split(' ').forEach(function (w) { y[w] = 1; });
+  Object.keys(x).forEach(function (w) { if (y[w]) c++; });
+  return c / Math.max(Object.keys(x).length, Object.keys(y).length);
 }
 
 // "(sorted into Nikhil's World: Joys 1 · Predictions 2 · Went wrong 1 · Pause, Contain, Return ×2)"

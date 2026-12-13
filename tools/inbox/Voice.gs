@@ -49,6 +49,8 @@ var NWI_LABEL_RE = /^(Speaker (?:\d+|unsure)|[A-Z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'
 
 function runVoiceInbox() {
   var lock = LockService.getScriptLock(), runStart = Date.now(), stopped = null;
+  // Dec 13, 2026: paused by hand (pauseVoiceInbox) while files are pasted: a timed run that still fires does nothing.
+  if (nwiVoicePaused_()) { Logger.log('Paused (pauseVoiceInbox). Run resumeVoiceInbox to start again.'); return; }
   if (!lock.tryLock(10000)) { nwiLog_('', '', '', '', 'voice run skipped: another run is going (the consolidator or an earlier voice run)'); return; }
   try {
     // Each step stands alone: a step that stops (no worker set, a Drive error) is logged, the next steps still run, and the error is

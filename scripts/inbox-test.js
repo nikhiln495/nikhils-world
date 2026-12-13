@@ -522,7 +522,9 @@ function partSort() {
     env.run('sortVoiceNow');
     ok(JSON.parse(env.props.SORT_QUEUE)['20261127T004500Z_Ski'].tries === 1 && env.logRows().some(r => /sort: try 1 failed: Gemini busy \(429\)/.test(r[5])), 'Gemini busy: it waits and tries again next run');
     env.run('sortVoiceNow'); env.run('sortVoiceNow');
-    ok(!JSON.parse(env.props.SORT_QUEUE)['20261127T004500Z_Ski'] && /^\(not sorted into Nikhil's World: Gemini busy/.test(sortedLines(env)[0] || ''), 'after three tries it stops, and the line under the memo says it was not sorted');
+    // Changed on purpose (Dec 13, Codex review of PR 47): after three tries the memo is no longer marked done with nothing filed; it
+    // stays waiting and is tried again once a day (VR1). The line under the memo still says it was not sorted.
+    ok(JSON.parse(env.props.SORT_QUEUE)['20261127T004500Z_Ski'].next > env.run('(function () { return Date.now(); })') && /^\(not sorted into Nikhil's World: Gemini busy.*; it is tried again each day\)$/.test(sortedLines(env)[0] || ''), 'after three tries it waits a day (still in line), and the line under the memo says it was not sorted yet');
     env.gemReply = null; env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
     const e2 = sortEnv(); e2.sortAnswer = env.sortAnswer;
     e2.addAudio('20261126 101500-N1.m4a', 'Just thinking about what to cook tonight, maybe soup.', 6);
@@ -2066,8 +2068,172 @@ function partDec12Practice() {
   }
 }
 
+// ── Codex review of PR 47 (Dec 13, 2026): voice catch-up, the sort queue and the install. Each block was written to fail first. ──
+const voiceJoysOf = (env) => ['practice_joy_2026_11', 'practice_joy_2026_12'].flatMap(k => (env.fsVal(k) || { entries: [] }).entries).filter(e => e.source === 'voice');
+const listHas = (env, name, id) => env.run(`(function () { return nwiGetList_(${JSON.stringify(name)}).indexOf(${JSON.stringify(id)}) >= 0; })`);
+const queueKeys = (env) => env.run('(function () { return Object.keys(typeof nwiSortQueueRead_ === "function" ? nwiSortQueueRead_() : nwiJson_("SORT_QUEUE", {})); })');
+// What the code before Dec 12 left after a late part: no queue item, the part in SORT_DONE, VOICE_PARTS gone, the "not sorted" log row.
+const oldLateLeft = (env, c) => {
+  const q = JSON.parse(env.props.SORT_QUEUE || '{}'); delete q['20261129T203609Z_watch_01M8MGBD']; env.props.SORT_QUEUE = JSON.stringify(q);
+  env.run(`(function () { var d = nwiGetList_('SORT_DONE'); d.push(${JSON.stringify(c.id)}); nwiSetList_('SORT_DONE', d); })`);
+  env.props.VOICE_PARTS = '{}';
+};
+const logLate = (env, name) => env.run(`(function () { nwiLog_(${JSON.stringify(name)}, '', '', '', 'sort: not sorted: part 3 came after its recording was sorted'); })`);
+const COOKIES = { what: 'baking cookies with Sophie', who: ['Sophie'], quote: 'then we baked cookies with Sophie in the evening' };
+const NONE = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] };
+function partCodex47() {
+  console.log('\n[VR1. catchUpVoiceParts never marks a part handled until its transcript is stored and its items are saved; a part with no transcript is sent to be transcribed]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = NONE;
+    env.addAudio(MONO(1), 'Joy, we were making the garlic bread and laughing.', 300); env.addAudio(MONO(2), 'Part two words here.', 300);
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    // Part 3 was never transcribed (its file sits where no scan looks, with no saved state); the log only names it.
+    const c = env.addAudio(MONO(3), 'And then we baked cookies with Sophie in the evening.', 100, { parent: env.done.getId() });
+    logLate(env, c.name);
+    env.sortAnswer = Object.assign({}, NONE, { joys: [COOKIES] });
+    env.run('catchUpVoiceParts');
+    ok(!listHas(env, 'SORT_LATE_REDONE', c.id) && !listHas(env, 'SORT_DONE', c.id), 'right after the catch-up: part 3 is not marked handled (it has no transcript yet)');
+    env.twoRuns(); env.advance(7 * 3600000); env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    ok(env.auto().some(x => x.includes('And then we baked cookies with Sophie')), 'part 3 is sent to be transcribed and its words are written');
+    ok(voiceJoysOf(env).some(e => e.what === COOKIES.what), 'its joy is filed');
+    ok(listHas(env, 'SORT_LATE_REDONE', c.id) || listHas(env, 'SORT_DONE', c.id), 'only now is it marked handled');
+    env.run('catchUpVoiceParts');
+    ok(voiceJoysOf(env).length === 1, 'a second catch-up files nothing twice');
+  }
+  {
+    // A sort that keeps failing is never marked done: it waits and is tried again, and its items are filed once it works.
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = Object.assign({}, NONE, { joys: [{ what: 'a good walk', who: [], quote: 'we had a good walk together' }] });
+    let down = true; env.gemReply = () => (down ? { code: 500, body: { error: { message: 'internal' } } } : null);
+    const a = env.addAudio('20261206 112000-AB12.m4a', 'Joy, we had a good walk together today.', 24);
+    env.twoRuns(); env.run('runVoiceInbox'); env.run('runVoiceInbox'); env.run('runVoiceInbox');
+    ok(!listHas(env, 'SORT_DONE', a.id) && queueKeys(env).includes(a.id), 'after 3 failed tries it is still waiting (not marked done) → queue ' + JSON.stringify(queueKeys(env)));
+    down = false; env.advance(25 * 3600000); env.run('runVoiceInbox');
+    ok(voiceJoysOf(env).length === 1 && listHas(env, 'SORT_DONE', a.id), 'once the model answers again, the joy is filed and only then is it done');
+  }
+
+  console.log('\n[VR2. The sort queue never drops a recording, however many wait]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = Object.assign({}, NONE, { joys: [{ what: 'garlic bread', who: [], quote: 'we were making the garlic bread and laughing' }] });
+    env.addAudio(MONO(1), 'Joy, we were making the garlic bread and laughing.', 300); env.addAudio(MONO(2), 'Part two words here.', 300);
+    env.twoRuns();
+    env.advance(60000);
+    env.run(`(function () { for (var i = 10; i < 70; i++) { var name = '202612011000' + i + 'Z_other_recording_number_' + i + '_p001.m4a'; nwiSortQueue_({ id: 'fileid-' + i + '-abcdefghijklmnopqrstuvwxyz', name: name, recorded: new Date() }, nwiPartOf_(name)); } })`);
+    ok(!env.logRows().some(r => /queue full/.test(r[5])), 'no "queue full; not sorted" row');
+    ok(queueKeys(env).length === 61 && queueKeys(env).includes('20261129T203609Z_watch_01M8MGBD'), 'all 61 recordings are still waiting (' + queueKeys(env).length + ')');
+    env.advance(61 * 60000); env.run('runVoiceInbox');
+    ok(voiceJoysOf(env).length === 1, 'the oldest one, which the 8,000-character limit used to drop, is sorted');
+  }
+
+  console.log('\n[VR3. Catch-up finds a part by its Drive id: a file with the same name is never taken for it]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = NONE;
+    // An old copy with the same name as part 3 (a re-upload that never went through), in a folder no scan reads.
+    const stale = env.addFile({ name: MONO(3), mime: 'audio/x-m4a', size: 4000, parent: env.problem.getId(), updated: new Date('2026-11-15T10:00:00Z') });
+    env.addAudio(MONO(1), 'Joy, we were making the garlic bread and laughing.', 300); env.addAudio(MONO(2), 'Part two words here.', 300);
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    const c = env.addAudio(MONO(3), 'And then we baked cookies with Sophie in the evening.', 100);
+    env.twoRuns();
+    oldLateLeft(env, c); logLate(env, c.name);
+    env.sortAnswer = Object.assign({}, NONE, { joys: [COOKIES] });
+    env.run('catchUpVoiceParts');
+    ok(queueKeys(env).length === 1 && !JSON.stringify(env.run('(function () { return typeof nwiSortQueueRead_ === "function" ? nwiSortQueueRead_() : nwiJson_("SORT_QUEUE", {}); })')).includes(stale.id), 'the same-named old copy is not queued');
+    env.run('sortVoiceNow');
+    ok(voiceJoysOf(env).some(e => e.what === COOKIES.what), 'part 3 (the file that was transcribed) is sorted and its joy filed');
+  }
+
+  console.log('\n[VR4. A late part: a quote that starts in the part before it and ends in it is kept]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = NONE;
+    env.addAudio(MONO(1), 'Part one words here.', 300); env.addAudio(MONO(2), 'Then in the evening we baked cookies with Sophie', 300);
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    const SPAN = { what: 'baking cookies with Sophie and laughing', who: ['Sophie'], quote: 'we baked cookies with Sophie and she laughed so hard at the burnt ones' };
+    env.sortAnswer = Object.assign({}, NONE, { joys: [SPAN] });
+    env.addAudio(MONO(3), 'and she laughed so hard at the burnt ones.', 100);
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    ok(voiceJoysOf(env).some(e => e.what === SPAN.what), 'the joy whose words run across parts 2 and 3 is filed');
+  }
+
+  console.log('\n[VR5. The same story told with a slightly shorter quote is a duplicate]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    const LONG = { what: 'baking cookies with Sophie', who: ['Sophie'], quote: 'then in the evening we baked cookies with Sophie' };
+    const WR = { what: 'I left the oven on and the cookies burnt', did: '', who: [], part: '', quote: 'I left the oven on and the whole tray of cookies burnt' };
+    env.sortAnswer = Object.assign({}, NONE, { joys: [LONG], wrong: [WR] });
+    env.addAudio(MONO(1), 'Then in the evening we baked cookies with Sophie.', 300); env.addAudio(MONO(2), 'I left the oven on and the whole tray of cookies burnt.', 300);
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    ok(voiceJoysOf(env).length === 1, 'sorted once: one joy');
+    // Later the recording is sorted again from a new answer (SORT_DONE keeps 1,000 ids; a retried part brings it back), and the
+    // model quotes the same story a little shorter.
+    env.run(`(function () { nwiSetList_('SORT_DONE', nwiGetList_('SORT_DONE').filter(function (x) { return x.indexOf('20261129T203609Z_watch') < 0 && x.indexOf('fi') !== 0; })); })`);
+    env.sortAnswer = Object.assign({}, NONE, { joys: [Object.assign({}, LONG, { quote: 'in the evening we baked cookies with Sophie' })], wrong: [Object.assign({}, WR, { quote: 'left the oven on and the whole tray of cookies burnt' })] });
+    Object.values(env.drive.files).filter(f => /watch_01M8MGBD/.test(f.name)).forEach(f => env.run(`(function () { nwiSortQueue_({ id: ${JSON.stringify(f.id)}, name: ${JSON.stringify(f.name)}, recorded: new Date('2026-11-29T20:36:09Z') }, nwiPartOf_(${JSON.stringify(f.name)})); })`));
+    env.run('sortVoiceNow');
+    ok(voiceJoysOf(env).length === 1, 'no second joy for the shorter quote → ' + JSON.stringify(voiceJoysOf(env).map(e => e.voice.quote)));
+    ok((env.fsVal('practice_wrong_2026_11') || { entries: [] }).entries.filter(e => e.source === 'voice').length === 1, 'no second Went wrong entry');
+  }
+
+  console.log('\n[VR6. A part found again by its name, with no saved state, is sent to be transcribed]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    const f = env.addAudio('20261206 101500-ZZ99.m4a', 'Joy, a recovered memo about the frozen lake.', 30, { parent: env.done.getId() });
+    env.run(`(function () { nwiLog_(${JSON.stringify(f.name)}, '', '', '', 'pending source unavailable: ${NO_ITEM}'); })`);
+    env.run('catchUpVoiceParts');
+    env.advance(61 * 60000); env.twoRuns();
+    ok(env.auto().some(x => x.includes('a recovered memo about the frozen lake')), 'it is transcribed and written (no scan reaches its folder)');
+  }
+
+  console.log('\n[VR7. catchUpVoiceParts reads "NW Inbox log archive" too]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = NONE;
+    env.addAudio(MONO(1), 'Joy, we were making the garlic bread and laughing.', 300); env.addAudio(MONO(2), 'Part two words here.', 300);
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    const c = env.addAudio(MONO(3), 'And then we baked cookies with Sophie in the evening.', 100);
+    env.twoRuns();
+    oldLateLeft(env, c);
+    // Its "not sorted" row is older than 30 days: it was moved to the archive.
+    const arch = env.ctx.SpreadsheetApp.create('NW Inbox log archive'); env.props.NW_LOG_ARCHIVE_ID = arch.getId();
+    env.sheets[arch.getId()].rows.push(['time', 'file', 'minutes', 'input tokens', 'output tokens', 'status'], ['2026-11-01 10:00:00', c.name, '', '', '', 'sort: not sorted: part 3 came after its recording was sorted']);
+    env.sortAnswer = Object.assign({}, NONE, { joys: [COOKIES] });
+    env.run('catchUpVoiceParts');
+    env.run('sortVoiceNow');
+    ok(voiceJoysOf(env).some(e => e.what === COOKIES.what), 'the part named only in the archive is found and its joy filed');
+    ok(env.log.logs.some(l => /log archive/.test(l)), 'the output says the archive was read → ' + env.log.logs.slice(-1));
+  }
+
+  console.log('\n[PR1. Installing by hand: pauseVoiceInbox stops every timed run while the files are pasted; resumeVoiceInbox starts them again]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z', props: { CONSOLIDATE_ENABLED: 'true', ENABLE_FIREFLIES: 'true' } });
+    env.run(`(function () { ScriptApp.newTrigger('runVoiceInbox').timeBased().everyMinutes(15).create(); ScriptApp.newTrigger('runFireflies').timeBased().everyHours(2).create(); ScriptApp.newTrigger('runConsolidator').timeBased().everyHours(1).create(); })`);
+    env.run('pauseVoiceInbox');
+    const fns = () => env.log.triggers.map(t => t.getHandlerFunction()).sort();
+    ok(!fns().includes('runVoiceInbox') && !fns().includes('runFireflies'), 'the voice and Fireflies timers are paused → ' + JSON.stringify(fns()));
+    ok(env.props.CONSOLIDATE_ENABLED === 'false', 'the consolidator\'s hourly run is switched off too (CONSOLIDATE_ENABLED false)');
+    const a = env.addAudio('20261206 112000-AB12.m4a', 'Joy, one memo.', 24);
+    env.run('runVoiceInbox');
+    ok(!env.props['NWI_CLOUD_' + a.id] && !env.auto().length, 'a timed voice run that still fires while paused does nothing');
+    env.run('resumeVoiceInbox');
+    ok(fns().includes('runVoiceInbox') && fns().includes('runFireflies') && env.props.CONSOLIDATE_ENABLED === 'true', 'resumeVoiceInbox puts every timer back as it was → ' + JSON.stringify(fns()));
+    env.twoRuns();
+    ok(env.auto().some(x => x.includes('Joy, one memo.')), 'and the next voice run works');
+  }
+  {
+    // The pause in the project today (before these files) removes only the voice timer; he sets CONSOLIDATE_ENABLED to false by hand.
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z', props: { CONSOLIDATE_ENABLED: 'false' } });
+    env.run('resumeVoiceInbox');
+    ok(env.log.triggers.some(t => t.getHandlerFunction() === 'runVoiceInbox') && env.props.CONSOLIDATE_ENABLED === 'true', 'after the old pause, resumeVoiceInbox still turns both back on');
+  }
+}
+
 // scripts/consolidate-test.js loads this file for the sandbox and the fakes below; the checks run only when it is started directly.
 if (require.main === module) {
+  if (process.argv[2] === 'codex47') { partCodex47(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
+  partCodex47();
   partDec12Late();
   partDec12Unreadable();
   partDec12Partial();

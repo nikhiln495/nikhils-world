@@ -176,6 +176,7 @@ You run `backfillVoiceMemos()` once, by hand. It:
    them, until the list is used up. Each step writes a line to the sheet "NW Inbox log" (file `backfill`):
    "backfill: 24 of 112 recordings handled (8 Brain Dump lines added, 8 queued for sorting, 0 already done)". The last line is
    **backfill done**.
+   Since Dec 13, 2026 nothing past 8,000 characters is dropped: the rest waits in `SORT_QUEUE_MORE` and is sorted in turn.
 
 ### Install steps (about 20 minutes of your time, then the timer does the rest)
 
@@ -510,9 +511,53 @@ files anything twice.
 
 ### Install steps (about 12 minutes; estimates, not measured)
 
+These are in the same change as the Dec 13 fixes below: install both at once with the Dec 13 steps (they start with a pause).
+
 1. **Replace the files (8 minutes).** In the NW Inbox project, replace each of these with the repo's copy, in this order, then Ctrl+S
    (Cmd+S): `Code.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`, `Consolidate.gs`.
 2. **Optional (1 minute).** Script Property `SORT_QUIET_MINUTES` (default 60) if you want a different wait.
 3. **Catch up (2 minutes).** Pick **catchUpVoiceParts** and click **Run**. The Execution log says how many late parts were sorted again
    with their recordings and how many parts that could not be read are waiting again.
 4. **Look (1 minute).** The "NW Inbox log" gets one row for each; the next voice run (every 15 minutes) carries on from there.
+
+## Dec 13, 2026: fixes from a review of the Dec 12 change
+
+A review of the Dec 12 change found ways the Ledger, Nikhil's World and the voice catch-up could get a wrong or a missing entry.
+Shapes: `docs/DATA-FORMAT.md` ("Dec 13, 2026: review of PR 47").
+
+- **The Ledger.** Right before any write, the consolidator reads the row again and checks it is the same task and step (the Trello
+  card id when there is one, otherwise the task, step number and step words). If anything moved, it writes nothing and the row in
+  the log is `check`. A done mark or an update goes only on the step the source names; a task with several steps and no step named
+  is a `check` row. The same done mark, update or new task is never filed twice, whether fresh, from the dry run or corrected.
+- **Correct_To.** It is read again right before each write, so a correction you type while a run is going wins. A row whose Plan
+  could not be read is never marked `corrected`. A `corrected` row can be changed again: what it filed is taken back, then the new
+  value is filed.
+- **Voice catch-up.** A part is marked handled only once its words are stored and its items saved. A part with no transcript is sent
+  to be transcribed (the file stays where it is). Files are found by their Drive id, not their name. The sort queue never drops a
+  recording. A quote that runs across two parts is kept, and the same story quoted a little shorter is not filed twice. The catch-up
+  reads "NW Inbox log archive" too.
+- **Pausing.** `pauseVoiceInbox` now pauses the voice timer, the Fireflies timer and the consolidator's hourly run; `resumeVoiceInbox`
+  starts them again as they were.
+
+### Install steps (about 20 minutes; estimates, not measured)
+
+1. **Pause (2 minutes).** In the NW Inbox project, pick **pauseVoiceInbox** in the function menu and click **Run**. Then Project
+   Settings → Script Properties → set `CONSOLIDATE_ENABLED` to `false` (the copy of `pauseVoiceInbox` in the project today stops only
+   the voice timer; this stops the consolidator's hourly run too).
+2. **Wait for a run in progress (up to 6 minutes).** Open **Executions**; when nothing shows "Running", go on.
+3. **Paste the six files (8 minutes).** Replace each with the repo's copy, in this order, then Ctrl+S (Cmd+S): `Code.gs`,
+   `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`, `Consolidate.gs`.
+4. **Resume (1 minute).** Pick **resumeVoiceInbox** and click **Run**. The Execution log says the voice timer is back on (and
+   Fireflies, if it was on) and that `CONSOLIDATE_ENABLED` is `true`. If you had it off on purpose before step 1, set it back to
+   `false` now.
+5. **Catch up (2 minutes).** Pick **catchUpVoiceParts** and click **Run**. The Execution log says how many rows of the log and of the
+   log archive it read, which late parts are back in line, which were sent to be transcribed first, and which parts that could not
+   be read are waiting again.
+6. **Look (1 minute).** The "NW Inbox log" gets one row for each; the next voice run (every 15 minutes) carries on from there.
+
+### Turning the consolidator's dry run off, now
+
+Setting `CONSOLIDATE_DRY_RUN` to `false` still files each `dry-run` row that has no Correct_To, decided again against the Ledger as it
+is then. What is different since Dec 13: each row's Correct_To is read again right before its write; each Ledger write is checked
+against the row first and, if the row moved, nothing is written and the row is `check`; a done mark or update goes only on the step
+the plan or the source names (else `check`); and nothing already done, already in Comments or already added is filed again.

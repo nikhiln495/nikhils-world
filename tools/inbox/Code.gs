@@ -221,6 +221,16 @@ function nwiArchiveLog_() {
 
 // Every row of "NW Inbox log" (the heading row first), for the catch-up and the archive (Dec 12, 2026).
 function nwiLogRows_() { return nwiLogSheet_().getDataRange().getValues(); }
+// Every row of "NW Inbox log archive" (the heading row first), or [] when there is none yet. Read only: it is never made for this
+// (Dec 13, 2026: the catch-up reads it too, since rows older than 30 days move there).
+function nwiLogArchiveRows_() {
+  var id = nwiProp_('NW_LOG_ARCHIVE_ID'), ss = null;
+  if (id) { try { ss = SpreadsheetApp.openById(id); } catch (e) { ss = null; } }
+  if (!ss) {
+    try { var it = DriveApp.getFilesByName(NWI_LOG_ARCHIVE_TITLE); while (it.hasNext()) { var f = it.next(); if (f.getMimeType() === 'application/vnd.google-apps.spreadsheet') { ss = SpreadsheetApp.openById(f.getId()); break; } } } catch (e) { ss = null; }
+  }
+  return ss ? ss.getSheets()[0].getDataRange().getValues() : [];
+}
 
 // ── Setup: safe to run twice ──
 function setupInbox() {
