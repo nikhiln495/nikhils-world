@@ -20,8 +20,9 @@
 // A step is skipped when it was done already: (a) when every file of the recording is in VOICE_BD_WRITTEN, (b) when the
 // recording (its key or any of its files) is in SORT_DONE or SORT_QUEUE. A recording with both done is skipped whole. So
 // running it again, or starting the whole backfill again (delete BACKFILL_CURSOR), adds nothing twice.
-// SORT_QUEUE must stay under about 8,000 characters (nwiSortSave_ drops the oldest over that), so a step never takes the
-// queue past 8 recordings or NWI_BACKFILL_QUEUE_CHARS characters.
+// SORT_QUEUE must stay under about 8,000 characters (nwiSortSave_ dropped the oldest over that until Dec 13, 2026; since then the
+// rest wait in SORT_QUEUE_MORE and nothing is dropped), so a step never takes the queue past 8 recordings or
+// NWI_BACKFILL_QUEUE_CHARS characters.
 //
 // Script Properties (all optional): BACKFILL_FROM (default 2026-11-16). Written by the script: BACKFILL_INDEX_0.. (the list),
 // BACKFILL_CURSOR (how far it got).
