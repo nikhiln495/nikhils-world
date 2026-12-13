@@ -7,8 +7,8 @@
 //   fake.doc              { id, title, revision, paras: [{ text, style }] }
 //   fake.apiDisabled      'sheets' | 'docs' → 403 "API has not been used" for that API
 //   fake.docByTitle(t)    any doc by its title, including one the app created through Drive (files.create)
-//   Docs batchUpdate: insertText, updateParagraphStyle, deleteContentRange inside one paragraph ('deleteText'; a range that
-//   reaches a newline is recorded as 'FORBIDDEN' and not applied), updateTextStyle with a link ('link'). Headings get a
+//   Docs batchUpdate: insertText, updateParagraphStyle, deleteContentRange inside one paragraph ('deleteText'), or whole paragraphs
+//   ('deleteParagraph'; any other range that reaches a newline is recorded as 'FORBIDDEN' and not applied), updateTextStyle with a link ('link'). Headings get a
 //   headingId (h.fake1, …) as the real API gives one.
 const SHEET_ID = 'FAKE_SHEET_ID_0123456789abcdef';
 const DOC_ID = 'FAKE_DOC_ID_0123456789';
@@ -143,6 +143,23 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
     }
     return false;
   }
+  // Whole paragraphs removed (Dec 12, 2026): a range that starts at a paragraph's first character and ends at the first character of
+  // a later paragraph (so it takes their newlines with it), or, for the paragraphs at the very end of the doc, one that starts at the
+  // newline before them and stops before the doc's final newline (the real API never lets the final newline go). Anything else that
+  // reaches a newline is still FORBIDDEN.
+  function applyDeleteParas(d, start, end) {
+    let a = 1; const starts = [];
+    d.paras.forEach(p => { starts.push(a); a += p.text.length + 1; });
+    const docEnd = a;                       // index just past the final newline
+    const i = starts.indexOf(start);
+    if (i >= 0 && end > start) {
+      const j = starts.indexOf(end);
+      if (j > i) { d.paras.splice(i, j - i); return true; }
+    }
+    const k = starts.indexOf(start + 1);    // starts at the newline of the paragraph before
+    if (k > 0 && end === docEnd - 1) { d.paras.splice(k, d.paras.length - k); return true; }
+    return false;
+  }
   // A link on text inside one paragraph (updateTextStyle with textStyle.link), kept on the paragraph for the tests.
   function applyLink(d, start, end, link) {
     let a = 1;
@@ -173,6 +190,7 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
         if (r.deleteContentRange) {
           const rg = r.deleteContentRange.range;
           if (applyDelete(d, rg.startIndex, rg.endIndex)) F.writes.push({ api: 'docs', doc: d.id, kind: 'deleteText', range: rg });
+          else if (applyDeleteParas(d, rg.startIndex, rg.endIndex)) F.writes.push({ api: 'docs', doc: d.id, kind: 'deleteParagraph', range: rg });
           else F.writes.push({ api: 'docs', doc: d.id, kind: 'FORBIDDEN', r });
         }
         if (r.updateTextStyle && r.updateTextStyle.textStyle && r.updateTextStyle.textStyle.link) {

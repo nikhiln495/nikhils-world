@@ -49,6 +49,7 @@ const checks = {
     await btn(rows.filter({ hasText: 'TEST Find the earphones.' }), 'Tried').click();
     ok(await btn(rows.filter({ hasText: 'TEST Turn the happy light on.' }), 'Did it').getAttribute('aria-pressed') === 'true', 'the choice shows as picked');
     await box.getByLabel('Something else I did').fill('TEST opened the curtains');
+    await btn(box, 'Count it as a step I did').click();   // Dec 12: a typed line is a note unless he marks it as a step (scripts/dec12-test.js 5b)
     await box.getByLabel('Note').fill('TEST could not do the whole flow today');
     await btn(box, 'Log it').click();
     await wait(page, 1500);
@@ -88,7 +89,7 @@ const checks = {
     ok(/What's in the way\?/.test(await R(page).innerText()) && await btn(R(page), "I'm up and moving").count() === 1, "the second screen has I'm up and moving too");
     await btn(R(page), "I'm up and moving").click();
     const box = page.locator('[data-pr-wake-did]');
-    const when = box.getByLabel('When were you up?');
+    const when = box.getByLabel('Up: when did you get up?');
     ok(/^2026-12-02T09:30$/.test(await when.inputValue()), 'the date and time start at now → ' + await when.inputValue());
     await when.fill('2026-12-01T07:15');
     await btn(box.locator('[data-pr-wake-did-item]').filter({ hasText: 'TEST Sit up.' }), 'Did it').click();
@@ -311,7 +312,7 @@ const checks = {
   },
 
   async 'dump line'() {
-    console.log('\n[Wake 11. A waking entry goes to the Brain Dump as a waking: line, word for word, and Undo, a History edit and Delete follow it (Dec 11)]');
+    console.log('\n[Wake 11. A waking entry goes to the Brain Dump as a waking: line (what is going on word for word, steps by their short names), and Undo, a History edit and Delete follow it (Dec 11)]');
     const ctx = await openWaking();
     const { page } = ctx;
     const waking = () => page.evaluate(() => window.nwBrainDump.captures().filter(c => c.tag === 'waking:').map(c => ({ id: c.id, text: c.text, status: c.status, deleted: !!c.deleted })));
@@ -332,7 +333,7 @@ const checks = {
     await btn(box, 'Log it').click();
     await wait(page, 1500);
     const caps = await waking();
-    const EXPECT = "TEST I woke up slowly, then my\nphone buzzed · up: 9:30 AM · eyes open: 8:30 AM · in the way: Heavy, can't move · Did: TEST Sit up.; TEST Turn the happy light on. · Tried: TEST Find the earphones. · Not done: TEST Put your feet on the floor. · note: TEST slow start";
+    const EXPECT = "TEST I woke up slowly, then my\nphone buzzed · up: 9:30 AM · eyes open: 8:30 AM · in the way: Heavy, can't move · Did: TEST Sit up; TEST Turn the happy light on · Tried: TEST Find the earphones · Not done: TEST Put your feet on the… · note: TEST slow start";
     ok(caps.length === 1 && caps[0].text === EXPECT, 'one waking: line: what is going on word for word, up time, eyes-open time, what was in the way, Did, Tried, Not done, note → ' + JSON.stringify(caps.map(c => c.text)));
     const e = (await cloud(page, 'practice_log_2026_12_02')).entries.find(x => x.practiceId === 'waking-ladder');
     ok(e && e.bd === caps[0].id && JSON.stringify(e.inTheWay) === JSON.stringify(["Heavy, can't move"]), 'the entry keeps the line id (bd) and what was in the way → ' + JSON.stringify(e && [e.bd, e.inTheWay]));
@@ -350,7 +351,7 @@ const checks = {
     await btn(hr, 'Save').click();
     await wait(page, 1500);
     const c2 = (await waking())[0];
-    ok(c2.text.endsWith(' · Did: TEST Sit up.; TEST Turn the happy light on.; TEST Put your feet on the floor. · Not done: TEST Find the earphones. · note: TEST slow start') && !/Tried:/.test(c2.text), 'a History edit updates the same line (nwDumpLineEdit) → ' + c2.text.split('\n').pop());
+    ok(c2.text.endsWith(' · Did: TEST Sit up; TEST Turn the happy light on; TEST Put your feet on the… · Not done: TEST Find the earphones · note: TEST slow start') && !/Tried:/.test(c2.text), 'a History edit updates the same line (nwDumpLineEdit) → ' + c2.text.split('\n').pop());
     ok((await waking()).length === 1, 'still one line');
     // Undo of that edit puts it back.
     await btn(page.locator('[data-nw-savedbar]'), 'Undo').click();

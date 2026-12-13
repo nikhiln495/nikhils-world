@@ -73,12 +73,15 @@ API. New text goes to the top: under today's H1 heading (`Monday, Nov 2, 2026` f
 first heading, otherwise a new H1 heading for today is inserted first. Each capture ends with
 `(from Nikhil's World, 8:10 AM)`; an optional tag (`task:`, `note:`, `wins:`, `class:`, `geog:`, `stagecraft:`, `work:`,
 `life:`, `private:`) goes in front. The write uses the Docs API with `writeControl.requiredRevisionId` from a fresh read
-(if the revision is stale it reads again and retries, up to 3 times). It only inserts text; it never edits or deletes.
+(if the revision is stale it reads again and retries, up to 3 times). It only inserts text; it never edits or deletes. (The one exception is a capture edit that makes it shorter: it deletes only the extra paragraphs the app itself wrote, after the same exact-text checks.)
 
 **Shape (build v5, Nov 15).** Send writes at once (no preview).
 - Several tags can be picked at once (Nov 20); they go in front in the order of the buttons (`wins: life: …`).
 - `task:`, `done:` and `wins:` give one paragraph per typed line, each with the tags; the stamp goes once, after the last
-  line (Nov 17).
+  line (Nov 17). Since Dec 12 a **pasted** `task:` block defaults to one task, and the panel shows the count with a switch
+  ("Each line a task" / "All one task") before saving (`taskSplit: "one"` on the capture). A done mark is read in any case, with or
+  without a dash (`docs/DATA-FORMAT.md`, "Done marks"). An edit that makes a sent capture shorter also removes the extra
+  paragraphs the app wrote (same exact-text checks); Undo adds them back.
 - Any other tag, or none, with at most 12 lines and 1,500 characters gives **one paragraph**: the tag once at the front,
   the lines kept as soft line breaks (U+000B; checked against a real Google Doc on Nov 15, it shows as a line break), the
   stamp once at the end. A line that starts with a name and a colon ("Corky:", "Me:") stays its own line.

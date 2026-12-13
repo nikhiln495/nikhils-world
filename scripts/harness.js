@@ -24,6 +24,8 @@
 // 16. delete-test.js all  — Delete on History, Predictions and the Brain Dump list; Undo; Deleted from this day with Restore
 // 15. part2-test.js all  — FABLE 04 Part 2: sent Brain Dump captures edited in the Doc, Mark DONE, prediction consequences,
 //                             paste links, Rejuvenate and Pause Contain Return step notes, notes on Joy, Went wrong and Today's three
+// 21. dec12-test.js all   — Dec 12 build: a shorter edit also shortens the Doc, a pasted task block is one task, the Wins tab,
+//                             done marks in any case with or without a dash, waking entries (whole routine, notes, in-place edits)
 // 20. babel-split-test.js — no Babel script past 500,000 characters; the second Practice part has no object-rest pattern
 // 19. pred-dump-test.js — went better, editable before/after ratings, Brain Dump lines for ratings, part and notes
 // 18. voice-rule-test.js — the strip-the-weight rule is in P_VOICE and in the system text of every Claude call
@@ -61,6 +63,7 @@ const steps = [
   ['Strip the weight: P_VOICE rule in every Claude call', ['voice-rule-test.js']],
   ['Babel scripts: size and the split Practice script', ['babel-split-test.js']],
   ['Predictions: went better, editable ratings, Brain Dump lines', ['pred-dump-test.js']],
+  ['Dec 12 build: shorter edits, one task per paste, Wins tab, done marks, waking entries', ['dec12-test.js', 'all']],
 ];
 const results = [];
 const html = fs.readFileSync(path.join(dir, '..', 'index.html'), 'utf8');
