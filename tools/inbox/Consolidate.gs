@@ -361,6 +361,7 @@ function nwcWritable_(L, col) { return NWC_WRITE_COLS.indexOf(col) >= 0 && !NWC.
 function nwcStepValue_(style, n) { return style.stepWord ? 'Step ' + n : n; }
 // Rows are sent with null for every cell not named, so formulas and checkboxes are left alone.
 function nwcAppendRows_(L, rows) {
+  nwcBeforeWrite_();
   var width = 0;
   Object.keys(L.idx).forEach(function (h) { width = Math.max(width, L.idx[h] + 1); });
   var values = rows.map(function (r) {
@@ -370,10 +371,49 @@ function nwcAppendRows_(L, rows) {
   });
   nwcPost_(nwcSheetUrl_(L.id, '/values/' + encodeURIComponent('Ledger!A1') + ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS'), { values: values });
 }
+// Dec 13, 2026 (Codex review of PR 47): right before a write, every target row is read again from the sheet. The row must still be
+// the one that was chosen (its Trello card id when it has one, else its Parent_Task, Step_Num and Step_Action), and every cell about
+// to be written must still hold what was read (a Comments cell is written as what it held plus one line). If not, nothing at all is
+// written and the caller makes the item a check row. Returns the number of cells written, or -1 when a row changed.
 function nwcSetCells_(L, cells) { // [{ col, row, value }]
   var ok = cells.filter(function (c) { return nwcWritable_(L, c.col); });
+  if (!ok.length) return 0;
+  var moved = nwcRowsMoved_(L, ok);
+  if (moved) { NWC.lastMoved = moved; return -1; }
+  nwcBeforeWrite_();
   nwcUpdate_(L.id, ok.map(function (c) { return { range: 'Ledger!' + nwcColLetter_(L.idx[c.col]) + c.row, value: c.value }; }));
   return ok.length;
+}
+// The same row: by its Trello card id when it has one, else by Parent_Task, Step_Num and Step_Action.
+function nwcSameRow_(L, a, b) {
+  var tc = nwcTrelloCol_(L);
+  if (tc && String(a[tc] || '').trim()) return String(b[tc] || '').trim() === String(a[tc]).trim();
+  return nwcNorm_(a.Parent_Task) === nwcNorm_(b.Parent_Task) && nwcNorm_(a.Step_Num) === nwcNorm_(b.Step_Num) && nwcNorm_(a.Step_Action) === nwcNorm_(b.Step_Action);
+}
+// null when every target row is still as read; else a sentence saying which row changed.
+function nwcRowsMoved_(L, cells) {
+  var nums = [], cols = {};
+  cells.forEach(function (c) { if (nums.indexOf(c.row) < 0) nums.push(c.row); (cols[c.row] = cols[c.row] || []).push(c.col); });
+  var last = nwcColLetter_(Math.max(0, L.head.length - 1));
+  var res = nwcFetch_(nwcSheetUrl_(L.id, '/values:batchGet?' + nums.map(function (n) { return 'ranges=' + encodeURIComponent('Ledger!A' + n + ':' + last + n); }).join('&') + '&valueRenderOption=FORMATTED_VALUE'));
+  var vr = res.valueRanges || [], why = null;
+  nums.forEach(function (n, i) {
+    if (why) return;
+    var was = L.rows.filter(function (r) { return r.row === n; })[0], cellsNow = ((vr[i] && vr[i].values) || [])[0] || [], now = {};
+    L.head.forEach(function (h, j) { if (h) now[h] = cellsNow[j] != null ? String(cellsNow[j]) : ''; });
+    if (!was || !nwcSameRow_(L, was, now)) { why = 'row ' + n + ' now holds "' + nwcClip_((now.Parent_Task || '') + ' ' + (now.Step_Num || ''), 80) + '"'; return; }
+    cols[n].forEach(function (c) { if (!why && String(now[c] || '') !== String(was[c] || '')) why = 'the ' + c + ' cell of row ' + n + ' changed'; });
+  });
+  return why;
+}
+function nwcMovedCheck_() { return { status: 'check', went: '', moved: true, note: 'the Ledger changed before the write (' + (NWC.lastMoved || 'a row moved') + '); nothing written' }; }
+// Dec 13: a run that is filing a row of the log (a replay or a correction) reads that row's Correct_To again right before the first
+// write of the item; nwcBeforeWrite_ throws when it no longer holds what was being filed, and nothing is written.
+function nwcBeforeWrite_() {
+  var f = NWC && NWC.beforeWrite;
+  if (!f) return;
+  NWC.beforeWrite = null; // once per item: the item's later writes (the Brain Dump line of a done mark) follow the first
+  f();
 }
 // A comment line goes after what the cell holds; nothing is replaced.
 function nwcCommentCell_(row, line) { return { col: 'Comments', row: row.row, value: row.Comments ? row.Comments + '\n' + line : line }; }
@@ -388,17 +428,45 @@ function nwcHasMark_(task, quote) {
 // The key is the row's Trello card id when the Ledger has such a column (Trello_Id, Trello_Card, Trello_Card_Id …), else its
 // Parent_Task and Step_Num. Row numbers move when rows are added above, so a saved one is only shown in the log, never written to.
 function nwcTrelloCol_(L) { return Object.keys(L.idx).filter(function (h) { return /^trello[_ ]?(card[_ ]?)?id$|^trello[_ ]?card$/i.test(h); })[0] || ''; }
+// Dec 13, 2026: the key also holds Step_Action, and a key with a Trello id is found by that id only.
 function nwcRowKey_(L, r) {
-  var tc = nwcTrelloCol_(L), k = { task: String(r.Parent_Task || ''), step: String(r.Step_Num || '') };
+  var tc = nwcTrelloCol_(L), k = { task: String(r.Parent_Task || ''), step: String(r.Step_Num || ''), action: String(r.Step_Action || '') };
   if (tc && String(r[tc] || '').trim()) k.trello = String(r[tc]).trim();
   return k;
 }
 function nwcFindByKey_(L, k) {
   if (!k) return null;
   var tc = nwcTrelloCol_(L), hits;
-  if (k.trello && tc) { hits = L.rows.filter(function (r) { return String(r[tc] || '').trim() === k.trello; }); if (hits.length === 1) return hits[0]; }
-  hits = L.rows.filter(function (r) { return nwcNorm_(r.Parent_Task) === nwcNorm_(k.task) && nwcNorm_(r.Step_Num) === nwcNorm_(k.step); });
+  if (k.trello && tc) { hits = L.rows.filter(function (r) { return String(r[tc] || '').trim() === k.trello; }); return hits.length === 1 ? hits[0] : null; }
+  hits = L.rows.filter(function (r) { return nwcNorm_(r.Parent_Task) === nwcNorm_(k.task) && nwcNorm_(r.Step_Num) === nwcNorm_(k.step) && (k.action === undefined || nwcNorm_(r.Step_Action) === nwcNorm_(k.action)); });
   return hits.length === 1 ? hits[0] : null;
+}
+// The row of a task this item is about. Dec 13, 2026: never "the only open step" or "the first open row". It is the row the plan
+// saved (replay: found again by its key), else the one step its step_hint names, else the task's only row (a task of one row).
+// Returns { row } or { res } (a check, or "already done" for a done mark on a step that is done).
+function nwcPickRow_(L, t, it, kind) {
+  var keyed = nwcPlannedKey_(), row = null;
+  if (keyed) {
+    row = nwcFindByKey_(L, keyed);
+    if (!row) return { res: { status: 'check', went: '', note: 'the planned Ledger row (' + (keyed.trello ? 'Trello card ' + keyed.trello : '"' + keyed.task + '" ' + keyed.step) + ') is not in the Ledger now; nothing written' } };
+  } else if (it.step_hint) {
+    var hits = t.all.filter(function (r) { return nwcSim_(it.step_hint, r.Step_Action) >= 0.8; });
+    if (hits.length !== 1) return { res: { status: 'check', went: '', note: hits.length ? 'two steps of "' + t.task + '" fit "' + nwcClip_(it.step_hint, 80) + '"' : '"' + t.task + '" has no step like "' + nwcClip_(it.step_hint, 80) + '"' } };
+    row = hits[0];
+  } else if (t.all.length === 1) row = t.all[0];
+  else return { res: { status: 'check', went: '', note: '"' + t.task + '" has ' + t.all.length + ' steps and the source names none of them' } };
+  if (kind === 'done' && nwcIsDone_(row)) return { res: { status: 'ignored', went: 'already done', note: 'that step of "' + (row.Parent_Task || t.task) + '" (' + (row.Step_Num || 'row ' + row.row) + ') is already done in the Ledger; nothing written' } };
+  return { row: row };
+}
+// The Ledger key a replayed plan saved for a change to one of his rows (a done mark, an update or a comment), else null.
+function nwcPlannedKey_() {
+  var p = NWC && NWC.replaying && NWC.replayPlan, l = p && p.where && p.where.ledger;
+  return l && l.added === false && l.keys && l.keys.length === 1 ? l.keys[0] : null;
+}
+// The task group of one row (its open rows and all its rows).
+function nwcTaskOf_(L, row) {
+  var all = L.rows.filter(function (r) { return nwcNorm_(r.Parent_Task) === nwcNorm_(row.Parent_Task); });
+  return { task: String(row.Parent_Task || ''), rows: all.filter(function (r) { return !nwcIsDone_(r); }), all: all };
 }
 // Every task with that name, done ones too: [{ task, rows (open), all }].
 function nwcAnyTaskNamed_(L, names) {
@@ -423,17 +491,34 @@ function nwcHolds_(t, it) {
   var q = nwcNorm_(nwcQuoteWords_(it.quote, 20));
   return !!q && q.split(' ').length >= 3 && t.all.some(function (r) { return nwcNorm_(r.Comments).indexOf(q) >= 0 || nwcNorm_(r.Step_Action).indexOf(q) >= 0; });
 }
-// Replaying a dry-run plan (the dry run is off now): a task that is already done, or already holds this, is skipped.
-function nwcReplaySkip_(L, it, names, kind) {
-  if (!(NWC && NWC.replaying)) return null;
+// A task that is already done, or already holds this, is skipped. Dec 13, 2026 (Codex review of PR 47): for every item, fresh,
+// replayed or corrected (until then only a replayed dry-run plan was checked). A fresh or corrected new task whose namesake was done
+// before the source was written is a new one (a task he does again); one done since (or with no readable Completed_At) is skipped.
+function nwcReplaySkip_(L, it, names, kind, u) {
+  var replay = !!(NWC && NWC.replaying);
   var any = nwcAnyTaskNamed_(L, names);
   if (!any.length) return null;
   var open = any.filter(function (t) { return t.rows.length; });
-  if (!open.length) return { status: 'ignored', went: 'already done', note: '"' + any[0].task + '" is already done in the Ledger; nothing written' };
+  if (!open.length) {
+    if (kind === 'task' && !replay && u && u.when && !nwcDoneSince_(any, u.when)) return null;
+    return { status: 'ignored', went: 'already done', note: '"' + any[0].task + '" is already done in the Ledger; nothing written' };
+  }
   if (open.some(function (t) { return nwcHolds_(t, it); })) return { status: 'ignored', went: 'already filed', note: '"' + open[0].task + '" already says this; nothing written' };
-  if (kind === 'task' && NWC.replayPlan && !(NWC.replayPlan.where && NWC.replayPlan.where.ledger && NWC.replayPlan.where.ledger.added === false))
+  if (replay && kind === 'task' && NWC.replayPlan && !(NWC.replayPlan.where && NWC.replayPlan.where.ledger && NWC.replayPlan.where.ledger.added === false))
     return { status: 'ignored', went: 'already in the Ledger', note: '"' + open[0].task + '" is already an open task (the plan was to add it); nothing written' };
   return null;
+}
+
+// True when one of these done tasks was finished at or after the time given (or has a Completed_At that cannot be read).
+function nwcDoneSince_(tasks, when) {
+  var t0 = when.getTime() - 60000;
+  return tasks.some(function (t) {
+    return t.all.some(function (r) {
+      var s = String(r.Completed_At || '').trim(), ms = NaN;
+      if (/^\d{4}-\d{2}-\d{2}( \d{1,2}:\d{2})?$/.test(s)) { try { ms = Utilities.parseDate(s.length > 10 ? s : s + ' 00:00', nwiTz_(), 'yyyy-MM-dd HH:mm').getTime(); } catch (e) { ms = NaN; } }
+      return !isFinite(ms) || ms >= t0;
+    });
+  });
 }
 
 // ── The model (Gemini on Vertex AI, text only; a PDF goes through one extraction call) ──
@@ -443,8 +528,8 @@ var NWC_RULES = [
   'Never invent anything. Every item has "quote": words copied exactly from the content, one continuous stretch of at least 3 words, that the item comes from. If you cannot quote it, leave the item out. "confidence" is 0 to 1: how sure you are this item is right and belongs where its kind says.',
   'Return zero or more items. Kinds:',
   '- task: a new thing he needs or promised to do. "title" (the Parent_Task, a plain short name), "steps" (1 to 5, each "action" a small physical action, "minutes" only if stated or obvious, "waiting" only if a wait is named). "deadline" (YYYY-MM-DD) and "deadline_quote" (the words that state it) ONLY if the source states one; never invent a date. "domain" and "priority" only from the allowed lists given. If it clearly matches an open Ledger task, put that task\'s exact Parent_Task in "match_tasks" (never make a duplicate: the Rules tab says so). If two open tasks could match, list both.',
-  '- task_update: news about an existing open task (a date moved, a reply came). "match_tasks" names it; "summary" is the news in one line.',
-  '- done: an existing task was finished. It does not need the word "done": evidence counts (for example he pastes the conversation he said he would copy). Name the Ledger task in "match_tasks" and/or the Brain Dump task: line(s) it finishes in "task_lines" (ids from the list given). "step_hint": the words of the one step finished, if the task has several open steps. The quote comes from the evidence.',
+  '- task_update: news about an existing open task (a date moved, a reply came). "match_tasks" names it; "summary" is the news in one line. "step_hint": the words of the step it is about, if the task has more than one step.',
+  '- done: an existing task was finished. It does not need the word "done": evidence counts (for example he pastes the conversation he said he would copy). Name the Ledger task in "match_tasks" and/or the Brain Dump task: line(s) it finishes in "task_lines" (ids from the list given). "step_hint": the words of the one step finished, whenever the task has more than one step (done or open). The quote comes from the evidence.',
   '- win: ANYTHING positive in the source: something done, handled well, a good moment, a smart workaround, progress, relief. File it whether or not he calls it a win, and also when he does. "what" is his words.',
   '- joy: a moment he names as a joy or plainly enjoyed (laughing with someone, something that felt good). "what" in his own words, "who".',
   '- prediction: what he expects, fears or imagines will happen. It does not need the word "predict": a worry, a dread, an expectation of how someone will react, or an imagined future outcome is a prediction, also when he calls it "less a prediction and more a fantasy" (then still file it and put his label in "label"). "prediction" and "what" in his exact words; "before": a 0 to 10 number only if he says one.',
@@ -615,17 +700,21 @@ function nwcResult_(live, did, would, where, note) { return { status: live ? 'fi
 function nwcTask_(u, it, live) {
   var L = nwcReadLedger_(), title = it.title || it.summary;
   if (!title) return { status: 'check', went: '', note: 'the item has no task name' };
-  var skip = nwcReplaySkip_(L, it, it.match_tasks.concat([title]), 'task');
+  var skip = nwcReplaySkip_(L, it, it.match_tasks.concat([title]), 'task', u);
   if (skip) return skip;
   var cands = nwcTasksNamed_(L, it.match_tasks);
   if (!cands.length) cands = nwcOpenTasks_(L).filter(function (t) { return nwcNorm_(t.task) === nwcNorm_(title); });
+  var keyedT = nwcPlannedKey_() && nwcFindByKey_(L, nwcPlannedKey_());
+  if (keyedT) cands = [nwcTaskOf_(L, keyedT)];
   if (cands.length > 1) return { status: 'check', went: '', note: 'two open tasks could match: ' + cands.map(function (t) { return t.task; }).join('; ') };
   if (cands.length === 1) { // never duplicate: a comment on the task that is there
     var t = cands[0];
     if (nwcHasMark_(t, it.quote)) return { status: 'ignored', went: 'already filed', note: 'this comment is already on "' + t.task + '"' };
     if (NWC.formulaCols.Comments) return { status: 'check', went: '', note: 'the Comments column holds formulas, so nothing was written' };
-    var row = t.rows[0], cl = nwcCommentLine_(u, it.quote);
-    if (live) nwcSetCells_(L, [nwcCommentCell_(row, cl)]);
+    var pick = nwcPickRow_(L, t, it, 'task');
+    if (pick.res) return pick.res;
+    var row = pick.row, cl = nwcCommentLine_(u, it.quote);
+    if (live && nwcSetCells_(L, [nwcCommentCell_(row, cl)]) < 0) { NWC.ledger = null; return nwcMovedCheck_(); }
     NWC.ledger = null;
     return nwcResult_(live, 'Ledger: comment on "' + t.task + '" (row ' + row.row + ')', 'add a comment to the Ledger task "' + t.task + '" instead of a new task', { ledger: { task: t.task, rows: [row.row], keys: [nwcRowKey_(L, row)], added: false, comment: cl } });
   }
@@ -650,7 +739,14 @@ function nwcTask_(u, it, live) {
   if (Object.keys(skipped).length) notes.push('not written (formulas or no such column): ' + Object.keys(skipped).join(', '));
   if (!bucket.inbox) notes.push('Bucket left blank: the Bucket list has no Inbox or Backlog value');
   var first = L.lastRow + 1;
-  if (live) nwcAppendRows_(L, rows);
+  if (live) {
+    // Dec 13: read again right before the write; a task of that name that appeared meanwhile gets nothing (a check row).
+    var named = function (X) { return X.rows.filter(function (r) { return nwcNorm_(r.Parent_Task) === nwcNorm_(title); }).length; }, before = named(L);
+    var L2 = nwcReadLedger_();
+    if (named(L2) !== before) { NWC.ledger = null; NWC.lastMoved = 'a task named "' + title + '" was added meanwhile'; return nwcMovedCheck_(); }
+    first = L2.lastRow + 1;
+    nwcAppendRows_(L2, rows);
+  }
   NWC.ledger = null;
   var rowNums = rows.map(function (r, i) { return first + i; });
   return nwcResult_(live, 'Ledger: new task "' + title + '", rows ' + rowNums[0] + (rowNums.length > 1 ? '–' + rowNums[rowNums.length - 1] : ''),
@@ -659,16 +755,20 @@ function nwcTask_(u, it, live) {
 
 // ── task_update ──
 function nwcTaskUpdate_(u, it, live) {
-  var L = nwcReadLedger_(), skip = nwcReplaySkip_(L, it, it.match_tasks, 'task_update');
+  var L = nwcReadLedger_(), skip = nwcReplaySkip_(L, it, it.match_tasks, 'task_update', u);
   if (skip) return skip;
-  var cands = nwcTasksNamed_(L, it.match_tasks);
+  var keyed = nwcPlannedKey_(), kr = keyed ? nwcFindByKey_(L, keyed) : null;
+  if (keyed && !kr) return nwcPickRow_(L, { task: keyed.task, rows: [], all: [] }, it, 'task_update').res;
+  var cands = kr ? [nwcTaskOf_(L, kr)] : nwcTasksNamed_(L, it.match_tasks);
   if (cands.length !== 1) return { status: 'check', went: '', note: cands.length ? 'two open tasks could match: ' + cands.map(function (t) { return t.task; }).join('; ') : 'no open Ledger task matches this update' };
   var t = cands[0];
   if (nwcHasMark_(t, it.quote)) return { status: 'ignored', went: 'already filed', note: 'this update is already on "' + t.task + '"' };
-  if (!nwcTied_(t.task, u.text)) return { status: 'check', went: '', note: 'the source does not name "' + t.task + '"' };
+  if (!kr && !nwcTied_(t.task, u.text)) return { status: 'check', went: '', note: 'the source does not name "' + t.task + '"' };
   if (NWC.formulaCols.Comments) return { status: 'check', went: '', note: 'the Comments column holds formulas, so nothing was written' };
-  var row = t.rows[0], cl = nwcCommentLine_(u, it.quote);
-  if (live) nwcSetCells_(L, [nwcCommentCell_(row, cl)]);
+  var pick = nwcPickRow_(L, t, it, 'task_update');
+  if (pick.res) return pick.res;
+  var row = pick.row, cl = nwcCommentLine_(u, it.quote);
+  if (live && nwcSetCells_(L, [nwcCommentCell_(row, cl)]) < 0) { NWC.ledger = null; return nwcMovedCheck_(); }
   NWC.ledger = null;
   return nwcResult_(live, 'Ledger: update added to "' + t.task + '" (row ' + row.row + ')', 'add this update to the Comments of "' + t.task + '"', { ledger: { task: t.task, rows: [row.row], keys: [nwcRowKey_(L, row)], added: false, comment: cl } });
 }
@@ -685,30 +785,31 @@ function nwcDone_(u, it, live) {
   var conf = it.origConfidence !== undefined ? it.origConfidence : it.confidence;
   if (conf < 0.85) return { status: 'check', went: '', note: 'the match was ' + conf + ', below the bar of 0.85 for marking a task done; nothing written' };
   var line = lines[0] || null;
-  var skip = nwcReplaySkip_(L, it, it.match_tasks.concat(line ? [nwcLineTitle_(line.text)] : []), 'done');
+  var skip = nwcReplaySkip_(L, it, it.match_tasks.concat(line ? [nwcLineTitle_(line.text)] : []), 'done', u);
   if (skip) return skip;
-  var cands = nwcTasksNamed_(L, it.match_tasks);
+  // Dec 13: a replayed plan finds its row by the key it saved (the Trello id when there is one), even if the task was renamed.
+  var keyed = nwcPlannedKey_(), kr = keyed ? nwcFindByKey_(L, keyed) : null;
+  if (keyed && !kr) return nwcPickRow_(L, { task: keyed.task, rows: [], all: [] }, it, 'done').res;
+  var cands = kr ? [nwcTaskOf_(L, kr)] : nwcTasksNamed_(L, it.match_tasks);
   // The same task named by the Ledger and by its Brain Dump line is one task (until Nov 30, 2026 it counted as two matches).
-  if (line) nwcOpenTasks_(L).forEach(function (t) { if (nwcSim_(nwcLineTitle_(line.text), t.task) >= 0.8 && !cands.some(function (c) { return nwcNorm_(c.task) === nwcNorm_(t.task); })) cands.push(t); });
+  if (line && !kr) nwcOpenTasks_(L).forEach(function (t) { if (nwcSim_(nwcLineTitle_(line.text), t.task) >= 0.8 && !cands.some(function (c) { return nwcNorm_(c.task) === nwcNorm_(t.task); })) cands.push(t); });
   if (cands.length > 1) return { status: 'check', went: '', note: 'two open tasks could match: ' + cands.map(function (t) { return t.task; }).join('; ') };
   var cells = null, went = '', would = '', where = { ledger: {} };
   if (cands.length === 1) {
-    var t = cands[0], open = t.rows;
+    var t = cands[0];
     if (nwcHasMark_(t, it.quote)) return { status: 'ignored', went: 'already filed', note: 'this task is already marked done' };
-    if (!line && !nwcTied_(t.task, u.text)) return { status: 'check', went: '', note: 'the source does not name "' + t.task + '" (and no task line was named)' };
-    var row = open[0];
-    if (open.length > 1) {
-      var hit = open.filter(function (r) { return it.step_hint && nwcSim_(it.step_hint, r.Step_Action) >= 0.8; });
-      if (hit.length !== 1) return { status: 'check', went: '', note: '"' + t.task + '" has ' + open.length + ' open steps and the source names none of them' };
-      row = hit[0];
-    }
+    if (!kr && !line && !nwcTied_(t.task, u.text)) return { status: 'check', went: '', note: 'the source does not name "' + t.task + '" (and no task line was named)' };
+    // Dec 13: the step it names (step_hint), the planned row, or the task's only row; never "the only open step".
+    var pick = nwcPickRow_(L, t, it, 'done');
+    if (pick.res) return pick.res;
+    var row = pick.row;
     var stamp = nwcStamp_(new Date()), dcl = nwcCommentLine_(u, it.quote);
     cells = [{ col: 'Done', row: row.row, value: true }, { col: 'Completed_At', row: row.row, value: stamp }];
     if (!NWC.formulaCols.Comments) cells.push(nwcCommentCell_(row, dcl));
     went = 'Ledger: "' + t.task + '" row ' + row.row + ' marked done'; would = 'mark the Ledger task "' + t.task + '" (row ' + row.row + ') done';
     where.ledger = { task: t.task, rows: [row.row], keys: [nwcRowKey_(L, row)], added: false, comment: NWC.formulaCols.Comments ? '' : dcl, done: { stamp: stamp, prev: row.Completed_At || '' } };
   } else return { status: 'check', went: '', note: 'no open Ledger task matches this finished item' + (line ? '; the task line was left as it is' : '') }; // Nov 30, 2026: no done row is added from a task line alone
-  if (live && cells) { nwcSetCells_(L, cells); NWC.ledger = null; }
+  if (live && cells) { var wrote = nwcSetCells_(L, cells); NWC.ledger = null; if (wrote < 0) return nwcMovedCheck_(); }
   if (line) {
     where.bd = { docId: line.docId, hash: line.id, text: line.text, day: line.day };
     if (live && !nwcBdAppendDone_(line)) { return { status: 'filed', went: went + '; the Brain Dump line was not changed (it changed or moved)', where: where, note: 'task line: ' + line.text }; }
@@ -729,6 +830,7 @@ function nwcBdAppendDone_(line) {
     if (nwcHash_((day || '') + '|' + tx) === line.id && tx === line.text) { hit = p; n++; }
   });
   if (n !== 1 || /\bDONE\s*$/i.test(line.text)) return false;
+  nwcBeforeWrite_();
   var te = hit.editAsText(), at = te.getText().length;
   te.appendText(' - DONE');
   try { te.setLinkUrl(at, at + 6, null); } catch (e) { /* no link to remove */ }
@@ -742,6 +844,7 @@ function nwcNote_(u, it, live) {
   if (u.srcKey === 'braindump') return { status: 'ignored', went: 'already in the Brain Dump', note: 'typed Brain Dump lines are never copied back' };
   var line = u.from_label + ': ' + nwcClip_(it.summary || it.quote, 160) + ' — ' + (u.link || '') + ' (consolidator, ' + nwiFmt_(new Date(), 'h:mm a') + ')';
   if (!live) return { status: 'dry-run', went: 'would add this line to the Brain Dump: ' + nwcClip_(line, 120) };
+  nwcBeforeWrite_();
   var doc = nwiBrainDumpDoc_(new Date());
   if (!doc) return { status: 'check', went: '', note: 'no Brain Dump doc for this month' };
   // Already written (a run stopped after the Doc was saved and before the log row and the cursor were): not again (Nov 30, 2026). The
@@ -800,7 +903,7 @@ function nwcApp_(u, it, live) {
   // Work goes to the private log only (appdata is publicly readable). A work win goes to the Wins tab.
   if (nwcIsWork_(u, it)) {
     if (kind === 'win') {
-      if (live) NWC.wins.push([nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm:ss'), u.label, nwcClip_(it.quote, 400), u.link || '']);
+      if (live) { nwcBeforeWrite_(); NWC.wins.push([nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm:ss'), u.label, nwcClip_(it.quote, 400), u.link || '']); }
       return nwcResult_(live, 'Wins tab of the log (work: not in Nikhil\'s World)', 'put this work win on the Wins tab of the log, not in Nikhil\'s World');
     }
     return nwcResult_(live, 'work item: kept in this log only (not in Nikhil\'s World)', 'keep this work item in the log only, not in Nikhil\'s World');
@@ -913,6 +1016,7 @@ function nwcApp_(u, it, live) {
 // Writes through the outside-writer path of Sort.gs (plain docs only, merged by id, never over 900,000 bytes, read again when
 // the doc changed while writing). A doc the writer cannot take is a permanent problem (check); anything else is tried again next run.
 function nwcFsWrite_(key, skeleton, change) {
+  nwcBeforeWrite_();
   try { var n = nwiFsUpdate_(key, skeleton, change); nwcFsDrop_(key); return n; }
   catch (e) { nwcFsDrop_(key); if (e.permanent) { var p = new Error(e.message); p.permanentWrite = true; throw p; } e.retry = true; throw e; }
 }
@@ -1434,64 +1538,137 @@ function nwcPlanCell_(id, plan) {
   for (var i = 0; i < text.length; i += NWC_PLAN_CELL) nwcStateText_('plan:' + id + '#' + n++, text.slice(i, i + NWC_PLAN_CELL));
   return 'state:plan:' + id + ':' + n;
 }
+// Dec 13, 2026 (Codex review of PR 47): null when the plan cannot be read (the read failed, a State piece is missing, the text is not
+// JSON). Until then a failed read gave an empty plan: the row was marked "corrected" with nothing done, and "{}" was written over its
+// Plan cell. A row whose plan cannot be read is left exactly as it is and tried again next run. An empty cell is an empty plan.
 function nwcParsePlan_(row) {
-  if (row.Plan === undefined && row.row) { try { row.Plan = String((nwcValues_(nwcLogId_(), 'Log!L' + row.row + ':L' + row.row)[0] || [])[0] || ''); } catch (e) { row.Plan = ''; } }
+  if (row.Plan === undefined && row.row) { try { row.Plan = String((nwcValues_(nwcLogId_(), 'Log!L' + row.row + ':L' + row.row)[0] || [])[0] || ''); } catch (e) { return null; } }
   var cell = String(row.Plan || ''), m = /^state:plan:(.+):(\d+)$/.exec(cell);
   try {
     if (!m) return JSON.parse(cell || '{}');
     var text = '';
     for (var k = 0; k < Number(m[2]); k++) {
       var at = nwcStateIndex_()['plan:' + m[1] + '#' + k];
-      text += at ? String((nwcValues_(nwcLogId_(), 'State!E' + at + ':E' + at)[0] || [])[0] || '') : '';
+      if (!at) return null;
+      text += String((nwcValues_(nwcLogId_(), 'State!E' + at + ':E' + at)[0] || [])[0] || '');
     }
     return JSON.parse(text);
-  } catch (e) { return {}; }
+  } catch (e) { return null; }
 }
+// What Correct_To holds now (read again from the sheet, Dec 13). Throws when the read fails or the row is no longer this item.
+function nwcFreshCorrect_(r) {
+  var v = nwcValues_(nwcLogId_(), 'Log!I' + r.row + ':K' + r.row)[0] || [];
+  if (String(v[2] == null ? '' : v[2]) !== String(r.Item_Id || '')) throw new Error('log row ' + r.row + ' no longer holds this item');
+  return String(v[0] == null ? '' : v[0]).trim();
+}
+// True when the row's Went_To says the correction in Correct_To was applied (so a row he changed after "corrected" is found).
+function nwcCorrectionSame_(r) {
+  var w = String(r.Went_To || ''), v = String(r.Correct_To || '').trim();
+  return w === 'corrected: ' + v || w.indexOf('corrected: ' + v + ' (') === 0 || w.indexOf('corrected: ' + v + ';') === 0 || w.indexOf('corrected to ' + v + ':') === 0;
+}
+function nwcChangedError_() { var e = new Error('Correct_To changed while it was being applied; nothing written (applied next run)'); e.correctChanged = true; return e; }
 // One State row holding text (not a hash list).
 function nwcStateText_(key, text) {
   var line = [key, '', new Date().toISOString(), text.length, text], idx = nwcStateIndex_();
   if (idx[key]) nwcPost_(nwcSheetUrl_(nwcLogId_(), '/values:batchUpdate'), { valueInputOption: 'RAW', data: [{ range: 'State!A' + idx[key] + ':E' + idx[key], values: [line] }] });
   else { nwcAppend_(nwcLogId_(), 'State', [line]); NWC.stateRows = null; }
 }
-// Rows where he filled Correct_To: applied once, then Status is "corrected".
+// Rows where he filled Correct_To: applied once, then Status is "corrected". Dec 13, 2026 (Codex review of PR 47):
+//   - Correct_To is read again from the sheet just before the row is handled, and again just before its first write; a value he
+//     changed or cleared meanwhile wins (a change during the write: nothing is written, and the next run applies it);
+//   - a plan that cannot be read leaves the row exactly as it is (it was marked "corrected", and "{}" written over the plan);
+//   - a row that says "corrected" whose Correct_To he changed since is applied again: what the earlier correction filed is taken
+//     back (kept, marked), and the item is filed as the new kind (plan.corr remembers what was applied);
+//   - a Ledger row that changed before the write gets nothing: the row says "check" and is tried again next run.
 function nwcApplyCorrections_() {
   var live = nwcIsLive_();
   // A correction made during the dry run, or one whose write failed, waits as "pending" (learned once) and is applied when it can be
   // (Nov 30, 2026: it was marked corrected at once, so going live never filed it, and a failed one was never tried again).
-  NWC.logRows.filter(function (r) { return r.Correct_To && r.Status !== 'corrected' && !(r.Status === 'pending' && !live); }).forEach(function (r) {
+  NWC.logRows.filter(function (r) { return r.Correct_To && !(r.Status === 'corrected' && nwcCorrectionSame_(r)) && !(r.Status === 'pending' && !live); }).forEach(function (r) {
     if (nwcOut_()) return;
-    var value = String(r.Correct_To).trim(), plan = nwcParsePlan_(r), went = 'corrected: ' + value, was = r.Status, failed = false, waits = false;
-    if (was === 'pending') was = (plan.was || 'check');
+    var value;
+    try { value = nwcFreshCorrect_(r); } catch (e) { NWC.notes.push('correction waits: ' + e.message); return; }
+    if (!value) return; // he cleared it
+    r.Correct_To = value;
+    if (r.Status === 'corrected' && nwcCorrectionSame_(r)) return;
+    var plan = nwcParsePlan_(r);
+    if (!plan) { NWC.notes.push('correction on log row ' + r.row + ' waits: its plan could not be read (tried again next run)'); return; }
+    var changed = r.Status === 'corrected' || !!(plan.corr && plan.corr.to !== value);
+    if (r.Status === 'corrected' && plan.corr && plan.corr.to === value) return;
+    var went = 'corrected: ' + value, was = r.Status, failed = false, waits = false, check = false;
+    if (was === 'pending' || (was === 'check' && plan.was === 'filed')) was = (plan.was || 'check');
+    NWC.beforeWrite = function () { if (nwcFreshCorrect_(r) !== value) throw nwcChangedError_(); };
     try {
-      if (!live && (was === 'check' || was === 'dry-run' || was === 'filed' || (was === 'ignored' && plan.it && plan.u))) {
+      if (changed) {
+        var ch = nwcChangeCorrection_(r, value, plan, live);
+        went = ch.went; waits = ch.waits; check = ch.check;
+      } else if (!live && (was === 'check' || was === 'dry-run' || was === 'filed' || (was === 'ignored' && plan.it && plan.u))) {
         waits = true; went = 'corrected to ' + value + ': waits for the dry run to be switched off (learned)';
       } else if (was === 'check' || was === 'dry-run' || (was === 'ignored' && plan.it && plan.u)) {
+        plan.corr = { to: value, was: was, filed: false, kind: '' };
         if (!/^(ignore|not mine|wrong task)$/.test(value) && NWC_CORRECT_TO.indexOf(value) >= 0 && plan.it && plan.u) {
           if (live) { // file it as corrected: his word is the bar
-            var u = nwcUnitFromPlan_(plan.u); u.text = plan.u.text; u.openLines = plan.lines || [];
-            var it = JSON.parse(JSON.stringify(plan.it)); if (it.origConfidence === undefined) it.origConfidence = it.confidence; it.kind = value; it.confidence = 1;
-            var res = nwcDecide_(u, it, 'corrected');
+            var res = nwcFileAs_(plan, value);
             went = 'corrected to ' + value + ': ' + (res.went || res.note || res.status); plan.where = res.where || plan.where;
+            if (res.moved) { check = true; went = 'check: ' + res.note + '; Correct_To is tried again next run'; }
+            plan.corr = { to: value, was: was, filed: res.status === 'filed', kind: res.status === 'filed' ? value : '' };
           }
         }
-      } else if (was === 'filed' && plan.where) went = nwcCorrectFiled_(plan, value, r);
-    } catch (e) { went = 'correction not applied: ' + e.message + ' (tried again next run)'; failed = true; }
+      } else if (was === 'filed' && plan.where) {
+        went = nwcCorrectFiled_(plan, value, r);
+        plan.corr = { to: value, was: 'filed', filed: !/^(ignore|not mine|wrong task)$/.test(value), kind: (plan.it && plan.it.kind) || '' };
+      }
+    } catch (e) {
+      NWC.beforeWrite = null;
+      if (e.correctChanged) { NWC.notes.push('log row ' + r.row + ': ' + e.message); return; }
+      if (e.moved) { check = true; went = 'check: ' + e.message + '; Correct_To is tried again next run'; }
+      else { went = 'correction not applied: ' + e.message + ' (tried again next run)'; failed = true; }
+    }
+    NWC.beforeWrite = null;
     // The row's status is saved first, so a correction is never applied twice; then it is learned (once: not again for a pending row).
     // A learning step that fails is noted and the run goes on.
-    var learned = r.Status === 'pending';
-    if (waits || failed) plan.was = was;
-    nwcSetLogCells_(r, { Went_To: went, Status: waits || failed ? 'pending' : 'corrected', Plan: nwcPlanCell_(r.Item_Id, plan) });
-    r.Status = waits || failed ? 'pending' : 'corrected';
-    if (!learned) { try { nwcAddCorrection_(r, value, plan); } catch (e) { NWC.notes.push('correction not learned: ' + e.message); } }
+    var learned = r.Status === 'pending' && !changed;
+    if (waits || failed || check) plan.was = was;
+    var status = check ? 'check' : waits || failed ? 'pending' : 'corrected';
+    nwcSetLogCells_(r, { Went_To: went, Status: status, Plan: nwcPlanCell_(r.Item_Id, plan) });
+    r.Status = status; r.Went_To = went;
+    if (!learned && !check) { try { nwcAddCorrection_(r, value, plan); } catch (e) { NWC.notes.push('correction not learned: ' + e.message); } }
   });
+}
+// The item of a log row filed as the kind he named (his word is the bar).
+function nwcFileAs_(plan, kind) {
+  var u = nwcUnitFromPlan_(plan.u); u.text = plan.u.text; u.openLines = plan.lines || [];
+  var it = JSON.parse(JSON.stringify(plan.it)); if (it.origConfidence === undefined) it.origConfidence = it.confidence; it.kind = kind; it.confidence = 1;
+  return nwcDecide_(u, it, 'corrected');
+}
+// A correction he changed after it was applied (Dec 13): what is filed for this row now is taken back if the new value is ignore, not
+// mine, wrong task or another kind; then the item is filed as the new kind. Returns { went, waits, check }.
+function nwcChangeCorrection_(r, value, plan, live) {
+  var c = plan.corr || { to: '', was: r.Status === 'corrected' ? 'check' : (plan.was || r.Status), filed: false, kind: '' };
+  var undo = /^(ignore|not mine|wrong task)$/.test(value), kind = !undo && NWC_CORRECT_TO.indexOf(value) >= 0 ? value : '';
+  var takeBack = c.filed && plan.where && (undo || (kind && kind !== c.kind)), file = kind && kind !== c.kind && plan.it && plan.u;
+  var from = c.to ? ' (changed from ' + c.to + ')' : '';
+  if (!takeBack && !file) { plan.corr = { to: value, was: c.was, filed: c.filed, kind: c.kind }; return { went: 'corrected: ' + value + from + (c.filed && kind === c.kind ? ': it is filed as ' + kind : ': nothing to change') }; }
+  if (!live) return { waits: true, went: 'corrected to ' + value + from + ': waits for the dry run to be switched off (learned)' };
+  var parts = [];
+  if (takeBack) { parts.push(nwcCorrectFiled_(plan, value, r, true).replace(/^corrected: [^(]*\(?/, '').replace(/\)$/, '') || 'taken back'); c.filed = false; plan.where = null; }
+  if (file) {
+    var res = nwcFileAs_(plan, kind);
+    if (res.moved) return { check: true, went: 'check: ' + res.note + '; Correct_To is tried again next run' };
+    parts.push(res.went || res.note || res.status);
+    plan.where = res.where || null; c.filed = res.status === 'filed'; c.kind = c.filed ? kind : '';
+  }
+  plan.corr = { to: value, was: c.was, filed: c.filed, kind: c.kind };
+  return { went: 'corrected to ' + value + from + ': ' + parts.join('; ') };
 }
 // A filed item that he corrected. What the consolidator added itself (rows of a new task, a new entry in Nikhil's World) gets the
 // comment "Corrected by Nikhil: …" and, for ignore / not mine, the dropped Bucket or a deleted marker (kept, not removed). A change it
 // made to something of his (an update or done mark on his task, an outcome on his prediction, a win mark on his joy) is taken back on
 // ignore, not mine or wrong task: only those fields, and only while they still hold what the consolidator wrote (Nov 30, 2026: until
 // then ignoring an outcome hid his prediction, and ignoring an update moved his task to the dropped Bucket).
-function nwcCorrectFiled_(plan, value, row) {
-  var w = plan.where, ignore = /^(ignore|not mine)$/.test(value), undo = /^(ignore|not mine|wrong task)$/.test(value), out = 'corrected: ' + value;
+// takeBack (Dec 13): a correction he changed: what was filed is taken back as for ignore, and the comment names the new value.
+function nwcCorrectFiled_(plan, value, row, takeBack) {
+  var w = plan.where, ignore = takeBack || /^(ignore|not mine)$/.test(value), undo = takeBack || /^(ignore|not mine|wrong task)$/.test(value), out = 'corrected: ' + value;
   if (w.ledger && w.ledger.rows && w.ledger.rows.length) {
     var L = nwcReadLedger_(), cells = [], dropped = nwcBucketList_(L).dropped, took = [], now = [];
     // Dec 12, 2026: each row is found again by its key (task and step, or Trello id), never by the saved row number. A plan saved
@@ -1518,7 +1695,7 @@ function nwcCorrectFiled_(plan, value, row) {
         took.push('the done mark');
       }
     });
-    if (cells.length) nwcSetCells_(L, cells);
+    if (cells.length && nwcSetCells_(L, cells) < 0) { NWC.ledger = null; var mv = new Error(nwcMovedCheck_().note); mv.moved = true; throw mv; }
     NWC.ledger = null;
     if (!now.length) out += ' (the Ledger row was not found by its task and step; nothing changed there)';
     else out += took.length ? ' (Ledger row ' + now.join(', ') + ': ' + took.join(' and ') + ' taken back)'
@@ -1561,14 +1738,21 @@ function nwcReplay_() {
   NWC.logRows.filter(function (r) { return r.Status === 'dry-run' && !r.Correct_To; }).forEach(function (r) {
     if (nwcOut_() || NWC.stop) return;
     var plan = nwcParsePlan_(r);
+    if (!plan) { NWC.notes.push('replay: the plan of log row ' + r.row + ' could not be read (tried again next run)'); return; }
     if (!plan.it || !plan.u) return;
+    // Dec 13, 2026: Correct_To is read again now, and again right before the first write: a value he filled while the run was going
+    // wins (the row is left for the corrections of the next run; nothing is written from the plan).
+    var cur;
+    try { cur = nwcFreshCorrect_(r); } catch (e) { NWC.notes.push('replay: ' + e.message); return; }
+    if (cur) { r.Correct_To = cur; return; }
     var u = nwcUnitFromPlan_(plan.u); u.text = plan.u.text; u.openLines = plan.lines || [];
     var res;
     // Dec 12, 2026: decided again against the Ledger as it is now (found by task and step, never by the saved row numbers);
     // a task already done, or already holding this, is skipped.
     NWC.replaying = true; NWC.replayPlan = plan;
+    NWC.beforeWrite = function () { if (nwcFreshCorrect_(r)) throw nwcChangedError_(); };
     try { res = nwcDecide_(u, plan.it, 'replay'); } catch (e) { if (e.permanentWrite) res = { status: 'check', went: '', note: e.message }; else { NWC.notes.push('replay: ' + e.message); return; } }
-    finally { NWC.replaying = false; NWC.replayPlan = null; }
+    finally { NWC.replaying = false; NWC.replayPlan = null; NWC.beforeWrite = null; }
     if (res.status === 'dry-run') return;
     plan.where = res.where || null;
     nwcSetLogCells_(r, { Went_To: res.went + (res.note ? (res.went ? ' — ' : '') + res.note : ''), Status: res.status, Plan: nwcPlanCell_(r.Item_Id, plan) });

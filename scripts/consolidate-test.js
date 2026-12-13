@@ -337,7 +337,8 @@ t('D4. task_update appends to Comments, never replaces; needs exactly one open m
   const env = cEnv().setup();
   env.addMail({ id: 'u1', from: 'Nikhil <me@x.com>', body: 'Update: the tax office says the tax form is due on the 15th.' }); // since Nov 30 only his own mail updates a task
   env.addMail({ id: 'u2', from: 'Nikhil <me@x.com>', body: 'Update: nothing matches this at all.', internalDate: Date.parse(NOW) - 500000 });
-  env.say(/tax office/, [item({ kind: 'task_update', quote: 'the tax form is due on the 15th', summary: 'Tax form due on the 15th', match_tasks: ['File the tax form'] })]);
+  // Changed on purpose (Dec 13, Codex review of PR 47): the step comes from step_hint; an update naming no step of a two-step task is a check row (CR2).
+  env.say(/tax office/, [item({ kind: 'task_update', quote: 'the tax form is due on the 15th', summary: 'Tax form due on the 15th', match_tasks: ['File the tax form'], step_hint: 'Put the tax folder on the desk' })]);
   env.say(/nothing matches/, [item({ kind: 'task_update', quote: 'nothing matches this at all', summary: 'x', match_tasks: [] })]);
   env.go();
   const rows = env.ledgerObjs().filter(r => r.Parent_Task === 'File the tax form');
@@ -1510,6 +1511,159 @@ t('RX12b. voice runs count toward the day\'s 45 minutes too (the project shares 
   env.run('runConsolidator');
   ok(env.gemCalls.filter(c => /ONE piece of text/.test(c.body.systemInstruction.parts[0].text)).length === 0 && !env.gmailCalls.length, 'after 45 minutes of voice runs today, the consolidator\'s trigger run does nothing');
   ok(env.logRows().some(r => r[1] === 'consolidator' && /skipped: daily time budget/.test(r[5])), '...and says so');
+});
+// ───────────────────────── Codex review of PR 47 (Dec 13, 2026). Each was written to fail first on the Dec 12 code. ─────────────────────────
+const isLedgerRead = (c) => /ranges=Ledger&ranges=Rules/.test(c.url);
+// After the n-th full read of the Ledger in this run, do something (his edit lands between the consolidator's read and its write).
+const afterLedgerRead = (env, n, fn) => { const base = env.route; let k = 0; env.route = (c) => { const r = base(c); if (isLedgerRead(c) && ++k === n) fn(); return r; }; };
+const passport = (o) => item(Object.assign({ kind: 'done', confidence: 0.95, quote: 'renewed the passport today, it is done', summary: 'passport', match_tasks: ['Renew passport'] }, o));
+t('CR1 (Dec 13). right before a Ledger write the target row is read again; a row that changed gets nothing and the item is a check row', () => {
+  const env = cEnv().setup();
+  env.setBd([{ h: TODAY }, "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)"]);
+  env.say(/renewed the passport/, [passport()]);
+  // The run reads the Ledger at its start (1) and again for the item (2); between that read and the write he adds a row at the top.
+  afterLedgerRead(env, 2, () => env.ledger().splice(1, 0, lrowCells({ Done: false, Bucket: WEEK, Domain: 'Home', Parent_Task: 'Water the plants', Step_Num: 'Step 1', Step_Action: 'Fill the can' })));
+  env.go();
+  const objs = env.ledgerObjs(), r5 = objs.find(r => r.row === 5);
+  ok(r5.Parent_Task === 'Book the dentist' && r5.Done === false && r5.Completed_At === '' && r5.Comments === 'old note', 'row 5 (the dentist now) is not marked done and its comment is untouched');
+  ok(objs.find(r => r.Parent_Task === 'Renew passport').Done === false, 'the passport is not marked either: nothing is guessed');
+  const row = env.rows().find(r => r.Kind === 'done');
+  ok(row.Status === 'check' && /changed before the write/.test(row.Went_To), 'the item is a check row that says why → ' + row.Went_To);
+  ok(!/claude/i.test(JSON.stringify(env.gs[env.logId()].tabs.Log)), 'nothing in the log mentions Claude');
+  // Next run, nothing in between: the same item is decided again and filed on the passport row where it is now.
+  setCorrect(env, r => r.Kind === 'done', 'done'); env.go();
+  ok(env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === true, 'filled Correct_To "done": filed on the passport row where it is now');
+});
+t('CR2 (Dec 13). the step comes from step_hint or the Trello id, never from "the only open step" or "the first open row"', () => {
+  // (a) He did step 1 himself; step 2 is the only open step. The source names step 1.
+  const tax = LROWS.map(o => (o.Parent_Task === 'File the tax form' && o.Step_Num === 'Step 1' ? Object.assign({}, o, { Done: true, Completed_At: '2026-11-29 08:00' }) : o));
+  const env = cEnv({ rows: tax }).setup();
+  env.setBd([{ h: TODAY }, "put the tax folder on the desk, done (from Nikhil's World, 12:05 PM)", "the tax form, I finished it (from Nikhil's World, 12:06 PM)"]);
+  env.say(/tax folder on the desk/, [item({ kind: 'done', confidence: 0.95, quote: 'put the tax folder on the desk, done', summary: 'tax folder', match_tasks: ['File the tax form'], step_hint: 'Put the tax folder on the desk' }),
+    item({ kind: 'done', confidence: 0.95, quote: 'the tax form, I finished it', summary: 'tax form', match_tasks: ['File the tax form'] })]);
+  env.go();
+  const s2 = () => env.ledgerObjs().find(r => r.Parent_Task === 'File the tax form' && r.Step_Num === 'Step 2');
+  ok(s2().Done === false && s2().Completed_At === '', 'step 2 (the only open step) is not marked done for a source that names step 1');
+  const a = env.rows().find(r => /tax folder/.test(r.Quote)), b = env.rows().find(r => /I finished it/.test(r.Quote));
+  ok(a.Status === 'ignored' && /already done/.test(a.Went_To), 'the step it names is done already: ignored → ' + a.Went_To);
+  ok(b.Status === 'check' && /names none of/.test(b.Went_To), 'no step named, two steps in the task: a check row, not "the only open step" → ' + b.Went_To);
+  // (b) An update on a task with two open steps goes on the step it names; with no step named it is a check row.
+  const e2 = cEnv().setup();
+  e2.setBd([{ h: TODAY }, "the tax form: page one needs the new address (from Nikhil's World, 12:05 PM)", "the tax form is going slowly (from Nikhil's World, 12:06 PM)"]);
+  e2.say(/page one needs/, [item({ kind: 'task_update', confidence: 0.9, quote: 'the tax form: page one needs the new address', summary: 'address', match_tasks: ['File the tax form'], step_hint: 'Fill in page one' }),
+    item({ kind: 'task_update', confidence: 0.9, quote: 'the tax form is going slowly', summary: 'slow', match_tasks: ['File the tax form'] })]);
+  e2.go();
+  const t1 = e2.ledgerObjs().find(r => r.Parent_Task === 'File the tax form' && r.Step_Num === 'Step 1'), t2 = e2.ledgerObjs().find(r => r.Parent_Task === 'File the tax form' && r.Step_Num === 'Step 2');
+  ok(/page one needs the new address/.test(t2.Comments) && !/page one needs/.test(t1.Comments), 'the update goes on step 2, the step it names (not the first open row)');
+  ok(!/going slowly/.test(t1.Comments + t2.Comments) && e2.rows().find(r => /going slowly/.test(r.Quote)).Status === 'check', 'an update that names no step of a two-step task is a check row');
+  // (c) Replay: the plan named step 1; by the time the dry run is off he has done step 1 himself, and step 2 is the only open step.
+  const e3 = cEnv({ dry: true }).setup();
+  e3.setBd([{ h: TODAY }, "the tax form: put the tax folder on the desk, done (from Nikhil's World, 12:05 PM)"]);
+  e3.say(/tax folder on the desk/, [item({ kind: 'done', confidence: 0.95, quote: 'the tax form: put the tax folder on the desk, done', summary: 'tax folder', match_tasks: ['File the tax form'], step_hint: 'Put the tax folder on the desk' })]);
+  e3.go();
+  ok(e3.rows()[0].Status === 'dry-run', 'planned in the dry run');
+  const L = e3.ledger(), h = L[0], i1 = L.findIndex(r => r[h.indexOf('Parent_Task')] === 'File the tax form' && r[h.indexOf('Step_Num')] === 'Step 1');
+  L[i1][h.indexOf('Done')] = true; L[i1][h.indexOf('Completed_At')] = '2026-11-29 09:00';
+  e3.props.CONSOLIDATE_DRY_RUN = 'false'; e3.go();
+  const r2 = e3.ledgerObjs().find(r => r.Parent_Task === 'File the tax form' && r.Step_Num === 'Step 2');
+  ok(r2.Done === false && e3.rows()[0].Status === 'ignored' && /already done/.test(e3.rows()[0].Went_To), 'replay: step 2 is not marked; the planned step is already done → ' + e3.rows()[0].Went_To);
+  // (d) Replay with a Trello id: he renamed the task since the plan; the card id still finds the row.
+  const TH = LHEAD.concat(['Trello_Id']), trows = LROWS.map((o, i) => Object.assign({}, o, { Trello_Id: 'tr-' + i }));
+  const e4 = cEnv({ dry: true, rows: trows, head: TH }).setup();
+  e4.setBd([{ h: TODAY }, "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)"]);
+  e4.say(/renewed the passport/, [passport()]);
+  e4.go();
+  const L4 = e4.ledger(), h4 = L4[0], ip = L4.findIndex(r => r[h4.indexOf('Parent_Task')] === 'Renew passport');
+  L4[ip][h4.indexOf('Parent_Task')] = 'Renew passport (expires March)';
+  e4.props.CONSOLIDATE_DRY_RUN = 'false'; e4.go();
+  const p4 = e4.ledgerObjs().find(r => r.Trello_Id === 'tr-3');
+  ok(p4.Done === true && e4.rows()[0].Status === 'filed', 'replay: the card id finds the renamed row and it is marked done → ' + e4.rows()[0].Went_To);
+});
+t('CR3 (Dec 13). duplicate protection holds for fresh and corrected items, not only for replayed ones', () => {
+  // (a) Fresh: mail from yesterday asks for a task he has added and finished since.
+  const rows = LROWS.concat([{ Done: true, Bucket: '7. 🎉 DONE LOG', Domain: 'Home', Parent_Task: 'Call the plumber', Step_Num: 'Step 1', Step_Action: 'Call and book a visit', Completed_At: '2026-11-29 09:30' }]);
+  const env = cEnv({ rows }).setup();
+  env.addMail({ id: 'pl1', from: 'Nikhil <me@x.com>', body: 'Note to self: call the plumber about the sink.', internalDate: Date.parse('2026-11-28T20:00:00Z') });
+  env.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]);
+  env.go();
+  ok(env.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber').length === 1, 'fresh: no second "Call the plumber" (done after the mail was written)');
+  ok(/already done/.test(env.rows()[0].Went_To) && env.rows()[0].Status === 'ignored', '...ignored, already done → ' + env.rows()[0].Went_To);
+  // ...a task done BEFORE the mail is a new one (a task he does again).
+  const e1 = cEnv({ rows: LROWS.concat([{ Done: true, Bucket: '7. 🎉 DONE LOG', Domain: 'Home', Parent_Task: 'Call the plumber', Step_Num: 'Step 1', Step_Action: 'Call', Completed_At: '2026-10-01 09:30' }]) }).setup();
+  e1.addMail({ id: 'pl1', from: 'Nikhil <me@x.com>', body: 'Note to self: call the plumber about the sink.' });
+  e1.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]);
+  e1.go();
+  ok(e1.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber').length === 3, 'a task done in October, asked for again now, is added again');
+  // (b) Fresh: an update he already wrote into the task himself.
+  const e2 = cEnv({ rows: LROWS.map(o => (o.Parent_Task === 'Book the dentist' ? Object.assign({}, o, { Comments: 'old note\nthe dentist moved my visit to Friday' }) : o)) }).setup();
+  e2.setBd([{ h: TODAY }, "the dentist moved my visit to Friday (from Nikhil's World, 12:06 PM)"]);
+  e2.say(/dentist moved/, [item({ kind: 'task_update', confidence: 0.9, quote: 'the dentist moved my visit to Friday', summary: 'Friday', match_tasks: ['Book the dentist'] })]);
+  const before = JSON.stringify(e2.ledger());
+  e2.go();
+  ok(JSON.stringify(e2.ledger()) === before && /already/.test(e2.rows()[0].Went_To), 'fresh: the words he already wrote are not added again → ' + e2.rows()[0].Went_To);
+  // (c) Corrected: a check row he corrects to "task" after he added and finished that task himself.
+  const e3 = cEnv().setup();
+  e3.addMail({ id: 'pl1', from: 'Nikhil <me@x.com>', body: 'Note to self: call the plumber about the sink.', internalDate: Date.parse('2026-11-28T20:00:00Z') });
+  e3.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink', confidence: 0.5 })]);
+  e3.go();
+  ok(e3.rows()[0].Status === 'check', 'below the bar: a check row');
+  e3.ledger().push(lrowCells({ Done: true, Bucket: '7. 🎉 DONE LOG', Domain: 'Home', Parent_Task: 'Call the plumber', Step_Num: 'Step 1', Step_Action: 'Call and book a visit', Completed_At: '2026-11-29 09:30' }));
+  setCorrect(e3, () => true, 'task'); e3.go();
+  ok(e3.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber').length === 1 && /already done/.test(e3.rows()[0].Went_To), 'corrected: not added again → ' + e3.rows()[0].Went_To);
+});
+t('CR4 (Dec 13). Correct_To is read again right before an item is written: one he fills while a run is going wins', () => {
+  const env = dryPlans();
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  // While the run is going (after it read the log), he fills Correct_To "ignore" on the passport row.
+  const base = env.route; let once = true;
+  env.route = (c) => { const r = base(c); if (once && /Log!A2%3AK|Log!A2:K/.test(c.url)) { once = false; setCorrect(env, x => x.Kind === 'done', 'ignore'); } return r; };
+  env.go();
+  ok(env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === false, 'the passport is not marked done: his "ignore" came in before the write');
+  ok(env.rows().find(r => r.Kind === 'done').Status !== 'filed', 'its row is not "filed" → ' + env.rows().find(r => r.Kind === 'done').Status);
+  env.route = base; env.go();
+  ok(env.rows().find(r => r.Kind === 'done').Status === 'corrected' && env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === false, 'the next run applies his "ignore"');
+  // A correction he changes while the run is going: the newest value is the one applied.
+  const e2 = cEnv().setup();
+  e2.addMail({ id: 'j1', from: 'Nikhil <me@x.com>', body: 'We laughed so hard at the garlic bread disaster tonight.' });
+  e2.say(/garlic bread disaster/, [item({ kind: 'joy', confidence: 0.5, quote: 'We laughed so hard at the garlic bread disaster tonight', summary: 'laughing', what: 'laughing at the garlic bread' })]);
+  e2.go();
+  setCorrect(e2, () => true, 'joy');
+  const b2 = e2.route; let o2 = true;
+  e2.route = (c) => { const r = b2(c); if (o2 && /Log!A2%3AK|Log!A2:K/.test(c.url)) { o2 = false; setCorrect(e2, () => true, 'ignore'); } return r; };
+  e2.go();
+  ok(!((e2.fsVal('practice_joy_2026_11') || { entries: [] }).entries.some(e => e.source === 'email' && !e.deleted)), 'he changed "joy" to "ignore" during the run: no joy is filed');
+});
+t('CR5 (Dec 13). a Plan cell that cannot be read never marks a row "corrected" and never overwrites the plan', () => {
+  const env = cEnv().setup();
+  env.addMail({ id: 'j1', from: 'Nikhil <me@x.com>', body: 'We laughed so hard at the garlic bread disaster tonight.' });
+  env.say(/garlic bread disaster/, [item({ kind: 'joy', confidence: 0.5, quote: 'We laughed so hard at the garlic bread disaster tonight', summary: 'laughing', what: 'laughing at the garlic bread' })]);
+  env.go();
+  const planBefore = env.gs[env.logId()].tabs.Log[1][LOG_HEAD.indexOf('Plan')];
+  ok(env.rows()[0].Status === 'check' && /"it"/.test(planBefore), 'a check row with its plan');
+  setCorrect(env, () => true, 'joy');
+  env.sheetBreak = (c) => c.method === 'get' && /Log!L2/.test(decodeURIComponent(c.url));
+  env.go(); env.sheetBreak = null;
+  ok(env.rows()[0].Status !== 'corrected', 'the plan could not be read: the row is not "corrected" → ' + env.rows()[0].Status + ' / ' + env.rows()[0].Went_To);
+  ok(env.gs[env.logId()].tabs.Log[1][LOG_HEAD.indexOf('Plan')] === planBefore, 'the Plan cell is exactly as it was');
+  env.go();
+  ok(env.rows()[0].Status === 'corrected' && (env.fsVal('practice_joy_2026_11') || { entries: [] }).entries.some(e => e.source === 'email'), 'the next run reads it and files the joy');
+});
+t('CR6 (Dec 13). a correction can still be changed after its row says "corrected"', () => {
+  const env = cEnv().setup();
+  env.addMail({ id: 'j1', from: 'Nikhil <me@x.com>', body: 'We laughed so hard at the garlic bread disaster tonight.' });
+  env.say(/garlic bread disaster/, [item({ kind: 'joy', confidence: 0.5, quote: 'We laughed so hard at the garlic bread disaster tonight', summary: 'laughing', what: 'laughing at the garlic bread' })]);
+  env.go();
+  setCorrect(env, () => true, 'joy'); env.go();
+  const joys = () => (env.fsVal('practice_joy_2026_11') || { entries: [] }).entries.filter(e => e.source === 'email');
+  ok(env.rows()[0].Status === 'corrected' && joys().length === 1 && !joys()[0].deleted, 'corrected to joy: filed');
+  setCorrect(env, () => true, 'went_wrong'); env.go();
+  const wrongs = () => (env.fsVal('practice_wrong_2026_11') || { entries: [] }).entries.filter(e => e.source === 'email');
+  ok(joys().length === 1 && joys()[0].deleted === true, 'changed to went_wrong: the joy is marked deleted (kept, not removed)');
+  ok(wrongs().length === 1 && !wrongs()[0].deleted, '...and it is filed as Went wrong → ' + env.rows()[0].Went_To);
+  setCorrect(env, () => true, 'ignore'); env.go();
+  ok(wrongs()[0].deleted === true && joys()[0].deleted === true, 'changed to ignore: the Went wrong entry is marked deleted too');
+  const n = env.fsWrites.length; env.go();
+  ok(env.fsWrites.length === n, 'a run with nothing changed does nothing again');
 });
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
