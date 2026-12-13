@@ -138,8 +138,10 @@ function nwiCloudPendingFiles_(files) {
   // in a folder no scan reads, like "Voice Inbox - Done") is sent to be transcribed where it is (left in place). Once it has a saved
   // state the loop above carries it; once its words are written it is not sent again. The list is kept, never emptied.
   var written = nwiVoiceWritten_();
-  nwiJson_('VOICE_RECOVER', []).forEach(function (w) {
-    if (!w || !w.id || seen[w.id] || written.indexOf(w.id) >= 0 || props['NWI_CLOUD_' + w.id]) return;
+  nwiBigJson_('VOICE_RECOVER', []).forEach(function (w) {
+    if (!w || !w.id || seen[w.id] || props['NWI_CLOUD_' + w.id]) return;
+    // Dec 13, 2026 (Codex's second review): one marked written whose transcript is missing (rewrite) is sent until it is stored.
+    if (written.indexOf(w.id) >= 0 && !(w.rewrite && !nwiFindMemoBlocks_([w.id])[w.id])) return;
     try {
       var file = DriveApp.getFileById(w.id);
       if (file.isTrashed()) throw new Error('Source is in Trash');
@@ -154,7 +156,7 @@ function nwiCloudPendingFiles_(files) {
 // Parts the log named with this error but that have no saved state (found by catchUpVoiceParts): looked up by file name on the
 // same schedule. Once found, the voice run's scan takes the file as a new part (its state was gone).
 function nwiSrcNamesCheck_(now) {
-  var list = nwiJson_('VOICE_UNREADABLE_NAMES', []), changed = false;
+  var list = nwiBigJson_('VOICE_UNREADABLE_NAMES', []), changed = false;
   list.forEach(function (w) {
     if (w.found || w.cleared || !nwiSrcDue_(w, now)) return;
     var found = null;
@@ -171,7 +173,7 @@ function nwiSrcNamesCheck_(now) {
     }
     else nwiSrcAfterFail_(w, w.name, w.name, now);
   });
-  if (changed) nwiSet_('VOICE_UNREADABLE_NAMES', JSON.stringify(list));
+  if (changed) nwiSetBigJson_('VOICE_UNREADABLE_NAMES', list);
 }
 // Run by hand after reviewing a "check:" row: the parts still unreadable 14 days on are marked cleared. Nothing is deleted: the
 // state, the job and the worker's result stay; a cleared part is just not checked again.
@@ -188,9 +190,9 @@ function clearUnreadableParts() {
       nwiSet_(key, JSON.stringify(s)); n++; names.push(s.name || key);
       nwiLog_(s.name || key, '', '', '', 'cleared by hand after 14 days unreadable; kept, not checked again');
     });
-    var list = nwiJson_('VOICE_UNREADABLE_NAMES', []);
+    var list = nwiBigJson_('VOICE_UNREADABLE_NAMES', []);
     list.forEach(function (w) { if (w.flagged && !w.found && !w.cleared) { w.cleared = Date.now(); n++; names.push(w.name); } });
-    nwiSet_('VOICE_UNREADABLE_NAMES', JSON.stringify(list));
+    nwiSetBigJson_('VOICE_UNREADABLE_NAMES', list);
     Logger.log(n + ' part' + (n === 1 ? '' : 's') + ' cleared' + (names.length ? ': ' + names.join(', ') : '') + '. Parts waiting less than 14 days are not cleared.');
   } finally { lock.releaseLock(); }
 }
@@ -209,7 +211,7 @@ function nwiCloudSweepUnavailable_(rows) {
     nwiSrcWait_(s, key, 'held before Dec 12: ' + s.heldReason, Date.now(), first);
     out.waiting++; out.names.push(s.name || key);
   });
-  var list = nwiJson_('VOICE_UNREADABLE_NAMES', []), listed = {};
+  var list = nwiBigJson_('VOICE_UNREADABLE_NAMES', []), listed = {};
   list.forEach(function (w) { listed[w.name] = true; });
   var done = {}; // a part the log shows as written (or read again) later is not waiting
   (rows || []).forEach(function (r) { if (/^(cloud draft saved|skipped: under 3 seconds|source can be read again)/.test(String(r[5]))) done[String(r[1])] = true; });
@@ -221,7 +223,7 @@ function nwiCloudSweepUnavailable_(rows) {
     list.push({ name: name, since: Date.now(), first: isFinite(t) ? t : Date.now(), checks: 0 });
     out.noRecord.push(name);
   });
-  if (out.noRecord.length) nwiSet_('VOICE_UNREADABLE_NAMES', JSON.stringify(list));
+  if (out.noRecord.length) nwiSetBigJson_('VOICE_UNREADABLE_NAMES', list);
   return out;
 }
 
@@ -229,7 +231,7 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
   nwiCloudPreflight_();
   var prop = 'NWI_CLOUD_' + f.id, state = nwiJson_(prop, null);
   var found = nwiFindMemoBlock_(f.id, docRef), block = found ? found.text : null; // this transcript doc, else an earlier one
-  if (block || nwiVoiceWritten_().indexOf(f.id) >= 0) {
+  if (block || (nwiVoiceWritten_().indexOf(f.id) >= 0 && !nwiVoiceRewrite_(f.id))) { // Dec 13: a rewrite has no block; it is transcribed
     if (block) {
       nwiStoreMemoBlock_(f, block, docRef);
       // Nov 30, 2026: the Brain Dump line and the sort queue are finished from the saved transcript before the file is finished.
@@ -412,14 +414,20 @@ function pauseVoiceInbox() {
 }
 // The pause in effect ({ at, consolidate }), or null.
 function nwiVoicePaused_() { var p = nwiJson_('NWI_PAUSED', null); return p && !p.resumed ? p : null; }
-// Run once after pasting the files: the timers come back (setupInbox's set) and the consolidator runs again as it did before the
-// pause (on, if the pause came from an older copy of this file that did not save it).
+// Run once after pasting the files: the timers come back (setupInbox's set) and CONSOLIDATE_ENABLED goes back to exactly what it was
+// before the pause. Dec 13, 2026 (Codex's second review): until then resume always turned the consolidator on, even when it had been
+// off before the pause. Not set before the pause: it is removed again. With no saved value (a pause by an older copy of this file),
+// CONSOLIDATE_ENABLED is left as it is, and the output says so: set it by hand.
 function resumeVoiceInbox() {
-  var p = nwiVoicePaused_(), was = p && p.consolidate;
-  nwiSet_('CONSOLIDATE_ENABLED', was && was !== 'false' ? was : 'true');
+  var p = nwiVoicePaused_(), restored = '';
+  if (p && Object.prototype.hasOwnProperty.call(p, 'consolidate')) {
+    if (p.consolidate === null || p.consolidate === undefined) PropertiesService.getScriptProperties().deleteProperty('CONSOLIDATE_ENABLED');
+    else nwiSet_('CONSOLIDATE_ENABLED', p.consolidate);
+    restored = 'CONSOLIDATE_ENABLED is back to its value before the pause: ' + (p.consolidate === null || p.consolidate === undefined ? 'not set (the consolidator\'s default)' : p.consolidate) + '.';
+  } else restored = 'No value saved by a pause, so CONSOLIDATE_ENABLED was left as it is (' + nwiProp_('CONSOLIDATE_ENABLED') + '); set it by hand if it should change.';
   nwiSetTriggers_();
   if (p) { p.resumed = Date.now(); nwiSet_('NWI_PAUSED', JSON.stringify(p)); } // kept, marked resumed
-  Logger.log('Voice timer back on' + (nwiProp_('ENABLE_FIREFLIES') === 'true' ? ', Fireflies' : '') + ', and the consolidator\'s hourly run (CONSOLIDATE_ENABLED ' + nwiProp_('CONSOLIDATE_ENABLED') + ').');
+  Logger.log('Voice timer back on' + (nwiProp_('ENABLE_FIREFLIES') === 'true' ? ', Fireflies' : '') + '. ' + restored);
 }
 // Run once after installing BOTH Voice.gs and CloudWorker.gs. Preserves history.
 function installCloudInbox() {

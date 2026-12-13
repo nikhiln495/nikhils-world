@@ -67,6 +67,28 @@ function nwiSetText_(name, text) {
   props.setProperty(name + '_GEN', gen);
   drop(old ? name + '_' + old + '_' : name + '_');
 }
+// Dec 13, 2026 (Codex's second review of PR 47): a JSON value that can grow past one Script Property (9 KB). VOICE_RECOVER overflowed at
+// 77 recordings with real Drive ids. Up to 8,000 bytes it is stored as it was, in the property itself (so a copy of the code from before
+// reads it). Bigger, it is stored in pieces (nwiSetText_, all or nothing) under <name>_BIG, and the property itself holds {"__big":1}.
+// The pieces are written before the marker, and the marker is replaced before the pieces are removed: a stop part way leaves a value
+// that reads whole, old or new.
+function nwiBigJson_(name, fallback) {
+  var v = nwiProp_(name);
+  if (!v) return fallback;
+  var o; try { o = JSON.parse(v); } catch (e) { return fallback; }
+  if (o && !Array.isArray(o) && o.__big === 1) { try { var t = nwiGetText_(name + '_BIG'); return t ? JSON.parse(t) : fallback; } catch (e) { return fallback; } }
+  return o;
+}
+function nwiSetBigJson_(name, value) {
+  var s = JSON.stringify(value), props = PropertiesService.getScriptProperties();
+  if (unescape(encodeURIComponent(s)).length <= 8000) {
+    nwiSet_(name, s);
+    if (props.getProperty(name + '_BIG_GEN') !== null && props.getProperty(name + '_BIG_GEN') !== undefined) nwiSetText_(name + '_BIG', '');
+    return;
+  }
+  nwiSetText_(name + '_BIG', s);
+  nwiSet_(name, JSON.stringify({ __big: 1 }));
+}
 function nwiGetList_(name) {
   return nwiGetText_(name).split(',').map(function (x) { return x.trim(); }).filter(function (x) { return x; });
 }

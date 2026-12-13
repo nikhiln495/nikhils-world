@@ -2224,9 +2224,12 @@ function partCodex47() {
   }
   {
     // The pause in the project today (before these files) removes only the voice timer; he sets CONSOLIDATE_ENABLED to false by hand.
+    // Changed on purpose Dec 13, 2026 (Codex's second review): with no value saved by a pause, resume leaves CONSOLIDATE_ENABLED as it
+    // is and says so (until then it turned the consolidator on).
     const env = sortEnv({ now: '2026-12-06T21:00:00Z', props: { CONSOLIDATE_ENABLED: 'false' } });
     env.run('resumeVoiceInbox');
-    ok(env.log.triggers.some(t => t.getHandlerFunction() === 'runVoiceInbox') && env.props.CONSOLIDATE_ENABLED === 'true', 'after the old pause, resumeVoiceInbox still turns both back on');
+    ok(env.log.triggers.some(t => t.getHandlerFunction() === 'runVoiceInbox') && env.props.CONSOLIDATE_ENABLED === 'false', 'after the old pause, resumeVoiceInbox turns the voice timer back on and leaves CONSOLIDATE_ENABLED as it is');
+    ok(env.log.logs.some(l => /left as it is \(false\); set it by hand/.test(l)), 'and says so → ' + env.log.logs.slice(-1));
   }
 }
 

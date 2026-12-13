@@ -541,17 +541,19 @@ Shapes: `docs/DATA-FORMAT.md` ("Dec 13, 2026: review of PR 47").
 - **Pausing.** `pauseVoiceInbox` now pauses the voice timer, the Fireflies timer and the consolidator's hourly run; `resumeVoiceInbox`
   starts them again as they were.
 
-### Install steps (about 20 minutes; estimates, not measured)
+### Install steps (about 21 minutes; estimates, not measured)
 
-1. **Pause (2 minutes).** In the NW Inbox project, pick **pauseVoiceInbox** in the function menu and click **Run**. Then Project
-   Settings → Script Properties → set `CONSOLIDATE_ENABLED` to `false` (the copy of `pauseVoiceInbox` in the project today stops only
-   the voice timer; this stops the consolidator's hourly run too).
+1. **Pause (2 minutes).** Project Settings → Script Properties: write down what `CONSOLIDATE_ENABLED` holds now (`true`, `false`, or
+   not there). In the NW Inbox project, pick **pauseVoiceInbox** in the function menu and click **Run**. Then set `CONSOLIDATE_ENABLED`
+   to `false` (the copy of `pauseVoiceInbox` in the project today stops only the voice timer; this stops the consolidator's hourly run
+   too).
 2. **Wait for a run in progress (up to 6 minutes).** Open **Executions**; when nothing shows "Running", go on.
 3. **Paste the six files (8 minutes).** Replace each with the repo's copy, in this order, then Ctrl+S (Cmd+S): `Code.gs`,
    `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`, `Consolidate.gs`.
-4. **Resume (1 minute).** Pick **resumeVoiceInbox** and click **Run**. The Execution log says the voice timer is back on (and
-   Fireflies, if it was on) and that `CONSOLIDATE_ENABLED` is `true`. If you had it off on purpose before step 1, set it back to
-   `false` now.
+4. **Resume (2 minutes).** Pick **resumeVoiceInbox** and click **Run**. The Execution log says the voice timer is back on (and
+   Fireflies, if it was on). This time it also says `No value saved by a pause, so CONSOLIDATE_ENABLED was left as it is (false)`,
+   because the old pause in step 1 did not save it. Set `CONSOLIDATE_ENABLED` back to what you wrote down in step 1 (delete it if it
+   was not there). From now on a pause saves it, and resume puts back exactly that value.
 5. **Catch up (2 minutes).** Pick **catchUpVoiceParts** and click **Run**. The Execution log says how many rows of the log and of the
    log archive it read, which late parts are back in line, which were sent to be transcribed first, and which parts that could not
    be read are waiting again.
@@ -563,3 +565,27 @@ Setting `CONSOLIDATE_DRY_RUN` to `false` still files each `dry-run` row that has
 is then. What is different since Dec 13: each row's Correct_To is read again right before its write; each Ledger write is checked
 against the row first and, if the row moved, nothing is written and the row is `check`; a done mark or update goes only on the step
 the plan or the source names (else `check`); and nothing already done, already in Comments or already added is filed again.
+
+What is different since the second review of Dec 13 (rules in plain words):
+
+- **A plan saved before Dec 12 is never filed as it is.** It names rows only by number and task name, so it could hit a step that took
+  the old one's place. When you switch the dry run off, each such row becomes `stale` (its Went_To says why), nothing is written from
+  it, and the item is planned again against the Ledger as it is then. The new plan is a new row with the same Item_Id. It waits 24
+  hours (`CONSOLIDATE_REPLAN_WAIT_HOURS`) before it is filed, so you can look at it and fill its Correct_To first.
+- **A row you marked `ignore`, `not mine` or `wrong task` is never planned again.** So the step from before still applies and is still
+  the quickest: before switching the dry run off, fill Correct_To with `ignore` on the 23 wrong-task rows. If you skip it, those items
+  are planned again, and you look at their new rows within the 24 hours instead.
+- **A kind you put in Correct_To (`task`, `task_update`, `done`) on such an old row** is moved to its new row and applied there, with
+  the new plan's row.
+- **A plan finds its row by the key it saved, and so does a correction.** If that row is gone, nothing is written (a `check` row); a
+  planned comment never turns into a new task. If the Ledger's Trello id column is renamed or removed, a plan that saved a Trello card
+  writes nothing; rename it back (`Trello_Id`, `Trello_Card` or `Trello_Card_Id`) and its rows are found again.
+- **Correct_To is checked before every write**, and the Ledger is read again after that check, right before the write.
+- **A Ledger write and its log row go together.** If the log could not be saved after a write, the next run finds the write in the
+  Ledger and records it first, so `ignore` can still take it back.
+- **Clearing a `pending` Correct_To** puts the row back as it was. Changing a correction back to the kind it had before puts it back.
+
+Voice, since the same review: a long list (files to transcribe again, unreadable names, the parts of recordings) can no longer
+overflow one Script Property; a stopped queue save loses nothing; a late part whose part 1 is missing waits for part 1 instead of being
+dropped; a part marked written whose transcript is missing is transcribed again; two joys that differ only in a name ("…with Sophie",
+"…with Rob") are both kept, and "lunch at the park" is the same joy as "I enjoyed lunch at the park with Sophie".

@@ -1925,6 +1925,39 @@ t('R2L10 (Codex 2, Ledger 10). a pending "ignore" cleared before going live: the
   const r = env.rows().find(x => x.Kind === 'task_update');
   ok(r.Status === 'filed' && /moved my visit/.test(dentistOf(env).Comments), 'live: it is filed from its plan → ' + r.Status + ' / ' + r.Went_To);
 });
+t('R2L11 (Dec 13, the stale rule). Correct_To "done" on a dry-run plan saved without keys: not applied to it; copied to the new plan, applied there by its key', () => {
+  const env = cEnv({ dry: true, rows: trelloRows(), head: TRH }).setup();
+  dentistBd(env); env.say(/dentist moved/, [dentistUpdate()]);
+  env.go();
+  stripKeys(env, () => true);
+  setCorrect(env, () => true, 'done'); env.go(); // dry run: pending
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  const rows = env.rows(), old = rows[0], again = rows.filter(r => r.Item_Id === old.Item_Id && r !== old)[0];
+  ok(old.Status === 'stale' && /copied to the new row/.test(old.Went_To) && objOf(env, 'T2').Done === false, 'the old row is stale; nothing written → ' + old.Went_To);
+  ok(again && again.Correct_To === 'done' && planOfRow(env, again).where.ledger.keys[0].trello === 'T2', 'the new row has the key T2 and his Correct_To');
+  env.go();
+  ok(objOf(env, 'T2').Done === true && env.rows().find(r => r === again || r._row === again._row).Status === 'corrected', 'next run: applied by the key (T2 marked done)');
+});
+t('R2L12 (Dec 13, the journal). a new item written to the Ledger whose log row could not be saved is recorded first next run; "ignore" then takes it back', () => {
+  const env = cEnv().setup();
+  dentistBd(env); env.say(/dentist moved/, [dentistUpdate()]);
+  env.sheetBreak = (c) => c.method === 'post' && /Log!A1.*:append|Log%21A1.*:append/.test(c.url);
+  env.go(); env.sheetBreak = null;
+  ok(/moved my visit/.test(dentistOf(env).Comments) && env.rows().length === 0, 'the update is in the Ledger; no log row was saved');
+  env.go();
+  const r = env.rows().filter(x => x.Kind === 'task_update');
+  ok(r.length === 1 && r[0].Status === 'filed' && /recorded at the start of the next run/.test(r[0].Went_To), 'next run: one log row, filed → ' + (r[0] && r[0].Went_To));
+  ok((dentistOf(env).Comments.match(/moved my visit/g) || []).length === 1, 'the update is not added twice');
+  setCorrect(env, x => x.Kind === 'task_update', 'ignore'); env.go();
+  ok(dentistOf(env).Comments === 'old note', 'ignore takes it back');
+});
+t('R2L13 (Dec 13). a pending correction cleared while still in the dry run goes back to dry-run', () => {
+  const env = dryPlans();
+  setCorrect(env, x => x.Kind === 'task_update', 'ignore'); env.go();
+  setCorrect(env, x => x.Kind === 'task_update', ''); env.go();
+  const r = env.rows().find(x => x.Kind === 'task_update');
+  ok(r.Status === 'dry-run' && /cleared/.test(r.Went_To), 'back to dry-run → ' + r.Went_To);
+});
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
 else {

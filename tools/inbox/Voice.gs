@@ -411,11 +411,11 @@ function nwiSpokenTag_(lines) {
 // orphan: a later part whose part 1 never came (Cloud Bridge.gs waits NWI_PART_WAIT_MS for it). It is written as its own entry, to the
 // transcript doc only: whether the recording is work or private is said in part 1, so it is not copied to the Brain Dump or sorted.
 var NWI_PART_WAIT_MS = 6 * 3600000;
-function nwiPartOneWritten_(base) { var rec = nwiJson_('VOICE_PARTS', {})[base]; return !!rec && rec.n1 !== false; } // n1 is missing on records saved before Nov 30, 2026
+function nwiPartOneWritten_(base) { var rec = nwiBigJson_('VOICE_PARTS', {})[base]; return !!rec && rec.n1 !== false; } // n1 is missing on records saved before Nov 30, 2026
 function nwiWriteMemo_(f, text, docRef, notes, seconds, orphan) {
   var body = [];
   String(text || '').split(/\n+/).forEach(function (l) { l = l.trim(); if (l) body.push(l); });
-  var part = nwiPartOf_(f.name), parts = nwiJson_('VOICE_PARTS', {}), first = part ? parts[part.base] : null;
+  var part = nwiPartOf_(f.name), parts = nwiBigJson_('VOICE_PARTS', {}), first = part ? parts[part.base] : null;
   if (part && part.n === 1 && first && first.orphan && first.id !== f.id) { delete parts[part.base]; first = null; } // part 1 after all, very late: its own entry
   var later = !!(first && first.id !== f.id), dur = nwiDurText_(seconds);
   // How many parts the recording has: the most the files seen so far show (this run's list, the numbers, an earlier run's count).
@@ -448,7 +448,7 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds, orphan) {
     if (Number(seconds) > 0) rec.durs[part.n] = Math.round(Number(seconds));
     var keys = Object.keys(parts).sort(function (a, b) { return parts[b].at - parts[a].at; });
     keys.forEach(function (k, i) { if (i >= 40 || Date.now() - parts[k].at > 3 * 86400000) delete parts[k]; });
-    nwiSet_('VOICE_PARTS', JSON.stringify(parts));
+    nwiSetBigJson_('VOICE_PARTS', parts);
   }
   if (later) nwiStoreContinuation_(f, lines.join('\n'), docRef, first.id);
   else nwiStoreMemoBlock_(f, lines.join('\n'), docRef);
@@ -462,7 +462,7 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds, orphan) {
 function nwiMemoDestinations_(f, part, body, later, route, docId) {
   var failed = [];
   if (!route.work) {
-    var rec = part ? nwiJson_('VOICE_PARTS', {})[part.base] : null, prevIds = [];
+    var rec = part ? nwiBigJson_('VOICE_PARTS', {})[part.base] : null, prevIds = [];
     if (rec && rec.ids) for (var k = 1; k < part.n; k++) if (rec.ids[k]) prevIds.push(rec.ids[k]);
     try { nwiToBrainDump_(f, route.tag || '', body, later, docId, prevIds); } catch (e) { failed.push('Brain Dump: ' + e.message); }
   }
@@ -481,7 +481,7 @@ function nwiFinishSavedMemo_(f, block, docId) {
     if (/^Source audio:/.test(l)) { skipping = false; return; }
     if (l && !skipping) body.push(l);
   });
-  var part = nwiPartOf_(f.name), first = part ? nwiJson_('VOICE_PARTS', {})[part.base] : null;
+  var part = nwiPartOf_(f.name), first = part ? nwiBigJson_('VOICE_PARTS', {})[part.base] : null;
   var unknown = !!(first && first.tag === 'unknown');
   var work = unknown || (later ? !!(first && first.tag === 'work') : nwiIsWorkMemo_(body));
   var tag = work ? null : later ? (first ? first.tag : '') : nwiSpokenTag_(body);
