@@ -784,6 +784,212 @@ const checks = {
     ok(s2.paras.length === 1 && s2.paras[0] === "wins: TEST finished it (done) (from Nikhil's World, 11:00 AM)", 'a win of kind done keeps "(done)" last-but-the-stamp → ' + JSON.stringify(s2.paras));
     await finish(ctx, '3f');
   },
+
+  // ───────── Codex review of commit 1dc4ba3: six bugs, each with a test that failed before its fix ─────────
+  async '6a shrink: a table between the capture\'s paragraphs is never deleted (24c1zd)'() {
+    console.log('\n[6a. 24c1zd: A, B, C sent; he put a table between B and C in the Doc; editing down to A must not delete the table]');
+    const TABLE = 'TABLE-CELL-XY';                                        // 13 characters + its end = 14 indices, as in the review's repro
+    const paras = [{ text: HEAD, style: 'HEADING_1' }, { text: 'task: TEST A' }, { text: 'task: TEST B' }, { text: TABLE, table: true }, { text: `task: TEST C ${STAMP}` }];
+    const orig = paras.map(p => p.text);
+    const fake = fakeWith(paras);
+    const ctx = await openHistory({ fakeFirestore: seedCaps([cap({ text: 'TEST A\nTEST B\nTEST C', tag: 'task:' })]), token: true, google: fake.handler });
+    const { page } = ctx;
+    await editText(page, histRow(page, 'TEST A'), 'TEST A');
+    const docWrites = fake.writes.filter(w => w.api === 'docs');
+    ok(fake.doc.paras.some(p => p.table && p.text === TABLE), 'the table is still in the Doc');
+    ok(JSON.stringify(docTexts(fake)) === JSON.stringify(orig), 'the Doc is exactly as it was → ' + JSON.stringify(docTexts(fake)));
+    ok(docWrites.length === 0 && forbidden(fake) === 0, 'nothing was written to the Doc, and no range that reaches the table was even sent → ' + JSON.stringify(docWrites.map(w => [w.kind, w.range || w.reason])));
+    const c = await capOf(page, 'd_test1');
+    ok(c.text === 'TEST A' && c.docEdit && c.docEdit.status === 'not-changed' && /next to each other/.test(c.docEdit.why || ''), 'the app copy is edited and the capture says why the Doc was left alone → ' + JSON.stringify(c.docEdit));
+    ok(/Brain Dump Doc copy was not changed/.test(await histRow(page, 'TEST A').innerText()), 'History says the Doc copy was not changed');
+    await finish(ctx, '6a');
+    // A table somewhere else in the Doc does not stop an ordinary shrink.
+    const paras2 = [{ text: HEAD, style: 'HEADING_1' }, { text: TABLE, table: true }, { text: 'task: TEST A' }, { text: 'task: TEST B' }, { text: `task: TEST C ${STAMP}` }];
+    const fake2 = fakeWith(paras2);
+    const ctx2 = await openHistory({ fakeFirestore: seedCaps([cap({ text: 'TEST A\nTEST B\nTEST C', tag: 'task:' })]), token: true, google: fake2.handler });
+    await editText(ctx2.page, histRow(ctx2.page, 'TEST A'), 'TEST A');
+    ok(JSON.stringify(docTexts(fake2)) === JSON.stringify([HEAD, TABLE, `task: TEST A ${STAMP}`]) && forbidden(fake2) === 0, 'a table above the capture is left alone and the shrink still happens → ' + JSON.stringify(docTexts(fake2)));
+    await finish(ctx2, '6a (table elsewhere)');
+  },
+
+  async '6b wins: Remove then Undo sends the waiting line after all (Wins)'() {
+    console.log('\n[6b. Wins: a win added while signed out is removed, then Undo; after signing in, its Brain Dump line must go to the Doc]');
+    const fake = fakeWith([{ text: 'Saturday, Dec 12, 2026', style: 'HEADING_1' }]);
+    const ctx = await openPage({ now: '2026-12-12T09:50:00', fakeFirestore: seedWins(), google: fake.handler, googleStub: true });
+    const { page } = ctx;
+    await wait(page, 2500);
+    await page.getByRole('button', { name: 'Wins', exact: true }).click().catch(() => {});
+    await wait(page, 1200);
+    await btn(page, 'Add a win').click();
+    const panel = page.locator('[data-nw-win-add]');
+    await panel.getByLabel('What was the win').fill('TEST fixed the leaky tap');
+    await btn(panel, 'Handled well').click();
+    await btn(panel, 'Save win').click();
+    await wait(page, 1600);
+    const bdOf = async () => (await cloud(page, 'practice_joy_2026_12')).entries.find(x => x.what === 'TEST fixed the leaky tap').bd;
+    const bd = await bdOf();
+    const capNow = async () => (await cloud(page, 'dump_captures_2026_12')).entries.find(x => x.id === bd);
+    ok((await capNow()).status === 'device', 'signed out: the line waits (status "device")');
+    ok(!docTexts(fake).some(t => /leaky tap/.test(t)), 'and is not in the Doc yet');
+    const row = page.locator('[data-nw-win]').filter({ hasText: 'TEST fixed the leaky tap' });
+    await btn(row, 'Remove').click();
+    await wait(page, 1400);
+    ok(await page.locator('[data-nw-win]').filter({ hasText: 'TEST fixed the leaky tap' }).count() === 0, 'Remove: the win is gone from the list');
+    ok((await capNow()).status === 'removed', 'Remove: its waiting line is taken back (status "removed")');
+    await btn(page.locator('[data-nw-savedbar]'), 'Undo').click();
+    await wait(page, 1600);
+    ok(await page.locator('[data-nw-win]').filter({ hasText: 'TEST fixed the leaky tap' }).count() === 1, 'Undo: the win is back in the list');
+    const back = await capNow();
+    ok(back.status === 'device' && back.text === 'TEST fixed the leaky tap (handled)', 'Undo: the line is back to the status it had, waiting to send → ' + JSON.stringify({ status: back.status, text: back.text }));
+    await page.evaluate(() => window.nwGoogle.connect());
+    await wait(page, 2400);
+    ok(docTexts(fake).some(t => /^wins: TEST fixed the leaky tap \(handled\) \(from Nikhil's World, \d+:\d\d [AP]M\)$/.test(t)), 'signed in: the line goes to the Brain Dump Doc → ' + docTexts(fake).join(' | ').slice(0, 200));
+    ok((await capNow()).status === 'sent', 'and the capture is "sent"');
+    // A line that had already been sent is not touched by Remove or Undo (the Doc is never edited).
+    await finish(ctx, '6b');
+  },
+
+  async '6c one task: "All one task" is one task whatever the length (bappsk)'() {
+    console.log('\n[6c. bappsk: 13 short lines pasted under task: and kept as one task are one paragraph, never a paste; the choice can be switched later]');
+    const lines13 = Array.from({ length: 13 }, (_, i) => `TEST l${i + 1}`);
+    const block = lines13.join('\n');
+    const long = Array.from({ length: 4 }, (_, i) => `TEST long ${i + 1} ` + 'word '.repeat(90)).join('\n');
+    const ctx = await openPage({ now: NOW, fakeFirestore: seedCaps([]) });
+    const shape = (text, one) => ctx.page.evaluate(([t, o]) => window.nwBrainDump.shape(t, 'task:', new Date('2026-11-29T22:18:00.000Z'), undefined, false, o), [text, one]);
+    let sh = await shape(block, true);
+    ok(sh.paste === null && sh.paras.length === 1 && sh.paras[0] === `task: ${lines13.join(VT)} ${STAMP}`, '13 lines + "All one task": one paragraph, no paste → ' + JSON.stringify(sh).slice(0, 160));
+    sh = await shape(long, true);
+    ok(long.length > 1500 && sh.paste === null && sh.paras.length === 1 && !/paste:/.test(sh.paras[0]), 'over 1,500 characters + "All one task": still one paragraph, no paste (' + long.length + ' characters)');
+    sh = await shape(block, false);
+    ok(sh.paste === null && sh.paras.length === 13, '"Each line a task" is still one paragraph per line');
+    sh = await shape(long.replace(/\n/g, ' '), false);
+    ok(sh.paste === null && sh.paras.length === 1, 'a task of one long line is still one paragraph');
+    await finish(ctx, '6c (shape)');
+    // The whole path: paste, keep one task, send, then switch to each line a task.
+    const fake = fakeWith([{ text: 'Monday, Nov 30, 2026', style: 'HEADING_1' }]);
+    const ctx2 = await openPage({ now: NOW, fakeFirestore: seedCaps([]), token: true, google: fake.handler });
+    const { page } = ctx2;
+    await wait(page, 2500);
+    await page.locator('[data-nw-quick="dump"]').click();
+    await wait(page, 800);
+    const box = page.getByLabel('Brain Dump text');
+    await btn(page, 'task:').click();
+    await box.click();
+    await page.evaluate((t) => navigator.clipboard.writeText(t), block);
+    await page.keyboard.press('ControlOrMeta+V');
+    await wait(page, 400);
+    const split = page.locator('[data-nw-dump-split]');
+    ok(await btn(split, 'All one task').getAttribute('aria-pressed') === 'true', 'the paste defaults to "All one task"');
+    await btn(page, 'Send').click();
+    await wait(page, 1800);
+    let paras = docTexts(fake);
+    ok(paras.length === 2 && paras[1].startsWith('task: TEST l1' + VT + 'TEST l2' + VT) && paras[1].includes(VT + 'TEST l13 (from Nikhil'), 'the Doc: one task paragraph with all 13 lines, no pointer line → ' + JSON.stringify(paras).slice(0, 200));
+    ok(!paras.some(t => /paste: /.test(t)) && !fake.docByTitle('Brain Dump Pastes Nov 2026'), 'no paste summary, no Pastes doc');
+    let c = (await cloud(page, 'dump_captures_2026_11')).entries[0];
+    ok(c.taskSplit === 'one' && !c.pasted && c.status === 'sent', 'the capture is one task and was not sent as a paste → ' + JSON.stringify({ taskSplit: c.taskSplit, pasted: c.pasted, status: c.status }));
+    await page.getByRole('button', { name: 'Practice', exact: true }).click();
+    await page.waitForSelector('.pr-root h1');
+    await page.getByRole('tab', { name: 'History' }).click();
+    await page.locator('#pr-hist-date').fill('2026-11-30');
+    await wait(page, 1200);
+    const row = histRow(page, 'TEST l1');
+    await btn(row, 'Edit').click();
+    await btn(row.locator('[data-nw-dump-split]'), 'Each line a task').click();
+    await btn(row, 'Save edit').click();
+    await wait(page, 2000);
+    paras = docTexts(fake);
+    ok(paras.length === 14 && paras[1] === 'task: TEST l1' && paras[13].startsWith('task: TEST l13 (from Nikhil'), 'Each line a task: the Doc now has 13 task paragraphs → ' + JSON.stringify(paras).slice(0, 220));
+    c = (await cloud(page, 'dump_captures_2026_11')).entries[0];
+    ok(c.docEdit && c.docEdit.status === 'sent' && !c.taskSplit, 'the capture records the Doc was changed (not "this capture is a paste") → ' + JSON.stringify(c.docEdit && { status: c.docEdit.status, why: c.docEdit.why }));
+    ok(forbidden(fake) === 0, 'no forbidden write');
+    await finish(ctx2, '6c');
+  },
+
+  async '6d waking: editing Up keeps wake.upAt and wake.minutesBetween in step (5v9gbh)'() {
+    console.log('\n[6d. 5v9gbh: Up logged 9:46, corrected to 9:50 in History: History must not show 9:50 next to "09:42 to 09:46"]');
+    const ctx = await openWaking12({ doc: false });
+    const { page } = ctx;
+    await btn(R(page), "I'm up and moving").click();
+    const box = page.locator('[data-pr-wake-did]');
+    await box.getByLabel('Up: when did you get up?').fill('2026-12-12T09:46');
+    await btn(box, 'Log it').click();
+    await wait(page, 2200);
+    await page.getByRole('button', { name: 'Back to Today', exact: true }).click();
+    await page.getByRole('tab', { name: 'History' }).click();
+    await wait(page, 1200);
+    const entry = async () => (await cloud(page, 'practice_log_2026_12_12')).entries.find(x => x.practiceId === 'waking-ladder');
+    const e0 = await entry();
+    ok(/^2026-12-12T18:46/.test(e0.wake.upAt) && e0.wake.minutesBetween === 3.3, 'logged: wake.upAt 9:46 and 3.3 minutes → ' + JSON.stringify({ upAt: e0.wake.upAt, min: e0.wake.minutesBetween }));
+    let hr = page.locator('[data-pr-hist-item]').filter({ hasText: 'Eyes open (the first time your eyes opened)' }).first();
+    await btn(hr, 'Edit').click();
+    await hr.getByLabel('Up: date and time you got up').fill('2026-12-12T09:50');
+    await btn(hr, 'Save').click();
+    await wait(page, 2400);
+    const e1 = await entry();
+    ok(/^2026-12-12T18:50/.test(e1.happenedAt) && e1.time === '09:50' && e1.minutesEyesToUp === 68, 'happenedAt, time and minutesEyesToUp follow (as before) → ' + JSON.stringify({ happenedAt: e1.happenedAt, time: e1.time, min: e1.minutesEyesToUp }));
+    ok(/^2026-12-12T18:50/.test(e1.wake.upAt) && e1.wake.minutesBetween === 7.3, 'wake.upAt is 9:50 and wake.minutesBetween is 7.3 (from 9:42:40) → ' + JSON.stringify({ upAt: e1.wake.upAt, min: e1.wake.minutesBetween }));
+    ok(e1.wake.startedAt === e0.wake.startedAt && JSON.stringify(e1.wake.steps) === JSON.stringify(e0.wake.steps), 'the rest of the waking record is untouched');
+    hr = page.locator('[data-pr-hist-item]').filter({ hasText: 'Eyes open (the first time your eyes opened)' }).first();
+    const t = await hr.innerText();
+    ok(/Up \(when you got up\): 9:50 AM/.test(t) && /Waking flow 09:42 to 09:50 · 7\.3 min/.test(t) && !/09:42 to 09:46/.test(t), 'History shows 9:50 everywhere → ' + t.split('\n').filter(l => /Up \(|Waking flow/.test(l)).join(' | '));
+    await btn(page.locator('[data-nw-savedbar]'), 'Undo').click();
+    await wait(page, 2200);
+    const e2 = await entry();
+    ok(JSON.stringify(e2.wake) === JSON.stringify(e0.wake) && e2.happenedAt === e0.happenedAt, 'Undo puts all of it back → ' + JSON.stringify({ upAt: e2.wake.upAt, min: e2.wake.minutesBetween }));
+    await finish(ctx, '6d');
+  },
+
+  async '6e waking: a date-only edit moves its Brain Dump line too (5v9gbh)'() {
+    console.log('\n[6e. 5v9gbh: a waking entry moved from Dec 12 to Dec 11 with the same clock times: its capture follows (day and happenedAt)]');
+    const ctx = await openWaking12({ doc: false });
+    const { page } = ctx;
+    await btn(R(page), "I'm up and moving").click();
+    const box = page.locator('[data-pr-wake-did]');
+    await box.getByLabel('Up: when did you get up?').fill('2026-12-12T09:46');
+    await btn(box, 'Log it').click();
+    await wait(page, 2200);
+    const wakeCap = async () => (await cloud(page, 'dump_captures_2026_12')).entries.filter(c => c.tag === 'waking:')[0];
+    const c0 = await wakeCap();
+    ok(!!c0 && c0.day === '2026-12-12' && /^2026-12-12T18:46/.test(c0.happenedAt), 'logged: the capture is on Dec 12 at 9:46 → ' + JSON.stringify(c0 && { day: c0.day, happenedAt: c0.happenedAt }));
+    await page.getByRole('button', { name: 'Back to Today', exact: true }).click();
+    await page.getByRole('tab', { name: 'History' }).click();
+    await wait(page, 1200);
+    const hr = page.locator('[data-pr-hist-item]').filter({ hasText: 'Eyes open (the first time your eyes opened)' }).first();
+    await btn(hr, 'Edit').click();
+    await hr.getByLabel('Eyes open: date and time your eyes first opened').fill('2026-12-11T08:42');
+    await hr.getByLabel('Up: date and time you got up').fill('2026-12-11T09:46');
+    await btn(hr, 'Save').click();
+    await wait(page, 2600);
+    const moved = (await cloud(page, 'practice_log_2026_12_12')).entries.find(x => x.practiceId === 'waking-ladder');
+    ok(!!moved && /^2026-12-11T18:46/.test(moved.happenedAt) && moved.time === '09:46', 'the entry is dated Dec 11 now, same clock times → ' + JSON.stringify(moved && { happenedAt: moved.happenedAt, time: moved.time }));
+    const c1 = await wakeCap();
+    ok(c1.id === c0.id && c1.text === c0.text, 'the same capture, same words (the line has no date in it)');
+    ok(c1.day === '2026-12-11' && /^2026-12-11T18:46/.test(c1.happenedAt), 'the capture is on Dec 11 now: day and happenedAt → ' + JSON.stringify({ day: c1.day, happenedAt: c1.happenedAt }));
+    await btn(page.locator('[data-nw-savedbar]'), 'Undo').click();
+    await wait(page, 2400);
+    const c2 = await wakeCap();
+    ok(c2.day === '2026-12-12' && c2.happenedAt === c0.happenedAt, 'Undo: the capture is back on Dec 12 → ' + JSON.stringify({ day: c2.day, happenedAt: c2.happenedAt }));
+    await finish(ctx, '6e');
+  },
+
+  async '6f done marks: only real tags are skipped, so "laundry: Done" is done'() {
+    console.log('\n[6f. Done marks: a word and a colon is task text, not a tag; task:, note:, done:, class:, stagecraft:, geog:, work:, life:, private: are tags]');
+    const ctx = await openPage({ now: NOW });
+    const { page } = ctx;
+    const split = (s) => page.evaluate((x) => window.nwBrainDump.doneSplit(x), s);
+    const yes = ['laundry: Done', 'task: laundry: Done', 'laundry: done', 'Laundry:Done', 'task: wins: laundry: Done', 'buy milk: done', 'work: laundry: done', 'private: dentist: Done.',
+      ...['task', 'note', 'done', 'class', 'stagecraft', 'geog', 'work', 'life', 'private'].map(t => `${t}: buy milk - Done`)];
+    const no = ['task: done', 'note: done', 'work: private: done', 'done: Done', 'life:   done', 'task: laundry:', 'wins: done'];
+    for (const s of yes) ok((await split(s)) !== null, `done: "${s}"`);
+    for (const s of no) ok((await split(s)) === null, `not done: "${s}"`);
+    let d = await split('task: laundry: Done');
+    ok(d && d.head === 'task: laundry' && /done/i.test(d.mark), 'the head keeps the tag and the word: "task: laundry" → ' + JSON.stringify(d));
+    d = await split('laundry: Done');
+    ok(d && d.head === 'laundry', 'a leading word and colon with no tag: the head is "laundry" → ' + JSON.stringify(d));
+    const sh = await page.evaluate(() => window.nwBrainDump.shape('laundry: Done', 'task:', new Date('2026-11-29T22:18:00.000Z')).paras);
+    ok(sh.length === 1 && sh[0] === `task: laundry ${STAMP}: Done`, 'the stamp goes before the mark on the line the app writes → ' + JSON.stringify(sh));
+    await finish(ctx, '6f');
+  },
 };
 
 async function main() {

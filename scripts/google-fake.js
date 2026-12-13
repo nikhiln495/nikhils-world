@@ -10,6 +10,8 @@
 //   Docs batchUpdate: insertText, updateParagraphStyle, deleteContentRange inside one paragraph ('deleteText'), or whole paragraphs
 //   ('deleteParagraph'; any other range that reaches a newline is recorded as 'FORBIDDEN' and not applied), updateTextStyle with a link ('link'). Headings get a
 //   headingId (h.fake1, …) as the real API gives one.
+//   A paras entry with `table: true` is a table (a structural element, not a paragraph): it takes up `text.length + 1` indices, comes back
+//   from a read as `{ table }` with no `paragraph`, and any deleteContentRange that overlaps it is recorded as 'FORBIDDEN' (reason 'table') and not applied.
 const SHEET_ID = 'FAKE_SHEET_ID_0123456789abcdef';
 const DOC_ID = 'FAKE_DOC_ID_0123456789';
 
@@ -103,6 +105,7 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
     const out = [{ startIndex: 0, endIndex: 1, sectionBreak: {} }];
     d.paras.forEach(p => {
       const end = at + p.text.length + 1;
+      if (p.table) { out.push({ startIndex: at, endIndex: end, table: { rows: 1, columns: 1 } }); at = end; return; }
       // A heading gets a stable headingId, as the real Docs API gives one (for #heading= links).
       const style = p.style || 'NORMAL_TEXT';
       if (/^HEADING_/.test(style) && !p.headingId) p.headingId = 'h.fake' + (F.nextHeading = (F.nextHeading || 0) + 1);
@@ -189,7 +192,9 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
         if (r.updateParagraphStyle) { applyStyle(d, r.updateParagraphStyle.range.startIndex, r.updateParagraphStyle.range.endIndex, r.updateParagraphStyle.paragraphStyle.namedStyleType); F.writes.push({ api: 'docs', doc: d.id, kind: 'style', range: r.updateParagraphStyle.range, style: r.updateParagraphStyle.paragraphStyle.namedStyleType }); }
         if (r.deleteContentRange) {
           const rg = r.deleteContentRange.range;
-          if (applyDelete(d, rg.startIndex, rg.endIndex)) F.writes.push({ api: 'docs', doc: d.id, kind: 'deleteText', range: rg });
+          let a = 1; const hitsTable = d.paras.some(p => { const s0 = a, e0 = a + p.text.length + 1; a = e0; return p.table && s0 < rg.endIndex && e0 > rg.startIndex; });
+          if (hitsTable) F.writes.push({ api: 'docs', doc: d.id, kind: 'FORBIDDEN', reason: 'table', r });
+          else if (applyDelete(d, rg.startIndex, rg.endIndex)) F.writes.push({ api: 'docs', doc: d.id, kind: 'deleteText', range: rg });
           else if (applyDeleteParas(d, rg.startIndex, rg.endIndex)) F.writes.push({ api: 'docs', doc: d.id, kind: 'deleteParagraph', range: rg });
           else F.writes.push({ api: 'docs', doc: d.id, kind: 'FORBIDDEN', r });
         }

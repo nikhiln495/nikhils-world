@@ -375,7 +375,7 @@ last thing on the line, as he types it and as the NW Inbox Consolidator writes i
 
 Reading a done mark is **case-insensitive and needs no dash**; the app still writes ` - DONE`. This is the rule for the app
 (`nwIsDoneLine`, `nwDoneSplit`, the stamp placement, Mark DONE, the Ledger match) and for NW Inbox (`Consolidate.gs`, `BdSend.gs`),
-which keep their own copy. A line is done when, after any tags at the start (`task:`, `wins:` …), it has a non-empty head and then one of
+which keep their own copy. A line is done when, after any tags at the start (only real tags: `task:`, `note:`, `done:`, `class:`, `stagecraft:`, `geog:`, `work:`, `life:`, `private:`, `wins:`, `confidential:`, and the app's own line tags `joy:`, `waking:`, `predict:`, `wrong:`, `edit:`; any other word and a colon, as in `laundry: Done`, is the task's own text), it has a non-empty head and then one of
 these at its very end (a trailing `.` or `!` is allowed after a word mark):
 
 1. a check mark: `✓ ✔ ✅ ☑` (with or without the variation selector), after the head or joined to it;
@@ -392,6 +392,7 @@ The stamp goes before the mark (`<head> (from Nikhil's World, 1:18 PM)<mark as t
 | --- | --- |
 | `task: buy milk done`, `task: buy milk - Done`, `buy milk-DONE`, `buy milk (done)`, `buy milk [done]` | yes |
 | `buy milk: done`, `buy milk, done`, `buy milk/done`, `buy milk ✅`, `buy milk✔️`, `buy milk done!` | yes |
+| `laundry: Done`, `task: laundry: Done` | yes (`laundry:` is not a tag) |
 | `recycled toilet paper roll - done`, `opened new wet wipes - done`, `fixed bathroom trash to accommodate more tp - DONE` | yes |
 | `task: get the report done`, `get it done`, `have it done`, `it has to be done`, `call Priya when I'm done` | no |
 | `buy milk`, `buy milk undone`, `done`, `task: done`, `buy milk done today`, `buy milk ✅ later` | no |
@@ -405,7 +406,7 @@ A `task:` capture with two or more lines is one paragraph per line by default (t
 Before saving, the Dump panel shows the count (`3 tasks` / `1 task`) with a switch: **Each line a task** / **All one task**. No AI counts.
 The choice is stored on the capture as `taskSplit: "one"` (absent or `""` = each line a task); the same switch is in the capture's edit, and
 changing it works like any edit (Doc paragraphs found by exact text, then replaced, added or, since Dec 12, removed). A one-task capture is
-sent as one task: lines joined by the soft line break, one stamp at the end; Mark DONE adds ` - DONE` to the whole text. Other tags
+sent as one task, **however many lines or characters it has (never a paste, so it can always be changed in the Doc later)**: lines joined by the soft line break, one stamp at the end; Mark DONE adds ` - DONE` to the whole text. Other tags
 (`done:`, `wins:`) still split by line.
 
 **Paste links (Nov 30, 2026).** A paste sent from now on starts in the Pastes doc with its own heading (`paste (from

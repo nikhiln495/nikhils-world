@@ -10898,6 +10898,11 @@ function PracticeEntryEdit({ e, dayKey, index, onSave, onClose }) {
           const mins = Math.round((Date.parse(upAt) - Date.parse(eyesAt)) / 60000);
           if (Number.isFinite(mins) && (e.minutesEyesToUp != null || f.eyes !== eyesStart)) patch.minutesEyesToUp = mins;
         }
+        // A waking entry's own record of the flow (wake.upAt, wake.minutesBetween) follows the Up time, so History never shows two different Up times (Dec 12, 5v9gbh).
+        if (patch.happenedAt && e.wake && typeof e.wake === 'object' && Number.isFinite(Date.parse(patch.happenedAt))) {
+          const startedMs = e.wake.startedAt ? Date.parse(e.wake.startedAt) : NaN;
+          patch.wake = { ...e.wake, upAt: patch.happenedAt, minutesBetween: Number.isFinite(startedMs) ? Math.round((Date.parse(patch.happenedAt) - startedMs) / 6000) / 10 : null };
+        }
         if (pred || Array.isArray(e.tags)) patch.tags = (f.tags || '').split(',').map(x => x.trim()).filter(Boolean);
         // The ratings (Dec 11, his Dec 7 ask 2a95fc): changed only when he changed them; tapping the picked number clears it.
         if (pred) for (const k of ['before', 'after']) { const v = f[k] !== undefined ? f[k] : (e[k] ?? null); if (v !== (e[k] ?? null)) patch[k] = v; }
@@ -13316,7 +13321,9 @@ async function pSaveHistoryRep(dayKey, ref, patch, original, onChange) {
     const lines = [];
     if (original.bd && original.practiceId === 'prediction-log' && (patch.prediction !== undefined || patch.happenedAt || nwPredictLine(merged) !== nwPredictLine(original))) lines.push({ id: original.bd, tag: 'predict:', text: nwPredictLine(merged), was: nwPredictLine(original), day: lineDay, happenedAt: patch.happenedAt });
     if (original.outcomeBd && ['after', 'myNote'].some(k => patch[k] !== undefined) && nwOutcomeLine(merged) !== nwOutcomeLine(original)) lines.push({ id: original.outcomeBd, tag: 'predict outcome:', text: nwOutcomeLine(merged), was: nwOutcomeLine(original), day: original.outcomeAt ? pLocalISO(new Date(original.outcomeAt)) : lineDay, happenedAt: original.outcomeAt });
-    if (original.bd && nwIsWakeUp(original) && nwWakingLine(merged) !== nwWakingLine(original)) lines.push({ id: original.bd, tag: 'waking:', text: nwWakingLine(merged), was: nwWakingLine(original), day: lineDay, happenedAt: patch.happenedAt || original.happenedAt });
+    // The line has clock times and no date, so a date-only change (same times, another day) must also reach the capture (Dec 12, 5v9gbh).
+    const wakeMoved = !!patch.happenedAt && patch.happenedAt !== original.happenedAt;
+    if (original.bd && nwIsWakeUp(original) && (wakeMoved || nwWakingLine(merged) !== nwWakingLine(original))) lines.push({ id: original.bd, tag: 'waking:', text: nwWakingLine(merged), was: nwWakingLine(original), day: lineDay, happenedAt: patch.happenedAt || original.happenedAt });
     if (lines.length) await nwCapEnsureMonths(lineDay, original.at, original.outcomeAt);
     const snaps = lines.map(l => nwDumpLineSnap(l.id));
     lines.forEach(l => nwDumpLineEdit(l.id, l.tag, l.text, l.day, l.happenedAt));
@@ -14666,12 +14673,17 @@ const D_LINE_BREAK = '\u000b';
 // ends a phrase ("get it done", "when I'm done", "have it done", "be done"): the phrase words are in this one list, and a line whose last
 // clause has one of them before "done" ("get the report done") is not done either. The app itself still writes " - DONE".
 const D_DONE_PHRASE_WORDS = ['get', 'have', 'be', "when I'm"];
+// The tags that can stand in front of a line (Dec 12, Codex review): the Brain Dump tags and the tags the app writes on its own lines. Only these are skipped before a
+// done mark is looked for; "laundry:" is not a tag, so "laundry: Done" is a done task.
+const D_LEAD_TAGS = ['task', 'note', 'done', 'class', 'stagecraft', 'geog', 'work', 'life', 'private', 'wins', 'confidential', 'joy', 'waking', 'predict', 'wrong', 'edit'];
+const D_LEAD_TAGS_RE = new RegExp('^\\s*(?:(?:' + D_LEAD_TAGS.join('|') + '):\\s*)+', 'i');
 const D_DONE_PHRASE_RE = new RegExp('(?:^|\\s)(?:' + D_DONE_PHRASE_WORDS.map(w => w.replace(/[^\w\s']/g, '\\$&').replace(/\s+/g, '\\s+')).join('|') + ')(?:\\s|$)', 'i');
 // → { head, mark } (the line without its mark, and the mark with the space or punctuation that leads into it), or null.
 function nwDoneSplit(line) {
   const full = String(line == null ? '' : line).replace(/\s+$/, '');
   // The tags in front ("task: ", "task: wins: ") are never part of a mark, and something must be done: "task: done" is not a done task.
-  const lead = /^\s*(?:[a-z]+:\s*)+/i.exec(full), skip = lead ? lead[0].length : 0, body = full.slice(skip);
+  // Only real tags are skipped (D_LEAD_TAGS); any other word and a colon ("laundry: Done") is the task's own text.
+  const lead = D_LEAD_TAGS_RE.exec(full), skip = lead ? lead[0].length : 0, body = full.slice(skip);
   const m = /^([\s\S]*?)(\s*[✓✔✅☑]\uFE0F?)$/.exec(body)
     || /^([\s\S]*?)(\s*(?:\(\s*done\s*[.!]?\s*\)|\[\s*done\s*[.!]?\s*\])\s*[.!]?)$/i.exec(body)
     || /^([\s\S]*?)(\s*[-–—]\s*done\s*[.!]?)$/i.exec(body)
@@ -14687,7 +14699,7 @@ function nwDoneSplit(line) {
 const nwIsDoneLine = (line) => !!nwDoneSplit(line);
 // What a capture becomes: { paras, paste }.
 //  • task:, done:, wins: — one paragraph per line, each with the tags; the stamp once, after the last line. (A task: capture that is
-//    "All one task" — a pasted block by default — is treated like the next case.)
+//    "All one task" — a pasted block by default — is always one paragraph, the lines kept as soft line breaks, however long: never a paste.)
 //  • anything else up to 12 lines and 1,500 characters — one paragraph: the tag once, the lines kept (soft line breaks), the stamp once.
 //    A line that starts with a name and a colon ("Corky:", "Me:") is its own line, never joined to another.
 //  • longer — a paste: the full text goes to "Brain Dump Pastes <Mon YYYY>"; the Brain Dump gets one pointer line.
@@ -14700,8 +14712,10 @@ function nwDumpShape(text, tag, d = new Date(), words, cascade = false, one = fa
   // A `wins:` line the app wrote ends in its kind in brackets, "(done)" for the kind Done: that is not a done mark (Dec 12, Wins tab).
   const winKindEnd = nwTagList(tag).includes('wins:') && !nwTagList(tag).includes('task:') && /\((?:done|handled|progress|relief|prediction|win)\)$/.test(lines[lines.length - 1]);
   const stamped = (body) => { const m = winKindEnd ? null : nwDoneSplit(body); return m ? `${m.head} ${sfx}${m.mark}` : `${body} ${sfx}`; };
-  // `one` (Dec 12, feedback bappsk): a task: capture he marked "All one task" is one paragraph like any other tag (a pasted block of texts).
-  if (!(one && nwTagList(tag).includes('task:')) && nwTagList(tag).some(x => D_SPLIT_TAGS.includes(x))) return { paras: lines.map((x, i) => (i === lines.length - 1 ? stamped(`${t}${x}`) : `${t}${x}`)), paste: null };
+  // `one` (Dec 12, feedback bappsk): a task: capture he marked "All one task" is one paragraph, however many lines or characters it has: it
+  // is never a paste (a paste cannot be changed in the Doc afterwards, so "Each line a task" would be refused).
+  if (one && nwTagList(tag).includes('task:')) return { paras: [stamped(`${t}${lines.join(D_LINE_BREAK)}`)], paste: null };
+  if (nwTagList(tag).some(x => D_SPLIT_TAGS.includes(x))) return { paras: lines.map((x, i) => (i === lines.length - 1 ? stamped(`${t}${x}`) : `${t}${x}`)), paste: null };
   if (cascade && lines.some(x => /^task:/i.test(x))) {
     const paras = lines.map((line, i) => i === 0 && !/^task:/i.test(line) ? t + line : line);
     paras[paras.length - 1] = stamped(paras[paras.length - 1]);
@@ -14951,8 +14965,10 @@ const nwCapShapeParas = (c) => {
 };
 const nwCapSentParas = (c) => (Array.isArray(c.sentParas) ? c.sentParas : nwCapShapeParas(c).paras);
 const nwCapEditsMine = () => { const me = nwCapMe(); return nwCaptures().filter(c => c.docEdit && c.docEdit.status === 'waiting' && (c.onlyHere || c.docEdit.dev === me)); };
-// Top-level paragraphs of a Doc: { n, start, end, text } (text without its newline).
-const nwDocParaList = (doc) => ((doc.body && doc.body.content) || []).filter(el => el.paragraph).map((el, n) => ({
+// Top-level paragraphs of a Doc: { n, start, end, text } (text without its newline). `n` counts every top-level element (a table, a
+// table of contents or a section break takes a number too, though it is not listed), so two paragraphs with something between them
+// are not numbered one after the other (Dec 12, Codex review of 24c1zd).
+const nwDocParaList = (doc) => ((doc.body && doc.body.content) || []).map((el, n) => ({ el, n })).filter(({ el }) => el.paragraph).map(({ el, n }) => ({
   n, start: el.startIndex, end: el.endIndex, headingId: (el.paragraph.paragraphStyle || {}).headingId || null, text: (el.paragraph.elements || []).map(e => (e.textRun && e.textRun.content) || '').join('').replace(/\n$/, ''),
 }));
 // A link to a paste's own heading in the Pastes doc (Google Docs opens it at that heading), read back after it was written.
@@ -14990,7 +15006,8 @@ async function nwDumpEditDoc(c) {
       if (hits.length > 1) return { changed: false, why: `${hits.length} paragraphs in the Doc have these exact words and time stamp, so the app cannot tell which one it wrote` };
       pos.push(hits[0]);
     }
-    if (pos.some((p, i) => p.n !== pos[0].n + i)) return { changed: false, why: 'its lines are no longer next to each other in the Doc' };
+    // Next to each other: no other element between them (n), and no gap in the Doc's own positions (start = the end of the one before).
+    if (pos.some((p, i) => p.n !== pos[0].n + i || (i > 0 && p.start !== pos[i - 1].end))) return { changed: false, why: 'its lines are no longer next to each other in the Doc' };
     const requests = [];
     const last = pos[pos.length - 1];
     // One more line: new paragraphs right after the last one (inserted before its newline, so nothing is joined).
@@ -16673,6 +16690,22 @@ function nwDumpLineTakeBack(id) {
   if (c?.status === 'device') return nwCapMark(c, { status: 'removed' });
   return false;
 }
+// The status a line has now, to give back after a take-back is undone ('' when there is no line, or it cannot be taken back).
+const nwDumpLineStatus = (id) => (id && nwCaptures().find(x => x.id === id)?.status) || '';
+// Undo of a take-back (Remove, then Undo): the line goes back to the status it had (a waiting line is sent after all). Takes back nothing
+// that is not "removed" now. Resolves to where it was saved, or false.
+async function nwDumpLineBringBack(id, status) {
+  if (!id || !status) return false;
+  const dev = nwCapDevice().find(x => x && x.id === id && x.status === 'removed');
+  if (dev) return nwCapDeviceSet(nwCapDevice().map(x => (x && x.id === id ? { ...x, status, u: Date.now() } : x))) ? 'device-only' : false;
+  for (const [month, list] of Object.entries(NWC.cloud)) {
+    if (!(list || []).some(x => x && x.id === id && x.status === 'removed' && !x.deleted)) continue;
+    const where = await nwCapUpdate(month, (l) => l.map(x => (x && x.id === id && x.status === 'removed' ? { ...x, status } : x)));
+    if (nwGoogleOnline() && window.nwGoogle && window.nwGoogle.token()) nwDumpSendWaiting().catch(() => {});
+    return where;
+  }
+  return false;
+}
 // An edit: a line not sent yet is changed; a line already sent gets "edit: <new text>" under that entry's day.
 // The linked capture as it is before an edit (its words, day and time), so Undo can put it back exactly.
 function nwDumpLineSnap(id) {
@@ -17566,10 +17599,11 @@ function WinRow({ j, onChanged }) {
   const remove = wrap(async () => {
     try {
       const back = { ...j }; delete back.iso; delete back.mk;
+      const lineWas = nwDumpLineStatus(j.bd);
       const d = await pUpdate(P_KEYS.joy(mk), null, (x) => { x.entries = (x.entries || []).filter(e => e.id !== j.id); return x; });
       await nwDumpLineTakeBack(j.bd);
       window.nwShowBar({ tab: 'wins', mode: 'saved', what: `Removed: ${j.what.slice(0, 40)}`, where: pWhere.get(d) || 'cloud', ref: { id: j.id, what: 'Win' },
-        undo: async () => { const r = await pUpdate(P_KEYS.joy(mk), null, (x) => { x.entries = [...(x.entries || []), { ...back }]; return x; }); onChanged(); return pWhere.get(r) || 'cloud'; } });
+        undo: async () => { const r = await pUpdate(P_KEYS.joy(mk), null, (x) => { x.entries = [...(x.entries || []), { ...back }]; return x; }); if (lineWas === 'device') await nwDumpLineBringBack(j.bd, lineWas).catch(() => {}); onChanged(); return pWhere.get(r) || 'cloud'; } });
       onChanged();
     } catch (e) { setErr(e.message); }
   });
