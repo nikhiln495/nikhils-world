@@ -10899,10 +10899,7 @@ function PracticeEntryEdit({ e, dayKey, index, onSave, onClose }) {
           if (Number.isFinite(mins) && (e.minutesEyesToUp != null || f.eyes !== eyesStart)) patch.minutesEyesToUp = mins;
         }
         // A waking entry's own record of the flow (wake.upAt, wake.minutesBetween) follows the Up time, so History never shows two different Up times (Dec 12, 5v9gbh).
-        if (patch.happenedAt && e.wake && typeof e.wake === 'object' && Number.isFinite(Date.parse(patch.happenedAt))) {
-          const startedMs = e.wake.startedAt ? Date.parse(e.wake.startedAt) : NaN;
-          patch.wake = { ...e.wake, upAt: patch.happenedAt, minutesBetween: Number.isFinite(startedMs) ? Math.round((Date.parse(patch.happenedAt) - startedMs) / 6000) / 10 : null };
-        }
+        if (patch.happenedAt && e.wake && typeof e.wake === 'object' && Number.isFinite(Date.parse(patch.happenedAt))) patch.wake = nwWakeFollowUp(e.wake, e.happenedAt || e.wake.upAt || e.at, patch.happenedAt);
         if (pred || Array.isArray(e.tags)) patch.tags = (f.tags || '').split(',').map(x => x.trim()).filter(Boolean);
         // The ratings (Dec 11, his Dec 7 ask 2a95fc): changed only when he changed them; tapping the picked number clears it.
         if (pred) for (const k of ['before', 'after']) { const v = f[k] !== undefined ? f[k] : (e[k] ?? null); if (v !== (e[k] ?? null)) patch[k] = v; }
@@ -11876,6 +11873,23 @@ const P_EYES_CHOICES = [
 ];
 // One record per step shown: number in the queue (as "Step N of M" says), exact text, source practice, first
 // time shown, last outcome (done | skipped | back | tried-another) with its time, and every event with its time.
+// The flow's own record after Up is corrected (Dec 12, 5v9gbh). A correction to another day moves the whole record by whole days (the flow
+// happened that day), so the flow never starts after Up; a correction within the day moves only Up. The minutes are never negative: when Up
+// is before the flow's start they are null.
+function nwWakeFollowUp(wake, oldUpIso, newUpIso) {
+  const oldUp = new Date(oldUpIso), newUp = new Date(newUpIso);
+  const dayOf = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+  const days = Number.isFinite(oldUp.getTime()) ? Math.round((dayOf(newUp) - dayOf(oldUp)) / 864e5) : 0;
+  const mv = (iso) => { if (!iso || !days) return iso; const d = new Date(iso); if (Number.isNaN(d.getTime())) return iso; d.setDate(d.getDate() + days); return d.toISOString(); };
+  const out = { ...wake, startedAt: mv(wake.startedAt), upAt: newUpIso };
+  if (days) {
+    if (Array.isArray(wake.steps)) out.steps = wake.steps.map(st => ({ ...st, shownAt: mv(st.shownAt), at: mv(st.at), ...(Array.isArray(st.trail) ? { trail: st.trail.map(t => ({ ...t, t: mv(t.t) })) } : {}) }));
+    if (Array.isArray(wake.sleeps)) out.sleeps = wake.sleeps.map(x => ({ ...x, at: mv(x.at), ...(x.backAt ? { backAt: mv(x.backAt) } : {}) }));
+  }
+  const diff = out.startedAt ? Date.parse(newUpIso) - Date.parse(out.startedAt) : NaN;
+  out.minutesBetween = Number.isFinite(diff) && diff >= 0 ? Math.round(diff / 6000) / 10 : null;
+  return out;
+}
 function pWakeRecord(rec, upAt) {
   const by = new Map();
   (rec.ev || []).forEach(e => {
@@ -14970,6 +14984,8 @@ const nwCapEditsMine = () => { const me = nwCapMe(); return nwCaptures().filter(
 // are not numbered one after the other (Dec 12, Codex review of 24c1zd).
 const nwDocParaList = (doc) => ((doc.body && doc.body.content) || []).map((el, n) => ({ el, n })).filter(({ el }) => el.paragraph).map(({ el, n }) => ({
   n, start: el.startIndex, end: el.endIndex, headingId: (el.paragraph.paragraphStyle || {}).headingId || null, text: (el.paragraph.elements || []).map(e => (e.textRun && e.textRun.content) || '').join('').replace(/\n$/, ''),
+  // Only text: a photo, a footnote mark or any other inline item takes an index but has no text, so a range worked out from the text would cut it (Dec 12, Codex review).
+  plain: (el.paragraph.elements || []).every(e => e.textRun) && (el.endIndex - el.startIndex) === (el.paragraph.elements || []).map(e => (e.textRun && e.textRun.content) || '').join('').length,
 }));
 // A link to a paste's own heading in the Pastes doc (Google Docs opens it at that heading), read back after it was written.
 // Only when exactly one heading has its words; otherwise a link to the Pastes doc itself.
@@ -15008,6 +15024,9 @@ async function nwDumpEditDoc(c) {
     }
     // Next to each other: no other element between them (n), and no gap in the Doc's own positions (start = the end of the one before).
     if (pos.some((p, i) => p.n !== pos[0].n + i || (i > 0 && p.start !== pos[i - 1].end))) return { changed: false, why: 'its lines are no longer next to each other in the Doc' };
+    // Nothing but text is ever cut: a paragraph that is deleted or rewritten must hold only text (no photo or other item added in the Doc).
+    const touched = pos.filter((p, i) => i >= to.length || p.text !== to[i]);
+    if (touched.some(p => !p.plain)) return { changed: false, why: 'a line it would change now has a photo or another item that is not text in it' };
     const requests = [];
     const last = pos[pos.length - 1];
     // One more line: new paragraphs right after the last one (inserted before its newline, so nothing is joined).

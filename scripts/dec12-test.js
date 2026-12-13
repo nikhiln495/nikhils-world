@@ -962,6 +962,8 @@ const checks = {
     await wait(page, 2600);
     const moved = (await cloud(page, 'practice_log_2026_12_12')).entries.find(x => x.practiceId === 'waking-ladder');
     ok(!!moved && /^2026-12-11T18:46/.test(moved.happenedAt) && moved.time === '09:46', 'the entry is dated Dec 11 now, same clock times → ' + JSON.stringify(moved && { happenedAt: moved.happenedAt, time: moved.time }));
+    ok(moved.wake.minutesBetween === 3.3 && /^2026-12-11T18:42:40/.test(moved.wake.startedAt) && /^2026-12-11T18:46/.test(moved.wake.upAt), 'the flow record moved a day with Up: it starts Dec 11 9:42:40, Up 9:46, 3.3 minutes, never negative → ' + JSON.stringify({ startedAt: moved.wake.startedAt, upAt: moved.wake.upAt, min: moved.wake.minutesBetween }));
+    ok(moved.wake.steps.every(st => !st.shownAt || /^2026-12-11T/.test(st.shownAt)), 'and so did each step\'s time');
     const c1 = await wakeCap();
     ok(c1.id === c0.id && c1.text === c0.text, 'the same capture, same words (the line has no date in it)');
     ok(c1.day === '2026-12-11' && /^2026-12-11T18:46/.test(c1.happenedAt), 'the capture is on Dec 11 now: day and happenedAt → ' + JSON.stringify({ day: c1.day, happenedAt: c1.happenedAt }));
@@ -989,6 +991,72 @@ const checks = {
     const sh = await page.evaluate(() => window.nwBrainDump.shape('laundry: Done', 'task:', new Date('2026-11-29T22:18:00.000Z')).paras);
     ok(sh.length === 1 && sh[0] === `task: laundry ${STAMP}: Done`, 'the stamp goes before the mark on the line the app writes → ' + JSON.stringify(sh));
     await finish(ctx, '6f');
+  },
+
+  async '6g shrink: a photo added in the Doc to a line that would go is never cut'() {
+    console.log('\n[6g. Codex review: A and B sent; he put a photo at the end of B in the Doc; editing down to A must not delete the photo]');
+    const IMG = '￼';                                                 // stands for the inline photo: one index, no text
+    const paras = [{ text: HEAD, style: 'HEADING_1' }, { text: 'task: TEST A' }, { text: `task: TEST B ${STAMP}${IMG}`, image: true }];
+    const fake = fakeWith(paras);
+    const ctx = await openHistory({ fakeFirestore: seedCaps([cap({ text: 'TEST A\nTEST B', tag: 'task:' })]), token: true, google: fake.handler });
+    const { page } = ctx;
+    await editText(page, histRow(page, 'TEST A'), 'TEST A');
+    ok(fake.doc.paras.length === 3 && fake.doc.paras[2].image && forbidden(fake) === 0 && fake.writes.filter(w => w.api === 'docs').length === 0, 'the photo line is still there and nothing was written to the Doc → ' + JSON.stringify(docTexts(fake)));
+    const c = await capOf(page, 'd_test1');
+    ok(c.text === 'TEST A' && c.docEdit && c.docEdit.status === 'not-changed' && /photo/.test(c.docEdit.why || ''), 'the capture says why the Doc was left alone → ' + JSON.stringify(c.docEdit));
+    await finish(ctx, '6g');
+    // A rewrite of a line that holds a photo is refused too; a photo in a line that stays as it is does not stop the edit.
+    const fake2 = fakeWith([{ text: HEAD, style: 'HEADING_1' }, { text: `task: TEST A${IMG}`, image: true }, { text: `task: TEST B ${STAMP}${IMG}`, image: true }]);
+    const ctx2 = await openHistory({ fakeFirestore: seedCaps([cap({ text: 'TEST A\nTEST B', tag: 'task:' })]), token: true, google: fake2.handler });
+    await editText(ctx2.page, histRow(ctx2.page, 'TEST A'), 'TEST A\nTEST B changed');
+    ok(forbidden(fake2) === 0 && fake2.writes.filter(w => w.api === 'docs').length === 0 && fake2.doc.paras.every(p => !p.text.includes('changed')), 'rewriting a line that holds a photo is refused → ' + JSON.stringify(docTexts(fake2)));
+    await finish(ctx2, '6g (rewrite)');
+    const fake3 = fakeWith([{ text: HEAD, style: 'HEADING_1' }, { text: `task: TEST A${IMG}`, image: true }, { text: 'task: TEST B' }, { text: `task: TEST C ${STAMP}` }]);
+    const ctx3 = await openHistory({ fakeFirestore: seedCaps([cap({ text: 'TEST A\nTEST B\nTEST C', tag: 'task:' })]), token: true, google: fake3.handler });
+    await editText(ctx3.page, histRow(ctx3.page, 'TEST A'), 'TEST A\nTEST B');
+    ok(forbidden(fake3) === 0 && JSON.stringify(docTexts(fake3)) === JSON.stringify([HEAD, `task: TEST A${IMG}`, `task: TEST B ${STAMP}`]), 'a photo in a line that is not changed stays, and the shrink still happens → ' + JSON.stringify(docTexts(fake3)));
+    await finish(ctx3, '6g (untouched photo line)');
+  },
+
+  async '6h waking: correcting Up to the next day, or before the flow started, never gives negative minutes'() {
+    console.log('\n[6h. Codex review of 5v9gbh: the flow record follows a date correction either way; Up before the flow started has no minutes]');
+    const ctx = await openWaking12({ doc: false });
+    const { page } = ctx;
+    await btn(R(page), "I'm up and moving").click();
+    const box = page.locator('[data-pr-wake-did]');
+    await box.getByLabel('Up: when did you get up?').fill('2026-12-12T09:46');
+    await btn(box, 'Log it').click();
+    await wait(page, 2200);
+    await page.getByRole('button', { name: 'Back to Today', exact: true }).click();
+    await page.getByRole('tab', { name: 'History' }).click();
+    await wait(page, 1200);
+    const entry = async () => (await cloud(page, 'practice_log_2026_12_12')).entries.find(x => x.practiceId === 'waking-ladder');
+    const hrow = () => page.locator('[data-pr-hist-item]').filter({ hasText: 'Eyes open (the first time your eyes opened)' }).first();
+    const e0 = await entry();
+    // Up to the next day (Dec 13), same clock times.
+    let hr = hrow();
+    await btn(hr, 'Edit').click();
+    await hr.getByLabel('Eyes open: date and time your eyes first opened').fill('2026-12-13T08:42');
+    await hr.getByLabel('Up: date and time you got up').fill('2026-12-13T09:46');
+    await btn(hr, 'Save').click();
+    await wait(page, 2600);
+    let e = await entry();
+    ok(e.wake.minutesBetween === 3.3 && /^2026-12-13T18:42:40/.test(e.wake.startedAt) && /^2026-12-13T18:46/.test(e.wake.upAt), 'next day: the flow record moves with Up, 3.3 minutes → ' + JSON.stringify({ startedAt: e.wake.startedAt, upAt: e.wake.upAt, min: e.wake.minutesBetween }));
+    ok(e.wake.steps.every(st => !st.shownAt || /^2026-12-13T/.test(st.shownAt)), 'and so do the step times');
+    await btn(page.locator('[data-nw-savedbar]'), 'Undo').click();
+    await wait(page, 2200);
+    e = await entry();
+    ok(JSON.stringify(e.wake) === JSON.stringify(e0.wake), 'Undo gives back the flow record exactly');
+    // Up earlier than the flow's start, the same day: no negative minutes.
+    hr = hrow();
+    await btn(hr, 'Edit').click();
+    await hr.getByLabel('Up: date and time you got up').fill('2026-12-12T09:30');
+    await btn(hr, 'Save').click();
+    await wait(page, 2600);
+    e = await entry();
+    ok(/^2026-12-12T18:30/.test(e.wake.upAt) && e.wake.minutesBetween === null && e.wake.startedAt === e0.wake.startedAt, 'Up before the flow started: Up follows, the minutes are empty, the start stays → ' + JSON.stringify({ upAt: e.wake.upAt, min: e.wake.minutesBetween }));
+    ok(!/-\d/.test(await hrow().innerText().then(t => (t.match(/Waking flow[^\n]*/) || [''])[0])), 'History shows no negative number');
+    await finish(ctx, '6h');
   },
 };
 
