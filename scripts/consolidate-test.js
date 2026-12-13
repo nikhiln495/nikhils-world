@@ -1791,6 +1791,140 @@ t('CL9 (Codex, Ledger lifecycle). a corrected update changed to "ignore" takes i
   setCorrect(env, () => true, 'ignore'); env.go();
   ok(dent() === 'old note', 'changed to ignore: the comment is taken back → ' + JSON.stringify(dent()) + ' / ' + env.rows()[0].Went_To);
 });
+// ───────────────────────── Codex's second review (of 2da7a3a), its exact scenarios. Each was run first on 2da7a3a and failed. ─────────────────────────
+const LOGI = (h) => LOG_HEAD.indexOf(h);
+const logTab = (env) => env.gs[env.logId()].tabs.Log;
+// A plan saved before Dec 12: the same plan without its Ledger keys.
+const stripKeys = (env, pred) => logTab(env).slice(1).forEach((r, i) => { if (!pred(env.rows()[i])) return; const p = JSON.parse(r[LOGI('Plan')]); if (p.where && p.where.ledger) delete p.where.ledger.keys; r[LOGI('Plan')] = JSON.stringify(p); });
+const setRow = (env, pred, o) => { const L = env.ledger(), h = L[0]; L.forEach((r, i) => { if (!i) return; const obj = {}; h.forEach((k, j) => { obj[k] = r[j] && typeof r[j] === 'object' ? r[j].v : r[j]; }); if (pred(obj)) Object.keys(o).forEach(k => { r[h.indexOf(k)] = o[k]; }); }); };
+const dentistUpdate = (o) => item(Object.assign({ kind: 'task_update', confidence: 0.9, quote: 'the dentist moved my visit to Friday', summary: 'Friday', match_tasks: ['Book the dentist'] }, o || {}));
+const dentistBd = (env) => env.setBd([{ h: TODAY }, "the dentist moved my visit to Friday (from Nikhil's World, 12:06 PM)"]);
+const dentistOf = (env) => env.ledgerObjs().find(r => /dentist/i.test(r.Parent_Task) || r.Trello_Id === 'T2');
+t('R2L1 (Codex 2, Ledger 1). a dry-run plan saved without keys is never replayed: going live marks it stale, writes nothing, and plans it again from its source with keys', () => {
+  const env = cEnv({ dry: true }).setup();
+  env.setBd([{ h: TODAY }, "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)"]);
+  env.say(/renewed the passport/, [passport()]);
+  env.go();
+  stripKeys(env, () => true);
+  // Since the plan, Step 1 of "Renew passport" was replaced by a Step 2 under the same task (the only row left).
+  setRow(env, o => o.Parent_Task === 'Renew passport', { Step_Num: 'Step 2', Step_Action: 'Book the photo appointment' });
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  const pass = () => env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport');
+  ok(pass().Done === false && pass().Completed_At === '', 'going live: Step 2 is not marked done from the old plan');
+  const rows = env.rows(), old = rows[0], again = rows.filter(r => r.Item_Id === old.Item_Id && r !== old);
+  ok(old.Status === 'stale' && /no Ledger keys/.test(old.Went_To), 'the old row is stale, with the reason → ' + old.Status + ' / ' + old.Went_To);
+  ok(again.length === 1 && again[0].Status === 'dry-run' && planOfRow(env, again[0]).where.ledger.keys.length === 1, 'the item is planned again from its source, with a key → ' + (again[0] && again[0].Went_To));
+  ok(/filed after/.test(again[0].Went_To), '...and the new row says when it will be filed → ' + again[0].Went_To);
+  env.advance(3600000); env.go();
+  ok(pass().Done === false, 'an hour later it still waits (time to look)');
+  env.advance(24 * 3600000); env.go();
+  ok(pass().Done === true && env.rows().find(r => r.Item_Id === old.Item_Id && r.Status === 'filed'), 'after the wait, the new plan is filed on the row it named');
+  ok(env.rows()[0].Status === 'stale', 'the old row stays stale (kept)');
+});
+t('R2L2 (Codex 2, Ledger 2). a corrected item uses its saved key: the dentist card was replaced, Correct_To "done" marks nothing', () => {
+  const env = cEnv({ dry: true, rows: trelloRows(), head: TRH }).setup();
+  dentistBd(env); env.say(/dentist moved/, [dentistUpdate()]);
+  env.go();
+  setRow(env, o => o.Trello_Id === 'T2', { Trello_Id: 'T9' });
+  setCorrect(env, () => true, 'done'); env.go();
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  ok(objOf(env, 'T9').Done === false, 'the replacement card T9 is not marked done');
+  ok(env.rows()[0].Status === 'check', 'the row is a check row → ' + env.rows()[0].Status + ' / ' + env.rows()[0].Went_To);
+});
+t('R2L3 (Codex 2, Ledger 3). a saved Trello key with no Trello column now: nothing written, the row is flagged', () => {
+  const env = cEnv({ dry: true, rows: trelloRows(), head: TRH }).setup();
+  env.setBd([{ h: TODAY }, "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)"]);
+  env.say(/renewed the passport/, [passport()]);
+  env.go();
+  const L = env.ledger(); L[0][L[0].indexOf('Trello_Id')] = 'Card';
+  L.forEach((r, i) => { if (i && r[L[0].indexOf('Card')] === 'T3') r[L[0].indexOf('Card')] = 'T9'; });
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  ok(env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === false, 'the replacement card is not marked done');
+  ok(env.rows()[0].Status === 'check' && /Trello/.test(env.rows()[0].Went_To), 'a check row that names the Trello column → ' + env.rows()[0].Went_To);
+});
+t('R2L4 (Codex 2, Ledger 4). a planned comment whose task is gone never becomes a new task', () => {
+  const env = cEnv({ dry: true }).setup();
+  env.addMail({ id: 'bd1', from: 'Nikhil <me@x.com>', body: 'Note to self: book the dentist, ask about a Friday visit.' });
+  env.say(/book the dentist/, [taskItem({ title: 'Book the dentist', match_tasks: ['Book the dentist'], quote: 'book the dentist, ask about a Friday visit' })]);
+  env.go();
+  ok(/comment/.test(env.rows()[0].Went_To) && env.rows()[0].Status === 'dry-run', 'planned as a comment on the dentist task → ' + env.rows()[0].Went_To);
+  const L = env.ledger(); L.splice(L.findIndex(r => r[L[0].indexOf('Parent_Task')] === 'Book the dentist'), 1);
+  const n = env.ledger().length;
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  ok(env.ledger().length === n, 'no rows appended (' + (env.ledger().length - n) + ')');
+  ok(env.rows()[0].Status === 'check', 'a check row → ' + env.rows()[0].Went_To);
+});
+t('R2L5 (Codex 2, Ledger 5). the saved card is found first, then the duplicate checks run on it (renamed task done, words already there, planned step done)', () => {
+  const plan = (rows, bdLine, it) => { const env = cEnv({ dry: true, rows: rows || trelloRows(), head: TRH }).setup(); env.setBd([{ h: TODAY }, bdLine || "the dentist moved my visit to Friday (from Nikhil's World, 12:06 PM)"]); env.say(/dentist moved|new address label/, [it || dentistUpdate()]); env.go(); return env; };
+  const e1 = plan();
+  setRow(e1, o => o.Trello_Id === 'T2', { Parent_Task: 'Dentist visit', Done: true, Completed_At: '2026-11-29 09:00' });
+  e1.props.CONSOLIDATE_DRY_RUN = 'false'; e1.go();
+  ok(!/moved my visit/.test(objOf(e1, 'T2').Comments) && e1.rows()[0].Status === 'ignored' && /already done/.test(e1.rows()[0].Went_To), 'renamed and done: no update → ' + e1.rows()[0].Went_To);
+  const e2 = plan();
+  setRow(e2, o => o.Trello_Id === 'T2', { Parent_Task: 'Dentist visit', Comments: 'old note\nthe dentist moved my visit to Friday' });
+  e2.props.CONSOLIDATE_DRY_RUN = 'false'; e2.go();
+  ok(objOf(e2, 'T2').Comments === 'old note\nthe dentist moved my visit to Friday' && /already/.test(e2.rows()[0].Went_To), 'renamed, the words already there: not added again → ' + e2.rows()[0].Went_To);
+  const e3 = plan(null, "the tax form: the tax folder needs the new address label (from Nikhil's World, 12:05 PM)", taxStep1Update());
+  setRow(e3, o => o.Trello_Id === 'T0', { Done: true, Completed_At: '2026-11-29 09:00' });
+  e3.props.CONSOLIDATE_DRY_RUN = 'false'; e3.go();
+  ok(!/new address label/.test((objOf(e3, 'T0').Comments || '') + (objOf(e3, 'T1').Comments || '')) && e3.rows()[0].Status === 'check', 'its step 1 is done (step 2 open): nothing written, a check row → ' + e3.rows()[0].Went_To);
+});
+t('R2L6 (Codex 2, Ledger 6). the sheet is checked again after the Correct_To check, right before the write: a reorder during that check gets nothing', () => {
+  const env = dryPlans();
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  const r = env.rows().find(x => x.Kind === 'task_update'), re = new RegExp('Log!I' + r._row + ':K' + r._row + '\\?');
+  const base = env.route; let k = 0;
+  env.route = (c) => { const res = base(c); if (c.method === 'get' && re.test(decodeURIComponent(c.url)) && ++k === 2) swapRows(env, ['Book the dentist', 'Step 1'], ['Renew passport', 'Step 1']); return res; };
+  env.go();
+  ok(!/moved my visit/.test(env.ledgerObjs().find(x => x.Parent_Task === 'Renew passport').Comments || ''), 'nothing on "Renew passport"');
+  ok(k >= 2, 'the Correct_To check ran before the write (' + k + ' reads)');
+});
+t('R2L7 (Codex 2, Ledger 7). the Correct_To check runs before every write: "ignore" typed after the old comment was taken back stops the done mark', () => {
+  const env = cEnv().setup();
+  env.addMail({ id: 'd1', from: 'Pat <pat@friend.example>', body: 'Nikhil, the dentist moved your visit to Friday.' });
+  env.say(/dentist moved your visit/, [item({ kind: 'task_update', confidence: 0.9, quote: 'the dentist moved your visit to Friday', summary: 'Friday', match_tasks: ['Book the dentist'] })]);
+  env.go();
+  ok(env.rows()[0].Status === 'check', 'from Pat: a check row');
+  setCorrect(env, () => true, 'task_update'); env.go();
+  ok(/moved your visit/.test(dentistOf(env).Comments), 'corrected to task_update: the update is on the dentist row');
+  setCorrect(env, () => true, 'done');
+  const base = env.route; let once = true;
+  env.route = (c) => { const res = base(c); if (once && c.method === 'post' && /values:batchUpdate/.test(c.url) && (c.body.data || []).some(d => /^Ledger!/.test(d.range))) { once = false; setCorrect(env, () => true, 'ignore'); } return res; };
+  env.go(); env.route = base;
+  ok(dentistOf(env).Done === false, 'the dentist task is not marked done');
+  env.go();
+  ok(dentistOf(env).Done === false && dentistOf(env).Comments === 'old note' && env.rows()[0].Status === 'corrected' && /ignore/.test(env.rows()[0].Went_To), 'next run: "ignore" is applied → ' + env.rows()[0].Went_To);
+});
+t('R2L8 (Codex 2, Ledger 8). a Ledger write and its log status go together: the status save fails, "ignore" next run still takes the comment back', () => {
+  const env = cEnv({ dry: true }).setup();
+  dentistBd(env); env.say(/dentist moved/, [dentistUpdate()]);
+  env.go();
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  let once = true; env.sheetBreak = (c) => once && c.method === 'post' && /values:batchUpdate/.test(c.url) && (c.body.data || []).some(d => d.range === 'Log!H2') && !(once = false);
+  env.go(); env.sheetBreak = null;
+  ok(/moved my visit/.test(dentistOf(env).Comments), 'the update was written to the Ledger; its log status was not saved');
+  setCorrect(env, () => true, 'ignore'); env.go();
+  ok(dentistOf(env).Comments === 'old note', 'next run, "ignore": the comment is taken back → ' + JSON.stringify(dentistOf(env).Comments));
+  ok(env.rows()[0].Status === 'corrected', '...and the row is corrected → ' + env.rows()[0].Status + ' / ' + env.rows()[0].Went_To);
+});
+t('R2L9 (Codex 2, Ledger 9). a filed update changed to "ignore", then back to "task_update": the update is put back', () => {
+  const env = cEnv().setup();
+  dentistBd(env); env.say(/dentist moved/, [dentistUpdate()]);
+  env.go();
+  setCorrect(env, () => true, 'ignore'); env.go();
+  ok(dentistOf(env).Comments === 'old note', 'ignore: taken back');
+  setCorrect(env, () => true, 'task_update'); env.go();
+  ok(/moved my visit to Friday/.test(dentistOf(env).Comments), 'back to task_update: the update is on the dentist row again → ' + env.rows()[0].Went_To);
+});
+t('R2L10 (Codex 2, Ledger 10). a pending "ignore" cleared before going live: the row is decided again, not left pending', () => {
+  const env = dryPlans();
+  setCorrect(env, x => x.Kind === 'task_update', 'ignore'); env.go();
+  ok(env.rows().find(x => x.Kind === 'task_update').Status === 'pending', 'dry run: the correction is pending');
+  setCorrect(env, x => x.Kind === 'task_update', ''); env.go();
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  const r = env.rows().find(x => x.Kind === 'task_update');
+  ok(r.Status === 'filed' && /moved my visit/.test(dentistOf(env).Comments), 'live: it is filed from its plan → ' + r.Status + ' / ' + r.Went_To);
+});
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
 else {

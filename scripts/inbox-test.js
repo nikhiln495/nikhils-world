@@ -174,7 +174,7 @@ function makeEnv(opts = {}) {
     console, Date: SDate, JSON, isFinite, Buffer, Math, Object, Array, String, Number, Error, RegExp, Promise,
     PropertiesService: { getScriptProperties: () => ({
       // Apps Script holds at most 9 KB in one Script Property value: a bigger one throws, as the real service does.
-      getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { if (env.propFail && env.propFail(k, v)) throw new Error('Exceeded maximum execution time'); if (Buffer.byteLength(String(v)) > 9216) throw new Error('Argument too large: value'); props[k] = String(v); }, deleteProperty: (k) => { delete props[k]; },
+      getProperty: (k) => (k in props ? props[k] : null), setProperty: (k, v) => { if (env.propFail && env.propFail(k, v)) throw new Error('Exceeded maximum execution time'); if (Buffer.byteLength(String(v)) > 9216) throw new Error('Argument too large: value'); props[k] = String(v); }, deleteProperty: (k) => { if (env.propDelFail && env.propDelFail(k)) throw new Error('Exceeded maximum execution time'); delete props[k]; },
       getProperties: () => Object.assign({}, props),
     }) },
     LockService: { getScriptLock: () => ({ tryLock: () => env.lockOk !== false, releaseLock: () => {} }) },
@@ -2306,12 +2306,158 @@ function partCodexExact() {
   }
 }
 
+// ── Codex's second review (of 2da7a3a), its exact voice scenarios. Each was run first on 2da7a3a and failed: node scripts/inbox-test.js codexr2 ──
+// A Drive id as Drive makes them: 33 characters.
+const driveId = (i) => ('1' + require('crypto').createHash('sha256').update('drive-file-' + i).digest('base64').replace(/[^A-Za-z0-9]/g, 'x')).slice(0, 33);
+const bigProps = (env) => Object.keys(env.props).filter(k => Buffer.byteLength(String(env.props[k])) > 9000);
+const paraOf = (env, id) => env.docs[AUTO_DOC].children.findIndex(c => typeof c.text === 'string' && c.text.endsWith('Source audio: https://drive.google.com/file/d/' + id + '/view'));
+function partCodexR2() {
+  console.log('\n[R2V1 (Codex 2, voice 1). catch-up with 110 recordings that have no transcript and 110 unreadable names: no Script Property overflows, nothing is lost]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = NONE;
+    const names = [];
+    for (let i = 0; i < 110; i++) {
+      const name = '20261201T09' + String(1000 + i).slice(1) + '00Z_watch_0' + (1000 + i) + 'ABCDEFG_p002_mono.m4a';
+      env.addFile({ id: driveId(i), name, mime: 'audio/x-m4a', size: 4000, parent: env.done.getId(), updated: new Date('2026-12-01T10:00:00Z') });
+      env.run(`(function () { nwiLog_(${JSON.stringify(name)}, '', '', '', 'sort: not sorted: part 2 came after its recording was sorted'); })`);
+      const gone = '20261202T08' + String(1000 + i).slice(1) + '00Z_walk_0' + (1000 + i) + 'HIJKLMN_p003_mono.m4a';
+      env.run(`(function () { nwiLog_(${JSON.stringify(gone)}, '', '', '', 'pending source unavailable: ${NO_ITEM}'); })`);
+      names.push(name);
+    }
+    let threw = '';
+    try { env.run('catchUpVoiceParts'); } catch (e) { threw = e.message; }
+    ok(!threw, 'catch-up does not stop → ' + (threw || 'no error'));
+    ok(queueKeys(env).length === 110, 'all 110 recordings wait to be sorted (' + queueKeys(env).length + ')');
+    const rec = env.run('(function () { return (typeof nwiBigJson_ === "function" ? nwiBigJson_("VOICE_RECOVER", []) : nwiJson_("VOICE_RECOVER", [])).length; })');
+    const unr = env.run('(function () { return (typeof nwiBigJson_ === "function" ? nwiBigJson_("VOICE_UNREADABLE_NAMES", []) : nwiJson_("VOICE_UNREADABLE_NAMES", [])).length; })');
+    ok(rec === 110, 'all 110 are on the list to be transcribed (' + rec + ')');
+    ok(unr === 110, 'all 110 unreadable names are on the waiting list (' + unr + ')');
+    ok(bigProps(env).length === 0, 'no Script Property is over 9 KB → ' + JSON.stringify(bigProps(env)));
+  }
+  {
+    // VOICE_PARTS with 39 recordings of 6 parts each (realistic ids), then one more recording: it is remembered, and no value overflows.
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = NONE;
+    const parts = {};
+    for (let r = 0; r < 39; r++) {
+      const ids = {}, durs = {}; for (let n = 1; n <= 6; n++) { ids[n] = driveId(r * 10 + n); durs[n] = 300; }
+      parts['20261206T1' + String(100 + r).slice(1) + '000Z_watch_0' + (100 + r) + 'QRSTUVW'] = { id: ids[1], n1: true, orphan: false, tag: '', labels: null, at: Date.now(), total: 6, durs, ids };
+    }
+    env.props.VOICE_PARTS = JSON.stringify(parts); // already over 9 KB, as a long day of recordings could leave it
+    env.addAudio(MONO(1), 'Part one words here.', 300); env.addAudio(MONO(2), 'Part two words here.', 300);
+    let threw = '';
+    try { env.twoRuns(); } catch (e) { threw = e.message; }
+    const vp = env.run('(function () { return Object.keys(typeof nwiBigJson_ === "function" ? nwiBigJson_("VOICE_PARTS", {}) : nwiJson_("VOICE_PARTS", {})); })');
+    ok(!threw && vp.includes('20261129T203609Z_watch_01M8MGBD') && vp.length === 40, 'the new recording is remembered with the 39 others (' + vp.length + ') ' + threw);
+    ok(env.auto().some(x => x.includes('Part two words here.')), 'its part 2 is written');
+    ok(bigProps(env).length === 0, 'no Script Property is over 9 KB → ' + JSON.stringify(bigProps(env)));
+  }
+
+  console.log('\n[R2V2 (Codex 2, voice 2). a queue save stopped at any point never loses a recording (an overflow recording moving into the main queue)]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.run(`(function () { for (var i = 10; i < 80; i++) { var name = '202612011000' + i + 'Z_other_recording_number_' + i + '_p001.m4a'; nwiSortQueue_({ id: 'fileid-' + i + '-abcdefghijklmnopqrstuvwxyz', name: name, recorded: new Date() }, nwiPartOf_(name)); } })`);
+    const all = queueKeys(env);
+    const more = env.run('(function () { return Object.keys(JSON.parse(nwiGetText_("SORT_QUEUE_MORE") || "{}")).length; })');
+    ok(all.length === 70 && more > 0, 'set up: 70 recordings, ' + more + ' of them in the overflow');
+    const snap = Object.assign({}, env.props), restore = () => { Object.keys(env.props).forEach(k => delete env.props[k]); Object.assign(env.props, snap); };
+    // Sorting takes out the 12 newest (all in the main queue): overflow recordings move into the main queue.
+    const newest = env.run('(function () { var q = nwiSortQueueRead_(); return Object.keys(q).sort(function (a, b) { return q[b].last - q[a].last; }).slice(0, 12); })');
+    const keep = all.filter(k => !newest.includes(k));
+    const lost = [];
+    for (let k = 1; k <= 30; k++) {
+      restore();
+      let n = 0; env.propFail = () => ++n === k; env.propDelFail = () => ++n === k;
+      try { env.run(`(function () { var q = nwiSortQueueRead_(); ${JSON.stringify(newest)}.forEach(function (x) { delete q[x]; }); nwiSortSave_(q); })`); } catch (e) { /* stopped here */ }
+      env.propFail = null; env.propDelFail = null;
+      const now = queueKeys(env), miss = keep.filter(x => !now.includes(x));
+      if (miss.length) lost.push('stop at write ' + k + ': ' + miss.length + ' lost');
+    }
+    ok(lost.length === 0, 'stopped at each of the first 30 writes: no recording lost → ' + JSON.stringify(lost.slice(0, 4)));
+    restore();
+  }
+
+  console.log('\n[R2V3 (Codex 2, voice 3). a late part withheld because part 1 cannot be found stays waiting; once part 1 is back it is sorted]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = NONE;
+    const a = env.addAudio(MONO(1), 'Part one words here.', 300); env.addAudio(MONO(2), 'Part two words here.', 300);
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    const i1 = paraOf(env, a.id), saved = env.docs[AUTO_DOC].children.splice(i1, 1); // part 1's transcript is missing (moved by hand)
+    env.sortAnswer = Object.assign({}, NONE, { joys: [{ what: 'skating on the frozen lake', who: [], quote: 'we skated on the frozen lake at dawn' }] });
+    const c = env.addAudio(MONO(3), 'Joy, we skated on the frozen lake at dawn.', 100);
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox'); env.advance(7 * 3600000); env.run('runVoiceInbox'); env.run('sortVoiceNow'); // past the 6 hours a missing part is waited for
+    ok(!listHas(env, 'SORT_LATE_REDONE', c.id) && !listHas(env, 'SORT_DONE', c.id), 'part 3 is not marked handled while part 1 is missing');
+    ok(JSON.stringify(env.run('(function () { return nwiSortQueueRead_(); })')).includes(c.id), '...it still waits in the queue');
+    env.docs[AUTO_DOC].children.splice(i1, 0, ...saved); // part 1 is back
+    logLate(env, c.name); env.run('catchUpVoiceParts'); env.run('sortVoiceNow');
+    ok(voiceJoysOf(env).some(e => e.what === 'skating on the frozen lake'), 'once part 1 is back, part 3 is sorted and its joy filed');
+  }
+
+  console.log('\n[R2V4 (Codex 2, voice 4). a part marked written whose transcript is missing is sent to be transcribed again]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = NONE;
+    env.addAudio(MONO(1), 'Part one words here.', 300); env.addAudio(MONO(2), 'Part two words here.', 300);
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    const c = env.addAudio(MONO(3), 'Joy, we skated on the frozen lake at dawn.', 100);
+    env.twoRuns();
+    ok(env.run(`(function () { return nwiVoiceWritten_().indexOf(${JSON.stringify(c.id)}) >= 0; })`), 'set up: part 3 is marked written');
+    env.docs[AUTO_DOC].children.splice(paraOf(env, c.id), 1); // ...but its transcript is gone
+    oldLateLeft(env, c); logLate(env, c.name);
+    env.sortAnswer = Object.assign({}, NONE, { joys: [{ what: 'skating on the frozen lake', who: [], quote: 'we skated on the frozen lake at dawn' }] });
+    env.run('catchUpVoiceParts');
+    env.twoRuns(); env.advance(7 * 3600000); env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    ok(env.auto().some(x => x.includes('we skated on the frozen lake at dawn')), 'part 3 is transcribed again and its words written');
+    ok(voiceJoysOf(env).some(e => e.what === 'skating on the frozen lake'), '...and its joy is filed');
+  }
+
+  console.log('\n[R2V5 (Codex 2, voice 5). two different joys that share most words are both kept; the same joy quoted shorter is not filed twice]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = Object.assign({}, NONE, { joys: [{ what: 'lunch at the park with Sophie', who: ['Sophie'], quote: 'I enjoyed lunch at the park with Sophie' }, { what: 'lunch at the park with Rob', who: ['Rob'], quote: 'I enjoyed lunch at the park with Rob' }] });
+    env.addAudio('20261206 112000-AB12.m4a', 'I enjoyed lunch at the park with Sophie. I enjoyed lunch at the park with Rob.', 24);
+    env.twoRuns();
+    ok(voiceJoysOf(env).length === 2, 'Sophie and Rob: two joys → ' + JSON.stringify(voiceJoysOf(env).map(e => e.voice.quote)));
+  }
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    const J = { what: 'lunch at the park with Sophie', who: ['Sophie'], quote: 'I enjoyed lunch at the park with Sophie' };
+    env.sortAnswer = Object.assign({}, NONE, { joys: [J] });
+    const f = env.addAudio('20261206 112000-AB12.m4a', 'I enjoyed lunch at the park with Sophie.', 24);
+    env.twoRuns();
+    ok(voiceJoysOf(env).length === 1, 'one joy');
+    // Sorted again (a retry), and this time the model quotes only "lunch at the park".
+    env.run(`(function () { nwiSetList_('SORT_DONE', []); })`);
+    env.sortAnswer = Object.assign({}, NONE, { joys: [Object.assign({}, J, { quote: 'lunch at the park' })] });
+    env.run(`(function () { nwiSortQueue_({ id: ${JSON.stringify(f.id)}, name: ${JSON.stringify(f.name)}, recorded: new Date('2026-12-06T11:20:00Z') }, null); })`);
+    env.run('sortVoiceNow');
+    ok(voiceJoysOf(env).length === 1, 'the shorter quote "lunch at the park" is the same joy → ' + JSON.stringify(voiceJoysOf(env).map(e => e.voice.quote)));
+  }
+
+  console.log('\n[R2V6 (Codex 2, install). resumeVoiceInbox puts back the consolidator setting saved by the pause]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z', props: { CONSOLIDATE_ENABLED: 'false' } });
+    env.run('pauseVoiceInbox'); env.run('resumeVoiceInbox');
+    ok(env.props.CONSOLIDATE_ENABLED === 'false', 'it was off before the pause: still off after resume → ' + env.props.CONSOLIDATE_ENABLED);
+    ok(env.log.triggers.some(t => t.getHandlerFunction() === 'runVoiceInbox'), 'the voice timer is back');
+  }
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.run('pauseVoiceInbox'); env.run('resumeVoiceInbox');
+    ok(env.props.CONSOLIDATE_ENABLED === undefined, 'never set before the pause: not set after resume either → ' + env.props.CONSOLIDATE_ENABLED);
+  }
+}
+
 // scripts/consolidate-test.js loads this file for the sandbox and the fakes below; the checks run only when it is started directly.
 if (require.main === module) {
   if (process.argv[2] === 'codex47') { partCodex47(); partCodexExact(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
+  if (process.argv[2] === 'codexr2') { partCodexR2(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
   if (process.argv[2] === 'codexcv') { partCodexExact(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
   partCodex47();
   partCodexExact();
+  partCodexR2();
   partDec12Late();
   partDec12Unreadable();
   partDec12Partial();
