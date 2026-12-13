@@ -503,7 +503,7 @@ From a Dec 7 read of the logs and his Dec 11 ask. Shapes: `docs/DATA-FORMAT.md` 
 - **NW Inbox log.** A row that says nothing new ("nothing to file", the same file and status twice in a day) is not written. Once a
   day, rows older than 30 days move to a spreadsheet "NW Inbox log archive" next to the log (copied and checked before they leave the
   log; never deleted). The archive's id is in `NW_LOG_ARCHIVE_ID`.
-- **Practice reps.** A memo or Brain Dump line that describes doing a practice counts, even without its name ("three cyclic sighs" is
+- **Practice reps (voice memos).** A memo that describes doing a practice counts, even without its name ("three cyclic sighs" is
   Exhale first). Plans, wishes, advice and other people's actions are not reps; a weak match is a `check:` row.
 
 The consolidator's own "NW Consolidator log" is not trimmed: its rows are what it has already filed, and it reads them so it never
@@ -514,78 +514,52 @@ files anything twice.
 These are in the same change as the Dec 13 fixes below: install both at once with the Dec 13 steps (they start with a pause).
 
 1. **Replace the files (8 minutes).** In the NW Inbox project, replace each of these with the repo's copy, in this order, then Ctrl+S
-   (Cmd+S): `Code.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`, `Consolidate.gs`.
+   (Cmd+S): `Code.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`. (`Consolidate.gs` is not changed in this part.)
 2. **Optional (1 minute).** Script Property `SORT_QUIET_MINUTES` (default 60) if you want a different wait.
 3. **Catch up (2 minutes).** Pick **catchUpVoiceParts** and click **Run**. The Execution log says how many late parts were sorted again
    with their recordings and how many parts that could not be read are waiting again.
 4. **Look (1 minute).** The "NW Inbox log" gets one row for each; the next voice run (every 15 minutes) carries on from there.
 
-## Dec 13, 2026: fixes from a review of the Dec 12 change
+## Dec 13, 2026: fixes from reviews of the Dec 12 change (voice)
 
-A review of the Dec 12 change found ways the Ledger, Nikhil's World and the voice catch-up could get a wrong or a missing entry.
-Shapes: `docs/DATA-FORMAT.md` ("Dec 13, 2026: review of PR 47").
+Reviews of the Dec 12 change found ways the voice catch-up could drop or misfile a part, and Script Property sizes that were counted in
+characters. This part (PR A) changes the voice files only: `Code.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`.
+`Consolidate.gs` stays as it is today; the consolidator's changes are a second part (PR B) that goes on top of this one.
+Shapes: `docs/DATA-FORMAT.md` ("Dec 13, 2026: review of PR 47 (voice catch-up …)").
 
-- **The Ledger.** Right before any write, the consolidator reads the row again and checks it is the same task and step (the Trello
-  card id when there is one, otherwise the task, step number and step words). If anything moved, it writes nothing and the row in
-  the log is `check`. A done mark or an update goes only on the step the source names; a task with several steps and no step named
-  is a `check` row. The same done mark, update or new task is never filed twice, whether fresh, from the dry run or corrected. A
-  task you finished is not added again; to add it for a new time, add it in the Ledger by hand. An undo that cannot find exactly
-  the row it wrote (a replaced Trello card, two rows with one card) changes nothing and is a `check` row.
-- **Correct_To.** It is read again right before each write, so a correction you type while a run is going wins. A row whose Plan
-  could not be read is never marked `corrected`. A `corrected` row can be changed again: what it filed is taken back, then the new
-  value is filed.
+- **Sizes in bytes.** Every Script Property is cut and counted in UTF-8 bytes (a Hindi letter is 3, an emoji 4), never characters, so a
+  recording named or quoted in Hindi can no longer make a value over the 9,216-byte limit and stop a save. This covers long text and id
+  lists, saved plans, long JSON values and the sort queue. A save that is stopped part way leaves the old value or the new one, whole.
 - **Voice catch-up.** A part is marked handled only once its words are stored and its items saved. A part with no transcript is sent
-  to be transcribed (the file stays where it is). Files are found by their Drive id, not their name. The sort queue never drops a
-  recording. A quote that runs across two parts is kept, and the same story quoted a little shorter is not filed twice. The catch-up
-  reads "NW Inbox log archive" too.
-- **Pausing.** `pauseVoiceInbox` now pauses the voice timer, the Fireflies timer and the consolidator's hourly run; `resumeVoiceInbox`
+  to be transcribed (the file stays where it is). Files are found by their Drive id, not their name; two files with one name are never
+  guessed. The sort queue never drops a recording. A quote that runs across two parts is kept, and the same story quoted a little
+  shorter is not filed twice (two quotes that differ in a name are two stories). The catch-up reads "NW Inbox log archive" too.
+- **A late part waits for part 1 and finds it later.** Work and private are said in part 1, so a late part whose part 1 cannot be found
+  waits; it is never sorted without it. If part 1 (or another earlier part) becomes findable later, for example its file name is put
+  back, `catchUpVoiceParts` adds it to the waiting part, and so does the voice run within the hour, so it is sorted. Which file is part
+  1 is never guessed.
+- **Pausing.** `pauseVoiceInbox` pauses the voice timer, the Fireflies timer and the consolidator's hourly run; `resumeVoiceInbox`
   starts them again as they were.
+- **Paste order.** After every one of the five pastes below, every function that is called exists, so a run that fires between two
+  pastes cannot stop on a missing function. (The pause is still the first step.)
 
-### Install steps (about 21 minutes; estimates, not measured)
+### Install steps (about 20 minutes; estimates, not measured)
 
 1. **Pause (2 minutes).** Project Settings → Script Properties: write down what `CONSOLIDATE_ENABLED` holds now (`true`, `false`, or
    not there). In the NW Inbox project, pick **pauseVoiceInbox** in the function menu and click **Run**. Then set `CONSOLIDATE_ENABLED`
    to `false` (the copy of `pauseVoiceInbox` in the project today stops only the voice timer; this stops the consolidator's hourly run
    too).
 2. **Wait for a run in progress (up to 6 minutes).** Open **Executions**; when nothing shows "Running", go on.
-3. **Paste the six files (8 minutes).** Replace each with the repo's copy, in this order, then Ctrl+S (Cmd+S): `Code.gs`,
-   `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`, `Consolidate.gs`.
+3. **Paste the five files (7 minutes).** Replace each with the repo's copy, in this order, then Ctrl+S (Cmd+S): `Code.gs`,
+   `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`. Leave `Consolidate.gs` and the other files as they are. Script Property,
+   optional: `SORT_QUIET_MINUTES` (default 60) if you want a different wait.
 4. **Resume (2 minutes).** Pick **resumeVoiceInbox** and click **Run**. The Execution log says the voice timer is back on (and
    Fireflies, if it was on). This time it also says `No value saved by a pause, so CONSOLIDATE_ENABLED was left as it is (false)`,
    because the old pause in step 1 did not save it. Set `CONSOLIDATE_ENABLED` back to what you wrote down in step 1 (delete it if it
    was not there). From now on a pause saves it, and resume puts back exactly that value.
 5. **Catch up (2 minutes).** Pick **catchUpVoiceParts** and click **Run**. The Execution log says how many rows of the log and of the
-   log archive it read, which late parts are back in line, which were sent to be transcribed first, and which parts that could not
-   be read are waiting again.
+   log archive it read, which late parts are back in line, which were sent to be transcribed first, which are already waiting and had
+   missing parts found, and which parts that could not be read are waiting again. Running it again is safe.
 6. **Look (1 minute).** The "NW Inbox log" gets one row for each; the next voice run (every 15 minutes) carries on from there.
 
-### Turning the consolidator's dry run off, now
-
-Setting `CONSOLIDATE_DRY_RUN` to `false` still files each `dry-run` row that has no Correct_To, decided again against the Ledger as it
-is then. What is different since Dec 13: each row's Correct_To is read again right before its write; each Ledger write is checked
-against the row first and, if the row moved, nothing is written and the row is `check`; a done mark or update goes only on the step
-the plan or the source names (else `check`); and nothing already done, already in Comments or already added is filed again.
-
-What is different since the second review of Dec 13 (rules in plain words):
-
-- **A plan saved before Dec 12 is never filed as it is.** It names rows only by number and task name, so it could hit a step that took
-  the old one's place. When you switch the dry run off, each such row becomes `stale` (its Went_To says why), nothing is written from
-  it, and the item is planned again against the Ledger as it is then. The new plan is a new row with the same Item_Id. It waits 24
-  hours (`CONSOLIDATE_REPLAN_WAIT_HOURS`) before it is filed, so you can look at it and fill its Correct_To first.
-- **A row you marked `ignore`, `not mine` or `wrong task` is never planned again.** So the step from before still applies and is still
-  the quickest: before switching the dry run off, fill Correct_To with `ignore` on the 23 wrong-task rows. If you skip it, those items
-  are planned again, and you look at their new rows within the 24 hours instead.
-- **A kind you put in Correct_To (`task`, `task_update`, `done`) on such an old row** is moved to its new row and applied there, with
-  the new plan's row.
-- **A plan finds its row by the key it saved, and so does a correction.** If that row is gone, nothing is written (a `check` row); a
-  planned comment never turns into a new task. If the Ledger's Trello id column is renamed or removed, a plan that saved a Trello card
-  writes nothing; rename it back (`Trello_Id`, `Trello_Card` or `Trello_Card_Id`) and its rows are found again.
-- **Correct_To is checked before every write**, and the Ledger is read again after that check, right before the write.
-- **A Ledger write and its log row go together.** If the log could not be saved after a write, the next run finds the write in the
-  Ledger and records it first, so `ignore` can still take it back.
-- **Clearing a `pending` Correct_To** puts the row back as it was. Changing a correction back to the kind it had before puts it back.
-
-Voice, since the same review: a long list (files to transcribe again, unreadable names, the parts of recordings) can no longer
-overflow one Script Property; a stopped queue save loses nothing; a late part whose part 1 is missing waits for part 1 instead of being
-dropped; a part marked written whose transcript is missing is transcribed again; two joys that differ only in a name ("…with Sophie",
-"…with Rob") are both kept, and "lunch at the park" is the same joy as "I enjoyed lunch at the park with Sophie".
+The consolidator is untouched by this part. Its dry run, its Log rows and what turning the dry run off does are as they were.

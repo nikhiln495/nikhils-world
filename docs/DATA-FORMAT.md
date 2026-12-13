@@ -465,7 +465,7 @@ characters>…', full text: <link to the transcript doc> (voice, <h:mm AM/PM>)`.
   when he did not give it: `predict: <prediction> · how sure or bad: <n>/10`; `predict outcome: <outcome> (<result>) · after: <n>/10 ·
   because of it: <consequence> (how bad <n>/10)` (the prediction gets `consequence` and `consequenceBad`); `wrong: <what> · did: … ·
   with: … · which part: <part>` (the entry gets `part`). Lines written before Dec 12 are not rewritten.
-- **Practice reps** (voice and the consolidator). The model gets, for every practice not marked reference, retired or not-working,
+- **Practice reps** (the voice sorter; the consolidator's own rep rules are not changed by this PR). The model gets, for every practice not marked reference, retired or not-working,
   its id, name, `when` and `now` (or its first step), each cut to 120 characters; in-session practices by id and name only. When that
   passes about 12,000 characters, at most 25 practices that share words with the text go in full and the rest by id and name. A rep
   is filed only for what he says he did, in his own words (a Brain Dump line, his own memo, mail he sent, a file he owns): never a
@@ -475,107 +475,57 @@ characters>…', full text: <link to the transcript doc> (voice, <h:mm AM/PM>)`.
   that has one. One step of a bigger practice is a rep of it with `note: "step: <the step>"`. The entry keeps today's shape in
   `practice:log:<day>`, with `voice.quote` or `consolidator.quote` and where it was found.
 
-### Dec 12, 2026: turning the consolidator's dry run off
+### Dec 13, 2026: review of PR 47 (voice catch-up by Drive id, sizes in bytes, late parts repaired)
 
-A dry-run row's Plan (`where`, with `added: true` or `false`) is a proposal: nothing was written. When `CONSOLIDATE_DRY_RUN` is set
-to `false`, each `dry-run` row that has no Correct_To is decided again against the Ledger (and Nikhil's World) as it is at that
-moment; the saved `where` and its row numbers are never written to. A task is found by its name (the item's `match_tasks` or
-title) and a step by its `Step_Num` or the step's words; a new task is appended after the Ledger's last row. The item is skipped
-(`ignored`) when the task is already done ("already done"), when it already holds the same words ("already filed"), or, for a planned
-new task, when an open task with that name exists by then ("already in the Ledger"). A row with Correct_To is handled by his value only.
-Since Dec 12 a filed row's `where.ledger.keys` holds `{ task, step }` (and `trello` when the Ledger has a Trello card id column) for each
-row; a correction finds its rows by those keys. An older plan without keys is found by what it wrote: its comment line, its done
-stamp, or the rows of the task it added.
-
-### Dec 13, 2026: review of PR 47 (Ledger writes checked first, corrections read fresh, voice catch-up by Drive id)
-
-**Consolidator (`Consolidate.gs`).**
-- **Every Ledger write is checked first.** Right before it writes cells, it reads that row again and compares it with the row it
-  chose: the Trello card id when the row has one, otherwise `Parent_Task`, `Step_Num` and `Step_Action`, and each cell it will write
-  must still hold what it read. If not, it writes nothing and the item's log row is `check` with Went_To
-  `the Ledger changed before the write (…); nothing written`. Before it appends a new task it reads the Ledger again; if a row with
-  that task name came or went in between, the same `check`.
-- **Which step.** A done mark and an update go on the step the source names: the planned row (`where.ledger.keys`, for a replayed
-  dry-run row), else `step_hint` (the step's words, given by the model), else the task's only row. A task with several steps and no
-  step named is a `check` row ("has N steps and the source names none of them"); it never takes "the first open step". A task renamed
-  in the Ledger is still found by its Trello card id.
-- **Duplicates, in every mode** (fresh, replayed and corrected), the same rule: a done mark on a step already done is `ignored`
-  ("already done"); an update already in Comments adds nothing; a new task is not added when a task with that name is done (its
-  Went_To ends "if this is a new time, add it in the Ledger by hand").
-- **Correct_To is read again right before each write** (`Log!I<row>:K<row>`, checked against Item_Id). A dry-run row he corrected
-  while a run was going is not replayed. A Plan cell that cannot be read (a failed read, a missing State piece, bad JSON) never
-  marks the row `corrected`; it stays as it is and is tried next run. A correction that takes something back finds each row it
-  wrote by its key (a Trello card id only by that id); a plan from before the keys finds an added task's rows by their step words,
-  and a comment or done mark by its exact text. Any row that is not found as exactly one row writes nothing: the log row is `check`. A `corrected` row can be corrected again: what the last
-  correction filed is taken back the same way (`deleted: true`, never removed), then the new value is filed. Its Plan keeps
-  `corr: { to, was, filed, kind }` (the value, the Went_To before, what it filed and as which kind).
-
-**Voice sorter (`Sort.gs`, `Cloud Bridge.gs`, `Code.gs`, `Voice.gs`).**
-- **`SORT_QUEUE` never drops a recording.** The newest that fit in 8,000 characters stay in `SORT_QUEUE`; the rest are in
-  `SORT_QUEUE_MORE` (stored in pieces like the other long values). The two are read as one.
+**Voice sorter (`Sort.gs`, `Cloud Bridge.gs`, `Code.gs`, `Voice.gs`, `Backfill.gs`).**
+- **Every Script Property is sized in UTF-8 bytes, never characters.** A property holds at most 9,216 bytes; a Hindi letter is 3
+  bytes and an emoji 4. `nwiBytes_` counts them and `nwiFitBytes_` cuts text so that no piece is over 8,000 bytes and no character is
+  split in two. Long text and id lists (`nwiSetText_`, in pieces `<name>_a_0`, `_a_1`, … or `_b_0`, … with `<name>_GEN`), long JSON
+  values (`nwiSetBigJson_`) and the sort queue all use it; a save is all or nothing. `nwiSet_` refuses a value over 9,216 bytes with a
+  message before it stores anything. (Until Dec 13 the pieces and the queue were counted in characters, so a recording named or
+  quoted in Hindi made a value over the limit and the save stopped.)
+- **`SORT_QUEUE` never drops a recording.** The newest that fit in 8,000 bytes stay in `SORT_QUEUE`; the rest are in
+  `SORT_QUEUE_MORE` (stored in pieces like the other long values). The two are read as one (`nwiSortQueueRead_`, the main queue wins
+  when both hold a recording). It is saved in three steps: the whole queue into `SORT_QUEUE_MORE`, then `SORT_QUEUE`, then
+  `SORT_QUEUE_MORE` cut down to the rest. A stop at any point loses no recording (one already sorted can come back; the ids keep it
+  from being filed twice). The backfill reads and writes the same two (`Backfill.gs`).
 - **A recording is marked done only for the parts whose words were stored and sorted.** A part with no stored words stays in the
   queue as a late part (`late: [ids]`) until they are. A sort that fails 3 times is not marked done: it gets `next` (tried again once
   a day) and the line under the memo says `(not sorted into Nikhil's World: <why>; it is tried again each day)`.
-- **Files are matched by Drive id.** A name from the log leads to an id only through what this project knows (`VOICE_PARTS`, a saved
-  `NWI_CLOUD_<id>` state, a stored transcript or `VOICE_WRITTEN`), else the one file of that name. Two files of that name that nothing
-  tells apart are a `check:` row; neither is guessed.
-- **`VOICE_RECOVER`** = `[{ id, name, at }]`: files the catch-up found with no transcript and no saved state. Each is sent to be
-  transcribed where it is (left in place). The list is kept, never emptied; a file whose words are written is not sent again.
+- **A late part waits for part 1.** Work and private are said in part 1, so a late part is sorted only when part 1's words can be read.
+  Until then it stays in the queue (it is not marked handled); the log row
+  `sort: late part not sorted: part 1 not found; it waits and is sorted once part 1 is found` and the line under it are written once.
+- **A waiting late part is repaired when its missing parts become findable** (Dec 13, 2026). The queue item keeps the parts that could
+  be found when it was queued. `nwiSortRepairLate_` asks again, by the same rules as when it was queued (`nwiSortPartIds_`): a file name
+  leads to an id only through what this project already knows (`VOICE_PARTS`, a saved `NWI_CLOUD_<id>` state, a stored transcript or
+  `VOICE_WRITTEN`); two files of one name that nothing tells apart are never guessed; a part number that already has an id never gets a
+  second one; a file that is merely the only one with a name (no state, no transcript) is not taken for a part. It runs when
+  `catchUpVoiceParts()` meets a part that is already waiting (the Execution log says "the parts it was missing were found"), when
+  `sortVoiceNow` looks at the item, and otherwise at most once an hour (`repairAt` on the item) when the voice run looks at it.
+- **Files are matched by Drive id.** A name from the log leads to an id only through what this project knows, else the one file of
+  that name that has a stored transcript or was written, else (for the catch-up's own part only) the one file of that name. Two files of
+  that name that nothing tells apart are a `check:` row; neither is guessed.
+- **`VOICE_RECOVER`** = `[{ id, name, at, rewrite? }]`: files the catch-up found with no transcript and no saved state (or, with
+  `rewrite: true`, marked written in `VOICE_WRITTEN` but with no transcript in any transcript doc). Each is sent to be transcribed
+  where it is (left in place), until its transcript is stored. The list is kept, never emptied.
+- **Long JSON values** (`nwiBigJson_` / `nwiSetBigJson_`): up to 8,000 bytes the value is stored as before, in the property itself.
+  Bigger, it is stored in pieces under `<name>_BIG` (`<name>_BIG_GEN`, `<name>_BIG_a_0`, …, all or nothing) and the property holds
+  `{"__big":1}`. Used for `VOICE_RECOVER`, `VOICE_UNREADABLE_NAMES` and `VOICE_PARTS`.
 - **Quotes that span two parts** (the end of one part and the start of the next) are kept when the later part is sorted late.
-- **The same story told a little shorter** is a duplicate of an entry from the same recording (`voice.file`), for joys, Went wrong
-  and predictions. The same words in another memo are filed. The rule changed again the same day (see "Codex's second review" below).
+- **The same story, voice only:** (1) the same words; or (2) the new quote, 3 words or more, appears word for word inside an earlier
+  entry's words from the same recording (a shorter quote of the same story); or (3) an earlier quote, 5 words or more, appears word
+  for word inside the new quote. Words are matched whole and in order. Two quotes that differ in a name ("…with Sophie", "…with Rob")
+  are two entries. The same words in another memo are filed.
 - **`catchUpVoiceParts()` reads "NW Inbox log archive" too** (`NW_LOG_ARCHIVE_ID`, or found by name; never created by it).
 - **`NWI_PAUSED`** = `{ at, consolidate, resumed? }`: set by `pauseVoiceInbox()` (which also removes the Fireflies timer and sets
   `CONSOLIDATE_ENABLED` to `false`, keeping its value before in `consolidate`). A voice run does nothing while it is set and not
-  `resumed`. `resumeVoiceInbox()` restores the timers and `CONSOLIDATE_ENABLED`, and marks it `resumed` (kept).
-
-### Dec 13, 2026: Codex's second review of PR 47 (saved keys first, plans without keys planned again, a write journal)
-
-**Consolidator (`Consolidate.gs`).**
-- **Stale plans.** A `dry-run` row whose `where.ledger` has no `keys` (saved before Dec 12) is never filed from its plan. When the dry
-  run is off, its `Status` becomes `stale` and its Went_To starts `stale: this plan has no Ledger keys (it was saved before Dec 12,
-  2026), so nothing is written from it`. The item is planned again: the source text saved in `plan.u.text` (up to 600 characters) is
-  read by the model again, and the item with the same kind and quote (so the same `Item_Id`) is decided against the Ledger as it is
-  then; if the model does not give it again, the item saved in `plan.it` is decided again. The result is a new `dry-run` row with the
-  same `Item_Id`, keys in its plan, and `plan.replan = { at, from }` (`from`: the stale row's number). It is filed by the hourly run
-  once `at` + `CONSOLIDATE_REPLAN_WAIT_HOURS` (default 24) has passed, unless he fills its Correct_To first. A Ledger kind he put in the
-  Correct_To of such a row (`task`, `task_update`, `done`) is not applied to the old plan; it is copied to the new row's Correct_To and
-  applied there next run, with the new plan's keys. `ignore`, `not mine` and `wrong task` on a stale-to-be row are applied as before
-  (nothing is written; the row is never planned again).
-- **Saved keys come first**, for a replayed plan and for a correction of a planned row alike. The row is found by its key, then the
-  checks run on that row's task: all done → `ignored` ("already done"); the words already in its Comments or steps → `ignored`
-  ("already filed"); the step itself done → `ignored` for a done mark, `check` for an update or a comment. A key that finds no row
-  writes nothing (`check`), and a planned comment never becomes a new task. A key with a Trello id is found only through the Trello id
-  column; with no such column now, nothing is found (`check`, Went_To says the column is missing).
-- **Order before a write:** the Correct_To check (a read of `Log!I:K`), then the Ledger rows are read again and compared, then the write.
-  Nothing else goes over the network between the last read of the Ledger and the write. The Correct_To check runs before every write
-  of an item, not only the first.
-- **`NWC_JOURNAL`** (Script Property, see "Long JSON values" below): `[{ id, row, mode, value, kind, at, where: { ledger }, it?, u?, lines? }]`,
-  one entry per Ledger write that has no log status yet (`row` 0 and `it`, `u` for a new item). Removed when the status is saved or
-  the new log row appended. At the start of each run, an entry whose write is in the Ledger (found by its keys: the comment line, the
-  done stamp, or the added rows) is recorded: its log row is set to `filed` (or `corrected`, with `corr`), or, for a new item, a log
-  row is appended; an entry whose write is not there is dropped.
-- **A `pending` row whose Correct_To he cleared** goes back to what it was before (`plan.was`, or `corrected` if the earlier
-  correction filed something), with Went_To `Correct_To was cleared, …`, in the dry run and live.
-- **A correction changed back to a kind that was taken back** is filed again (filed update → `ignore` → `task_update`).
-
-**Voice (`Code.gs`, `Sort.gs`, `Cloud Bridge.gs`, `Voice.gs`).**
-- **Long JSON values** (`nwiBigJson_` / `nwiSetBigJson_`): up to 8,000 bytes the value is stored as before, in the property itself.
-  Bigger, it is stored in pieces under `<name>_BIG` (`<name>_BIG_GEN`, `<name>_BIG_a_0`, …, all or nothing) and the property holds
-  `{"__big":1}`. Used for `VOICE_RECOVER`, `VOICE_UNREADABLE_NAMES`, `VOICE_PARTS` and `NWC_JOURNAL`.
-- **`SORT_QUEUE` is saved in three steps**: the whole queue into `SORT_QUEUE_MORE`, then `SORT_QUEUE` (the newest that fit), then
-  `SORT_QUEUE_MORE` cut down to the rest. A stop at any point loses no recording (one already sorted can come back; the ids keep it
-  from being filed twice).
-- **A late part whose part 1 cannot be found waits** in the queue (it is not marked handled); the log row
-  `sort: late part not sorted: part 1 not found; it waits and is sorted once part 1 is found` and the line under it are written once.
-- **`VOICE_RECOVER` entries can have `rewrite: true`**: the file is in `VOICE_WRITTEN` but its transcript is in no transcript doc. It
-  is sent to be transcribed again until its transcript is stored.
-- **The same story, voice only:** (1) the same words; or (2) the new quote, 3 words or more, appears word for word inside an earlier
-  entry's words (a shorter quote of the same story); or (3) an earlier quote, 5 words or more, appears word for word inside the new
-  quote (a longer quote). Words are matched whole and in order. The rule "80% of the words shared" is gone from the voice sorter.
-  (The consolidator keeps its own copy of the old rule, so a Brain Dump paragraph with a typo fixed is not filed twice.)
-- **`resumeVoiceInbox()`** sets `CONSOLIDATE_ENABLED` back to exactly what `NWI_PAUSED.consolidate` holds (removes it if it was not
-  set). With no saved value (a pause by an older copy), it leaves `CONSOLIDATE_ENABLED` as it is and says so in the Execution log.
+  `resumed`. `resumeVoiceInbox()` restores the timers and sets `CONSOLIDATE_ENABLED` back to exactly what `consolidate` holds (removes
+  it if it was not set); with no saved value (a pause by an older copy) it leaves `CONSOLIDATE_ENABLED` as it is and says so in the
+  Execution log.
+- **Paste order.** `Cloud Bridge.gs` and `Sort.gs` call each other, so the four voice-recovery helpers (`nwiVoiceIdByName_`,
+  `nwiVoiceRecovering_`, `nwiVoiceRewrite_`, `nwiVoiceRecover_`) now live in `Code.gs`, which is pasted first. After each of the five
+  pastes (`Code.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`) every function that is called exists
+  (`scripts/gs-refs-check.js`). `Consolidate.gs` is not changed by this PR.
 
 ## Entries filed by the consolidator (NW Inbox `Consolidate.gs`, Nov 29, 2026)
 
@@ -620,8 +570,7 @@ any row, the heading row too), `My_*`, `Pin`, `AI_Queue`,
 **The log sheet "NW Consolidator log"** (private, in the root of My Drive since Nov 30, 2026; not the Ledger spreadsheet):
 - `Log`: `Time, Source, Source_Link, Kind, Quote, Went_To, Confidence, Status, Correct_To, Note, Item_Id, Plan`. `Status` is `filed`, `check`
   (the check list), `ignored`, `dry-run` (what would have happened), `pending` (a correction made in the dry run, or one whose write
-  failed: filed later), `corrected`, or (since Dec 13, 2026) `stale` (a dry-run plan saved without Ledger keys: nothing is written from
-  it, and the item has a newer row with the same `Item_Id`, planned again). `Went_To` says where it went or why it waits. `Note` is
+  failed: filed later) or `corrected`. `Went_To` says where it went or why it waits. `Note` is
   his (the script never writes it). `Item_Id` is `<source>:<message id | paragraph hash | file id:paragraph hash>:<kind>:<quote hash>`
   (`…:ignored` and `…:none` for set-aside and empty items). `Plan` is JSON: `{ it: the item, u: the source in brief, where: { ledger: { task, rows }
   | fs: { key, id, kind } | bd: { docId, day, text } }, lines? }`, enough to file it later (after a dry run) or to correct it. Since Nov 30,

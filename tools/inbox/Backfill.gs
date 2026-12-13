@@ -172,7 +172,7 @@ function nwiBackfillStep_() {
   Object.keys(q).forEach(function (k) { queued[k] = 1; ((q[k] && q[k].ids) || []).forEach(function (id) { queued[id] = 1; }); });
   var sortOn = nwiSortCfg_('SORT_ENABLED') !== 'false';
   var settle = Number(nwiSortCfg_('SORT_SETTLE_MINUTES')) * 60000, now = Date.now();
-  var room = NWI_BACKFILL_QUEUE_MAX - Object.keys(q).length, qSize = JSON.stringify(q).length;
+  var room = NWI_BACKFILL_QUEUE_MAX - Object.keys(q).length, qSize = nwiBytes_(JSON.stringify(q));
   var take = [], i = cur.n, already = 0;
   for (; i < list.length && take.length < NWI_BACKFILL_QUEUE_MAX; i++) {
     var r = list[i];
@@ -181,7 +181,7 @@ function nwiBackfillStep_() {
     if (needSort && r.nosort) { nwiLog_(r.k, '', '', '', 'backfill: not sorted: file name unknown (a recording in parts)'); needSort = false; }
     if (!needBd && !needSort) { already++; continue; }
     var item = { ids: r.ids, at: r.at, first: now, last: now - settle - 1000, ready: true };
-    var size = JSON.stringify(item).length + r.k.length + 10;
+    var size = nwiBytes_(JSON.stringify(item)) + nwiBytes_(r.k) + 10; // UTF-8 bytes (Dec 13, 2026)
     if (needSort) {
       if (size > NWI_BACKFILL_QUEUE_CHARS) { // can never fit: its Brain Dump line still goes in
         nwiLog_(r.k, '', '', '', 'backfill: too many parts to queue for sorting; not sorted');

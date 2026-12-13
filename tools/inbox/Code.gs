@@ -31,7 +31,45 @@ function nwiProp_(name) {
   var v = PropertiesService.getScriptProperties().getProperty(name);
   return v === null || v === undefined || String(v).trim() === '' ? null : String(v).trim();
 }
-function nwiSet_(name, value) { PropertiesService.getScriptProperties().setProperty(name, String(value)); }
+// Dec 13, 2026 (Codex's third review of PR 47): a Script Property holds at most 9,216 BYTES, and every size here is counted in UTF-8
+// bytes, never characters (a Hindi letter is 3 bytes, an emoji 4). Until then the pieces and the queue were cut by characters, so a
+// recording named or quoted in Hindi made a piece of 24,000 bytes and the save stopped with "Argument too large". nwiBytes_ counts a
+// lone surrogate as 3 bytes (what it becomes when it is encoded), so it never throws like encodeURIComponent does.
+var NWI_PROP_MAX_BYTES = 9216;   // the limit of the service
+var NWI_PIECE_BYTES = 8000;      // what one piece or one value of ours holds (room to spare under the limit)
+function nwiBytes_(s) {
+  s = String(s);
+  var n = 0, c, d;
+  for (var i = 0; i < s.length; i++) {
+    c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length && (d = s.charCodeAt(i + 1)) >= 0xDC00 && d <= 0xDFFF) { n += 4; i++; }
+    else n += 3;
+  }
+  return n;
+}
+// How many UTF-16 units from the start of s fit in max bytes, never ending between the two halves of a character outside the BMP
+// (an emoji). Always at least one character, so a loop that takes pieces always ends.
+function nwiFitBytes_(s, max) {
+  var n = 0, i = 0, c, d, w, step;
+  while (i < s.length) {
+    c = s.charCodeAt(i); step = 1;
+    if (c < 0x80) w = 1;
+    else if (c < 0x800) w = 2;
+    else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length && (d = s.charCodeAt(i + 1)) >= 0xDC00 && d <= 0xDFFF) { w = 4; step = 2; }
+    else w = 3;
+    if (n + w > max && i > 0) break;
+    n += w; i += step;
+  }
+  return i;
+}
+function nwiSet_(name, value) {
+  value = String(value);
+  var bytes = nwiBytes_(value);
+  if (bytes > NWI_PROP_MAX_BYTES) throw new Error('Script Property ' + name + ' would hold ' + bytes + ' bytes; the limit is ' + NWI_PROP_MAX_BYTES + '. Nothing was stored.');
+  PropertiesService.getScriptProperties().setProperty(name, value);
+}
 function nwiCfg_(name) {
   var v = nwiProp_(name);
   if (v !== null) return v;
@@ -43,7 +81,7 @@ function nwiJson_(name, fallback) {
   if (!v) return fallback;
   try { return JSON.parse(v); } catch (e) { return fallback; }
 }
-// Script Properties hold 9 KB per value: long text and long id lists are stored in pieces of 8,000 characters. The pieces are joined
+// Script Properties hold 9 KB per value: long text and long id lists are stored in pieces of 8,000 bytes (Dec 13, 2026: it said characters). The pieces are joined
 // BEFORE the text is split, because a piece boundary can cut an id in two (until Nov 29, 2026 each piece was split on its own, which
 // lost the id at every boundary of a long list). The pieces are read as stored (not trimmed), so a space at the end of a piece is kept.
 // Since Nov 30, 2026 a save is all or nothing: the new pieces are written under a new name (<name>_a_0, _a_1, … or <name>_b_0, …),
@@ -63,7 +101,7 @@ function nwiSetText_(name, text) {
   if (!text) { drop(old ? name + '_' + old + '_' : name + '_'); props.deleteProperty(name + '_GEN'); return; }
   var gen = old === 'a' ? 'b' : 'a', prefix = name + '_' + gen + '_';
   drop(prefix); // left over from a save that was stopped
-  for (var i = 0; text.length > 0; i++) { props.setProperty(prefix + i, text.slice(0, 8000)); text = text.slice(8000); }
+  for (var i = 0; text.length > 0; i++) { var take = nwiFitBytes_(text, NWI_PIECE_BYTES); props.setProperty(prefix + i, text.slice(0, take)); text = text.slice(take); } // pieces of at most 8,000 BYTES
   props.setProperty(name + '_GEN', gen);
   drop(old ? name + '_' + old + '_' : name + '_');
 }
@@ -81,13 +119,55 @@ function nwiBigJson_(name, fallback) {
 }
 function nwiSetBigJson_(name, value) {
   var s = JSON.stringify(value), props = PropertiesService.getScriptProperties();
-  if (unescape(encodeURIComponent(s)).length <= 8000) {
+  if (nwiBytes_(s) <= NWI_PIECE_BYTES) {
     nwiSet_(name, s);
     if (props.getProperty(name + '_BIG_GEN') !== null && props.getProperty(name + '_BIG_GEN') !== undefined) nwiSetText_(name + '_BIG', '');
     return;
   }
   nwiSetText_(name + '_BIG', s);
   nwiSet_(name, JSON.stringify({ __big: 1 }));
+}
+// ── Voice recovery helpers (moved here from Sort.gs on Dec 13, 2026) ──
+// Cloud Bridge.gs and Sort.gs call each other, so whichever of the two is pasted first would call functions that are not there yet.
+// The four below are the ones Cloud Bridge.gs needs from Sort.gs; Code.gs is pasted first, so after every paste step (Code.gs, Cloud
+// Bridge.gs, Sort.gs, Voice.gs, Backfill.gs, Consolidate.gs) each function that is called exists. scripts/gs-refs-check.js checks that.
+// The Drive id of a voice file named in the log (Dec 13, 2026, Codex review of PR 47: files are matched by id, not by name). The id
+// this project has for it (VOICE_PARTS, a saved worker state), else the one file of that name that has a stored transcript or was
+// written; else, when there is exactly one file of that name, that one (known: false, it has no saved state). Two or more files of
+// that name that nothing tells apart: { id: '', two: true }.
+function nwiVoiceIdByName_(name) {
+  var part = nwiPartOf_(name), rec = part ? nwiBigJson_('VOICE_PARTS', {})[part.base] : null;
+  if (rec && rec.ids && rec.ids[part.n]) return { id: rec.ids[part.n], known: true };
+  var props = PropertiesService.getScriptProperties().getProperties(), byState = [];
+  Object.keys(props).forEach(function (k) {
+    if (k.indexOf('NWI_CLOUD_') !== 0) return;
+    var st; try { st = JSON.parse(props[k]); } catch (e) { return; }
+    if (st && st.name === name) byState.push(k.slice('NWI_CLOUD_'.length));
+  });
+  if (byState.length === 1) return { id: byState[0], known: true };
+  var cands = [];
+  try { var it = DriveApp.getFilesByName(name); while (it.hasNext()) { var x = it.next(); if (!x.isTrashed || !x.isTrashed()) cands.push(x.getId()); } } catch (e) { cands = []; }
+  if (!cands.length) return { id: '' };
+  var written = nwiVoiceWritten_(), found = nwiFindMemoBlocks_(cands);
+  var known = cands.filter(function (id) { return found[id] || written.indexOf(id) >= 0; });
+  if (known.length === 1) return { id: known[0], known: true };
+  if (known.length > 1) return { id: '', two: true };
+  return cands.length === 1 ? { id: cands[0], known: false } : { id: '', two: true };
+}
+// Files sent to be transcribed again by the catch-up (Dec 13): VOICE_RECOVER = [{ id, name, at, rewrite? }]. Kept, never removed.
+// rewrite: true (Codex's second review): the file is marked written (VOICE_WRITTEN) but its transcript is in no transcript doc; it is
+// transcribed again, once, until its transcript is stored. Stored with nwiSetBigJson_ (it overflowed one property at 77 recordings).
+function nwiVoiceRecovering_(id) { return nwiBigJson_('VOICE_RECOVER', []).some(function (w) { return w.id === id; }); }
+function nwiVoiceRewrite_(id) { return nwiBigJson_('VOICE_RECOVER', []).some(function (w) { return w.id === id && w.rewrite; }); }
+function nwiVoiceRecover_(id, name, written) {
+  var list = nwiBigJson_('VOICE_RECOVER', []), had = null;
+  list.forEach(function (w) { if (w.id === id) had = w; });
+  if (had && (had.rewrite || !written)) return false;
+  if (had) { had.rewrite = true; had.again = Date.now(); }
+  else list.push(written ? { id: id, name: name, at: Date.now(), rewrite: true } : { id: id, name: name, at: Date.now() });
+  nwiSetBigJson_('VOICE_RECOVER', list);
+  nwiLog_(name, '', '', '', written ? 'sent to be transcribed again: it is marked written but its transcript is not in the transcript doc' : 'sent to be transcribed: it has no transcript and no saved state');
+  return true;
 }
 function nwiGetList_(name) {
   return nwiGetText_(name).split(',').map(function (x) { return x.trim(); }).filter(function (x) { return x; });
