@@ -114,6 +114,42 @@ async function openWins({ fake = null } = {}) {
   return ctx;
 }
 
+async function checkRemoveUndoLine(key) {
+  const joy = key === 'joy', what = joy ? 'TEST heard a song' : 'TEST missed the bus';
+  const fake = fakeWith([{ text: 'Saturday, Dec 12, 2026', style: 'HEADING_1' }]);
+  const ctx = await openPage({ now: '2026-12-12T09:50:00', fakeFirestore: asDocs(F.base()), google: fake.handler, googleStub: true });
+  const { page } = ctx;
+  try {
+    await page.locator(`[data-nw-quick="${key}"]`).click();
+    const panel = page.locator(`[data-nw-${key}]`);
+    await panel.getByLabel(joy ? 'What happened' : 'What went wrong', { exact: true }).fill(what);
+    await btn(panel, joy ? 'Save joy' : 'Save').click();
+    await page.locator('[data-nw-savedbar]').first().waitFor();
+    if (joy) {
+      await btn(page, 'Practice').click();
+      await page.getByRole('tab', { name: 'Joys', exact: true }).click();
+    }
+    const row = page.locator(joy ? '[data-pr-joy]' : '[data-nw-wrong-row]').filter({ hasText: what });
+    await row.waitFor();
+    const entry = (await cloud(page, `practice_${key}_2026_12`)).entries.find(e => e.what === what);
+    const capture = () => capOf(page, entry.bd, 'dump_captures_2026_12');
+    ok((await capture()).status === 'device', key + ': the line waits while signed out');
+    await btn(row, 'Remove').click();
+    await row.waitFor({ state: 'detached' });
+    ok((await capture()).status === 'removed', key + ': Remove takes back the waiting line');
+    await wait(page, 800); // The saved bar ignores taps for its first 500 ms.
+    await btn(page.locator('[data-nw-savedbar]').first(), 'Undo').click();
+    await row.waitFor();
+    ok((await capture()).status === 'device', key + ': Undo restores the same waiting line');
+    await page.evaluate(() => window.nwGoogle.connect());
+    await wait(page, 2400);
+    ok(docTexts(fake).filter(t => t.startsWith(`${key}: ${what}`)).length === 1, key + ': reconnect sends exactly one line');
+    ok((await capture()).status === 'sent', key + ': the restored capture is sent');
+  } finally {
+    await finish(ctx, key + ' Remove then Undo');
+  }
+}
+
 const checks = {
   // ───────── Item 4: done marks ─────────
   async '4a done marks: the rule'() {
@@ -848,6 +884,9 @@ const checks = {
     // A line that had already been sent is not touched by Remove or Undo (the Doc is never edited).
     await finish(ctx, '6b');
   },
+
+  async '6i Joy: Remove then Undo restores the waiting line'() { await checkRemoveUndoLine('joy'); },
+  async '6i Went wrong: Remove then Undo restores the waiting line'() { await checkRemoveUndoLine('wrong'); },
 
   async '6c one task: "All one task" is one task whatever the length (bappsk)'() {
     console.log('\n[6c. bappsk: 13 short lines pasted under task: and kept as one task are one paragraph, never a paste; the choice can be switched later]');

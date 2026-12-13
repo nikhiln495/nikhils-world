@@ -17264,10 +17264,11 @@ function WrongRow({ e, tab, onChanged, startOpen = false }) {
   });
   const remove = wrap(async () => {
     try {
+      const lineWas = nwDumpLineStatus(e.bd);
       const where = await pWrongWrite(e, (l) => l.filter(x => x.id !== e.id));
       await nwDumpLineTakeBack(e.bd);
       window.nwShowBar({ tab, mode: 'saved', what: `Removed: ${e.what.slice(0, 40)}`, where, ref: { id: e.id, what: 'Went wrong' },
-        undo: async () => { const back = { ...e }; ['iso', 'mk', 'onlyHere'].forEach(k => { delete back[k]; }); const w = await pWrongWrite(e, (l) => l.concat([{ ...back }])); onChanged(); return w; } });
+        undo: async () => { const back = { ...e }; ['iso', 'mk', 'onlyHere'].forEach(k => { delete back[k]; }); const w = await pWrongWrite(e, (l) => l.concat([{ ...back }])); if (lineWas === 'device') await nwDumpLineBringBack(e.bd, lineWas).catch(() => {}); onChanged(); return w; } });
       onChanged();
     } catch (x) { setErr(x.message); }
   });
@@ -17382,10 +17383,11 @@ function JoyRow({ j, onChanged, startOpen = false }) {
   const remove = wrap(async () => {
     try {
       const { iso, mk: originalMonth } = j; const back = { ...j }; delete back.iso; delete back.mk;
+      const lineWas = nwDumpLineStatus(j.bd);
       const d = await pUpdate(P_KEYS.joy(mk), null, (x) => { x.entries = (x.entries || []).filter(e => e.id !== j.id); return x; });
       await nwDumpLineTakeBack(j.bd);
       window.nwShowBar({ tab: 'practice', mode: 'saved', what: `Removed joy: ${j.what.slice(0, 40)}`, where: pWhere.get(d) || 'cloud', ref: { id: j.id, what: 'Joy' },
-        undo: async () => { const r = await pUpdate(P_KEYS.joy(mk), null, (x) => { x.entries = [...(x.entries || []), { ...back }]; return x; }); onChanged(); return pWhere.get(r) || 'cloud'; } });
+        undo: async () => { const r = await pUpdate(P_KEYS.joy(mk), null, (x) => { x.entries = [...(x.entries || []), { ...back }]; return x; }); if (lineWas === 'device') await nwDumpLineBringBack(j.bd, lineWas).catch(() => {}); onChanged(); return pWhere.get(r) || 'cloud'; } });
       onChanged();
     } catch (e) { setErr(e.message); }
   });
