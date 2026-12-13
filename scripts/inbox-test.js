@@ -2230,10 +2230,88 @@ function partCodex47() {
   }
 }
 
+// ── Codex's exact scenarios (Dec 13, 2026), run first on the code Codex read (1dd08de): node scripts/inbox-test.js codexcv ──
+function partCodexExact() {
+  console.log('\n[CV1 (Codex, voice 1). catch-up with 50 late recordings: all 50 wait, none is marked handled, a second run queues nothing twice]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = NONE;
+    const names = [];
+    for (let i = 10; i < 60; i++) {
+      const name = '202612010900' + i + 'Z_late_recording_number_' + i + '_p002.m4a';
+      env.addFile({ name, mime: 'audio/x-m4a', size: 4000, parent: env.done.getId(), updated: new Date('2026-12-01T10:00:00Z') });
+      env.run(`(function () { nwiLog_(${JSON.stringify(name)}, '', '', '', 'sort: not sorted: part 2 came after its recording was sorted'); })`);
+      names.push(name);
+    }
+    env.run('catchUpVoiceParts');
+    const keys = queueKeys(env), redone = env.run(`(function () { return nwiGetList_('SORT_LATE_REDONE').length; })`);
+    ok(keys.length === 50, 'all 50 recordings are waiting (' + keys.length + ')');
+    ok(redone === 0, 'none is marked handled yet (SORT_LATE_REDONE has ' + redone + ')');
+    const second = env.run('catchUpVoiceParts');
+    ok(queueKeys(env).length === 50 && /Already waiting: 50/.test(String(second)), 'a second catch-up queues nothing twice and drops nothing → ' + String(second).split('\n')[1]);
+  }
+
+  console.log('\n[CV2 (Codex, voice 2). a part in Drive with no transcript is never marked sorted; when it is transcribed later it is sorted]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = NONE;
+    env.addAudio(MONO(1), 'Part one words here.', 300);
+    const p2 = env.addAudio(MONO(2), 'Joy, we skated on the frozen lake at dawn.', 300, { parent: env.problem.getId() }); // in Drive, not transcribed
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    env.addAudio(MONO(3), 'Part three words here.', 100);
+    env.twoRuns(); env.advance(7 * 3600000); env.run('runVoiceInbox'); env.run('sortVoiceNow');
+    ok(!listHas(env, 'SORT_DONE', p2.id), 'six hours on, part 2 (no transcript) is not in SORT_DONE');
+    env.drive.files[p2.id].parent = env.inbox.getId(); // it reaches the inbox and is transcribed
+    env.sortAnswer = Object.assign({}, NONE, { joys: [{ what: 'skating on the frozen lake', who: [], quote: 'we skated on the frozen lake at dawn' }] });
+    env.twoRuns(); env.advance(61 * 60000); env.twoRuns(); env.run('sortVoiceNow');
+    ok(voiceJoysOf(env).some(e => e.what === 'skating on the frozen lake'), 'part 2 arrives later and its joy is filed');
+  }
+
+  console.log('\n[CV3 (Codex, voice 3). two Drive copies with the same Recly name: neither is guessed]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    const a = env.addFile({ name: MONO(3), mime: 'audio/x-m4a', size: 4000, parent: env.done.getId(), updated: new Date('2026-11-29T21:00:00Z') });
+    const b = env.addFile({ name: MONO(3), mime: 'audio/x-m4a', size: 4000, parent: env.problem.getId(), updated: new Date('2026-11-29T21:00:00Z') });
+    logLate(env, MONO(3));
+    env.run('catchUpVoiceParts');
+    const q = JSON.stringify(env.run('(function () { return typeof nwiSortQueueRead_ === "function" ? nwiSortQueueRead_() : nwiJson_("SORT_QUEUE", {}); })'));
+    ok(!q.includes(a.id) && !q.includes(b.id), 'neither copy is queued');
+    ok(!listHas(env, 'SORT_LATE_REDONE', a.id) && !listHas(env, 'SORT_LATE_REDONE', b.id), 'neither is remembered as handled');
+    ok(env.logRows().some(r => /^check: two files are named/.test(r[5])), 'a check row says two files have that name');
+  }
+
+  console.log('\n[CV4 (Codex, voice 4). a quote that starts in part 2 ("We baked cookies") and ends in late part 3 ("with Sophie in the evening") is filed]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = NONE;
+    env.addAudio(MONO(1), 'Part one words here.', 300); env.addAudio(MONO(2), 'We baked cookies', 300);
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    env.sortAnswer = Object.assign({}, NONE, { joys: [{ what: 'baking cookies with Sophie', who: ['Sophie'], quote: 'We baked cookies with Sophie in the evening' }] });
+    env.addAudio(MONO(3), 'with Sophie in the evening.', 100);
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    ok(voiceJoysOf(env).some(e => e.what === 'baking cookies with Sophie'), 'the joy is filed');
+  }
+
+  console.log('\n[CV5 (Codex, voice 5). the same story repeated in a late part with a slightly shorter quote is not filed twice]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    env.sortAnswer = Object.assign({}, NONE, { joys: [{ what: 'baking cookies with Sophie', who: ['Sophie'], quote: 'then in the evening we baked cookies with Sophie' }] });
+    env.addAudio(MONO(1), 'Then in the evening we baked cookies with Sophie.', 300); env.addAudio(MONO(2), 'Part two words here.', 300);
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    ok(voiceJoysOf(env).length === 1, 'one joy');
+    env.sortAnswer = Object.assign({}, NONE, { joys: [{ what: 'baking cookies with Sophie', who: ['Sophie'], quote: 'in the evening we baked cookies with Sophie' }] });
+    env.addAudio(MONO(3), 'Like I said, in the evening we baked cookies with Sophie.', 100);
+    env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+    ok(voiceJoysOf(env).length === 1, 'still one joy → ' + JSON.stringify(voiceJoysOf(env).map(e => e.voice.quote)));
+  }
+}
+
 // scripts/consolidate-test.js loads this file for the sandbox and the fakes below; the checks run only when it is started directly.
 if (require.main === module) {
-  if (process.argv[2] === 'codex47') { partCodex47(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
+  if (process.argv[2] === 'codex47') { partCodex47(); partCodexExact(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
+  if (process.argv[2] === 'codexcv') { partCodexExact(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
   partCodex47();
+  partCodexExact();
   partDec12Late();
   partDec12Unreadable();
   partDec12Partial();

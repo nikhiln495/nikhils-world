@@ -492,33 +492,20 @@ function nwcHolds_(t, it) {
   return !!q && q.split(' ').length >= 3 && t.all.some(function (r) { return nwcNorm_(r.Comments).indexOf(q) >= 0 || nwcNorm_(r.Step_Action).indexOf(q) >= 0; });
 }
 // A task that is already done, or already holds this, is skipped. Dec 13, 2026 (Codex review of PR 47): for every item, fresh,
-// replayed or corrected (until then only a replayed dry-run plan was checked). A fresh or corrected new task whose namesake was done
-// before the source was written is a new one (a task he does again); one done since (or with no readable Completed_At) is skipped.
+// replayed or corrected, the same way (until then only a replayed dry-run plan was checked). A new task whose namesake is done is
+// skipped too; the reason says how to add it if it is a new time.
 function nwcReplaySkip_(L, it, names, kind, u) {
   var replay = !!(NWC && NWC.replaying);
   var any = nwcAnyTaskNamed_(L, names);
   if (!any.length) return null;
   var open = any.filter(function (t) { return t.rows.length; });
   if (!open.length) {
-    if (kind === 'task' && !replay && u && u.when && !nwcDoneSince_(any, u.when)) return null;
-    return { status: 'ignored', went: 'already done', note: '"' + any[0].task + '" is already done in the Ledger; nothing written' };
+    return { status: 'ignored', went: 'already done', note: '"' + any[0].task + '" is already done in the Ledger; nothing written' + (kind === 'task' ? ' (if this is a new time, add it in the Ledger by hand)' : '') };
   }
   if (open.some(function (t) { return nwcHolds_(t, it); })) return { status: 'ignored', went: 'already filed', note: '"' + open[0].task + '" already says this; nothing written' };
   if (replay && kind === 'task' && NWC.replayPlan && !(NWC.replayPlan.where && NWC.replayPlan.where.ledger && NWC.replayPlan.where.ledger.added === false))
     return { status: 'ignored', went: 'already in the Ledger', note: '"' + open[0].task + '" is already an open task (the plan was to add it); nothing written' };
   return null;
-}
-
-// True when one of these done tasks was finished at or after the time given (or has a Completed_At that cannot be read).
-function nwcDoneSince_(tasks, when) {
-  var t0 = when.getTime() - 60000;
-  return tasks.some(function (t) {
-    return t.all.some(function (r) {
-      var s = String(r.Completed_At || '').trim(), ms = NaN;
-      if (/^\d{4}-\d{2}-\d{2}( \d{1,2}:\d{2})?$/.test(s)) { try { ms = Utilities.parseDate(s.length > 10 ? s : s + ' 00:00', nwiTz_(), 'yyyy-MM-dd HH:mm').getTime(); } catch (e) { ms = NaN; } }
-      return !isFinite(ms) || ms >= t0;
-    });
-  });
 }
 
 // ── The model (Gemini on Vertex AI, text only; a PDF goes through one extraction call) ──
@@ -750,7 +737,7 @@ function nwcTask_(u, it, live) {
   NWC.ledger = null;
   var rowNums = rows.map(function (r, i) { return first + i; });
   return nwcResult_(live, 'Ledger: new task "' + title + '", rows ' + rowNums[0] + (rowNums.length > 1 ? '–' + rowNums[rowNums.length - 1] : ''),
-    'add ' + rows.length + ' row' + (rows.length > 1 ? 's' : '') + ' to the Ledger for "' + title + '"', { ledger: { task: title, rows: rowNums, keys: rows.map(function (r) { return { task: title, step: String(r.Step_Num) }; }), added: true } }, notes.join('; '));
+    'add ' + rows.length + ' row' + (rows.length > 1 ? 's' : '') + ' to the Ledger for "' + title + '"', { ledger: { task: title, rows: rowNums, keys: rows.map(function (r) { return { task: title, step: String(r.Step_Num), action: String(r.Step_Action || '') }; }), added: true } }, notes.join('; '));
 }
 
 // ── task_update ──
@@ -1674,9 +1661,20 @@ function nwcCorrectFiled_(plan, value, row, takeBack) {
     // Dec 12, 2026: each row is found again by its key (task and step, or Trello id), never by the saved row number. A plan saved
     // before the keys existed is found by what the consolidator wrote there: its comment, its done stamp, or the task it added.
     var mine = L.rows.filter(function (x) { return nwcNorm_(x.Parent_Task) === nwcNorm_(w.ledger.task); });
+    // Dec 13, 2026 (Codex review of PR 47): an added task of an older plan is found by its step words (each exactly one row of that
+    // task), never as "the first N rows" (a step he added above them was taken for them); a comment or done mark by exactly one row.
+    // A key, or any of these, that does not lead to exactly one row writes nothing at all: the log row is a check row.
+    var one = function (f) { var h = mine.filter(f); return h.length === 1 ? h[0] : null; };
+    var acts = ((plan.it && plan.it.steps && plan.it.steps.length) ? plan.it.steps.map(function (st) { return st && st.action; }) : [plan.it && (plan.it.title || plan.it.summary)]);
     var targets = w.ledger.keys ? w.ledger.keys.map(function (k) { return nwcFindByKey_(L, k); })
-      : w.ledger.added === true ? mine.slice(0, w.ledger.rows.length)
-      : [mine.filter(function (x) { return (w.ledger.comment && String(x.Comments || '').indexOf(w.ledger.comment) >= 0) || (w.ledger.done && String(x.Completed_At || '') === w.ledger.done.stamp); })[0] || null];
+      : w.ledger.added === true ? (acts.length === w.ledger.rows.length ? acts.map(function (a) { return a ? one(function (x) { return nwcNorm_(x.Step_Action) === nwcNorm_(a); }) : null; }) : w.ledger.rows.map(function () { return null; }))
+      : [one(function (x) { return (w.ledger.comment && String(x.Comments || '').indexOf(w.ledger.comment) >= 0) || (w.ledger.done && String(x.Completed_At || '') === w.ledger.done.stamp); })];
+    if (targets.some(function (r) { return !r; })) {
+      NWC.ledger = null;
+      var lost = new Error('the Ledger row' + (targets.length > 1 ? 's' : '') + ' it wrote ' + (w.ledger.keys && w.ledger.keys.some(function (k) { return k.trello; }) ? '(Trello card ' + w.ledger.keys.map(function (k) { return k.trello || k.task; }).join(', ') + ') ' : '') +
+        'cannot be found as exactly one row now; nothing written');
+      lost.moved = true; throw lost;
+    }
     targets.forEach(function (r, i) {
       if (!r) return;
       var n = r.row; now.push(n);
@@ -1697,8 +1695,7 @@ function nwcCorrectFiled_(plan, value, row, takeBack) {
     });
     if (cells.length && nwcSetCells_(L, cells) < 0) { NWC.ledger = null; var mv = new Error(nwcMovedCheck_().note); mv.moved = true; throw mv; }
     NWC.ledger = null;
-    if (!now.length) out += ' (the Ledger row was not found by its task and step; nothing changed there)';
-    else out += took.length ? ' (Ledger row ' + now.join(', ') + ': ' + took.join(' and ') + ' taken back)'
+    out += took.length ? ' (Ledger row ' + now.join(', ') + ': ' + took.join(' and ') + ' taken back)'
       : ' (Ledger row' + (now.length > 1 ? 's' : '') + ' ' + now.join(', ') + (ignore && dropped && w.ledger.added === true ? ', Bucket set to "' + dropped + '"' : '') + ')';
   }
   if (w.fs) {

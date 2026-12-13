@@ -528,7 +528,9 @@ Shapes: `docs/DATA-FORMAT.md` ("Dec 13, 2026: review of PR 47").
 - **The Ledger.** Right before any write, the consolidator reads the row again and checks it is the same task and step (the Trello
   card id when there is one, otherwise the task, step number and step words). If anything moved, it writes nothing and the row in
   the log is `check`. A done mark or an update goes only on the step the source names; a task with several steps and no step named
-  is a `check` row. The same done mark, update or new task is never filed twice, whether fresh, from the dry run or corrected.
+  is a `check` row. The same done mark, update or new task is never filed twice, whether fresh, from the dry run or corrected. A
+  task you finished is not added again; to add it for a new time, add it in the Ledger by hand. An undo that cannot find exactly
+  the row it wrote (a replaced Trello card, two rows with one card) changes nothing and is a `check` row.
 - **Correct_To.** It is read again right before each write, so a correction you type while a run is going wins. A row whose Plan
   could not be read is never marked `corrected`. A `corrected` row can be changed again: what it filed is taken back, then the new
   value is filed.

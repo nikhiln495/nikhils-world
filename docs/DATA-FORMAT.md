@@ -499,12 +499,14 @@ stamp, or the rows of the task it added.
   dry-run row), else `step_hint` (the step's words, given by the model), else the task's only row. A task with several steps and no
   step named is a `check` row ("has N steps and the source names none of them"); it never takes "the first open step". A task renamed
   in the Ledger is still found by its Trello card id.
-- **Duplicates, in every mode** (fresh, replayed and corrected): a done mark on a step already done is `ignored` ("already done"); an
-  update already in Comments adds nothing; a new task is not added when a task with that name was done after the source's time
-  (`Completed_At` at or after it, less one minute). A task of the same name done before the source is a new time and is added.
+- **Duplicates, in every mode** (fresh, replayed and corrected), the same rule: a done mark on a step already done is `ignored`
+  ("already done"); an update already in Comments adds nothing; a new task is not added when a task with that name is done (its
+  Went_To ends "if this is a new time, add it in the Ledger by hand").
 - **Correct_To is read again right before each write** (`Log!I<row>:K<row>`, checked against Item_Id). A dry-run row he corrected
   while a run was going is not replayed. A Plan cell that cannot be read (a failed read, a missing State piece, bad JSON) never
-  marks the row `corrected`; it stays as it is and is tried next run. A `corrected` row can be corrected again: what the last
+  marks the row `corrected`; it stays as it is and is tried next run. A correction that takes something back finds each row it
+  wrote by its key (a Trello card id only by that id); a plan from before the keys finds an added task's rows by their step words,
+  and a comment or done mark by its exact text. Any row that is not found as exactly one row writes nothing: the log row is `check`. A `corrected` row can be corrected again: what the last
   correction filed is taken back the same way (`deleted: true`, never removed), then the new value is filed. Its Plan keeps
   `corr: { to, was, filed, kind }` (the value, the Went_To before, what it filed and as which kind).
 
