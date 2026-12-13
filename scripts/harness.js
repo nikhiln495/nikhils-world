@@ -5,6 +5,7 @@
 // 4. storage-test.js all    — honest saves, upload queue, opt-in sealing, deletes, fold-back, split values,
 //                             sizes and banners, the device meter, offline reads
 // 5. backup-test.js all     — backup format 3, safe Drive sync, local-time file names, the Apps Script
+// 5a. gs-refs-check.js     — tools/inbox/*.gs as one project: no function called but missing, none defined twice, after each of the six paste steps
 // 5b. inbox-test.js        — tools/inbox/*.gs (voice memos through the Cloud Run worker, Fireflies to Drive), every Google service mocked
 // 5d. bd-send-test.js     — tools/inbox/BdSend.gs (the NW Inbox writes its own Brain Dump lines) and Delete.gs (delete by instruction)
 // 5c. consolidate-test.js  — tools/inbox/Consolidate.gs (Brain Dump, Gmail and Drive into the Ledger, Nikhil's World and a private log), every Google service mocked
@@ -42,6 +43,7 @@ const steps = [
   ['screen scenarios', ['p1-test.js', 'all']],
   ['storage layer', ['storage-test.js', 'all']],
   ['backups and Drive', ['backup-test.js', 'all']],
+  ['NW Inbox project: no function missing or defined twice, after each paste step', ['gs-refs-check.js']],
   ['NW Inbox scripts (voice memos, Fireflies)', ['inbox-test.js', 'all']],
   ['NW Inbox consolidator (Brain Dump, Gmail, Drive to the Ledger and Nikhil\'s World)', ['consolidate-test.js', 'all']],
   ['NW Inbox: Brain Dump lines sent by itself, delete by instruction', ['bd-send-test.js', 'all']],

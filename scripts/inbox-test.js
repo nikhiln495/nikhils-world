@@ -2453,14 +2453,185 @@ function partCodexR2() {
   }
 }
 
+// ── Codex's third review (of 7f6bbf2), PR A (voice): property sizes in UTF-8 bytes, and a late part whose earlier parts become findable.
+// Each test was run first on 7f6bbf2 and failed there: node scripts/inbox-test.js codexr3 ──
+const PROP_MAX = 9216;
+const overProps = (env) => Object.keys(env.props).filter(k => Buffer.byteLength(String(env.props[k])) > PROP_MAX);
+const HINDI = 'आज सुबह हमने साथ में नाश्ता बनाया और बहुत हँसे। '; // 3 bytes a letter in UTF-8
+const EMOJI = '🙂🎉🍞'; // 4 bytes a character, 2 UTF-16 units each
+function partCodexR3A() {
+  console.log('\n[R3A1. every Script Property is sized in UTF-8 bytes (never characters): text in pieces, a saved plan, the sort queue]');
+  {
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    const texts = {
+      hindi: HINDI.repeat(400),                               // about 12,000 letters, 36,000 bytes
+      emoji: EMOJI.repeat(2500),                              // 7,500 emoji, 30,000 bytes
+      mixed: ('a' + HINDI + EMOJI + 'é').repeat(500),
+      edge:  'x'.repeat(7999) + '🙂' + 'y'.repeat(7998) + '🙂' + 'z'  // an emoji sits across the 8,000-byte line
+    };
+    Object.keys(texts).forEach((k) => {
+      let threw = '';
+      try { env.run(`(function () { nwiSetText_('R3_${k}', ${JSON.stringify(texts[k])}); })`); } catch (e) { threw = e.message; }
+      const back = env.run(`(function () { return nwiGetText_('R3_${k}'); })`);
+      ok(!threw && back === texts[k], k + ': saved and read back exactly: ' + texts[k].length + ' characters (' + Buffer.byteLength(texts[k]) + ' bytes) ' + threw);
+    });
+    ok(overProps(env).length === 0, 'no Script Property is over 9,216 bytes → ' + JSON.stringify(overProps(env).map(k => k + ':' + Buffer.byteLength(env.props[k]))));
+    // A save stopped at any write leaves the old text or the new text, whole.
+    try { env.run(`(function () { nwiSetText_('R3_stop', ${JSON.stringify(texts.hindi)}); })`); } catch (e) { /* the old code cannot save it; the loop below says so */ }
+    const snap = Object.assign({}, env.props), restore = () => { Object.keys(env.props).forEach(k => delete env.props[k]); Object.assign(env.props, snap); };
+    const bad = [];
+    for (let k = 1; k <= 20; k++) {
+      restore(); let n = 0; env.propFail = () => ++n === k; env.propDelFail = () => ++n === k;
+      try { env.run(`(function () { nwiSetText_('R3_stop', ${JSON.stringify(texts.emoji)}); })`); } catch (e) { /* stopped here */ }
+      env.propFail = null; env.propDelFail = null;
+      const got = env.run(`(function () { return nwiGetText_('R3_stop'); })`);
+      if (got !== texts.hindi && got !== texts.emoji) bad.push('stop at write ' + k);
+    }
+    ok(bad.length === 0, 'a text save stopped at each of the first 20 writes reads back whole (old or new) → ' + JSON.stringify(bad.slice(0, 3)));
+    restore();
+  }
+  {
+    // A saved plan with Hindi quotes, and JSON that is bigger than one property in bytes but not in characters.
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    const plan = { joys: Array.from({ length: 60 }, (_, i) => ({ what: 'नाश्ता ' + i, who: [], quote: HINDI.repeat(3) + i })), predictions: [], outcomes: [], wrong: [], reps: [] };
+    let t1 = ''; try { env.run(`(function () { nwiSortPlan_('rec-hindi', ${JSON.stringify(plan)}); })`); } catch (e) { t1 = e.message; }
+    ok(!t1 && JSON.stringify(env.run(`(function () { return nwiSortPlan_('rec-hindi'); })`)) === JSON.stringify(plan), 'a saved plan of 60 Hindi quotes is saved and reads back exactly ' + t1);
+    const big = {}; for (let i = 0; i < 70; i++) big['रिकॉर्डिंग_' + i + '_' + 'क'.repeat(30)] = { id: driveId(i), n1: true, at: 1, ids: { 1: driveId(i), 2: driveId(i + 500) } };
+    let t2 = ''; try { env.run(`(function () { nwiSetBigJson_('R3_BIG', ${JSON.stringify(big)}); })`); } catch (e) { t2 = e.message; }
+    ok(!t2 && JSON.stringify(env.run(`(function () { return nwiBigJson_('R3_BIG', null); })`)) === JSON.stringify(big), 'a JSON value with Hindi keys, bigger than one property in bytes, is saved and reads back exactly ' + t2);
+    // A JSON save stopped at any write reads back whole, the old value or the new one (big to big, small to big, big to small).
+    const mk = (tag, n) => { const o = {}; for (let i = 0; i < n; i++) o['रिकॉर्डिंग_' + tag + i] = { id: driveId(i), t: HINDI }; return o; };
+    const states = { bigA: mk('a', 70), bigB: mk('b', 75), smallC: mk('c', 3) };
+    const snapB = {};
+    const pairs = [['bigA', 'bigB'], ['smallC', 'bigB'], ['bigA', 'smallC']], badJ = [];
+    pairs.forEach(([from, to]) => {
+      try { env.run(`(function () { nwiSetBigJson_('R3_STOP', ${JSON.stringify(states[from])}); })`); } catch (e) { badJ.push(from + ' not saved: ' + e.message); return; }
+      const snap0 = Object.assign({}, env.props);
+      for (let k = 1; k <= 12; k++) {
+        Object.keys(env.props).forEach(x => delete env.props[x]); Object.assign(env.props, snap0);
+        let n = 0; env.propFail = () => ++n === k; env.propDelFail = () => ++n === k;
+        try { env.run(`(function () { nwiSetBigJson_('R3_STOP', ${JSON.stringify(states[to])}); })`); } catch (e) { /* stopped here */ }
+        env.propFail = null; env.propDelFail = null;
+        const got = JSON.stringify(env.run(`(function () { return nwiBigJson_('R3_STOP', null); })`));
+        if (got !== JSON.stringify(states[from]) && got !== JSON.stringify(states[to])) badJ.push(from + ' to ' + to + ', stop at write ' + k);
+      }
+    });
+    ok(badJ.length === 0, 'a JSON save stopped at each of the first 12 writes (big to big, small to big, big to small) reads back whole → ' + JSON.stringify(badJ.slice(0, 3)));
+    const small = { n: 'ह'.repeat(2700) }; // 2,700 letters is 8,100 bytes: under 8,000 characters, over 8,000 bytes
+    let t3 = ''; try { env.run(`(function () { nwiSetBigJson_('R3_SMALL', ${JSON.stringify(small)}); })`); } catch (e) { t3 = e.message; }
+    ok(!t3 && JSON.stringify(env.run(`(function () { return nwiBigJson_('R3_SMALL', null); })`)) === JSON.stringify(small), 'a JSON value of 8,100 bytes (2,700 characters) is stored and read back ' + t3);
+    ok(overProps(env).length === 0, 'no Script Property is over 9,216 bytes → ' + JSON.stringify(overProps(env).map(k => k + ':' + Buffer.byteLength(env.props[k]))));
+  }
+  {
+    // The sort queue: 130 recordings named in Hindi, realistic Drive ids, and emoji; every recording reads back exactly, however it is split.
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    const items = {};
+    for (let i = 0; i < 130; i++) {
+      const base = '20261201T09' + String(1000 + i).slice(1) + '00Z_' + 'सुबह_की_बातचीत_'.repeat(6) + (i % 2 ? EMOJI : 'ab') + '_' + i; // about 100 Hindi letters (300 bytes) a name
+      const ids = [driveId(i * 3), driveId(i * 3 + 1), driveId(i * 3 + 2)], nums = {}; ids.forEach((id, n) => { nums[id] = n + 1; });
+      items[base] = { ids, nums, at: '2026-12-01T10:00:00.000Z', first: 1000 + i, last: 5000 + i, single: false };
+    }
+    let threw = '';
+    try { env.run(`(function () { nwiSortSave_(${JSON.stringify(items)}); })`); } catch (e) { threw = e.message; }
+    ok(!threw, 'the queue of 130 Hindi-named recordings is saved → ' + (threw || 'no error'));
+    const back = env.run('(function () { return nwiSortQueueRead_(); })');
+    ok(Object.keys(back).length === 130 && Object.keys(items).every(k => JSON.stringify(back[k]) === JSON.stringify(items[k])), 'all 130 recordings read back exactly (' + Object.keys(back).length + ')');
+    ok(overProps(env).length === 0, 'no Script Property is over 9,216 bytes → ' + JSON.stringify(overProps(env).map(k => k + ':' + Buffer.byteLength(env.props[k]))));
+    // One recording on its own bigger than the main queue's room (a long name and 200 parts) is kept whole in the overflow.
+    const one = {}; const ids = Array.from({ length: 200 }, (_, i) => driveId(9000 + i)), nums = {}; ids.forEach((id, n) => { nums[id] = n + 1; });
+    one['सुबह_' + 'ब'.repeat(120)] = { ids, nums, at: '2026-12-01T10:00:00.000Z', first: 1, last: 9999999, single: false };
+    try { env.run(`(function () { var q = nwiSortQueueRead_(); var o = ${JSON.stringify(one)}; Object.keys(o).forEach(function (k) { q[k] = o[k]; }); nwiSortSave_(q); })`); } catch (e) { /* the check below says so */ }
+    const back2 = env.run('(function () { return nwiSortQueueRead_(); })');
+    ok(Object.keys(back2).length === 131 && Object.keys(one).every(k => JSON.stringify(back2[k]) === JSON.stringify(one[k])), 'a recording with 200 parts and a long Hindi name is kept whole (131 recordings)');
+    ok(overProps(env).length === 0, '...and no property is over 9,216 bytes');
+    // A save stopped at any of the first 40 writes loses no recording.
+    const all = Object.keys(back2), snap = Object.assign({}, env.props), restore = () => { Object.keys(env.props).forEach(k => delete env.props[k]); Object.assign(env.props, snap); };
+    const gone = all.slice(0, 15), keep = all.filter(k => !gone.includes(k)), lost = [];
+    for (let k = 1; k <= 40; k++) {
+      restore(); let n = 0; env.propFail = () => ++n === k; env.propDelFail = () => ++n === k;
+      try { env.run(`(function () { var q = nwiSortQueueRead_(); ${JSON.stringify(gone)}.forEach(function (x) { delete q[x]; }); nwiSortSave_(q); })`); } catch (e) { /* stopped here */ }
+      env.propFail = null; env.propDelFail = null;
+      const nowQ = env.run('(function () { return nwiSortQueueRead_(); })'), miss = keep.filter(x => !nowQ[x] || JSON.stringify(nowQ[x]) !== JSON.stringify(back2[x]));
+      if (miss.length) lost.push('stop at write ' + k + ': ' + miss.length + ' lost or changed');
+    }
+    ok(lost.length === 0, 'a queue save stopped at each of the first 40 writes: every recording still there, exactly → ' + JSON.stringify(lost.slice(0, 3)));
+    restore();
+  }
+  {
+    // 120 recordings in the real flow (names in Hindi and emoji), one part each: queued by nwiSortQueue_, nothing dropped.
+    const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+    let threw = '';
+    try { env.run(`(function () { for (var i = 0; i < 120; i++) { var name = '20261201T10' + String(1000 + i).slice(1) + '00Z_' + 'सुबह_की_बातचीत_'.repeat(6) + '🙂_' + i + '_p001.m4a'; nwiSortQueue_({ id: 'fileid-' + i + '-abcdefghijklmnopqrstuvwxyz', name: name, recorded: new Date() }, nwiPartOf_(name)); } })`); } catch (e) { threw = e.message; }
+    ok(!threw, 'queueing 120 recordings with Hindi and emoji in their names does not stop → ' + (threw || 'no error'));
+    ok(queueKeys(env).length === 120, 'all 120 recordings wait to be sorted (' + queueKeys(env).length + ')');
+    ok(overProps(env).length === 0, 'no Script Property is over 9,216 bytes → ' + JSON.stringify(overProps(env).map(k => k + ':' + Buffer.byteLength(env.props[k]))));
+  }
+
+  console.log('\n[R3A2. a late part waits for a part 1 whose Drive id was unknown when it was queued; once part 1 can be found (its file name restored) the waiting item is repaired and sorted]');
+  {
+    const lakeJoy = { what: 'skating on the frozen lake', who: [], quote: 'we skated on the frozen lake at dawn' };
+    const setup = () => {
+      const env = sortEnv({ now: '2026-12-06T21:00:00Z' });
+      env.sortAnswer = NONE;
+      const a = env.addAudio(MONO(1), 'Joy, we made garlic bread together.', 300), b = env.addAudio(MONO(2), 'Part two words here.', 300);
+      env.twoRuns(); env.advance(61 * 60000); env.run('runVoiceInbox');
+      const c = env.addAudio(MONO(3), 'Joy, we skated on the frozen lake at dawn.', 100);
+      env.twoRuns();
+      oldLateLeft(env, c); logLate(env, c.name);                 // what the log and the queue looked like when the late part was found
+      env.props.VOICE_PARTS = '{}';                              // the recording's record is long gone (it is kept 3 days)
+      const names = [a.name, b.name];
+      a.name = 'IMG_renamed_by_hand_1.m4a'; b.name = 'IMG_renamed_by_hand_2.m4a'; // parts 1 and 2 cannot be found by their names
+      env.sortAnswer = Object.assign({}, NONE, { joys: [lakeJoy] });
+      env.run('catchUpVoiceParts');
+      env.advance(61 * 60000); env.run('runVoiceInbox'); env.run('sortVoiceNow');
+      return { env, a, b, c, restore: () => { a.name = names[0]; b.name = names[1]; } };
+    };
+    const only = (env) => { const q = env.run('(function () { return nwiSortQueueRead_(); })'); return q[Object.keys(q)[0]]; };
+    {
+      const { env, c, restore } = setup(), it1 = only(env);
+      ok(it1 && it1.ids.length === 1 && it1.ids[0] === c.id, 'set up: part 3 is queued alone (parts 1 and 2 cannot be found by name)');
+      ok(!voiceJoysOf(env).some(e => e.what === lakeJoy.what) && !listHas(env, 'SORT_LATE_REDONE', c.id), 'set up: it waits; its joy is not filed and it is not marked handled');
+      restore();
+      env.run('catchUpVoiceParts');
+      const it = only(env);
+      ok(it && it.ids.length === 3 && it.nums[c.id] === 3, 'catch-up again: the waiting item now holds parts 1, 2 and 3 → ' + JSON.stringify(it && it.ids.length));
+      ok(it && it.late && it.late.length === 1 && it.late[0] === c.id, '...and only part 3 is named late');
+      env.advance(61 * 60000); env.run('runVoiceInbox'); env.run('sortVoiceNow');
+      ok(voiceJoysOf(env).filter(e => e.what === lakeJoy.what).length === 1, 'part 3 is sorted and its joy filed, once');
+      ok(!voiceJoysOf(env).some(e => /garlic/.test(e.what || '')), 'nothing is filed from parts 1 and 2 again');
+      ok(listHas(env, 'SORT_LATE_REDONE', c.id), 'part 3 is marked handled only now');
+      const written = JSON.stringify([env.logRows(), env.auto(), Object.keys(env.props).filter(k => !/^NWI_CLOUD_/.test(k)).map(k => env.props[k])]);
+      ok(!/claude|codex/i.test(written), 'nothing the script wrote (log rows, transcript doc, Script Properties) mentions Claude or Codex');
+    }
+    {
+      const { env, restore } = setup(); restore();
+      // No second catch-up: the voice run itself looks again for the missing parts while the late part waits.
+      env.advance(2 * 3600000); env.run('runVoiceInbox'); env.advance(61 * 60000); env.run('runVoiceInbox'); env.run('sortVoiceNow');
+      ok(voiceJoysOf(env).some(e => e.what === lakeJoy.what), 'with no second catch-up, a later voice run finds part 1 and files the joy');
+    }
+    {
+      // Safeguard kept: two files that carry the restored name and nothing tells apart are never guessed; nothing is filed.
+      const { env, a, c, restore } = setup(); restore();
+      const twin = env.addFile({ name: MONO(1), mime: 'audio/x-m4a', size: 4000, parent: env.done.getId(), updated: new Date('2026-11-15T10:00:00Z') });
+      env.run(`(function () { var w = nwiGetList_('VOICE_WRITTEN'); w.push(${JSON.stringify(twin.id)}); nwiSetList_('VOICE_WRITTEN', w); })`);
+      env.docs[AUTO_DOC].children.push({ text: 'Source audio: https://drive.google.com/file/d/' + twin.id + '/view', heading: 'NORMAL', attrs: {}, doc: env.docs[AUTO_DOC] });
+      env.run('catchUpVoiceParts'); env.advance(2 * 3600000); env.run('runVoiceInbox'); env.advance(61 * 60000); env.run('runVoiceInbox'); env.run('sortVoiceNow');
+      ok(only(env).ids.indexOf(a.id) < 0 && only(env).ids.indexOf(twin.id) < 0 && only(env).ids.indexOf(c.id) >= 0, 'two files with the part 1 name: neither is taken for part 1 (part 2, which is unique, is) → ' + JSON.stringify(only(env).nums));
+      ok(!voiceJoysOf(env).some(e => e.what === lakeJoy.what), '...and nothing is filed from the late part');
+    }
+  }
+}
+
 // scripts/consolidate-test.js loads this file for the sandbox and the fakes below; the checks run only when it is started directly.
 if (require.main === module) {
   if (process.argv[2] === 'codex47') { partCodex47(); partCodexExact(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
+  if (process.argv[2] === 'codexr3') { partCodexR3A(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
   if (process.argv[2] === 'codexr2') { partCodexR2(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
   if (process.argv[2] === 'codexcv') { partCodexExact(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
   partCodex47();
   partCodexExact();
   partCodexR2();
+  partCodexR3A();
   partDec12Late();
   partDec12Unreadable();
   partDec12Partial();
