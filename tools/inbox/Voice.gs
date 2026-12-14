@@ -195,6 +195,7 @@ function nwiListReclyAudio_() {
 
 // Keep each queue property below Apps Script's per-value size limit.
 function nwiReadReclyQueue_() {
+  if (nwiProp_('RECLY_QUEUE_V2')) return nwiBigJson_('RECLY_QUEUE_V2', []);
   var count = Number(nwiProp_('RECLY_QUEUE_V2_COUNT'));
   if (!nwiProp_('RECLY_QUEUE_V2_COUNT')) return nwiJson_('RECLY_SCAN_QUEUE', []);
   var out = [];
@@ -202,12 +203,8 @@ function nwiReadReclyQueue_() {
   return out;
 }
 function nwiSaveReclyQueue_(pending) {
-  var old = Number(nwiProp_('RECLY_QUEUE_V2_COUNT')) || 0, count = 0;
-  for (var i = 0; i < pending.length; i += 40) nwiSet_('RECLY_QUEUE_V2_' + count++, JSON.stringify(pending.slice(i, i + 40)));
-  nwiSet_('RECLY_QUEUE_V2_COUNT', count);
-  var props = PropertiesService.getScriptProperties();
-  for (var j = count; j < old; j++) props.deleteProperty('RECLY_QUEUE_V2_' + j);
-  props.deleteProperty('RECLY_SCAN_QUEUE');
+  // The first successful save supersedes the old count and fixed groups of 40.
+  nwiSetBigJson_('RECLY_QUEUE_V2', pending);
 }
 
 // "20261103 091400-AB12.m4a" (Voice Memos' own file name) is read in the script time zone; otherwise the file's
@@ -481,7 +478,8 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds, orphan, verifiedFirst) {
 // (nwiFinishSavedMemo_). Until Nov 30, 2026 a failure here was logged and the file finished, so the memo stayed partly filed.
 function nwiMemoDestinations_(f, part, body, later, route, docId) {
   var failed = [];
-  if (!route.work) {
+  var incomplete = nwiJson_('VOICE_PARTIAL', {})[part ? part.base : f.id] || nwiFailedSections_(body.join('\n'));
+  if (!route.work && !incomplete) {
     var rec = part ? nwiBigJson_('VOICE_PARTS', {})[part.base] : null, prevIds = [];
     if (rec && rec.ids) for (var k = 1; k < part.n; k++) if (rec.ids[k]) prevIds.push(rec.ids[k]);
     try { nwiToBrainDump_(f, route.tag || '', body, later, docId, prevIds); } catch (e) { failed.push('Brain Dump: ' + e.message); }

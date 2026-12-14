@@ -29,6 +29,11 @@ var NWI_FF_STOP_AT = 400; // 80% of the free plan, even during the 14-day trial
 
 function nwiProp_(name) {
   var v = PropertiesService.getScriptProperties().getProperty(name);
+  // Both the voice reader and the unchanged consolidator expect a comma-separated list.
+  if (name === 'TRANSCRIPTS_DOC_IDS' && v === '@pieces') {
+    v = nwiGetText_(name + '_BIG');
+    if (!v) throw new Error('Check the transcript document list. Its saved pieces are missing.');
+  }
   return v === null || v === undefined || String(v).trim() === '' ? null : String(v).trim();
 }
 // Dec 13, 2026 (Codex's third review of PR 47): a Script Property holds at most 9,216 BYTES, and every size here is counted in UTF-8
@@ -67,6 +72,11 @@ function nwiFitBytes_(s, max) {
 function nwiSet_(name, value) {
   value = String(value);
   var bytes = nwiBytes_(value);
+  if (name === 'TRANSCRIPTS_DOC_IDS' && bytes > NWI_PIECE_BYTES) {
+    nwiSetText_(name + '_BIG', value);
+    PropertiesService.getScriptProperties().setProperty(name, '@pieces');
+    return;
+  }
   if (bytes > NWI_PROP_MAX_BYTES) throw new Error('Script Property ' + name + ' would hold ' + bytes + ' bytes; the limit is ' + NWI_PROP_MAX_BYTES + '. Nothing was stored.');
   PropertiesService.getScriptProperties().setProperty(name, value);
 }
@@ -77,6 +87,13 @@ function nwiCfg_(name) {
   return NWI_DEFAULTS[name] || '';
 }
 function nwiJson_(name, fallback) {
+  // Earlier Voice and Backfill readers are still installed during the first paste steps.
+  if (name === 'VOICE_PARTS' || name === 'VOICE_PARTIAL') return nwiBigJson_(name, fallback);
+  if (name === 'SORT_QUEUE') {
+    var all = JSON.parse(nwiGetText_('SORT_QUEUE_MORE') || '{}'), main = JSON.parse(nwiProp_(name) || '{}');
+    Object.keys(main).forEach(function (k) { all[k] = main[k]; });
+    return all;
+  }
   var v = nwiProp_(name);
   if (!v) return fallback;
   try { return JSON.parse(v); } catch (e) { return fallback; }
@@ -113,8 +130,8 @@ function nwiSetText_(name, text) {
 function nwiBigJson_(name, fallback) {
   var v = nwiProp_(name);
   if (!v) return fallback;
-  var o; try { o = JSON.parse(v); } catch (e) { return fallback; }
-  if (o && !Array.isArray(o) && o.__big === 1) { try { var t = nwiGetText_(name + '_BIG'); return t ? JSON.parse(t) : fallback; } catch (e) { return fallback; } }
+  var o = JSON.parse(v);
+  if (o && !Array.isArray(o) && o.__big === 1) return JSON.parse(nwiGetText_(name + '_BIG'));
   return o;
 }
 function nwiSetBigJson_(name, value) {

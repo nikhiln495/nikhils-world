@@ -20,9 +20,7 @@
 // A step is skipped when it was done already: (a) when every file of the recording is in VOICE_BD_WRITTEN, (b) when the
 // recording (its key or any of its files) is in SORT_DONE or SORT_QUEUE. A recording with both done is skipped whole. So
 // running it again, or starting the whole backfill again (delete BACKFILL_CURSOR), adds nothing twice.
-// SORT_QUEUE must stay under about 8,000 characters (nwiSortSave_ dropped the oldest over that until Dec 13, 2026; since then the
-// rest wait in SORT_QUEUE_MORE and nothing is dropped), so a step never takes the queue past 8 recordings or
-// NWI_BACKFILL_QUEUE_CHARS characters.
+// Limit each batch to eight recordings. One large recording can use SORT_QUEUE_MORE by itself.
 //
 // Script Properties (all optional): BACKFILL_FROM (default 2026-11-16). Written by the script: BACKFILL_INDEX_0.. (the list),
 // BACKFILL_CURSOR (how far it got).
@@ -30,7 +28,7 @@
 var NWI_BACKFILL_FROM = '2026-11-16';
 var NWI_BACKFILL_SORT_DONE = ['1aHGONsGrOGFR8DZ4egWr8YMQHDCgqyYj']; // Nov 26, 3:45 PM: its items were filed by hand with other ids
 var NWI_BACKFILL_QUEUE_MAX = 8;       // recordings waiting in SORT_QUEUE, at most
-var NWI_BACKFILL_QUEUE_CHARS = 7000;  // SORT_QUEUE stays under this
+var NWI_BACKFILL_BATCH_BYTES = 7000;  // soft limit for each batch
 var NWI_BD_NEARLY_FULL = 950000;      // characters; a Brain Dump past this gets pointer lines only
 
 // Run by hand from the editor. Safe to run twice (it carries on from where it was; when it is done it says so).
@@ -175,13 +173,7 @@ function nwiBackfillStep_() {
     if (!needBd && !needSort) { already++; continue; }
     var item = { ids: r.ids, at: r.at, first: now, last: now - settle - 1000, ready: true };
     var size = nwiBytes_(JSON.stringify(item)) + nwiBytes_(r.k) + 10; // UTF-8 bytes (Dec 13, 2026)
-    if (needSort) {
-      if (size > NWI_BACKFILL_QUEUE_CHARS) { // can never fit: its Brain Dump line still goes in
-        nwiLog_(r.k, '', '', '', 'backfill: too many parts to queue for sorting; not sorted');
-        needSort = false;
-      } else if (room <= 0 || qSize + size > NWI_BACKFILL_QUEUE_CHARS) break; // the queue is full: the rest waits for the next run
-    }
-    if (!needBd && !needSort) { already++; continue; }
+    if (needSort && (room <= 0 || (take.length && qSize + size > NWI_BACKFILL_BATCH_BYTES))) break;
     if (needSort) { room--; qSize += size; }
     take.push({ r: r, needBd: needBd, needSort: needSort, item: item });
   }
@@ -189,15 +181,22 @@ function nwiBackfillStep_() {
   if (take.length) {
     var ids = [];
     take.forEach(function (t) { t.r.ids.forEach(function (id) { ids.push(id); }); });
-    var found = nwiFindMemoBlocks_(ids);
+    var found = nwiFindMemoBlocks_(ids, true);
     var jobs = [];
     take.forEach(function (t) {
       var r = t.r, hits = r.ids.filter(function (id) { return found[id]; });
-      if (!hits.length) { nwiLog_(r.k, '', '', '', 'backfill: its transcript is not in the transcript docs; skipped'); t.needSort = false; return; }
+      if (hits.length !== r.ids.length) {
+        nwiLog_(r.k, '', '', '', 'backfill: check missing transcript parts. Restore them and repeat backfill.');
+        throw new Error('Backfill waiting for all transcript parts of ' + r.k);
+      }
       // Recheck saved indexes too, including ones built before orphan headers were distinguished.
       var first = found[r.ids[0]], words = first && nwiBackfillLines_(first.text);
       var firstName = first && /auto-transcribed from ([^)\n]+)\)/.exec(first.text);
       var part = nwiPartOf_(firstName ? firstName[1] : nwiBackfillName_(r.ids[0]));
+      if (nwiJson_('VOICE_PARTIAL', {})[r.k] || hits.some(function (id) { return nwiFailedSections_(found[id].text); })) {
+        nwiLog_(r.k, '', '', '', 'backfill: check incomplete audio sections before filing. Recording withheld.');
+        t.needSort = false; return;
+      }
       if (!words || !words.length || nwiIsWorkMemo_(words) || nwiSpokenTag_(words) === 'private' ||
           (r.k !== r.ids[0] && (!part || part.base !== r.k || part.n !== 1))) {
         nwiLog_(r.k, '', '', '', 'backfill: check original part 1 and privacy before copying. Recording withheld.');
@@ -216,7 +215,14 @@ function nwiBackfillStep_() {
     // The queue is read again: it may have changed while the Brain Dump was written.
     q = nwiSortQueueRead_();
     take.forEach(function (t) { if (t.needSort) { q[t.r.k] = t.item; queuedN++; } });
-    if (queuedN) nwiSortSave_(q);
+    if (queuedN) {
+      nwiSortSave_(q);
+      var saved = nwiSortQueueRead_();
+      take.forEach(function (t) {
+        if (t.needSort && (!saved[t.r.k] || JSON.stringify(saved[t.r.k].ids) !== JSON.stringify(t.r.ids)))
+          throw new Error('Backfill waiting: queue save not verified for ' + t.r.k + '. Check Script Properties and repeat backfill.');
+      });
+    }
   }
   cur.n = i;
   if (i >= list.length) cur.done = true;

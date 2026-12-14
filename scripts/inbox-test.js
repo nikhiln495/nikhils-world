@@ -898,7 +898,7 @@ function partBackfill() {
     ok(docLen(e5.bd) > lenBefore && docLen(e5.bd) <= 1000000 && e5.logRows().some(r => /is full \(\d+ characters\)/.test(r[5])), 'a Brain Dump close to full takes lines until 1,000,000 characters and no more, and the log says so (before ' + lenBefore + ', after ' + docLen(e5.bd) + ')');
   }
   {
-    // BACKFILL_FROM, and a recording with too many parts to queue.
+    // BACKFILL_FROM, and a recording larger than the main queue.
     const e6 = bfEnv({ props: { BACKFILL_FROM: '2026-11-18' } });
     e6.run('backfillVoiceMemos');
     ok(JSON.parse(ptext(e6, 'BACKFILL_INDEX')).every(r => r.at >= '2026-11-18') && JSON.parse(ptext(e6, 'BACKFILL_INDEX')).length === 18, 'BACKFILL_FROM moves the start (Nov 18: 14 + the Nov 26 one + 3 from Nov 28)');
@@ -911,7 +911,10 @@ function partBackfill() {
     many.forEach((id, i) => e8.addFile({ id, name: '20261116T150000Z_Long_p' + String(i + 1).padStart(3, '0') + '.m4a', mime: 'audio/x-m4a', size: 4000, parent: e8.done.getId() })); // since Nov 30 a continuation is matched by its file name
     e8.run('backfillVoiceMemos');
     for (let i = 0; i < 8 && !JSON.parse(e8.props.BACKFILL_CURSOR).done; i++) e8.run('runVoiceInbox');
-    ok(JSON.parse(e8.props.BACKFILL_CURSOR).done && e8.logRows().some(r => /too many parts to queue for sorting; not sorted/.test(r[5])) && e8.bdTexts().some(x => /a very long recording/.test(x)), 'a recording with too many parts to queue still gets its Brain Dump line; the log says it is not sorted');
+    e8.run('sortVoiceNow');
+    ok(JSON.parse(e8.props.BACKFILL_CURSOR).done && listHas(e8, 'SORT_DONE', '20261116T150000Z_Long') &&
+      many.every(id => listHas(e8, 'SORT_DONE', id)) && e8.bdTexts().filter(x => /a very long recording/.test(x)).length === 1,
+      'all 220 parts sort through overflow and get one Brain Dump line');
   }
 }
 
@@ -2725,8 +2728,98 @@ function partVoiceSafety2() {
   }
 }
 
+function partVoiceSafety3() {
+  {
+    // Simulate an already filed mixed-language answer using the original ASCII hash.
+    const e = safetyEnv(), v = e.ctx, quote = 'I went to दिल्ली today', when = new Date('2026-11-29T20:36:09Z');
+    const old = kind => 'q:' + v.nwiSortHash_(kind + '|i went to today').slice(0, 16) + '#1';
+    const pid = 'pause-contain-return', voice = { file: 'oldAudio', quote };
+    const j = { id: v.nwiSortId_('joy_', 'K', 'joy', old('joy')), source: 'voice', voice, what: quote };
+    e.fsPut('practice_joy_2026_11', { entries: [j] });
+    const reps = [0, 1].map(i => ({ id: v.nwiSortId_('e_', 'K', 'rep:' + pid + ':' + old('rep:' + pid), i), practiceId: pid, voice, source: 'voice' }));
+    e.fsPut('practice_log_2026_11_29', { entries: reps });
+    v.nwiSortFile_({ ...NONE, joys: [{ what: quote, quote }], reps: [{ quote, practice_id: pid, count: 2, count_given: true }] },
+      quote, when, { practices: [{ id: pid, name: 'Pause' }], waiting: [] }, 'K', voice.file);
+    ok(voiceJoysOf(e).length === 1 && voiceJoysOf(e)[0].id === j.id && e.fsVal('practice_log_2026_11_29').entries.length === 2,
+      '9. Legacy mixed-language joy and counted practice IDs never file twice');
+    ok(v.nwiSortSeeds_()('joy', 'I went to today') === old('joy'), '9. English item hash stays unchanged');
+    ok(!v.nwiSortQuoted_('हम सब घर गई', 'हम सब घर गईं'), '9. Combining marks at a word boundary matter');
+  }
+  const fits = e => Object.values(e.props).every(s => Buffer.byteLength(String(s)) <= 9216);
+  const ids = Array.from({ length: 140 }, (_, i) => '1' + 'x'.repeat(118) + i);
+  {
+    const e = safetyEnv(), pending = ids.slice(0, 40).map(id => ({ id, root: ids[0] }));
+    e.props.RECLY_QUEUE_V2_COUNT = '1'; e.props.RECLY_QUEUE_V2_0 = JSON.stringify(pending.slice(0, 2));
+    eq(e.ctx.nwiReadReclyQueue_(), pending.slice(0, 2), '7. Old Recly queue is still readable');
+    let err;
+    try { e.ctx.nwiSaveReclyQueue_(pending); } catch (ex) { err = ex.message; }
+    ok(!err && fits(e) && JSON.stringify(e.ctx.nwiReadReclyQueue_()) === JSON.stringify(pending), '7. Long Recly folder IDs round trip ' + (err || ''));
+    const old = JSON.stringify(e.ctx.nwiReadReclyQueue_());
+    let n = 0; e.propFail = () => ++n === 2;
+    try { e.ctx.nwiSaveReclyQueue_(pending.concat(pending)); } catch (ex) { /* interrupted */ }
+    e.propFail = null;
+    ok(n === 2 && JSON.stringify(e.ctx.nwiReadReclyQueue_()) === old, '7. Interrupted Recly save leaves the previous queue');
+  }
+  {
+    const e = safetyEnv(), old = Array.from({ length: 203 }, (_, i) => String(i).padStart(44, 'x')).concat(AUTO_DOC);
+    old.unshift('z'.repeat(35)); e.props.TRANSCRIPTS_DOC_IDS = old.join(',');
+    e.docs[AUTO_DOC].children[0].text = 'x'.repeat(900001);
+    let err;
+    try { e.ctx.nwiRolloverTranscripts_(); } catch (ex) { err = ex.message; }
+    const expect = old.concat(e.props.TRANSCRIPTS_DOC_ID).join(',');
+    ok(!err && fits(e) && e.ctx.nwiTranscriptIds_().join(',') === expect && e.ctx.nwiProp_('TRANSCRIPTS_DOC_IDS') === expect,
+      '7. Rollover beyond one property preserves all transcript IDs for all readers ' + (err || ''));
+  }
+  for (const interrupted of [false, true]) {
+    const e = safetyEnv(), prefix = '20261201T123000Z_हिंदी_सुबह_की_लंबी_सैर_गर्मियों_में🌞🥳_', marks = {};
+    for (let i = 0; i < 41; i++) marks[prefix + i] = { why: 'part 2, section 3 of 7 could not be transcribed after 3 more tries', at: 1796594460095 };
+    e.props.VOICE_PARTIAL = JSON.stringify(marks);
+    const key = prefix + '42_लंबा_नाम_है', a = e.addAudio(key + '_p001.m4a', 'unused', 300);
+    failSections(e, a.id, Infinity, 'text');
+    e.propFail = k => interrupted && k.startsWith('VOICE_PARTIAL');
+    e.twoRuns();
+    for (const h of [1, 6, 24]) { e.advance(h * 3600000 + 60000); e.twoRuns(); }
+    e.run('sortVoiceNow');
+    ok(!sortCalls(e).length && !e.fsWrites.length && (!interrupted || !listHas(e, 'VOICE_WRITTEN', a.id)),
+      '7. An incomplete recording stays blocked ' + (interrupted ? 'during a failed warning save' : 'with 42 Hindi/emoji warnings'));
+    e.propFail = null; e.twoRuns(); e.run('sortVoiceNow');
+    const saved = e.ctx.nwiBigJson_('VOICE_PARTIAL', {});
+    ok(fits(e) && saved[key] && Object.keys(saved).length === 42 && !sortCalls(e).length && paraOf(e, a.id) >= 0,
+      '7. All 42 warnings and partial text preserved, never sorted ' + (interrupted ? 'after retry' : 'on first save'));
+  }
+  {
+    const e = safetyEnv(), key = '20261129T203609Z_Long';
+    const blocks = ids.map((id, i) => {
+      e.addFile({ id, name: key + '_p' + String(i + 1).padStart(3, '0') + '.m4a', mime: 'audio/x-m4a', size: 4000, parent: e.done.getId() });
+      const h = i ? '(continued, part ' + (i + 1) + ' of 140)' : '(voice memo, 6:00 AM, part 1 of 140, automatic draft)';
+      return { text: h + '\nPart number ' + (i + 1) + ' words here.\n' + SRCL(id), heading: 'NORMAL' };
+    });
+    e.docs[AUTO_DOC].children = [H1('Sun, Nov 29, 2026'), ...blocks].map(c => ({ ...c, attrs: {}, doc: e.docs[AUTO_DOC] }));
+    e.propFail = k => k.startsWith('SORT_QUEUE_MORE');
+    try { e.run('backfillVoiceMemos'); } catch (ex) { /* interrupted */ }
+    ok(JSON.parse(e.props.BACKFILL_CURSOR).n === 0, '8. Backfill never passes an unsaved large queue item');
+    e.propFail = null; e.run('backfillVoiceMemos');
+    const it = e.ctx.nwiSortQueueRead_()[key];
+    ok(fits(e) && it && it.ids.join() === ids.join() && JSON.parse(e.props.BACKFILL_CURSOR).done, '8. Backfill queues all 140 long Drive IDs in order');
+  }
+  {
+    const e = safetyEnv(); e.sortAnswer = NONE;
+    e.addAudio(MONO(1), 'Opening words for this recording.', 300); e.twoRuns(); e.run('sortVoiceNow');
+    const quotes = ['हम सब बर्फ पर घूमने गए थे', 'कल हम दोस्तों के घर गए थे', 'I went to दिल्ली today', 'I went to पटना today'];
+    quotes.forEach((quote, i) => {
+      e.sortAnswer = { ...NONE, joys: [{ quote, what: quote, who: [] }] };
+      const c = e.addAudio(MONO(3 + i), quote, 60); e.twoRuns(); e.run('sortVoiceNow');
+      ok(voiceJoysOf(e).some(j => j.what === quote) && listHas(e, 'SORT_LATE_REDONE', c.id), '9. Late quote filed before marking handled — ' + quote);
+    });
+    e.run('catchUpVoiceParts'); e.run('sortVoiceNow');
+    ok(voiceJoysOf(e).length === 4 && !e.ctx.nwiSortQuoted_(quotes[2], quotes[3]) &&
+      !e.ctx.nwiSortQuoted_('हम कल घर गए', 'हम कल घर गईं'), '9. Distinct quotes keep their letters and combining marks, no repeat filing');
+  }
+}
+
 // scripts/consolidate-test.js loads this file for the sandbox and the fakes below; the checks run only when it is started directly.
 if (require.main === module) {
+  if (process.argv[2] === 'voice3') { partVoiceSafety3(); console.log(passes + ' passed, ' + failures + ' failed'); process.exit(failures ? 1 : 0); }
   if (process.argv[2] === 'voice2') { partVoiceSafety2(); console.log(passes + ' passed, ' + failures + ' failed'); process.exit(failures ? 1 : 0); }
   if (process.argv[2] === 'voice1') { partVoiceSafety1(); console.log(passes + ' passed, ' + failures + ' failed'); process.exit(failures ? 1 : 0); }
   if (process.argv[2] === 'codex47') { partCodex47(); partCodexExact(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
@@ -2735,6 +2828,7 @@ if (require.main === module) {
   if (process.argv[2] === 'codexcv') { partCodexExact(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
   partVoiceSafety1();
   partVoiceSafety2();
+  partVoiceSafety3();
   partCodex47();
   partCodexExact();
   partCodexR2();

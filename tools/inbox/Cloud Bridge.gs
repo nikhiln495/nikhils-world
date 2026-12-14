@@ -43,7 +43,7 @@ function nwiCloudStart_(state, prop) {
   nwiSet_(prop, JSON.stringify(state));
 }
 function nwiCloudHold_(f, folders, prop, state, reason) {
-  state.phase = 'held'; state.reason = reason;
+  state.phase = 'held'; state.reason = String(reason).slice(0, nwiFitBytes_(reason, 2000));
   nwiSet_(prop, JSON.stringify(state));
   nwiToProblem_(f, folders, reason + ' Original retained; worker checkpoints retained temporarily.');
   nwiLog_(f.name, '', '', '', 'cloud worker held: ' + reason);
@@ -323,7 +323,7 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
   if (nwiIsEmptyMemo_(result.text, result.duration_seconds)) return nwiCloudFinalize_(f, folders, state, prop, true);
   if (!result.text) return nwiCloudHold_(f, folders, prop, state, 'Worker result has no text.');
   var failedText = nwiFailedSections_(result.text);
-  if (failedText && !(state.partial && state.partial.gaveUp)) return nwiCloudPartial_(f, folders, prop, state, failedText, result, docRef);
+  if (failedText) return nwiCloudPartial_(f, folders, prop, state, failedText, result, docRef);
   // Nov 30, 2026: part 1 is always the start of a recording's entry. A later part that is ready first waits (its result stays in the
   // bucket) until part 1 is written; until then the first part to finish got the header, the tag and the labels.
   var part = nwiPartOf_(f.name), orphan = false;
@@ -368,7 +368,7 @@ function nwiFailedSections_(text) {
 function nwiCloudPartial_(f, folders, prop, state, failed, result, docRef) {
   var p = state.partial || { tries: 0, first: Date.now(), keys: [] };
   var part = nwiPartOf_(f.name), what = failed.join(', ');
-  p.sections = failed; p.error = String(result.error || '').slice(0, 300);
+  p.sections = failed.slice(0, 20); p.error = String(result.error || '').slice(0, 300);
   if (p.tries < NWI_PARTIAL_RETRY_MS.length) {
     var wait = NWI_PARTIAL_RETRY_MS[p.tries];
     p.tries++; p.keys.push(state.key);
@@ -383,13 +383,16 @@ function nwiCloudPartial_(f, folders, prop, state, failed, result, docRef) {
       (wait < 86400000 ? (wait / 3600000) + ' hour' + (wait === 3600000 ? '' : 's') : '1 day') + ' (try ' + p.tries + ' of ' + NWI_PARTIAL_RETRY_MS.length + ')');
     return 'pending';
   }
-  p.gaveUp = Date.now(); state.partial = p; delete state.retryAt;
-  nwiSet_(prop, JSON.stringify(state));
   var marks = nwiJson_('VOICE_PARTIAL', {}), key = part ? part.base : f.id;
   marks[key] = { why: (part ? 'part ' + part.n + ', ' : '') + what + ' could not be transcribed after ' + p.tries + ' more tries', at: Date.now() };
-  var keys = Object.keys(marks).sort(function (a, b) { return marks[a].at - marks[b].at; });
-  while (keys.length > 50) delete marks[keys.shift()];
-  nwiSet_('VOICE_PARTIAL', JSON.stringify(marks));
+  // Persist the block first. If saving it fails the worker stays partial and the next run retries this step.
+  try { nwiSetBigJson_('VOICE_PARTIAL', marks); }
+  catch (e) {
+    nwiLog_(f.name, '', '', '', 'check: incomplete recording held. Check Script Properties storage, then run runVoiceInbox. ' + e.message);
+    return 'pending';
+  }
+  p.gaveUp = Date.now(); state.partial = p; delete state.retryAt;
+  nwiSet_(prop, JSON.stringify(state));
   nwiLog_(f.name, '', '', '', 'not sorted: ' + marks[key].why + '; the words are incomplete');
   if (result.status !== 'complete' || !result.text) return nwiCloudHold_(f, folders, prop, state, (result.error || 'A section failed.') + ' Tried ' + p.tries + ' more times.');
   // The words it has are kept: written as usual (the sorter does not sort this recording).
