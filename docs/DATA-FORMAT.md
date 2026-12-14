@@ -305,6 +305,33 @@ Practice log entries may also carry (all optional, copied as given):
 month, append-only, merged by `id` exactly like the practice log (same transaction, same `u` rule). Undo
 leaves `{ id, deleted: true, u }`. No ratings.
 
+### Wins on the Wins tab (Dec 12, 2026)
+
+The Wins tab (main tab beside Practice) lists **every entry of `practice:joy:<YYYY_MM>`**, newest first. Nothing moved and no id
+changed: a joy from the Joy button is a joy entry, and a win filed by the consolidator is a joy entry with `win: true`. Three optional
+fields sit on the same entry (an entry without them is read as before):
+
+| Field | Values | When it is missing |
+| --- | --- | --- |
+| `kind` | `joy`, `done`, `handled` (shown "Handled well"), `progress`, `relief`, `prediction` (shown "Didn't come true"), `win` | `win` when `win: true`, else `joy` |
+| `source` | `app`, `voice`, `braindump` (shown "Brain Dump"), `email` (shown "mail"), `drive` (shown "Drive"), `chat` | `app`. The consolidator already writes `email`, `drive`, `braindump`; a voice memo writes `voice` |
+| `pred` | `{ id, day }`: the `id` of a `practice:log:<day>` prediction entry and `day` as `YYYY-MM-DD` | none; only a `kind: "prediction"` win uses it ("Open prediction" shows that prediction) |
+
+- The link back to the origin is `consolidator.link` (mail, Drive) or `link`, when it is an `https://` address. A prediction win's link back
+  is `pred`. An entry with neither shows no link.
+- Edits on the Wins tab (kind, source, words, who, date and time `happenedAt`, note `myNote`, `pred`) keep what each changed field said
+  before in `edits: [{ at, from: { field: old } }]`, like every joy edit; Undo is one more edit back. Only a field that actually changed is
+  written (editing the kind of an old win does not write a `source`).
+- Remove and Undo work as on the Joys screen. **Work wins never reach the app**: they stay in the private log's `Wins` sheet.
+- **The Wins quick-add** (Wins tab, "Add a win") saves a joy entry with `kind` (one tap), `source: "app"`, `bd` (its Brain Dump capture
+  id), `happenedAt`, `time` and, for a prediction win, `pred`. The Joy button saves exactly what it saved before (no `kind`, no `source`).
+- **Brain Dump line**: a win entered in the app is `wins: <what> (<kind>)` where `<kind>` is the stored word (`done`, `handled`,
+  `progress`, `relief`, `prediction`, `win`); line breaks in `<what>` become ` / `. A joy keeps `joy: <what> · with <who>`. The `wins:`
+  tag works exactly as before (one paragraph per typed line, the stamp once at the end; the consolidator reads it). A `wins:` line that
+  ends in `(done)` gets its stamp after that `(done)`, so the kind is never read as a done mark. Changing an entry's kind to or from
+  `joy` changes its line's tag (`joy:` / `wins:`) while the line is still waiting; a line already in the Doc stays and an `edit:` line
+  follows. Older lines (`wins: <what>` from the consolidator) are not rewritten unless the entry's words, who or kind change.
+
 ## What now? (practice:ramp:<YYYY_MM_DD>)
 
 `{ "entries": [{ id, at, time, words, result, ... }] }`. Append-only, merged by `id` like the practice log.
@@ -333,11 +360,54 @@ status, why?, doneAt? }`. `status`: `waiting` (to be sent by the device `dev`, a
 now says `to`, and `sentParas` is `to`), `not-changed` (left alone; `why` says why), `same` (nothing to change).
 The paragraphs are found by their exact text, which ends with the app's time stamp. The Doc is changed only when each one
 matches exactly one paragraph and they are still next to each other; then the text inside each paragraph is replaced (its
-newline kept) and extra lines are added right after the last one. A paragraph is never removed (an edit with fewer lines
-is `not-changed`), and nothing else in the Doc is touched. A paste is not changed in either Doc. Mark DONE appends
+newline kept) and extra lines are added right after the last one.
+**An edit with fewer lines** (Dec 12, 2026, feedback 24c1zd) removes the extra paragraphs the app wrote: with the same checks, the
+paragraphs after the new last one are deleted (one `deleteContentRange` over exactly those whole paragraphs; when they end the Doc, the
+range starts at the newline before the first one so the Doc's last paragraph stays whole). `docEdit.removed` is how many were removed
+(the edit's line in the app says so). Undo is the next edit, which adds the lines back after the last one, so the Doc reads as before.
+A capture edited to no text at all is `not-changed`. Nothing else in the Doc is touched. **Deleting a whole capture** does not remove its
+Doc line (`NW_DOC_LINE_STAYS`). A paste is not changed in either Doc. Mark DONE appends
 ` - DONE` to that line of the text (task: captures, and task: lines of a cascade). In the Doc, a line whose text ends in
 ` - DONE` gets its stamp before the DONE (`task: buy oat milk (from Nikhil's World, 1:18 PM) - DONE`), so DONE is the
 last thing on the line, as he types it and as the NW Inbox Consolidator writes it.
+
+### Done marks: how a line is read (Dec 12, 2026)
+
+Reading a done mark is **case-insensitive and needs no dash**; the app still writes ` - DONE`. This is the rule for the app
+(`nwIsDoneLine`, `nwDoneSplit`, the stamp placement, Mark DONE, the Ledger match) and for NW Inbox (`Consolidate.gs`, `BdSend.gs`),
+which keep their own copy. A line is done when, after any tags at the start (only real tags: `task:`, `note:`, `done:`, `class:`, `stagecraft:`, `geog:`, `work:`, `life:`, `private:`, `wins:`, `confidential:`, and the app's own line tags `joy:`, `waking:`, `predict:`, `wrong:`, `edit:`; any other word and a colon, as in `laundry: Done`, is the task's own text), it has a non-empty head and then one of
+these at its very end (a trailing `.` or `!` is allowed after a word mark):
+
+1. a check mark: `✓ ✔ ✅ ☑` (with or without the variation selector), after the head or joined to it;
+2. `(done)` or `[done]`;
+3. a dash then done: `-`, `–` or `—` with or without spaces (`buy milk - Done`, `buy milk-DONE`);
+4. `:` `,` or `/` then done (`buy milk: done`, `buy milk, done`, `buy milk/done`);
+5. a space then done (`buy milk done`, `buy milk DONE.`), **unless** the last clause of the line (split on `, ; : . ! ?` and ` - `) holds one of the
+   phrase words `get`, `have`, `be`, `when I'm` (`get it done`, `have it done`, `be done`, `when I'm done` are not marks).
+
+Not a mark: the word alone (`done`, `task: done`), `undone`, `done` followed by more words, and a mark with text after it (`buy milk ✅ later`).
+The stamp goes before the mark (`<head> (from Nikhil's World, 1:18 PM)<mark as typed>`), so the mark stays last.
+
+| Line | Done? |
+| --- | --- |
+| `task: buy milk done`, `task: buy milk - Done`, `buy milk-DONE`, `buy milk (done)`, `buy milk [done]` | yes |
+| `buy milk: done`, `buy milk, done`, `buy milk/done`, `buy milk ✅`, `buy milk✔️`, `buy milk done!` | yes |
+| `laundry: Done`, `task: laundry: Done` | yes (`laundry:` is not a tag) |
+| `recycled toilet paper roll - done`, `opened new wet wipes - done`, `fixed bathroom trash to accommodate more tp - DONE` | yes |
+| `task: get the report done`, `get it done`, `have it done`, `it has to be done`, `call Priya when I'm done` | no |
+| `buy milk`, `buy milk undone`, `done`, `task: done`, `buy milk done today`, `buy milk ✅ later` | no |
+
+`window.nwBrainDump.isDoneLine(line)` and `window.nwBrainDump.doneSplit(line)` (`{ head, mark }` or `null`) are exposed for tests;
+`scripts/dec12-test.js` (4a to 4c) holds these cases.
+
+### Task captures: one task or one per line (Dec 12, 2026, feedback bappsk)
+
+A `task:` capture with two or more lines is one paragraph per line by default (typed lists), and **a pasted block defaults to one task**.
+Before saving, the Dump panel shows the count (`3 tasks` / `1 task`) with a switch: **Each line a task** / **All one task**. No AI counts.
+The choice is stored on the capture as `taskSplit: "one"` (absent or `""` = each line a task); the same switch is in the capture's edit, and
+changing it works like any edit (Doc paragraphs found by exact text, then replaced, added or, since Dec 12, removed). A one-task capture is
+sent as one task, **however many lines or characters it has (never a paste, so it can always be changed in the Doc later)**: lines joined by the soft line break, one stamp at the end; Mark DONE adds ` - DONE` to the whole text. Other tags
+(`done:`, `wins:`) still split by line.
 
 **Paste links (Nov 30, 2026).** A paste sent from now on starts in the Pastes doc with its own heading (`paste (from
 Nikhil's World, <time>)`, Heading 3), and its pointer line in the Brain Dump is a link to that heading
@@ -388,6 +458,16 @@ A part he did not fill is left out, with its ` · ` separator. A note on the ent
 - `waking:` is written once per waking entry logged from the flow (`practiceId: "waking-ladder"`, `source: "app-waking"`); going
   back to sleep and a quick "Up at" log send no line. `Did`, `Tried` and `Not done` list the `wakeDone` steps with that `how`
   (`unmarked` steps are left out of the line). Times are in his local time.
+- **Waking entries since Dec 12, 2026 (feedback 5v9gbh).** (a) "What did you do?" lists the whole routine up front: the run's own steps and
+  the playbook's `wake-sequence` steps (the same list History shows), each with Did it / Tried / Not done. (b) A typed "Something else I did" line
+  is the entry's `myNote` (joined to the other note with a line break); it is a step (`wakeDone` with `from: "typed"`, `how: "did"`) only when he
+  turns on "Count it as a step I did". (c) A History edit of a waking entry rewrites its own `waking:` line in place (same exact-text and
+  next-to-each-other checks as any capture edit), never as a paste summary or an `edit:` line; Undo does the same. A `waking:` capture is
+  always one paragraph (never a paste summary). (d) Steps are named by their short name in the line (`nwStepShort`: the words before the first
+  `, : ; . ! ? — –`, brackets removed, at most 6 words, then `…`); the full instruction stays in the app; steps he typed keep his own words.
+  `eyesOpen` (`{ kind, at, minutesAgo? }`) is labeled "Eyes open (the first time your eyes opened)" and the entry's time "Up (when you got up)"
+  on screen and in History; both are editable in History (`eyesOpen: { kind: "time", at }`, `minutesEyesToUp` worked out again; eyes open can
+  not be after up). In the line: `up: <h:mm AM> · eyes open: <h:mm AM>`.
 - Every edit of the entry (text, a rating, the note, the waking steps) changes its line while the capture is still `device` (waiting to be sent)
   (same capture id, kept on the entry as `bd` / `outcomeBd`); after it was sent it adds `edit: <tag> <new text>`, as above. Undo and
   Delete take a line that was not sent back (`status: "removed"`). Lines already written before this build are not rewritten, so an old
@@ -808,7 +888,7 @@ Delete (History, Predictions, the Brain Dump list) keeps the entry in its doc wi
 `deletedAt` and add `restoredAt` with a newer `u`. Keys: `practice:log|asks|ramp:<day>`, `practice:joy|three|wrong:<month>`,
 `dump:captures:<month>` (and the device-only confidential: captures) — the `entries` docs — and `notes:<day>` (`notes`). A deleted
 joy, prediction, outcome or Went wrong entry also deletes its Brain Dump capture when that is not sent yet (so it is never sent); a
-line already in the Brain Dump Doc stays there (the app never removes a paragraph from the Doc). Feedback is never deleted.
+line already in the Brain Dump Doc stays there (deleting never removes a line from the Doc; only an edit that makes a capture shorter removes the extra paragraphs the app itself wrote, see "Editing a sent capture"). Feedback is never deleted.
 (Older removals, Undo of a new entry and the Note panel's remove, still leave only `{ id, deleted: true, u }`.)
 
 **From outside the app** (anything with access to Firestore, when he asks): the same, by the rules below: set `deleted: true`,

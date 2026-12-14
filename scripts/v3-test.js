@@ -290,7 +290,7 @@ async function part1() {
     ok(items.length === 7, `7 items for the day (log x4, ask, note, joy) → ${items.length}`);
     ok(JSON.stringify(times) === JSON.stringify(['6:50 AM', '8:00 AM', '9:30 AM', '11:20 AM', '12:00 PM', '11:05 PM', 'no time']), 'entries are in time order with AM/PM and no time last → ' + times.join(', '));
     const all = items.join('\n');
-    ok(all.includes('Step 1: Sit up. — skipped') && all.includes('Count attempt 1: 51.3 s (−8.7 from 60) · lying') && all.includes('Eyes first opened'), 'step record and count attempt are shown');
+    ok(all.includes('Step 1: Sit up. — skipped') && all.includes('Count attempt 1: 51.3 s (−8.7 from 60) · lying') && all.includes('Eyes open (the first time your eyes opened)'), 'step record and count attempt are shown');
     ok(all.includes('Asked Claude') && all.includes('coach-me') && all.includes('evening note') && all.includes('noon joy') && all.includes('Lights out') && all.includes('Place: bed'), 'asks, notes, joys, lights out are in the same list');
     ok(await page.locator('[data-pr-hist-item]').getByRole('button', { name: 'Edit', exact: true }).count() === 7, 'every dated row can be edited from History');
     await page.locator('#pr-hist-date').fill('2026-10-28');

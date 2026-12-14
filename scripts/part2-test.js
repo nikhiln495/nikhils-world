@@ -102,7 +102,7 @@ const checks = {
   },
 
   async 'doc edit lines'() {
-    console.log('\n[Part 2 · 5c. A task: capture of two lines: fewer lines never removes a paragraph; one more line is added after them]');
+    console.log('\n[Part 2 · 5c. A task: capture of two lines: fewer lines removes the extra paragraph the app wrote (Dec 12, 24c1zd); one more line is added after them]');
     const paras = [{ text: HEAD, style: 'HEADING_1' }, { text: 'task: TEST line one' }, { text: `task: TEST line two ${STAMP}` }, { text: 'TEST his own line' }];
     const fake = fakeWith(paras);
     const ctx = await openHistory({ fakeFirestore: seedCaps([cap({ id: 'd_test4', text: 'TEST line one\nTEST line two', tag: 'task:' })]), token: true, google: fake.handler });
@@ -113,12 +113,13 @@ const checks = {
     await row.getByLabel('Edit capture text').fill('TEST line one');
     await btn(row, 'Save edit').click();
     await wait(page, 1500);
-    ok(JSON.stringify(docTexts(fake)) === JSON.stringify(paras.map(p => p.text)), 'one line fewer: the Doc is not changed (a paragraph would have to go)');
+    ok(JSON.stringify(docTexts(fake)) === JSON.stringify([HEAD, `task: TEST line one ${STAMP}`, 'TEST his own line']), 'one line fewer: the extra paragraph is removed from the Doc, the stamp moves to the last line → ' + JSON.stringify(docTexts(fake)));
     let t = await histRow(page, 'TEST line one').innerText();
-    ok(/not changed: the edit has fewer lines than the Doc copy, and the app never removes a paragraph/.test(t), 'it says why → ' + (t.match(/The Brain Dump Doc[^\n]*/) || [''])[0]);
-    // Back to two lines (Undo), then add a third line.
+    ok(/Brain Dump Doc changed too/.test(t), 'it says the Doc changed too → ' + (t.match(/Brain Dump Doc[^\n]*/) || [''])[0]);
+    // Back to two lines (Undo): the paragraph is written back. Then add a third line.
     await btn(page.locator('[data-nw-savedbar]'), 'Undo').click();
     await wait(page, 1500);
+    ok(JSON.stringify(docTexts(fake)) === JSON.stringify(paras.map(p => p.text)), 'Undo: the Doc is exactly as the app first wrote it → ' + JSON.stringify(docTexts(fake)));
     row = histRow(page, 'TEST line two');
     ok(/task: TEST line one\nTEST line two/.test(await row.innerText()), 'after Undo, History shows the capture as it is again');
     await btn(row, 'Edit').click();
@@ -126,7 +127,7 @@ const checks = {
     await btn(page.locator('[data-pr-hist-item]'), 'Save edit').click();
     await wait(page, 1500);
     ok(JSON.stringify(docTexts(fake)) === JSON.stringify([HEAD, 'task: TEST line one', 'task: TEST line two', `task: TEST line three ${STAMP}`, 'TEST his own line']), 'one more line: added right after, the stamp moves to the last line → ' + JSON.stringify(docTexts(fake)));
-    ok(forbidden(fake) === 0, 'no paragraph removed');
+    ok(forbidden(fake) === 0, 'no forbidden write (nothing but the app\'s own paragraphs is ever removed)');
     await btn(histRow(page, 'TEST line three'), 'Mark DONE: TEST line one').click();
     await wait(page, 1500);
     await btn(histRow(page, 'TEST line three'), 'Mark DONE: TEST line three').click();

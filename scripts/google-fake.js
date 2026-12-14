@@ -7,9 +7,12 @@
 //   fake.doc              { id, title, revision, paras: [{ text, style }] }
 //   fake.apiDisabled      'sheets' | 'docs' → 403 "API has not been used" for that API
 //   fake.docByTitle(t)    any doc by its title, including one the app created through Drive (files.create)
-//   Docs batchUpdate: insertText, updateParagraphStyle, deleteContentRange inside one paragraph ('deleteText'; a range that
-//   reaches a newline is recorded as 'FORBIDDEN' and not applied), updateTextStyle with a link ('link'). Headings get a
+//   Docs batchUpdate: insertText, updateParagraphStyle, deleteContentRange inside one paragraph ('deleteText'), or whole paragraphs
+//   ('deleteParagraph'; any other range that reaches a newline is recorded as 'FORBIDDEN' and not applied), updateTextStyle with a link ('link'). Headings get a
 //   headingId (h.fake1, …) as the real API gives one.
+//   A paras entry with `image: true` has an inline photo as the last character of its text (a placeholder: one index, not text); a delete that reaches it is 'FORBIDDEN' (reason 'image').
+//   A paras entry with `table: true` is a table (a structural element, not a paragraph): it takes up `text.length + 1` indices, comes back
+//   from a read as `{ table }` with no `paragraph`, and any deleteContentRange that overlaps it is recorded as 'FORBIDDEN' (reason 'table') and not applied.
 const SHEET_ID = 'FAKE_SHEET_ID_0123456789abcdef';
 const DOC_ID = 'FAKE_DOC_ID_0123456789';
 
@@ -103,6 +106,13 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
     const out = [{ startIndex: 0, endIndex: 1, sectionBreak: {} }];
     d.paras.forEach(p => {
       const end = at + p.text.length + 1;
+      if (p.table) { out.push({ startIndex: at, endIndex: end, table: { rows: 1, columns: 1 } }); at = end; return; }
+      // `image: true`: the paragraph's last character of `text` stands for an inline photo (one index, no text in any textRun).
+      if (p.image) {
+        const body = p.text.slice(0, -1);
+        out.push({ startIndex: at, endIndex: end, paragraph: { elements: [{ startIndex: at, endIndex: at + body.length, textRun: { content: body } }, { startIndex: at + body.length, endIndex: at + body.length + 1, inlineObjectElement: { inlineObjectId: 'kix.fakeimg' } }, { startIndex: end - 1, endIndex: end, textRun: { content: '\n' } }], paragraphStyle: { namedStyleType: p.style || 'NORMAL_TEXT' } } });
+        at = end; return;
+      }
       // A heading gets a stable headingId, as the real Docs API gives one (for #heading= links).
       const style = p.style || 'NORMAL_TEXT';
       if (/^HEADING_/.test(style) && !p.headingId) p.headingId = 'h.fake' + (F.nextHeading = (F.nextHeading || 0) + 1);
@@ -143,6 +153,23 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
     }
     return false;
   }
+  // Whole paragraphs removed (Dec 12, 2026): a range that starts at a paragraph's first character and ends at the first character of
+  // a later paragraph (so it takes their newlines with it), or, for the paragraphs at the very end of the doc, one that starts at the
+  // newline before them and stops before the doc's final newline (the real API never lets the final newline go). Anything else that
+  // reaches a newline is still FORBIDDEN.
+  function applyDeleteParas(d, start, end) {
+    let a = 1; const starts = [];
+    d.paras.forEach(p => { starts.push(a); a += p.text.length + 1; });
+    const docEnd = a;                       // index just past the final newline
+    const i = starts.indexOf(start);
+    if (i >= 0 && end > start) {
+      const j = starts.indexOf(end);
+      if (j > i) { d.paras.splice(i, j - i); return true; }
+    }
+    const k = starts.indexOf(start + 1);    // starts at the newline of the paragraph before
+    if (k > 0 && end === docEnd - 1) { d.paras.splice(k, d.paras.length - k); return true; }
+    return false;
+  }
   // A link on text inside one paragraph (updateTextStyle with textStyle.link), kept on the paragraph for the tests.
   function applyLink(d, start, end, link) {
     let a = 1;
@@ -172,7 +199,11 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
         if (r.updateParagraphStyle) { applyStyle(d, r.updateParagraphStyle.range.startIndex, r.updateParagraphStyle.range.endIndex, r.updateParagraphStyle.paragraphStyle.namedStyleType); F.writes.push({ api: 'docs', doc: d.id, kind: 'style', range: r.updateParagraphStyle.range, style: r.updateParagraphStyle.paragraphStyle.namedStyleType }); }
         if (r.deleteContentRange) {
           const rg = r.deleteContentRange.range;
-          if (applyDelete(d, rg.startIndex, rg.endIndex)) F.writes.push({ api: 'docs', doc: d.id, kind: 'deleteText', range: rg });
+          let a = 1; let why = '';
+          d.paras.forEach(p => { const s0 = a, e0 = a + p.text.length + 1; a = e0; if (p.table && s0 < rg.endIndex && e0 > rg.startIndex) why = 'table'; if (p.image && e0 - 2 >= rg.startIndex && e0 - 2 < rg.endIndex) why = why || 'image'; });
+          if (why) F.writes.push({ api: 'docs', doc: d.id, kind: 'FORBIDDEN', reason: why, r });
+          else if (applyDelete(d, rg.startIndex, rg.endIndex)) F.writes.push({ api: 'docs', doc: d.id, kind: 'deleteText', range: rg });
+          else if (applyDeleteParas(d, rg.startIndex, rg.endIndex)) F.writes.push({ api: 'docs', doc: d.id, kind: 'deleteParagraph', range: rg });
           else F.writes.push({ api: 'docs', doc: d.id, kind: 'FORBIDDEN', r });
         }
         if (r.updateTextStyle && r.updateTextStyle.textStyle && r.updateTextStyle.textStyle.link) {
