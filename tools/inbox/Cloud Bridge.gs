@@ -50,8 +50,17 @@ function nwiCloudHold_(f, folders, prop, state, reason) {
   return 'problem';
 }
 function nwiCloudFinalize_(f, folders, state, prop, skipped) {
+  if (!skipped && !nwiFindMemoBlock_(f.id, null)) {
+    nwiLog_(f.name, '', '', '', 'check: transcript not verified. Restore the document or run catchUpVoiceParts for missing audio text.');
+    return 'pending';
+  }
   var history = nwiVoiceWritten_();
   if (history.indexOf(f.id) < 0) { history.push(f.id); nwiSetList_('VOICE_WRITTEN', history.slice(-300)); }
+  var recover = nwiBigJson_('VOICE_RECOVER', []);
+  if (recover.some(function (w) { return w.id === f.id && !w.completed; })) {
+    recover.forEach(function (w) { if (w.id === f.id) w.completed = Date.now(); });
+    nwiSetBigJson_('VOICE_RECOVER', recover);
+  }
   f.file.setDescription((f.keepInPlace ? 'NW Inbox processed: ' : '') + (skipped
     ? 'Skipped: under 3 seconds or no intelligible speech. Nothing was written. Source retained.'
     : 'Automatic draft saved by cloud worker. All decoded intervals processed; words/speakers unverified. Source retained.'));
@@ -137,9 +146,9 @@ function nwiCloudPendingFiles_(files) {
   // Dec 13, 2026 (Codex review of PR 47): a file the catch-up found with no transcript and no saved state (VOICE_RECOVER; it sits
   // in a folder no scan reads, like "Voice Inbox - Done") is sent to be transcribed where it is (left in place). Once it has a saved
   // state the loop above carries it; once its words are written it is not sent again. The list is kept, never emptied.
-  var written = nwiVoiceWritten_();
+  var written = nwiVoiceWritten_(), redone = nwiGetList_('SORT_LATE_REDONE');
   nwiBigJson_('VOICE_RECOVER', []).forEach(function (w) {
-    if (!w || !w.id || seen[w.id] || props['NWI_CLOUD_' + w.id]) return;
+    if (!w || !w.id || w.completed || redone.indexOf(w.id) >= 0 || seen[w.id] || props['NWI_CLOUD_' + w.id]) return;
     // Dec 13, 2026 (Codex's second review): one marked written whose transcript is missing (rewrite) is sent until it is stored.
     if (written.indexOf(w.id) >= 0 && !(w.rewrite && !nwiFindMemoBlocks_([w.id])[w.id])) return;
     try {
@@ -232,14 +241,17 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
   nwiCloudPreflight_();
   var prop = 'NWI_CLOUD_' + f.id, state = nwiJson_(prop, null);
   var found = nwiFindMemoBlock_(f.id, docRef), block = found ? found.text : null; // this transcript doc, else an earlier one
-  if (block || (nwiVoiceWritten_().indexOf(f.id) >= 0 && !nwiVoiceRewrite_(f.id))) { // Dec 13: a rewrite has no block; it is transcribed
-    if (block) {
+  if (block) {
+    var notDone = nwiCloudFinishStep_(f, state || {}, prop, function () {
       nwiStoreMemoBlock_(f, block, docRef);
-      // Nov 30, 2026: the Brain Dump line and the sort queue are finished from the saved transcript before the file is finished.
-      var notDone = nwiCloudFinishStep_(f, state || {}, prop, function () { nwiFinishSavedMemo_(f, block, found.doc.getId()); });
-      if (notDone) return notDone;
-    }
+      nwiFinishSavedMemo_(f, block, found.doc.getId());
+    });
+    if (notDone) return notDone;
     return nwiCloudFinalize_(f, folders, state || {}, prop);
+  }
+  if (!state && nwiVoiceWritten_().indexOf(f.id) >= 0 && !nwiVoiceRewrite_(f.id)) {
+    nwiLog_(f.name, '', '', '', 'check: marked written but transcript not verified. Check the original and transcript documents.');
+    return 'pending';
   }
   if (state && (state.phase === 'held' || state.phase === 'cleared')) return 'problem';
   if (state && state.phase === 'source-waiting') return 'pending';
@@ -248,7 +260,7 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
     var active = PropertiesService.getScriptProperties().getProperties();
     var pending = Object.keys(active).filter(function (key) {
       if (key.indexOf('NWI_CLOUD_') !== 0) return false;
-      try { var s = JSON.parse(active[key]); return s.phase !== 'held' && s.phase !== 'source-waiting' && s.phase !== 'cleared' && !s.waitSince && !(s.retryAt > Date.now()); } catch (e) { return false; } // a part waiting for part 1 does not hold a slot
+      try { var s = JSON.parse(active[key]); return s.phase !== 'held' && s.phase !== 'source-waiting' && s.phase !== 'cleared' && !s.waitSince && !s.finishTries && !(s.retryAt > Date.now()); } catch (e) { return false; } // a part waiting for part 1 does not hold a slot
     }).length;
     if (pending >= 2) return 'pending'; // keep cloud work bounded; existing jobs are still polled
     var cap = Number(nwiCfg_('DAILY_CAP_MINUTES')), kbps = Number(nwiCfg_('AUDIO_KBPS_ESTIMATE'));
@@ -315,7 +327,8 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
   // Nov 30, 2026: part 1 is always the start of a recording's entry. A later part that is ready first waits (its result stays in the
   // bucket) until part 1 is written; until then the first part to finish got the header, the tag and the labels.
   var part = nwiPartOf_(f.name), orphan = false;
-  if (part && part.n > 1 && !nwiPartOneWritten_(part.base)) {
+  var first = part && part.n > 1 && nwiVoiceFirst_(f.name);
+  if (part && part.n > 1 && !first) {
     if (!state.waitSince) {
       state.waitSince = Date.now(); nwiSet_(prop, JSON.stringify(state));
       nwiLog_(f.name, '', '', '', 'waiting for part 1 of this recording before writing part ' + part.n);
@@ -323,7 +336,7 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
     if (Date.now() - state.waitSince < NWI_PART_WAIT_MS) return 'pending';
     orphan = true; // part 1 never came: written on its own, to the transcript doc only
   }
-  var notDone = nwiCloudFinishStep_(f, state, prop, function () { nwiWriteMemo_(f, result.text, docRef, null, result.duration_seconds, orphan); });
+  var notDone = nwiCloudFinishStep_(f, state, prop, function () { nwiWriteMemo_(f, result.text, docRef, null, result.duration_seconds, orphan, first); });
   if (notDone) return notDone;
   return nwiCloudFinalize_(f, folders, state, prop);
 }
@@ -386,7 +399,7 @@ function nwiCloudPartial_(f, folders, prop, state, failed, result, docRef) {
   return nwiCloudFinalize_(f, folders, state, prop);
 }
 // Runs the writing step. When it fails after the transcript was saved (the Brain Dump or the sort queue), the file is not finished: the
-// next run finishes the missing step. After 3 failed runs the file is finished anyway and the log says what is missing.
+// next run finishes the missing step. After 3 failed runs the log asks for a check. The original and job remain available.
 function nwiCloudFinishStep_(f, state, prop, step) {
   try { step(); return null; }
   catch (e) {
@@ -396,8 +409,11 @@ function nwiCloudFinishStep_(f, state, prop, step) {
       nwiLog_(f.name, '', '', '', 'not finished: ' + e.message + ' (try ' + state.finishTries + ' of 3; tried again next run)');
       return 'pending';
     }
-    nwiLog_(f.name, '', '', '', 'finished without: ' + e.message + ' (3 tries)');
-    return null;
+    nwiSet_(prop, JSON.stringify(state));
+    var saved = nwiFindMemoBlock_(f.id, null);
+    nwiLog_(f.name, '', '', '', 'check: ' + (saved ? 'transcript saved, filing unfinished' : 'transcript not verified') +
+      '. Check document access and run runVoiceInbox again. ' + e.message);
+    return 'pending';
   }
 }
 

@@ -148,23 +148,39 @@ function nwiVoiceIdByName_(name) {
   var cands = [];
   try { var it = DriveApp.getFilesByName(name); while (it.hasNext()) { var x = it.next(); if (!x.isTrashed || !x.isTrashed()) cands.push(x.getId()); } } catch (e) { return { id: '' }; }
   if (!cands.length && !byState.length) return { id: '' };
-  var written = nwiVoiceWritten_(), found = nwiFindMemoBlocks_(cands);
+  var written = nwiVoiceWritten_(), found = nwiFindMemoBlocks_(cands, true);
   var known = cands.filter(function (id) { return found[id] || written.indexOf(id) >= 0; });
   byState.forEach(function (id) { if (known.indexOf(id) < 0) known.push(id); });
   if (known.length === 1) return { id: known[0], known: true };
   if (known.length > 1) return { id: '', two: true };
   return cands.length === 1 ? { id: cands[0], known: false } : { id: '', two: true };
 }
+// The recent-parts cache expires. Rebuild only the first-part evidence we can verify in the transcript docs.
+function nwiVoiceFirst_(name) {
+  var part = nwiPartOf_(name);
+  if (!part) return null;
+  var firstName = part.base + name.slice(part.base.length).replace(/^_p(\d+)/, function (_, digits) { return '_p' + ('0001').slice(-digits.length); });
+  var hit = nwiVoiceIdByName_(firstName);
+  if (!hit.id || !hit.known) return null;
+  var block = nwiFindMemoBlock_(hit.id, null);
+  if (!block || !/^\(voice memo, /.test(block.text) || /^\(voice memo, [^)\n]*, part (?!1\b)/.test(block.text)) return null;
+  var lines = nwiSortText_([block.text]).split('\n');
+  if (nwiFirstSpoken_(lines) < 0) return null;
+  var rec = nwiBigJson_('VOICE_PARTS', {})[part.base];
+  if (!rec || rec.id !== hit.id || rec.n1 === false) rec = { id: hit.id, n1: true, at: Date.now(), ids: { 1: hit.id } };
+  rec.tag = nwiIsWorkMemo_(lines) ? 'work' : nwiSpokenTag_(lines) || '';
+  return rec;
+}
 // Files sent to be transcribed again by the catch-up (Dec 13): VOICE_RECOVER = [{ id, name, at, rewrite? }]. Kept, never removed.
 // rewrite: true (Codex's second review): the file is marked written (VOICE_WRITTEN) but its transcript is in no transcript doc; it is
 // transcribed again, once, until its transcript is stored. Stored with nwiSetBigJson_ (it overflowed one property at 77 recordings).
-function nwiVoiceRecovering_(id) { return nwiBigJson_('VOICE_RECOVER', []).some(function (w) { return w.id === id; }); }
-function nwiVoiceRewrite_(id) { return nwiBigJson_('VOICE_RECOVER', []).some(function (w) { return w.id === id && w.rewrite; }); }
+function nwiVoiceRecovering_(id) { return nwiBigJson_('VOICE_RECOVER', []).some(function (w) { return w.id === id && !w.completed; }); }
+function nwiVoiceRewrite_(id) { return nwiBigJson_('VOICE_RECOVER', []).some(function (w) { return w.id === id && !w.completed && w.rewrite; }); }
 function nwiVoiceRecover_(id, name, written) {
   var list = nwiBigJson_('VOICE_RECOVER', []), had = null;
   list.forEach(function (w) { if (w.id === id) had = w; });
-  if (had && (had.rewrite || !written)) return false;
-  if (had) { had.rewrite = true; had.again = Date.now(); }
+  if (had && !had.completed && (had.rewrite || !written)) return false;
+  if (had) { delete had.completed; had.rewrite = true; had.again = Date.now(); }
   else list.push(written ? { id: id, name: name, at: Date.now(), rewrite: true } : { id: id, name: name, at: Date.now() });
   nwiSetBigJson_('VOICE_RECOVER', list);
   nwiLog_(name, '', '', '', written ? 'sent to be transcribed again: it is marked written but its transcript is not in the transcript doc' : 'sent to be transcribed: it has no transcript and no saved state');

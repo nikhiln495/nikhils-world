@@ -2661,14 +2661,80 @@ function partVoiceSafety1() {
   }
 }
 
+function partVoiceSafety2() {
+  for (const downstream of [false, true]) {
+    const e = safetyEnv(), a = e.addAudio(MONO(1), lake.quote, 300);
+    const fn = downstream ? 'nwiToBrainDump_' : 'nwiStoreMemoBlock_', orig = e.ctx[fn];
+    let tries = 0;
+    e.ctx[fn] = () => { tries++; throw new Error('Document service unavailable'); };
+    e.twoRuns();
+    ok(tries >= 3 && a.parent !== e.done.getId() && !listHas(e, 'VOICE_WRITTEN', a.id) &&
+      (paraOf(e, a.id) >= 0) === downstream && e.logRows().some(r => /check:/i.test(r[5]) && (downstream ? /saved/i : /not verified/i).test(r[5])) &&
+      !e.logRows().some(r => /cloud draft saved/.test(r[5])), '3. Three failed ' + (downstream ? 'downstream writes keep the saved draft pending' : 'transcript saves leave audio pending'));
+    e.ctx[fn] = orig; e.advance(2 * 3600000); e.twoRuns();
+    ok(a.parent === e.done.getId() && listHas(e, 'VOICE_WRITTEN', a.id) && e.auto().filter(x => x.includes(SRCL(a.id))).length === 1 &&
+      e.bdTexts().filter(x => x.includes(lake.quote)).length === 1, '3. Finishes exactly once when service returns');
+  }
+  for (const tag of ['Joy', 'Private', 'Work']) {
+    const e = safetyEnv(); e.sortAnswer = NONE;
+    e.addAudio(MONO(1), tag + ', opening words.', 300); e.twoRuns(); e.run('sortVoiceNow');
+    e.advance(4 * 86400000);
+    e.addAudio(MONO(1).replace('watch', 'train'), 'Other words.', 60); e.twoRuns();
+    ok(!JSON.stringify(e.ctx.nwiBigJson_('VOICE_PARTS', {})).includes('watch'), '4. First recording expired');
+    e.sortAnswer = { ...NONE, joys: [lake] };
+    const c = e.addAudio(MONO(3), lake.quote, 60); e.twoRuns(); e.advance(7 * 3600000); e.twoRuns();
+    e.run('catchUpVoiceParts'); e.run('sortVoiceNow');
+    ok(paraOf(e,c.id) >= 0 && voiceJoysOf(e).length === (tag === 'Joy' ? 1 : 0) &&
+      (tag !== 'Work' || !e.bdTexts().some(x => x.includes(lake.quote))), '4. After expiry, part 1 still governs ' + tag);
+    if (tag === 'Joy') {
+      // Model a pre-upgrade orphan whose event survives only in the log.
+      const d = e.addAudio(MONO(4), 'we went to the small museum together', 60, { parent: e.done.getId() });
+      e.docs[AUTO_DOC].children.push({ text: '(voice memo, 1:00 PM, part 4 of 4, automatic draft, speakers as heard)\nwe went to the small museum together\n' + SRCL(d.id), heading: 'NORMAL', attrs: {}, doc: e.docs[AUTO_DOC] });
+      e.ctx.nwiLog_(d.name, '', '', '', 'sort: not sorted (part 1 missing)');
+      e.sortAnswer = { ...NONE, joys: [{ ...lake, what: 'museum', quote: 'we went to the small museum together' }] };
+      e.run('catchUpVoiceParts'); e.run('sortVoiceNow');
+      ok(voiceJoysOf(e).some(j => j.what === 'museum'), '4. Catch-up includes historical missing-first-part rows');
+    }
+  }
+  for (const n of [1, 3]) {
+    const e = safetyEnv(); e.sortAnswer = NONE;
+    const a = e.addAudio(MONO(1), 'Part one words here.', 300); e.twoRuns(); e.run('sortVoiceNow');
+    e.sortAnswer = { ...NONE, joys: [lake] };
+    const c = e.addAudio(MONO(3), lake.quote, 60); e.twoRuns();
+    logLate(e, c.name);
+    const id = n === 1 ? a.id : c.id;
+    e.docs[AUTO_DOC].children.splice(paraOf(e, id), 1);
+    e.run('catchUpVoiceParts'); e.run('sortVoiceNow');
+    e.twoRuns(); e.advance(7 * 3600000); e.twoRuns(); e.run('sortVoiceNow');
+    e.run('catchUpVoiceParts'); e.twoRuns(); e.run('sortVoiceNow');
+    ok(e.auto().filter(x => x.includes(SRCL(id))).length === 1 && voiceJoysOf(e).length === 1 &&
+      listHas(e, 'SORT_LATE_REDONE', c.id) && !queueKeys(e).length, '5. Missing queued transcript for part ' + n + ' is restored once');
+  }
+  {
+    const e = safetyEnv(); e.sortAnswer = NONE;
+    e.addAudio(MONO(1), 'First words.', 300); e.twoRuns(); e.run('sortVoiceNow');
+    const c = e.addAudio(MONO(3), lake.quote, 60, { parent: e.done.getId() });
+    logLate(e, c.name); e.sortAnswer = { ...NONE, joys: [lake] };
+    e.run('catchUpVoiceParts'); e.twoRuns(); e.run('sortVoiceNow');
+    ok(listHas(e, 'SORT_LATE_REDONE', c.id) && !queueKeys(e).length && voiceJoysOf(e).length === 1, '6. Recovery initially completed');
+    e.ctx.nwiSetList_('VOICE_WRITTEN', Array.from({ length: 300 }, (_, i) => 'zz' + i));
+    const before = e.logRows().length;
+    e.run('runVoiceInbox');
+    ok(!queueKeys(e).length && !e.logRows().slice(before).some(r => r[1] === c.name) &&
+      e.ctx.nwiBigJson_('VOICE_RECOVER', []).some(w => w.id === c.id), '6. Old completed recovery stays in history without running again');
+  }
+}
+
 // scripts/consolidate-test.js loads this file for the sandbox and the fakes below; the checks run only when it is started directly.
 if (require.main === module) {
+  if (process.argv[2] === 'voice2') { partVoiceSafety2(); console.log(passes + ' passed, ' + failures + ' failed'); process.exit(failures ? 1 : 0); }
   if (process.argv[2] === 'voice1') { partVoiceSafety1(); console.log(passes + ' passed, ' + failures + ' failed'); process.exit(failures ? 1 : 0); }
   if (process.argv[2] === 'codex47') { partCodex47(); partCodexExact(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
   if (process.argv[2] === 'codexr3') { partCodexR3A(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
   if (process.argv[2] === 'codexr2') { partCodexR2(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
   if (process.argv[2] === 'codexcv') { partCodexExact(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
   partVoiceSafety1();
+  partVoiceSafety2();
   partCodex47();
   partCodexExact();
   partCodexR2();

@@ -57,6 +57,9 @@ function nwiSortQueue_(f, part, skip) {
   var done = nwiGetList_('SORT_DONE'), key = part ? part.base : f.id;
   // This file was sorted already (a retry); not a file sent to be transcribed again by the catch-up (its words were never sorted).
   if (done.indexOf(f.id) >= 0 && !nwiVoiceRecovering_(f.id)) return;
+  // Replacing a lost transcript in a waiting recording must not make its context a new late part.
+  var waiting = nwiSortQueueRead_()[key];
+  if (waiting && waiting.late && waiting.ids.indexOf(f.id) >= 0) return;
   if (done.indexOf(key) >= 0) {
     if (part) nwiSortQueueLate_(f, part);         // a part that came after its recording was sorted
     return;
@@ -235,7 +238,7 @@ function nwiSortRun_(settleMs) {
     }
     q = nwiSortQueueRead_();
     if (res.wait) {
-      var why = res.waitWhy || (res.waitWords ? 'sort: waiting for the words of ' + res.waitWords + ' (its transcript is not stored yet)' : '');
+      var why = res.waitWhy || (res.waitWords ? 'sort: waiting for the words of ' + res.waitWords + ' (its transcript is not stored yet). Check the audio and run catchUpVoiceParts' : '');
       if (why && q[key] && q[key].waitLogged !== why && !(q[key].waitLogged === 1 && res.waitWords)) {
         q[key].waitLogged = why; nwiSortSave_(q); nwiLog_(key, '', '', '', why);
         if (res.waitNote) { try { nwiSortNote_({ ids: it.late && it.late.length ? it.late : it.ids }, res.waitNote); } catch (e) { /* the log has it */ } }
@@ -306,7 +309,7 @@ function catchUpVoiceParts() {
     report.push(n + ' part' + (n === 1 ? '' : 's') + ' that could not be read ' + (n === 1 ? 'is' : 'are') + ' waiting again' + (w.names.length ? ' (' + w.names.join(', ') + ')' : '') +
       '; checked after 1 hour, 6 hours, then once a day for 14 days.' +
       (w.noRecord.length ? ' Named in the log with no record left, looked for by name: ' + w.noRecord.join(', ') + '.' : ''));
-    report.push('The voice timer sorts the late parts within the hour (or run sortVoiceNow). Nothing was deleted.');
+    report.push('The timer checks ready parts after the quiet period. Missing or ambiguous parts wait. Check the log and run catchUpVoiceParts again after restoring them. Nothing was deleted.');
   } finally { lock.releaseLock(); }
   Logger.log(report.join('\n'));
   return report;
@@ -315,7 +318,8 @@ function nwiSortCatchUpLate_(rows) {
   var out = { queued: 0, names: [], missing: [], already: 0, waiting: 0, sent: [], two: [], repaired: [] }, seen = {}, redone = nwiGetList_('SORT_LATE_REDONE');
   (rows || []).forEach(function (r) {
     var name = String(r[1] || ''), m = /not sorted: part (\d+) came after its recording was sorted/.exec(String(r[5] || ''));
-    if (!m || !name || seen[name]) return;
+    var orphan = /^(?:sort: not sorted \(part 1 missing\)|part 1 never arrived:)/.test(String(r[5] || ''));
+    if ((!m && !orphan) || !name || seen[name]) return;
     seen[name] = 1;
     var part = nwiPartOf_(name);
     if (!part) return;
@@ -323,9 +327,14 @@ function nwiSortCatchUpLate_(rows) {
     if (hit.two) { out.two.push(name); nwiLog_(name, '', '', '', 'check: two files are named ' + name + '; the late part was not guessed (catchUpVoiceParts)'); return; }
     if (!hit.id) { out.missing.push(name); return; }
     var id = hit.id;
-    if (redone.indexOf(id) >= 0) { out.already++; return; }
+    if (redone.indexOf(id) >= 0 || (orphan && nwiGetList_('SORT_DONE').indexOf(id) >= 0)) { out.already++; return; }
     var q = nwiSortQueueRead_(), inQ = null;
     Object.keys(q).forEach(function (k) { if (((q[k] && q[k].late) || []).indexOf(id) >= 0) inQ = k; });
+    if (orphan && !inQ && q[part.base]) {
+      // An ordinary sort is still pending. Keep its original scope, including part 1.
+      if (q[part.base].ids.indexOf(id) < 0) nwiSortQueue_({ id: id, name: name }, part, '');
+      out.waiting++; return;
+    }
     if (inQ) {
       // Dec 13, 2026 (Codex's third review): it waits, but parts of its recording that could not be found when it was queued may be
       // findable now; they are added before it is counted as waiting, or it would wait for them for good.
@@ -339,9 +348,32 @@ function nwiSortCatchUpLate_(rows) {
     // Its words are not stored and nothing is transcribing it: it is sent to be transcribed (the voice run takes it as new). Dec 13,
     // 2026 (Codex's second review): also when it is marked written (VOICE_WRITTEN) but its transcript is not in any transcript doc;
     // until then such a part was never sent, and waited forever.
-    if (!nwiFindMemoBlocks_([id])[id] && !nwiProp_('NWI_CLOUD_' + id) && file) { nwiVoiceRecover_(id, name, nwiVoiceWritten_().indexOf(id) >= 0); out.sent.push(name); }
     nwiSortQueueLate_({ id: id, name: name, recorded: nwiRecordedDate_(name, file ? file.getLastUpdated() : new Date()) }, part);
     out.queued++; out.names.push(name);
+  });
+  // Include items queued by the timer with no historical log row. Only a manual catch-up
+  // requests a replacement transcript, after checking the original Drive id and all docs.
+  var queue = nwiSortQueueRead_(), written = nwiVoiceWritten_();
+  Object.keys(queue).forEach(function (key) {
+    var it = queue[key];
+    if (!it.late || !it.late.length) return;
+    if (nwiSortRepairLate_(key, it, true)) nwiSortSave_(queue);
+    var found;
+    try { found = nwiFindMemoBlocks_(it.ids, true); }
+    catch (e) { nwiLog_(key, '', '', '', e.message); return; }
+    it.ids.forEach(function (id) {
+      if (found[id] || nwiProp_('NWI_CLOUD_' + id)) return;
+      var file, name, part;
+      try {
+        file = DriveApp.getFileById(id); name = file.getName(); part = nwiPartOf_(name);
+        if (file.isTrashed() || !part || part.base !== key || part.n !== it.nums[id] || nwiVoiceIdByName_(name).id !== id)
+          throw new Error('Check the part number and duplicate filenames.');
+      } catch (e) {
+        nwiLog_(key, '', '', '', 'check: restore the original audio ' + id + ' and run catchUpVoiceParts. ' + e.message);
+        return;
+      }
+      if (nwiVoiceRecover_(id, name, written.indexOf(id) >= 0)) out.sent.push(name);
+    });
   });
   return out;
 }
@@ -373,6 +405,8 @@ function nwiSortOne_(key, it, manual) {
   // Dec 13: a late part (or one sent to be transcribed again) is sorted only once its words are stored, however long that takes.
   var lateMissing = late.filter(function (id) { return !found[id]; });
   if (late.length && lateMissing.length === late.length) return { wait: true, waitWords: lateMissing.map(function (id) { return 'part ' + ((it.nums || {})[id] || '?'); }).join(', ') };
+  if (late.length && missing && it.ids.some(function (id) { return !found[id] && late.indexOf(id) < 0; }))
+    return { wait: true, waitWhy: 'check: original transcript missing. Restore the audio or transcript and run catchUpVoiceParts' };
   if (missing && Date.now() - it.first < 6 * 3600000) return { wait: true };
   if (!blocks.length) return { error: 'its transcript is not in the transcript doc' };
   var lateLine = function (inner) {
