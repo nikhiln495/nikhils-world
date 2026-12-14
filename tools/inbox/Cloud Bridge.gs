@@ -167,7 +167,8 @@ function nwiSrcNamesCheck_(now) {
       // state and no transcript it is sent to be transcribed where it is, since the folder it sits in may be one no scan reads.
       var hit = nwiVoiceIdByName_(w.name);
       if (hit.two) { if (!w.two) { w.two = now; nwiLog_(w.name, '', '', '', 'check: two files are named ' + w.name + '; not guessed which one is the part'); } return; }
-      w.found = now; w.id = hit.id || found.getId();
+      if (!hit.id) return;
+      w.found = now; w.id = hit.id;
       if (!nwiProp_('NWI_CLOUD_' + w.id) && nwiVoiceWritten_().indexOf(w.id) < 0 && !nwiFindMemoBlocks_([w.id])[w.id]) nwiVoiceRecover_(w.id, w.name);
       nwiLog_(w.name, '', '', '', 'source can be read again; the voice run takes this part as new');
     }

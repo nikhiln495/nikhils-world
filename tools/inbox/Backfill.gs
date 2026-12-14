@@ -61,7 +61,7 @@ function nwiBackfillStart_() {
   nwiSetText_('BACKFILL_INDEX', JSON.stringify(scan.list));
   nwiSet_('BACKFILL_CURSOR', JSON.stringify({ n: 0, total: scan.list.length, from: from, startedAt: new Date().toISOString() }));
   nwiLog_('backfill', '', '', '', 'backfill: ' + scan.list.length + ' recordings found in ' + scan.docs + ' transcript doc(s) from ' + from +
-    ' (left out: ' + scan.work + ' work, ' + scan.priv + ' private, ' + scan.empty + ' with no words, ' + scan.held + ' parts held: file name unknown)');
+    ' (left out: ' + scan.work + ' work, ' + scan.priv + ' private, ' + scan.empty + ' with no words, ' + scan.held + ' parts held: ' + (scan.held ? 'check filenames and part numbers' : 'file name unknown') + ')');
 }
 
 // ── Reading the transcript docs ──
@@ -105,52 +105,45 @@ function nwiBackfillScan_(from) {
       }
       var m = /Source audio: https:\/\/drive\.google\.com\/file\/d\/([^\/\s]+)\/view\s*$/.exec(t);
       if (!m || !day || day < from) { cur = null; continue; }
-      var id = m[1], rec;
-      if (head) {
-        var tm = /^\(voice memo, (\d{1,2}):(\d{2}) ([AP]M)/.exec(t), nm = /auto-transcribed from ([^)\n]+)\)/.exec(t);
-        var hname = nm ? nm[1].trim() : nwiBackfillName_(id), key = nwiBackfillKey_(id, hname || id);
-        rec = recs[key];
-        if (!rec) {
-          var hh = tm ? (Number(tm[1]) % 12) + (tm[3] === 'PM' ? 12 : 0) : 12;
-          rec = recs[key] = { k: key, ids: [], day: day, hhmm: ('0' + hh).slice(-2) + ':' + (tm ? tm[2] : '00'), skip: '' };
-          // A part (its header says "part n of N") whose file name cannot be read: its recording's key (the Recly base name) is not
-          // known, so sorting it could sort that recording a second time under another key. Its Brain Dump line still goes in.
-          if (!hname) { rec.noName = true; if (/^\(voice memo, [^)\n]*, part \d+ of \d+,/.test(t)) rec.nosort = true; }
-          order.push(key);
-          var lines = nwiBackfillLines_(t);
-          if (!lines.length) rec.skip = 'empty';
-          else if (nwiIsWorkMemo_(lines)) rec.skip = 'work';
-          else if (nwiSpokenTag_(lines) === 'private') rec.skip = 'private';
-        }
-      } else {
-        // A continuation goes with the recording its own file name says (Nov 30, 2026). Until then it went with whatever entry was
-        // above it, and a part written under its day in another doc (its first part's doc was full) joined a different memo.
-        var cname = nwiBackfillName_(id), cpart = nwiPartOf_(cname);
-        if (!cname || !cpart) {
-          if (cur && cur.noName) cur.nosort = true; // the entry above is a recording in parts whose name is not known either
-          nwiLog_('backfill', '', '', '', 'backfill: a part (' + id + ') whose file name cannot be read; held for review: not copied to the Brain Dump or sorted');
-          held++;
-          continue;
-        }
-        var okey = cpart.base;
-        if (cur && cur.k === okey) rec = cur;
-        else {
-          if (cur && cur.noName) cur.nosort = true;
-          rec = recs[okey];
-          if (!rec) {
-            var when; try { var fl = DriveApp.getFileById(id); when = nwiRecordedDate_(fl.getName(), fl.getLastUpdated()); } catch (e) { when = null; }
-            rec = recs[okey] = { k: okey, ids: [], day: day, hhmm: when ? nwiFmt_(when, 'HH:mm') : '12:00', skip: '' };
-            order.push(okey);
-          }
-        }
+      var id = m[1], nm = /auto-transcribed from ([^)\n]+)\)/.exec(t);
+      var name = nm ? nm[1].trim() : nwiBackfillName_(id), part = nwiPartOf_(name);
+      var header = /^(?:\(continued, part |\(voice memo, [^)\n]*, part )(\d+)\b/.exec(t);
+      if (cont && !part) {
+        if (cur && cur.noName) cur.nosort = true;
+        nwiLog_(id, '', '', '', 'backfill: check the missing part filename in Drive, held for review');
+        held++; continue;
       }
+      var key = part ? part.base : id, n = part ? part.n : 1, rec = recs[key];
+      if (!rec) {
+        rec = recs[key] = { k: key, ids: [], nums: {}, byNumber: {}, noName: !name };
+        order.push(key);
+      }
+      if (header && !part) rec.nosort = true;
+      if ((header && Number(header[1]) !== n) || (cont && n === 1) || (rec.byNumber[n] && rec.byNumber[n] !== id)) rec.conflict = true;
       if (rec.ids.indexOf(id) < 0) rec.ids.push(id);
+      rec.nums[id] = n; rec.byNumber[n] = id;
+      // An orphan has a memo header too. Only the verified first part sets the date and privacy.
+      if (n === 1 && head) {
+        var tm = /^\(voice memo, (\d{1,2}):(\d{2}) ([AP]M)/.exec(t);
+        var hh = tm ? (Number(tm[1]) % 12) + (tm[3] === 'PM' ? 12 : 0) : 12;
+        rec.day = day; rec.hhmm = ('0' + hh).slice(-2) + ':' + (tm ? tm[2] : '00');
+        var lines = nwiBackfillLines_(t);
+        if (!lines.length) rec.skip = 'empty';
+        else if (nwiIsWorkMemo_(lines)) rec.skip = 'work';
+        else if (nwiSpokenTag_(lines) === 'private') rec.skip = 'private';
+      }
       cur = rec;
     }
   });
   var out = { list: [], docs: docs, work: 0, priv: 0, empty: 0, held: held };
   order.forEach(function (k) {
     var r = recs[k];
+    if (!r.day || r.conflict) {
+      out.held += r.ids.length;
+      nwiLog_(k, '', '', '', 'backfill: check part numbers and restore a unique part 1, then repeat backfill. Recording withheld.');
+      return;
+    }
+    r.ids.sort(function (a, b) { return r.nums[a] - r.nums[b]; });
     if (r.skip === 'work') out.work++; else if (r.skip === 'private') out.priv++; else if (r.skip === 'empty') out.empty++;
     else { var item = { k: r.k, at: nwiBackfillAt_(r.day, r.hhmm), ids: r.ids }; if (r.nosort) item.nosort = true; out.list.push(item); }
   });
@@ -178,7 +171,7 @@ function nwiBackfillStep_() {
     var r = list[i];
     var needBd = r.ids.some(function (id) { return !written[id]; });
     var needSort = sortOn && !(done[r.k] || queued[r.k] || r.ids.some(function (id) { return done[id] || queued[id]; }));
-    if (needSort && r.nosort) { nwiLog_(r.k, '', '', '', 'backfill: not sorted: file name unknown (a recording in parts)'); needSort = false; }
+    if (r.nosort) { nwiLog_(r.k, '', '', '', 'backfill: not sorted: file name unknown (a recording in parts). Check the filename before copying.'); continue; }
     if (!needBd && !needSort) { already++; continue; }
     var item = { ids: r.ids, at: r.at, first: now, last: now - settle - 1000, ready: true };
     var size = nwiBytes_(JSON.stringify(item)) + nwiBytes_(r.k) + 10; // UTF-8 bytes (Dec 13, 2026)
@@ -201,6 +194,15 @@ function nwiBackfillStep_() {
     take.forEach(function (t) {
       var r = t.r, hits = r.ids.filter(function (id) { return found[id]; });
       if (!hits.length) { nwiLog_(r.k, '', '', '', 'backfill: its transcript is not in the transcript docs; skipped'); t.needSort = false; return; }
+      // Recheck saved indexes too, including ones built before orphan headers were distinguished.
+      var first = found[r.ids[0]], words = first && nwiBackfillLines_(first.text);
+      var firstName = first && /auto-transcribed from ([^)\n]+)\)/.exec(first.text);
+      var part = nwiPartOf_(firstName ? firstName[1] : nwiBackfillName_(r.ids[0]));
+      if (!words || !words.length || nwiIsWorkMemo_(words) || nwiSpokenTag_(words) === 'private' ||
+          (r.k !== r.ids[0] && (!part || part.base !== r.k || part.n !== 1))) {
+        nwiLog_(r.k, '', '', '', 'backfill: check original part 1 and privacy before copying. Recording withheld.');
+        t.needSort = false; return;
+      }
       if (!t.needBd) return;
       var need = r.ids.filter(function (id) { return !written[id]; }), lines = [], docId = '';
       need.forEach(function (id) { if (found[id]) { docId = docId || found[id].docId; lines = lines.concat(nwiBackfillLines_(found[id].text)); } });

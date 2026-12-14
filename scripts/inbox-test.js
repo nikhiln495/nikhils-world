@@ -907,7 +907,7 @@ function partBackfill() {
     ok(err && /BACKFILL_FROM must look like 2026-11-16/.test(err.message), 'a BACKFILL_FROM that is not a date is refused');
     const e8 = bfEnv();
     const many = Array.from({ length: 220 }, (_, i) => 'part' + String(i).padStart(3, '0') + 'xxxxxxxxxxxxxxxxxxxxxxxxxxxx');
-    e8.docs[AUTO_DOC].children.splice(1, 0, ...[{ text: '(voice memo, 6:00 AM, 1 min 0 s, automatic draft, speakers as heard)\nNote, a very long recording.\n' + SRCL(many[0]), heading: 'NORMAL' }].concat(many.slice(1).map(id => ({ text: '(continued, part 2, 1 s)\nmore.\n' + SRCL(id), heading: 'NORMAL' }))).map(c => Object.assign({ attrs: {}, doc: e8.docs[AUTO_DOC] }, c)));
+    e8.docs[AUTO_DOC].children.splice(1, 0, ...[{ text: '(voice memo, 6:00 AM, 1 min 0 s, automatic draft, speakers as heard)\nNote, a very long recording.\n' + SRCL(many[0]), heading: 'NORMAL' }].concat(many.slice(1).map((id, i) => ({ text: '(continued, part ' + (i + 2) + ', 1 s)\nmore.\n' + SRCL(id), heading: 'NORMAL' }))).map(c => Object.assign({ attrs: {}, doc: e8.docs[AUTO_DOC] }, c)));
     many.forEach((id, i) => e8.addFile({ id, name: '20261116T150000Z_Long_p' + String(i + 1).padStart(3, '0') + '.m4a', mime: 'audio/x-m4a', size: 4000, parent: e8.done.getId() })); // since Nov 30 a continuation is matched by its file name
     e8.run('backfillVoiceMemos');
     for (let i = 0; i < 8 && !JSON.parse(e8.props.BACKFILL_CURSOR).done; i++) e8.run('runVoiceInbox');
@@ -2622,12 +2622,53 @@ function partCodexR3A() {
   }
 }
 
+const lake = { what: 'skating on the frozen lake', who: [], quote: 'we skated on the frozen lake at dawn' };
+function safetyEnv() {
+  const e = sortEnv({ now: '2026-12-06T21:00:00Z', props: { CONSOLIDATE_DRY_RUN: 'true' } });
+  e.sortAnswer = { ...NONE, joys: [lake] };
+  return e;
+}
+function partVoiceSafety1() {
+  for (const tag of ['Work', 'Private', 'Joy']) {
+    const e = safetyEnv(), c = e.addAudio(MONO(3), lake.quote, 60);
+    e.twoRuns(); e.advance(7 * 3600000); e.twoRuns();
+    ok(paraOf(e, c.id) >= 0 && !e.ctx.nwiBackfillScan_('2026-11-16').list.length, '1. Orphan alone stays out of backfill');
+    if (tag !== 'Work') {
+      mkDoc(e, 'nextDoc', 'Automatic Voice Memo Transcripts (2)', []);
+      e.props.TRANSCRIPTS_DOC_IDS = AUTO_DOC + ',nextDoc'; e.props.TRANSCRIPTS_DOC_ID = 'nextDoc';
+    }
+    const a = e.addAudio(MONO(1), tag + ', opening words.', 300);
+    e.twoRuns();
+    const list = e.ctx.nwiBackfillScan_('2026-11-16').list;
+    ok(tag === 'Joy' ? list.length === 1 && list[0].ids.join() === [a.id, c.id].join() : !list.length,
+      '1. Backfill uses actual part 1 even across docs (' + tag + ')');
+    e.props.SORT_QUEUE = '{}';
+    e.run('backfillVoiceMemos'); e.run('sortVoiceNow');
+    ok(e.bdTexts().some(x => x.includes(lake.quote)) === (tag === 'Joy') && voiceJoysOf(e).length === (tag === 'Joy' ? 1 : 0),
+      '1. Only ordinary backfill copies and files part 3 (' + tag + ')');
+  }
+  {
+    const e = safetyEnv(), a = e.addAudio(MONO(1), 'Private, first words.', 300);
+    e.twoRuns();
+    const c = e.addAudio(MONO(3), lake.quote, 60); e.twoRuns();
+    oldLateLeft(e, c); logLate(e, c.name);
+    const twin = e.addFile({ name: a.name, mime: 'audio/x-m4a', size: 4000, parent: e.done.getId() });
+    e.docs[AUTO_DOC].children.push({ text: '(voice memo, 1:00 PM, automatic draft, speakers as heard)\nDifferent recording.\n' + SRCL(twin.id), heading: 'NORMAL', attrs: {}, doc: e.docs[AUTO_DOC] });
+    e.props['NWI_CLOUD_' + twin.id] = JSON.stringify({ phase: 'held', name: twin.name });
+    e.run('catchUpVoiceParts'); e.advance(7 * 3600000); e.run('sortVoiceNow');
+    ok(e.ctx.nwiVoiceIdByName_(a.name).two && !voiceJoysOf(e).length && !listHas(e, 'SORT_LATE_REDONE', c.id),
+      '2. A held worker cannot choose between two transcribed first parts');
+  }
+}
+
 // scripts/consolidate-test.js loads this file for the sandbox and the fakes below; the checks run only when it is started directly.
 if (require.main === module) {
+  if (process.argv[2] === 'voice1') { partVoiceSafety1(); console.log(passes + ' passed, ' + failures + ' failed'); process.exit(failures ? 1 : 0); }
   if (process.argv[2] === 'codex47') { partCodex47(); partCodexExact(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
   if (process.argv[2] === 'codexr3') { partCodexR3A(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
   if (process.argv[2] === 'codexr2') { partCodexR2(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
   if (process.argv[2] === 'codexcv') { partCodexExact(); console.log(`\n${passes} passed, ${failures} failed`); process.exit(failures ? 1 : 0); }
+  partVoiceSafety1();
   partCodex47();
   partCodexExact();
   partCodexR2();

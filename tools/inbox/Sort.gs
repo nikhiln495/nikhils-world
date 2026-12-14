@@ -103,9 +103,10 @@ function nwiSortPartIds_(part, f) {
   var m = /^(.*_p)(\d{2,4})(.*)$/.exec(f.name || '');
   if (m) {
     for (var n = 1; n < part.n; n++) {
-      if (out[n]) continue;
+      if (out[n] && n !== 1) continue;
       var hit = nwiVoiceIdByName_(m[1] + ('0000' + n).slice(-m[2].length) + m[3]);
       if (hit.id && hit.known) out[n] = hit.id;
+      else delete out[n];
     }
   }
   return out;
@@ -380,6 +381,10 @@ function nwiSortOne_(key, it, manual) {
     return '(sorted into Nikhil\'s World: ' + which + ' after the rest was sorted; from it: ' + inner + ')';
   };
   var note = function (line) { nwiSortNote_(late.length ? { ids: late } : it, line); };
+  if (!late.length && it.nums && !it.single) {
+    var starts = it.ids.filter(function (id) { return it.nums[id] === 1; });
+    if (starts.length !== 1 || !found[starts[0]]) return { wait: true, waitWhy: 'check: restore a unique transcript for part 1 before sorting' };
+  }
   if (late.length) {
     // Work and private are said in part 1: without it, a late part is not sorted.
     var one = it.ids.filter(function (id) { return (it.nums || {})[id] === 1 && found[id]; })[0];
@@ -387,8 +392,10 @@ function nwiSortOne_(key, it, manual) {
     // Dec 13, 2026 (Codex's second review): it waits. Until then it was withheld but also marked handled, so once part 1 was back the
     // catch-up said "already done" and the part was never sorted. Now it stays in the queue, is looked at again each run, and is sorted
     // once part 1's transcript can be read. The line under it and the log say so once.
-    if (!one && !(rec && rec.n1 !== false && rec.tag && rec.tag !== 'unknown')) {
-      return { wait: true, waitWhy: 'sort: late part not sorted: part 1 not found; it waits and is sorted once part 1 is found',
+    var name = one && nwiSortFileName_(one), match = name && nwiVoiceIdByName_(name);
+    var firstPart = name && nwiPartOf_(name);
+    if (!firstPart || firstPart.base !== key || firstPart.n !== 1 || !match || match.id !== one || !nwiSortText_([found[one].text])) {
+      return { wait: true, waitWhy: 'sort: late part not sorted: part 1 not found or ambiguous. Check the audio names and run catchUpVoiceParts',
         waitNote: '(not sorted into Nikhil\'s World: this part came after its recording was sorted, and part 1 was not found, so it is not known whether the memo is work; it waits, and is sorted once part 1 is found)' };
     }
     if (rec && (rec.tag === 'work' || rec.tag === 'private')) { note('(not sorted into Nikhil\'s World: ' + rec.tag + ' memo)'); return { done: true, found: got }; }

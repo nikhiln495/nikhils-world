@@ -137,19 +137,20 @@ function nwiSetBigJson_(name, value) {
 // that name that nothing tells apart: { id: '', two: true }.
 function nwiVoiceIdByName_(name) {
   var part = nwiPartOf_(name), rec = part ? nwiBigJson_('VOICE_PARTS', {})[part.base] : null;
-  if (rec && rec.ids && rec.ids[part.n]) return { id: rec.ids[part.n], known: true };
+  var saved = rec && ((rec.ids && rec.ids[part.n]) || (part.n === 1 && rec.n1 !== false && rec.id));
   var props = PropertiesService.getScriptProperties().getProperties(), byState = [];
   Object.keys(props).forEach(function (k) {
     if (k.indexOf('NWI_CLOUD_') !== 0) return;
     var st; try { st = JSON.parse(props[k]); } catch (e) { return; }
     if (st && st.name === name) byState.push(k.slice('NWI_CLOUD_'.length));
   });
-  if (byState.length === 1) return { id: byState[0], known: true };
+  if (saved) byState.push(saved);
   var cands = [];
-  try { var it = DriveApp.getFilesByName(name); while (it.hasNext()) { var x = it.next(); if (!x.isTrashed || !x.isTrashed()) cands.push(x.getId()); } } catch (e) { cands = []; }
-  if (!cands.length) return { id: '' };
+  try { var it = DriveApp.getFilesByName(name); while (it.hasNext()) { var x = it.next(); if (!x.isTrashed || !x.isTrashed()) cands.push(x.getId()); } } catch (e) { return { id: '' }; }
+  if (!cands.length && !byState.length) return { id: '' };
   var written = nwiVoiceWritten_(), found = nwiFindMemoBlocks_(cands);
   var known = cands.filter(function (id) { return found[id] || written.indexOf(id) >= 0; });
+  byState.forEach(function (id) { if (known.indexOf(id) < 0) known.push(id); });
   if (known.length === 1) return { id: known[0], known: true };
   if (known.length > 1) return { id: '', two: true };
   return cands.length === 1 ? { id: cands[0], known: false } : { id: '', two: true };
