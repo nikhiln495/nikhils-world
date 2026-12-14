@@ -392,7 +392,9 @@ function nwiSortOne_(key, it, manual) {
   // Dec 13, 2026 (Codex's third review): a late part that waits for parts it could not find when it was queued looks for them again.
   var tried = it.repairAt;
   if (nwiSortRepairLate_(key, it, !!manual) || it.repairAt !== tried) { var q0 = nwiSortQueueRead_(); q0[key] = it; nwiSortSave_(q0); }
-  var blocks = [], lateBlocks = [], missing = 0, found = nwiFindMemoBlocks_(it.ids); // the current transcript doc first, then the earlier ones
+  // Old queues can be in arrival order. Never read part 3 as the opening words.
+  if (it.nums) it.ids.sort(function (a, b) { return (it.nums[a] || Infinity) - (it.nums[b] || Infinity); });
+  var blocks = [], lateBlocks = [], missing = 0, found = nwiFindMemoBlocks_(it.ids, true); // the current transcript doc first, then the earlier ones
   if (it.ids.some(function (id) { return found[id] && nwiFailedSections_(found[id].text); }))
     return { wait: true, waitWhy: 'check: incomplete section in the transcript. Review the original audio before sorting.' };
   var late = it.late || [];
@@ -419,17 +421,19 @@ function nwiSortOne_(key, it, manual) {
   }
   if (late.length) {
     // Work and private are said in part 1: without it, a late part is not sorted.
-    var one = it.ids.filter(function (id) { return (it.nums || {})[id] === 1 && found[id]; })[0];
+    var ones = it.ids.filter(function (id) { return (it.nums || {})[id] === 1 && found[id]; });
+    var one = ones.length === 1 && ones[0];
     var rec = nwiBigJson_('VOICE_PARTS', {})[key];
     // Dec 13, 2026 (Codex's second review): it waits. Until then it was withheld but also marked handled, so once part 1 was back the
     // catch-up said "already done" and the part was never sorted. Now it stays in the queue, is looked at again each run, and is sorted
     // once part 1's transcript can be read. The line under it and the log say so once.
-    var name = one && nwiSortFileName_(one), match = name && nwiVoiceIdByName_(name);
+    var name = one && nwiSortFileName_(one), match = name && nwiVoiceFirst_(name);
     var firstPart = name && nwiPartOf_(name);
     if (!firstPart || firstPart.base !== key || firstPart.n !== 1 || !match || match.id !== one || !nwiSortText_([found[one].text])) {
       return { wait: true, waitWhy: 'sort: late part not sorted: part 1 not found or ambiguous. Check the audio names and run catchUpVoiceParts',
         waitNote: '(not sorted into Nikhil\'s World: this part came after its recording was sorted, and part 1 was not found, so it is not known whether the memo is work; it waits, and is sorted once part 1 is found)' };
     }
+    if (match.tag === 'work' || match.tag === 'private') rec = match;
     if (rec && (rec.tag === 'work' || rec.tag === 'private')) { note('(not sorted into Nikhil\'s World: ' + rec.tag + ' memo)'); return { done: true, found: got }; }
   }
   var text = nwiSortText_(blocks);

@@ -61,13 +61,16 @@ function nwiCloudFinalize_(f, folders, state, prop, skipped) {
     recover.forEach(function (w) { if (w.id === f.id) w.completed = Date.now(); });
     nwiSetBigJson_('VOICE_RECOVER', recover);
   }
+  var incomplete = state.partial && state.partial.gaveUp;
   f.file.setDescription((f.keepInPlace ? 'NW Inbox processed: ' : '') + (skipped
     ? 'Skipped: under 3 seconds or no intelligible speech. Nothing was written. Source retained.'
+    : incomplete ? 'Incomplete draft retained. Check failed sections against the original audio before filing.'
     : 'Automatic draft saved by cloud worker. All decoded intervals processed; words/speakers unverified. Source retained.'));
   if (!f.keepInPlace) f.file.moveTo(folders.done);
   PropertiesService.getScriptProperties().deleteProperty(prop);
   nwiLog_(f.name, state.duration_seconds ? state.duration_seconds / 60 : '', '', '', skipped
     ? 'skipped: under 3 seconds or no intelligible speech; nothing written'
+    : incomplete ? 'check: incomplete draft retained. Review failed sections against the original audio.'
     : 'cloud draft saved — audio intervals processed; speech accuracy unverified');
   return skipped ? 'skipped' : 'done';
 }

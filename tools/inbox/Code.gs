@@ -154,7 +154,7 @@ function nwiSetBigJson_(name, value) {
 // that name that nothing tells apart: { id: '', two: true }.
 function nwiVoiceIdByName_(name) {
   var part = nwiPartOf_(name), rec = part ? nwiBigJson_('VOICE_PARTS', {})[part.base] : null;
-  var saved = rec && ((rec.ids && rec.ids[part.n]) || (part.n === 1 && rec.n1 !== false && rec.id));
+  var saved = rec && rec.ids && rec.ids[part.n];
   var props = PropertiesService.getScriptProperties().getProperties(), byState = [];
   Object.keys(props).forEach(function (k) {
     if (k.indexOf('NWI_CLOUD_') !== 0) return;
@@ -162,8 +162,10 @@ function nwiVoiceIdByName_(name) {
     if (st && st.name === name) byState.push(k.slice('NWI_CLOUD_'.length));
   });
   if (saved) byState.push(saved);
+  if (part && part.n === 1 && rec && rec.n1 !== false && rec.id) byState.push(rec.id);
   var cands = [];
   try { var it = DriveApp.getFilesByName(name); while (it.hasNext()) { var x = it.next(); if (!x.isTrashed || !x.isTrashed()) cands.push(x.getId()); } } catch (e) { return { id: '' }; }
+  if (part && part.n === 1 && cands.length > 1) return { id: '', two: true };
   if (!cands.length && !byState.length) return { id: '' };
   var written = nwiVoiceWritten_(), found = nwiFindMemoBlocks_(cands, true);
   var known = cands.filter(function (id) { return found[id] || written.indexOf(id) >= 0; });
@@ -179,6 +181,9 @@ function nwiVoiceFirst_(name) {
   var firstName = part.base + name.slice(part.base.length).replace(/^_p(\d+)/, function (_, digits) { return '_p' + ('0001').slice(-digits.length); });
   var hit = nwiVoiceIdByName_(firstName);
   if (!hit.id || !hit.known) return null;
+  var original;
+  try { original = nwiPartOf_(DriveApp.getFileById(hit.id).getName()); } catch (e) { return null; }
+  if (!original || original.base !== part.base || original.n !== 1) return null;
   var block = nwiFindMemoBlock_(hit.id, null);
   if (!block || !/^\(voice memo, /.test(block.text) || /^\(voice memo, [^)\n]*, part (?!1\b)/.test(block.text)) return null;
   var lines = nwiSortText_([block.text]).split('\n');

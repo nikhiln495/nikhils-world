@@ -92,7 +92,10 @@ function nwiBackfillScan_(from) {
   var recs = {}, order = [], docs = 0, held = 0;
   nwiTranscriptIds_().forEach(function (docId) {
     var doc;
-    try { doc = DocumentApp.openById(docId); } catch (e) { nwiLog_('backfill', '', '', '', 'backfill: transcript doc ' + docId + ' not opened: ' + e.message); return; }
+    try { doc = DocumentApp.openById(docId); } catch (e) {
+      nwiLog_('backfill', '', '', '', 'backfill: check access to transcript doc ' + docId + ' and repeat backfill.');
+      throw e;
+    }
     docs++;
     var paras = doc.getBody().getParagraphs(), day = null, cur = null;
     for (var i = 0; i < paras.length; i++) {
@@ -156,7 +159,7 @@ function nwiBackfillStep_() {
   if (NWI_DEADLINE && NWI_DEADLINE - Date.now() < 120000) return 0; // less than 2 minutes of this run left: the next run does it
   var text = nwiGetText_('BACKFILL_INDEX'), list;
   try { list = JSON.parse(text); } catch (e) { list = null; }
-  if (!Array.isArray(list)) throw new Error('BACKFILL_INDEX cannot be read. Delete BACKFILL_CURSOR and BACKFILL_INDEX_0 (and any BACKFILL_INDEX_1, 2, …) and run backfillVoiceMemos again.');
+  if (!Array.isArray(list)) throw new Error('Check BACKFILL_INDEX and its saved pieces. Backfill is waiting for a readable index.');
   var set = function (arr) { var o = {}; arr.forEach(function (x) { o[x] = 1; }); return o; };
   var written = set(nwiGetList_('VOICE_BD_WRITTEN')), done = set(nwiGetList_('SORT_DONE'));
   var q = nwiSortQueueRead_(), queued = {};

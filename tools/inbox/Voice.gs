@@ -469,7 +469,7 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds, orphan, verifiedFirst) {
     nwiLog_(f.name, '', '', '', 'check: conflicting first parts. Verify original filenames before filing.');
     return;
   }
-  if (unknown) nwiLog_(f.name, '', '', '', 'part 1 never arrived: written to the transcript doc only; not copied to the Brain Dump or sorted');
+  if (unknown) nwiLog_(f.name, '', '', '', 'part 1 never arrived: no verified first part. Check filenames and transcripts, then run catchUpVoiceParts. Kept in the transcript doc only.');
   nwiMemoDestinations_(f, part, body, later, { work: work, tag: tag, unknown: unknown }, docRef.getId());
 }
 // After the transcript is saved: the Brain Dump line, then the sort queue (Nov 27: what it says goes into Nikhil's World, Sort.gs).

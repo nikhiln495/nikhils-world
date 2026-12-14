@@ -2632,6 +2632,16 @@ function safetyEnv() {
   return e;
 }
 function partVoiceSafety1() {
+  {
+    const e = safetyEnv(), a = e.addAudio(MONO(1), 'Private, opening words.', 300);
+    e.twoRuns();
+    const c = e.addAudio(MONO(3), lake.quote, 60);
+    e.twoRuns(); e.props.VOICE_PARTS = '{}';
+    const key = e.ctx.nwiPartOf_(c.name).base;
+    e.ctx.nwiSortSave_({ [key]: { ids: [c.id, a.id], nums: { [c.id]: 3, [a.id]: 1 }, late: [c.id], at: '2026-11-29T20:36:09Z' } });
+    e.run('sortVoiceNow');
+    ok(!sortCalls(e).length && !voiceJoysOf(e).length, '1. A previously queued orphan cannot hide a private first part by arriving first');
+  }
   for (const tag of ['Work', 'Private', 'Joy']) {
     const e = safetyEnv(), c = e.addAudio(MONO(3), lake.quote, 60);
     e.twoRuns(); e.advance(7 * 3600000); e.twoRuns();
@@ -2665,6 +2675,13 @@ function partVoiceSafety1() {
 }
 
 function partVoiceSafety2() {
+  {
+    const e = safetyEnv(), a = e.addAudio(MONO(1), lake.quote, 300);
+    e.ctx.nwiStoreMemoBlock_ = () => {}; // service returned but the source block did not persist
+    e.twoRuns();
+    ok(!listHas(e, 'VOICE_WRITTEN', a.id) && a.parent !== e.done.getId() && !queueKeys(e).length &&
+      !e.bdTexts().some(x => x.includes(lake.quote)), '3. A silent save failure cannot file anything or mark the audio written');
+  }
   for (const downstream of [false, true]) {
     const e = safetyEnv(), a = e.addAudio(MONO(1), lake.quote, 300);
     const fn = downstream ? 'nwiToBrainDump_' : 'nwiStoreMemoBlock_', orig = e.ctx[fn];
