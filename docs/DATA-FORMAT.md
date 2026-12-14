@@ -443,7 +443,7 @@ characters>…', full text: <link to the transcript doc> (voice, <h:mm AM/PM>)`.
 
 - **When a recording is sorted.** Only once no part has arrived for `SORT_QUIET_MINUTES` (default 60) and no part of it is still being
   transcribed (at most 6 hours). A part that lands after its recording was sorted puts the recording back in `SORT_QUEUE` with all its
-  part ids and `late: [part n, …]`; the plan is made again from the whole text and only items whose ids are new are filed (ids come
+  part ids and `late: [file id, …]`; the plan is made again from the whole text and only items whose ids are new are filed (ids come
   from the quoted words, so nothing is filed twice). The line under that part reads
   `(sorted into Nikhil's World: part 3 came after the rest was sorted; from it: Joys 1)` or `…; nothing new from it)`.
   `catchUpVoiceParts()` does this once for the late parts already in the log (`SORT_LATE_REDONE` keeps which). Since Dec 13, 2026 a
@@ -451,8 +451,8 @@ characters>…', full text: <link to the transcript doc> (voice, <h:mm AM/PM>)`.
 - **A failed section.** A part whose transcript has a section that failed (the worker's "no complete draft published", or a
   placeholder line under a `[Section i/N …]` header) is not sorted. Its cloud state gets `partial: { sections, tries, keys, next }`
   and is transcribed again after 1 hour, 6 hours and 24 hours (a new job key each time; the old keys are kept). While a try is
-  waiting, the recording is not sorted. After 3 more tries, `VOICE_PARTIAL[<recording>] = { why, at }` (at most 50) and the
-  recording is marked done without sorting; the line under the memo says
+  waiting, the recording is not sorted. After 3 more tries, `VOICE_PARTIAL[<recording>] = { why, at }` is saved before the
+  recording can finish without sorting. A failed warning save leaves the worker pending. The line under the memo says
   `(not sorted into Nikhil's World: <why>, so the words are incomplete; nothing from this memo was filed)`. The words that did come
   through are still in the transcript doc.
 - **A part whose audio file cannot be read** (Drive "No item with the given ID could be found"). Its `NWI_CLOUD_<file id>` state
@@ -492,9 +492,16 @@ characters>…', full text: <link to the transcript doc> (voice, <h:mm AM/PM>)`.
 - **A recording is marked done only for the parts whose words were stored and sorted.** A part with no stored words stays in the
   queue as a late part (`late: [ids]`) until they are. A sort that fails 3 times is not marked done: it gets `next` (tried again once
   a day) and the line under the memo says `(not sorted into Nikhil's World: <why>; it is tried again each day)`.
-- **A late part waits for part 1.** Work and private are said in part 1, so a late part is sorted only when part 1's words can be read.
-  Until then it stays in the queue (it is not marked handled); the log row
-  `sort: late part not sorted: part 1 not found; it waits and is sorted once part 1 is found` and the line under it are written once.
+- **Part 1 controls privacy.** Backfill groups across docs and orders by verified part number before checking work and private.
+  The first header encountered may be an orphan. Conflicting numbers or missing first-part evidence withhold the recording.
+  The recent `VOICE_PARTS` cache can expire after three days or 40 recordings. The original Drive id and stored opening
+  words can establish part 1 again. Conflicting first-part files or worker ids block filing. The log gives instructions
+  for checking names and running `catchUpVoiceParts`. The default 60 minutes is a quiet period, with no completion guarantee.
+- **Saving a draft.** Except for the existing short or empty skips, the script reads back the source-linked block before
+  marking the audio written or moving it to Done. After three failed attempts `finishTries` stays in the worker record.
+  The check message distinguishes a missing transcript from a saved draft with unfinished filing.
+- **Large backfills.** The 7,000-byte batch target can be exceeded by a single recording. Backfill verifies the saved ids
+  in the combined queue before advancing `BACKFILL_CURSOR`.
 - **A waiting late part is repaired when its missing parts become findable** (Dec 13, 2026). The queue item keeps the parts that could
   be found when it was queued. `nwiSortRepairLate_` asks again, by the same rules as when it was queued (`nwiSortPartIds_`): a file name
   leads to an id only through what this project already knows (`VOICE_PARTS`, a saved `NWI_CLOUD_<id>` state, a stored transcript or
@@ -505,12 +512,21 @@ characters>…', full text: <link to the transcript doc> (voice, <h:mm AM/PM>)`.
 - **Files are matched by Drive id.** A name from the log leads to an id only through what this project knows, else the one file of
   that name that has a stored transcript or was written, else (for the catch-up's own part only) the one file of that name. Two files of
   that name that nothing tells apart are a `check:` row; neither is guessed.
-- **`VOICE_RECOVER`** = `[{ id, name, at, rewrite? }]`: files the catch-up found with no transcript and no saved state (or, with
+- **`VOICE_RECOVER`** = `[{ id, name, at, rewrite?, again?, completed? }]`: files the catch-up found with no transcript and no saved state (or, with
   `rewrite: true`, marked written in `VOICE_WRITTEN` but with no transcript in any transcript doc). Each is sent to be transcribed
-  where it is (left in place), until its transcript is stored. The list is kept, never emptied.
+  where it is. The completion timestamp keeps finished recoveries inactive after their ids leave the latest 300
+  `VOICE_WRITTEN` entries. Manual catch-up also checks stored words for queued ids, including part 1. If a
+  verified source needs a new transcript it can reopen the same record. A restored context part stays context.
 - **Long JSON values** (`nwiBigJson_` / `nwiSetBigJson_`): up to 8,000 bytes the value is stored as before, in the property itself.
   Bigger, it is stored in pieces under `<name>_BIG` (`<name>_BIG_GEN`, `<name>_BIG_a_0`, …, all or nothing) and the property holds
-  `{"__big":1}`. Used for `VOICE_RECOVER`, `VOICE_UNREADABLE_NAMES` and `VOICE_PARTS`.
+  `{"__big":1}`. Used for `VOICE_RECOVER`, `VOICE_UNREADABLE_NAMES`, `VOICE_PARTS`, `VOICE_PARTIAL`
+  and `RECLY_QUEUE_V2`. The Recly reader also accepts the earlier count and numbered groups, or `RECLY_SCAN_QUEUE`.
+  Unresolved partial warnings no longer expire at 50. The shared project storage limit still applies.
+- **Transcript list.** `TRANSCRIPTS_DOC_IDS` is comma-separated in oldest-first order. Above 8,000 UTF-8 bytes
+  it contains `@pieces` and `TRANSCRIPTS_DOC_IDS_BIG` holds the text in the same alternating sets of pieces.
+  `nwiProp_` returns the full list to both the voice and consolidator readers.
+- **Voice quotes** use NFC and preserve Unicode letters, numbers and combining marks. English hashes stay the same.
+  Earlier mixed-language entries retain their ids. Stored quotes guard against filing those entries a second time.
 - **Quotes that span two parts** (the end of one part and the start of the next) are kept when the later part is sorted late.
 - **The same story, voice only:** (1) the same words; or (2) the new quote, 3 words or more, appears word for word inside an earlier
   entry's words from the same recording (a shorter quote of the same story); or (3) an earlier quote, 5 words or more, appears word
