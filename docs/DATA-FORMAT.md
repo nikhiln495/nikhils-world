@@ -519,6 +519,110 @@ The Brain Dump Doc lines for voice memos are not in Firestore. A voice memo over
 there, in the shape of the app's own `paste:` line: `<tag: >voice memo, <N> lines, <C> characters, starts '<first 60
 characters>…', full text: <link to the transcript doc> (voice, <h:mm AM/PM>)`.
 
+### Dec 12, 2026: late parts, failed sections, unreadable parts, line shapes, reps
+
+- **When a recording is sorted.** Only once no part has arrived for `SORT_QUIET_MINUTES` (default 60) and no part of it is still being
+  transcribed (at most 6 hours). A part that lands after its recording was sorted puts the recording back in `SORT_QUEUE` with all its
+  part ids and `late: [file id, …]`; the plan is made again from the whole text and only items whose ids are new are filed (ids come
+  from the quoted words, so nothing is filed twice). The line under that part reads
+  `(sorted into Nikhil's World: part 3 came after the rest was sorted; from it: Joys 1)` or `…; nothing new from it)`.
+  `catchUpVoiceParts()` does this once for the late parts already in the log (`SORT_LATE_REDONE` keeps which). Since Dec 13, 2026 a
+  part goes into `SORT_LATE_REDONE` only after its words are stored and its items saved (see "Dec 13, 2026" below).
+- **A failed section.** A part whose transcript has a section that failed (the worker's "no complete draft published", or a
+  placeholder line under a `[Section i/N …]` header) is not sorted. Its cloud state gets `partial: { sections, tries, keys, next }`
+  and is transcribed again after 1 hour, 6 hours and 24 hours (a new job key each time; the old keys are kept). While a try is
+  waiting, the recording is not sorted. After 3 more tries, `VOICE_PARTIAL[<recording>] = { why, at }` is saved before the
+  recording can finish without sorting. A failed warning save leaves the worker pending. The line under the memo says
+  `(not sorted into Nikhil's World: <why>, so the words are incomplete; nothing from this memo was filed)`. The words that did come
+  through are still in the transcript doc.
+- **A part whose audio file cannot be read** (Drive "No item with the given ID could be found"). Its `NWI_CLOUD_<file id>` state
+  keeps everything it had (`was` holds the phase it was in, the held result too) and gets `phase: "source-waiting"` and
+  `unreadable: { since, first, checks, next, error }`. It is checked again after 1 hour, 6 hours, then once a day for 14 days, and
+  goes on from where it was when the file can be read. After 14 days the log gets one `check:` row naming the recording, the part
+  and the date, and it stays waiting. `clearUnreadableParts()` sets `phase: "cleared"` (nothing is deleted). `VOICE_UNREADABLE_NAMES`
+  holds file names found in the log with no state left.
+- **Brain Dump lines for voice memos** have the app's shapes (`nwPredictLine`, `nwOutcomeLine`, `nwWrongLine`), each part left out
+  when he did not give it: `predict: <prediction> · how sure or bad: <n>/10`; `predict outcome: <outcome> (<result>) · after: <n>/10 ·
+  because of it: <consequence> (how bad <n>/10)` (the prediction gets `consequence` and `consequenceBad`); `wrong: <what> · did: … ·
+  with: … · which part: <part>` (the entry gets `part`). Lines written before Dec 12 are not rewritten.
+- **Practice reps** (the voice sorter; the consolidator's own rep rules are not changed by this PR). The model gets, for every practice not marked reference, retired or not-working,
+  its id, name, `when` and `now` (or its first step), each cut to 120 characters; in-session practices by id and name only. When that
+  passes about 12,000 characters, at most 25 practices that share words with the text go in full and the rest by id and name. A rep
+  is filed only for what he says he did, in his own words (a Brain Dump line, his own memo, mail he sent, a file he owns): never a
+  plan or a wish, advice he was given or what someone else did (those are `ignored` with the reason; a rep from someone else's mail
+  or file is a `check` row). A match below 0.8 is a check row ("check: possible rep of …" in the NW Inbox log). One rep per practice
+  within 60 minutes across the app, voice and the Brain Dump, unless he gave a count; never a second `waking-ladder` rep for a day
+  that has one. One step of a bigger practice is a rep of it with `note: "step: <the step>"`. The entry keeps today's shape in
+  `practice:log:<day>`, with `voice.quote` or `consolidator.quote` and where it was found.
+
+### Dec 13, 2026: review of PR 47 (voice catch-up by Drive id, sizes in bytes, late parts repaired)
+
+**Voice sorter (`Sort.gs`, `Cloud Bridge.gs`, `Code.gs`, `Voice.gs`, `Backfill.gs`).**
+- **Every Script Property is sized in UTF-8 bytes, never characters.** A property holds at most 9,216 bytes; a Hindi letter is 3
+  bytes and an emoji 4. `nwiBytes_` counts them and `nwiFitBytes_` cuts text so that no piece is over 8,000 bytes and no character is
+  split in two. Long text and id lists (`nwiSetText_`, in pieces `<name>_a_0`, `_a_1`, … or `_b_0`, … with `<name>_GEN`), long JSON
+  values (`nwiSetBigJson_`) and the sort queue all use it; a save is all or nothing. `nwiSet_` refuses a value over 9,216 bytes with a
+  message before it stores anything. (Until Dec 13 the pieces and the queue were counted in characters, so a recording named or
+  quoted in Hindi made a value over the limit and the save stopped.)
+- **`SORT_QUEUE` never drops a recording.** The newest that fit in 8,000 bytes stay in `SORT_QUEUE`; the rest are in
+  `SORT_QUEUE_MORE` (stored in pieces like the other long values). The two are read as one (`nwiSortQueueRead_`, the main queue wins
+  when both hold a recording). It is saved in three steps: the whole queue into `SORT_QUEUE_MORE`, then `SORT_QUEUE`, then
+  `SORT_QUEUE_MORE` cut down to the rest. A stop at any point loses no recording (one already sorted can come back; the ids keep it
+  from being filed twice). The backfill reads and writes the same two (`Backfill.gs`).
+- **A recording is marked done only for the parts whose words were stored and sorted.** A part with no stored words stays in the
+  queue as a late part (`late: [ids]`) until they are. A sort that fails 3 times is not marked done: it gets `next` (tried again once
+  a day) and the line under the memo says `(not sorted into Nikhil's World: <why>; it is tried again each day)`.
+- **Part 1 controls privacy.** Backfill groups across docs and orders by verified part number before checking work and private.
+  The first header encountered may be an orphan. Conflicting numbers or missing first-part evidence withhold the recording.
+  The recent `VOICE_PARTS` cache can expire after three days or 40 recordings. The original Drive id and stored opening
+  words can establish part 1 again. Conflicting first-part files or worker ids block filing. The log gives instructions
+  for checking names and running `catchUpVoiceParts`. The default 60 minutes is a quiet period, with no completion guarantee.
+- **Saving a draft.** Except for the existing short or empty skips, the script reads back the source-linked block before
+  marking the audio written or moving it to Done. After three failed attempts `finishTries` stays in the worker record.
+  The check message distinguishes a missing transcript from a saved draft with unfinished filing.
+- **Large backfills.** The 7,000-byte batch target can be exceeded by a single recording. Backfill verifies the saved ids
+  in the combined queue before advancing `BACKFILL_CURSOR`.
+- **A waiting late part is repaired when its missing parts become findable** (Dec 13, 2026). The queue item keeps the parts that could
+  be found when it was queued. `nwiSortRepairLate_` asks again, by the same rules as when it was queued (`nwiSortPartIds_`): a file name
+  leads to an id only through what this project already knows (`VOICE_PARTS`, a saved `NWI_CLOUD_<id>` state, a stored transcript or
+  `VOICE_WRITTEN`); two files of one name that nothing tells apart are never guessed; a part number that already has an id never gets a
+  second one; a file that is merely the only one with a name (no state, no transcript) is not taken for a part. It runs when
+  `catchUpVoiceParts()` meets a part that is already waiting (the Execution log says "the parts it was missing were found"), when
+  `sortVoiceNow` looks at the item, and otherwise at most once an hour (`repairAt` on the item) when the voice run looks at it.
+- **Files are matched by Drive id.** A name from the log leads to an id only through what this project knows, else the one file of
+  that name that has a stored transcript or was written, else (for the catch-up's own part only) the one file of that name. Two files of
+  that name that nothing tells apart are a `check:` row; neither is guessed.
+- **`VOICE_RECOVER`** = `[{ id, name, at, rewrite?, again?, completed? }]`: files the catch-up found with no transcript and no saved state (or, with
+  `rewrite: true`, marked written in `VOICE_WRITTEN` but with no transcript in any transcript doc). Each is sent to be transcribed
+  where it is. The completion timestamp keeps finished recoveries inactive after their ids leave the latest 300
+  `VOICE_WRITTEN` entries. Manual catch-up also checks stored words for queued ids, including part 1. If a
+  verified source needs a new transcript it can reopen the same record. A restored context part stays context.
+- **Long JSON values** (`nwiBigJson_` / `nwiSetBigJson_`): up to 8,000 bytes the value is stored as before, in the property itself.
+  Bigger, it is stored in pieces under `<name>_BIG` (`<name>_BIG_GEN`, `<name>_BIG_a_0`, …, all or nothing) and the property holds
+  `{"__big":1}`. Used for `VOICE_RECOVER`, `VOICE_UNREADABLE_NAMES`, `VOICE_PARTS`, `VOICE_PARTIAL`
+  and `RECLY_QUEUE_V2`. The Recly reader also accepts the earlier count and numbered groups, or `RECLY_SCAN_QUEUE`.
+  Unresolved partial warnings no longer expire at 50. The shared project storage limit still applies.
+- **Transcript list.** `TRANSCRIPTS_DOC_IDS` is comma-separated in oldest-first order. Above 8,000 UTF-8 bytes
+  it contains `@pieces` and `TRANSCRIPTS_DOC_IDS_BIG` holds the text in the same alternating sets of pieces.
+  `nwiProp_` returns the full list to both the voice and consolidator readers.
+- **Voice quotes** use NFC and preserve Unicode letters, numbers and combining marks. English hashes stay the same.
+  Earlier mixed-language entries retain their ids. Stored quotes guard against filing those entries a second time.
+- **Quotes that span two parts** (the end of one part and the start of the next) are kept when the later part is sorted late.
+- **The same story, voice only:** (1) the same words; or (2) the new quote, 3 words or more, appears word for word inside an earlier
+  entry's words from the same recording (a shorter quote of the same story); or (3) an earlier quote, 5 words or more, appears word
+  for word inside the new quote. Words are matched whole and in order. Two quotes that differ in a name ("…with Sophie", "…with Rob")
+  are two entries. The same words in another memo are filed.
+- **`catchUpVoiceParts()` reads "NW Inbox log archive" too** (`NW_LOG_ARCHIVE_ID`, or found by name; never created by it).
+- **`NWI_PAUSED`** = `{ at, consolidate, resumed? }`: set by `pauseVoiceInbox()` (which also removes the Fireflies timer and sets
+  `CONSOLIDATE_ENABLED` to `false`, keeping its value before in `consolidate`). A voice run does nothing while it is set and not
+  `resumed`. `resumeVoiceInbox()` restores the timers and sets `CONSOLIDATE_ENABLED` back to exactly what `consolidate` holds (removes
+  it if it was not set); with no saved value (a pause by an older copy) it leaves `CONSOLIDATE_ENABLED` as it is and says so in the
+  Execution log.
+- **Paste order.** `Cloud Bridge.gs` and `Sort.gs` call each other, so the four voice-recovery helpers (`nwiVoiceIdByName_`,
+  `nwiVoiceRecovering_`, `nwiVoiceRewrite_`, `nwiVoiceRecover_`) now live in `Code.gs`, which is pasted first. After each of the five
+  pastes (`Code.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`) every function that is called exists
+  (`scripts/gs-refs-check.js`). `Consolidate.gs` is not changed by this PR.
+
 ## Entries filed by the consolidator (NW Inbox `Consolidate.gs`, Nov 29, 2026)
 
 `tools/inbox/Consolidate.gs` reads the Brain Dump, Gmail and Drive and files what it finds. It follows "Writing from outside the app"

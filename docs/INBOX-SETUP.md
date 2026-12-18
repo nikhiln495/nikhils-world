@@ -33,7 +33,7 @@ Project Settings → **Script Properties** → **Add script property**. Names mu
 | `BUCKET_NAME` | Optional | Default `nikhils-world-nw-inbox-temp`. Used for long memos, emptied after 1 day. |
 | `FIREFLIES_START_DATE` | Optional | `YYYY-MM-DD`. Fireflies meetings before this are ignored. Default: the day you run setup. |
 | `TRANSCRIPTS_DOC_ID` | Optional | The id of "Transcripts of Voice Recordings" (the long text in its web address between `/d/` and `/edit`). Use it only if the doc is not found by its exact title. Since Nov 29, 2026 this is the transcript doc being written now; the script changes it by itself when it makes the next one (see the last section), and it must be one of the docs in `TRANSCRIPTS_DOC_IDS`. |
-| `TRANSCRIPTS_DOC_IDS` | Made by the script | Every transcript doc, oldest first, separated by commas. Not needed by hand: the first time it is used it is made from `18IPx6CCBQF9otXvNJt7fbMQ5bNfDSFwcuvey_II6Rxs` followed by the current `TRANSCRIPTS_DOC_ID`. A new doc is added at the end by the script. |
+| `TRANSCRIPTS_DOC_IDS` | Made by the script | Every transcript doc, oldest first, separated by commas. Not needed by hand: the first time it is used it is made from `18IPx6CCBQF9otXvNJt7fbMQ5bNfDSFwcuvey_II6Rxs` followed by the current `TRANSCRIPTS_DOC_ID`. A new doc is added at the end by the script. A long list shows `@pieces`. Keep that marker and the `TRANSCRIPTS_DOC_IDS_BIG` pieces together. |
 | `BACKFILL_FROM` | Optional | `YYYY-MM-DD`. The first day `backfillVoiceMemos()` reads from the old transcript docs. Default `2026-11-16`. |
 | `VOICE_INBOX_FOLDER_ID`, `FIREFLIES_FOLDER_ID` | Optional | Folder ids (the text after `/folders/` in the address). When set, used instead of searching by name. |
 
@@ -147,9 +147,7 @@ What changed:
   full text stays in the transcript doc. If you would rather have the full text of long memos in the Brain Dump too, say so: it needs
   a second doc, "Brain Dump <Mon yyyy> (2)", and the app finds the Brain Dump by its exact title, so it also needs a change in the
   app (a separate change).
-- **The lists keep more ids.** `VOICE_BD_WRITTEN` and `SORT_DONE` keep 3,000 ids (they kept 300), so that running the backfill again
-  cannot add a memo twice. Also fixed: a long list is stored in pieces of 8,000 characters, and an id that fell on the edge of two
-  pieces was lost when the list was read. The pieces are now joined before the ids are separated.
+- **Recording history.** `VOICE_BD_WRITTEN` and `SORT_DONE` keep 1,000 ids. The script joins the 8,000-byte pieces before reading the ids.
 - **`backfillVoiceMemos()`** (new file `Backfill.gs`), described next.
 
 ### What the backfill does
@@ -161,7 +159,9 @@ You run `backfillVoiceMemos()` once, by hand. It:
    oldest first. The parts of one recording are one recording: Recly `…_p001`, `…_p002`; older entries say "(voice memo, 3:45 PM,
    auto-transcribed from <file name>)"; newer ones are followed by "(continued, part n…)" lines; every entry ends with "Source
    audio: …/d/<id>/view". A memo that starts with "work" or "private" is left out (not copied, not sorted). The list is kept in the
-   Script Properties `BACKFILL_INDEX_0`, `_1`, … and how far it got in `BACKFILL_CURSOR`.
+   Script Property pieces for `BACKFILL_INDEX`. The script records progress in `BACKFILL_CURSOR`. It groups parts across
+   transcript docs, orders them by part number and checks the opening words of part 1. A missing or conflicting first part
+   keeps the recording out of both destinations. A standalone header on part 3 does not make it the start.
 3. For each recording that still needs it:
    - **its Brain Dump line** goes under that day's heading in that month's "Brain Dump <Mon yyyy>", in time order among that day's
      voice lines (a day with no heading gets one, in date order, newest day first), as one line for the whole recording (the memo in
@@ -171,11 +171,10 @@ You run `backfillVoiceMemos()` once, by hand. It:
      joy from Nov 16 is filed on Nov 16, not today). It is not queued when the recording is in `SORT_DONE` or `SORT_QUEUE` already
      (or any of its files is).
    A recording with both done is skipped. So running it twice, or starting it again from nothing, adds nothing twice.
-4. `SORT_QUEUE` must stay under about 8,000 characters, so the backfill keeps at most 8 recordings in it. The first 8 are handled by
-   the manual run; after that every voice run (the timer, every 15 minutes) handles more, up to 8 waiting in the queue, then sorts
-   them, until the list is used up. Each step writes a line to the sheet "NW Inbox log" (file `backfill`):
-   "backfill: 24 of 112 recordings handled (8 Brain Dump lines added, 8 queued for sorting, 0 already done)". The last line is
-   **backfill done**.
+4. Backfill takes batches of up to eight recordings. A large recording can use `SORT_QUEUE_MORE` on its own.
+   The script reads back the queued ids before moving the cursor. If the save fails, fix the problem shown in the log
+   and run `backfillVoiceMemos` again. The voice timer also continues unfinished batches. “Backfill done” means
+   the scan list is finished. Check the log for withheld recordings and the sort queue for pending work.
 
 ### Install steps (about 20 minutes of your time, then the timer does the rest)
 
@@ -187,10 +186,9 @@ The minutes are estimates; they were not measured on the real Apps Script.
    in `tools/inbox/Backfill.gs`. Press Ctrl+S (Cmd+S). Paste all five: they use each other's functions. You do not need to change
    `TRANSCRIPTS_DOC_ID` or any id in `Code.gs` by hand any more. Do not paste `Fireflies.gs` or `reque-held.gs` again unless you want to.
 2. **Check the setup (2 minutes).** Pick **checkVoiceInbox** in the function dropdown and click **Run**. The Execution log should end
-   with "Configuration readable." Then open **Project Settings → Script Properties**. `TRANSCRIPTS_DOC_IDS` should now be there, with
-   two ids separated by a comma: `18IPx6CCBQF9otXvNJt7fbMQ5bNfDSFwcuvey_II6Rxs,1R3Ga1ifgPAv8fXTJXP4YC88X2Wj66aP78h_A09cgKmY`. If
-   the first is missing, the second is not the current `TRANSCRIPTS_DOC_ID`: fix `TRANSCRIPTS_DOC_ID`, delete `TRANSCRIPTS_DOC_IDS`,
-   and run `checkVoiceInbox` again. Make sure a doc named exactly "Brain Dump Nov 2026" is in your Drive.
+   with "Configuration readable." Confirm the automatic transcript doc and the monthly Brain Dump are accessible.
+   Preserve the existing list of earlier transcript documents, including any `@pieces` marker.
+
 3. **Check the sorter (1 minute).** Run **checkVoiceSorting**. It should answer with a line that starts "Nikhil's World read:". It
    writes nothing.
 4. **Run the backfill (2 to 5 minutes).** Pick **backfillVoiceMemos** and click **Run**. It reads the old transcript docs (the big one
@@ -215,9 +213,9 @@ What to look for if it goes wrong:
   recording is still sorted; its Brain Dump line is not added.
 - "Brain Dump … is full": the month's Brain Dump is close to 1,000,000 characters. Lines go in as pointer lines from 950,000
   characters, and none after 1,000,000.
-- "its transcript is not in the transcript docs; skipped": a memo in the list is no longer in any doc of `TRANSCRIPTS_DOC_IDS`.
-- "too many parts to queue for sorting; not sorted": a recording with more than about 180 parts does not fit the sort queue. Its
-  Brain Dump line is added.
+- A missing transcript stops the current batch. Restore the original transcript or access to the doc, then retry backfill.
+- A missing or ambiguous part number is logged for review. Check the original audio names and the first transcript.
+  An entry excluded during the scan stays out of that saved index. Review it manually. Keep existing history intact.
 - `SORT_ENABLED` = `false` makes the backfill add Brain Dump lines only.
 
 ## Nov 29, 2026: the Consolidator (Consolidate.gs)
@@ -293,8 +291,8 @@ or a Drive folder and point the same way, it adds a row to Learned_Rules, and th
 
 - **Time.** One run stops at about 4.5 minutes and carries on from the cursors next run. The trigger is hourly and exits in seconds when
   nothing is new. Each run's length is written to "NW Inbox log" (file `consolidator`). Once the consolidator's own runs add up to 45
-  minutes in a day (`CONSOLIDATE_BUDGET_MINUTES`) the next hourly run is skipped ("skipped: daily time budget"). Voice runs are not
-  timed by this; a consumer Google account gets about 90 minutes of trigger time a day for the whole project. The consolidator and the
+  minutes in a day (`CONSOLIDATE_BUDGET_MINUTES`) the next hourly run is skipped ("skipped: daily time budget"). Since Nov 30 the
+  voice runs' seconds count toward it too (see "Nov 30, 2026: review fixes"); a consumer Google account gets about 90 minutes of trigger time a day for the whole project. The consolidator and the
   voice trigger share one lock, so a voice run that starts while the consolidator is working waits 10 seconds and then skips (it runs
   at the next 15-minute step).
 - **Cost.** Gemini text only, one call per message, per file chunk or per group of up to 8 Brain Dump paragraphs, each clipped to about
@@ -453,7 +451,7 @@ Nothing to set by hand.
 - **No second "(sorted into …)" line, no item filed twice.** A line already under the memo is not written again. The first answer for a
   recording is saved (`SORT_PLAN_…`) and a retry files from it; item ids come from the quoted words.
 - **A memo is finished in full.** If a run stops after the transcript is saved, the next run adds the missing Brain Dump line and sort
-  queue entry before the audio file is marked done. A Brain Dump or queue failure is retried (3 runs), not swallowed.
+  queue entry before the audio file is marked done. After three failed attempts the file stays pending and the log asks for a check.
 - **Brain Dump lines.** Each voice line has an invisible marker (a named range `nw-voice:<file id>`), so neither the live script nor the
   backfill adds it twice. A later part's line goes right after the part before, so a recording reads 1, 2, 3. Other lines still go right
   under the day heading, as the app's own captures do.
@@ -488,3 +486,87 @@ and the entry's id; Day history's Edit shows neither, so ask Claude or read them
 keeps the entry, marks it deleted (the app hides it and lists it under "Deleted from this day" with Restore) and writes one line to
 the "NW Inbox log". `restoreNwEntry(key, id)` brings it back. Feedback is never deleted.
 
+
+## Dec 12, 2026: late parts, failed sections, unreadable parts, a smaller log, practice reps
+
+From a Dec 7 read of the logs and his Dec 11 ask. Shapes: `docs/DATA-FORMAT.md` ("Dec 12, 2026: late parts, …").
+
+- **Late parts.** A recording is sorted once no part has come for 60 minutes (Script Property `SORT_QUIET_MINUTES`, optional) and
+  none is still being transcribed. A part that still comes later is sorted with its recording, and only what is new is filed.
+- **Failed sections.** A part with a section that could not be transcribed is tried again after 1 hour, 6 hours and 24 hours, and the
+  recording is sorted only once it is complete. If it never is, it is not sorted, and the line under the memo says why.
+- **A part whose file cannot be read** waits (nothing is dropped or deleted) and is checked after 1 hour, 6 hours, then once a day for
+  14 days. After that the log has one `check:` row for it; run `clearUnreadableParts` to stop checking it.
+- **NW Inbox log.** A row that says nothing new ("nothing to file", the same file and status twice in a day) is not written. Once a
+  day, rows older than 30 days move to a spreadsheet "NW Inbox log archive" next to the log (copied and checked before they leave the
+  log; never deleted). The archive's id is in `NW_LOG_ARCHIVE_ID`.
+- **Practice reps (voice memos).** A memo that describes doing a practice counts, even without its name ("three cyclic sighs" is
+  Exhale first). Plans, wishes, advice and other people's actions are not reps; a weak match is a `check:` row.
+
+The consolidator's own "NW Consolidator log" is not trimmed: its rows are what it has already filed, and it reads them so it never
+files anything twice.
+
+### Install steps (about 12 minutes; estimates, not measured)
+
+These are in the same change as the Dec 13 fixes below: install both at once with the Dec 13 steps (they start with a pause).
+
+1. **Replace the files (8 minutes).** In the NW Inbox project, replace each of these with the repo's copy, in this order, then Ctrl+S
+   (Cmd+S): `Code.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`. (`Consolidate.gs` is not changed in this part.)
+2. **Optional (1 minute).** Script Property `SORT_QUIET_MINUTES` (default 60) if you want a different wait.
+3. **Catch up (2 minutes).** Pick **catchUpVoiceParts** and click **Run**. The Execution log says how many late parts were queued
+   with their recordings and how many parts that could not be read are waiting again.
+4. **Look (1 minute).** The "NW Inbox log" gets one row for each; the next voice run (every 15 minutes) carries on from there.
+
+## Dec 13, 2026: fixes from reviews of the Dec 12 change (voice)
+
+Reviews of the Dec 12 change found ways the voice catch-up could drop or misfile a part, and Script Property sizes that were counted in
+characters. This part (PR A) changes the voice files only: `Code.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`.
+`Consolidate.gs` stays as it is today; the consolidator's changes are a second part (PR B) that goes on top of this one.
+Shapes: `docs/DATA-FORMAT.md` ("Dec 13, 2026: review of PR 47 (voice catch-up …)").
+
+- **Sizes in bytes.** Every Script Property is cut and counted in UTF-8 bytes (a Hindi letter is 3, an emoji 4), never characters, so a
+  recording named or quoted in Hindi can no longer make a value over the 9,216-byte limit and stop a save. This covers long text and id
+  lists, saved plans, long JSON values and the sort queue. A save that is stopped part way leaves the old value or the new one, whole.
+- **Voice catch-up.** A part is marked handled only once its words are stored and its items saved. A part with no transcript is sent
+  to be transcribed (the file stays where it is). Files are found by their Drive id, not their name; two files with one name are never
+  guessed. The sort queue never drops a recording. A quote that runs across two parts is kept, and the same story quoted a little
+  shorter is not filed twice (two quotes that differ in a name are two stories). The catch-up reads "NW Inbox log archive" too.
+- **The hour is a quiet period.** There is no deadline for filing. After six hours without a verified first part,
+  the later audio can have a draft in the transcript doc only. Even after the recent history expires (three days
+  or 40 recordings), the script looks for the original first part and its stored words. Conflicting first-part
+  filenames or worker records block filing. Work stays out of the Brain Dump and app. Private stays out of the
+  app and backfill, with the existing live private Brain Dump rule unchanged.
+- **If a part is waiting**, check the original filenames, audio and transcript doc access. Restore anything missing,
+  then run `catchUpVoiceParts`. It checks the log, archive and waiting queue, including earlier “part 1 missing”
+  entries. It can request a replacement transcript for uniquely identified audio. It cannot settle a conflict
+  between originals. Check the log before assuming a queued item was filed.
+- **If the log asks for a check**, “transcript not verified” means the draft could not be confirmed. “Transcript
+  saved, filing unfinished” means the draft exists and a later step failed. Restore access, then run `runVoiceInbox`.
+  The original stays available. Incomplete sections block sorting even if the warning could not be saved. Check
+  the project's shared Script Properties storage if a save failed. Keep the warning and original audio.
+- **Quotes** can include Hindi and English together. A difference in a name or vowel mark can change the match.
+- **Pausing.** `pauseVoiceInbox` pauses the voice timer, the Fireflies timer and the consolidator's hourly run; `resumeVoiceInbox`
+  starts them again as they were.
+- **Paste order.** After every one of the five pastes below, every function that is called exists, so a run that fires between two
+  pastes cannot stop on a missing function. (The pause is still the first step.)
+
+### Install steps (about 20 minutes; estimates, not measured)
+
+1. **Pause (2 minutes).** Project Settings → Script Properties: write down what `CONSOLIDATE_ENABLED` holds now (`true`, `false`, or
+   not there). In the NW Inbox project, pick **pauseVoiceInbox** in the function menu and click **Run**. Then set `CONSOLIDATE_ENABLED`
+   to `false` (the copy of `pauseVoiceInbox` in the project today stops only the voice timer; this stops the consolidator's hourly run
+   too).
+2. **Wait for a run in progress (up to 6 minutes).** Open **Executions**; when nothing shows "Running", go on.
+3. **Paste the five files (7 minutes).** Replace each with the repo's copy, in this order, then Ctrl+S (Cmd+S): `Code.gs`,
+   `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`. Leave `Consolidate.gs` and the other files as they are. Keep `CONSOLIDATE_DRY_RUN` set to `true`. Script Property,
+   optional: `SORT_QUIET_MINUTES` (default 60) if you want a different wait.
+4. **Resume (2 minutes).** Pick **resumeVoiceInbox** and click **Run**. The Execution log says the voice timer is back on (and
+   Fireflies, if it was on). This time it also says `No value saved by a pause, so CONSOLIDATE_ENABLED was left as it is (false)`,
+   because the old pause in step 1 did not save it. Set `CONSOLIDATE_ENABLED` back to what you wrote down in step 1 (delete it if it
+   was not there). From now on a pause saves it, and resume puts back exactly that value.
+5. **Catch up (2 minutes).** Pick **catchUpVoiceParts** and click **Run**. The Execution log says how many rows of the log and of the
+   log archive it read, which late parts are back in line, which were sent to be transcribed first, which are already waiting and had
+   missing parts found, and which parts that could not be read are waiting again. Running it again is safe.
+6. **Look (1 minute).** The "NW Inbox log" gets one row for each; the next voice run (every 15 minutes) carries on from there.
+
+The consolidator is untouched by this part. Its dry run, its Log rows and what turning the dry run off does are as they were.

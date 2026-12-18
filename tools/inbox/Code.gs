@@ -29,9 +29,57 @@ var NWI_FF_STOP_AT = 400; // 80% of the free plan, even during the 14-day trial
 
 function nwiProp_(name) {
   var v = PropertiesService.getScriptProperties().getProperty(name);
+  // Both the voice reader and the unchanged consolidator expect a comma-separated list.
+  if (name === 'TRANSCRIPTS_DOC_IDS' && v === '@pieces') {
+    v = nwiGetText_(name + '_BIG');
+    if (!v) throw new Error('Check the transcript document list. Its saved pieces are missing.');
+  }
   return v === null || v === undefined || String(v).trim() === '' ? null : String(v).trim();
 }
-function nwiSet_(name, value) { PropertiesService.getScriptProperties().setProperty(name, String(value)); }
+// Dec 13, 2026 (Codex's third review of PR 47): a Script Property holds at most 9,216 BYTES, and every size here is counted in UTF-8
+// bytes, never characters (a Hindi letter is 3 bytes, an emoji 4). Until then the pieces and the queue were cut by characters, so a
+// recording named or quoted in Hindi made a piece of 24,000 bytes and the save stopped with "Argument too large". nwiBytes_ counts a
+// lone surrogate as 3 bytes (what it becomes when it is encoded), so it never throws like encodeURIComponent does.
+var NWI_PROP_MAX_BYTES = 9216;   // the limit of the service
+var NWI_PIECE_BYTES = 8000;      // what one piece or one value of ours holds (room to spare under the limit)
+function nwiBytes_(s) {
+  s = String(s);
+  var n = 0, c, d;
+  for (var i = 0; i < s.length; i++) {
+    c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length && (d = s.charCodeAt(i + 1)) >= 0xDC00 && d <= 0xDFFF) { n += 4; i++; }
+    else n += 3;
+  }
+  return n;
+}
+// How many UTF-16 units from the start of s fit in max bytes, never ending between the two halves of a character outside the BMP
+// (an emoji). Always at least one character, so a loop that takes pieces always ends.
+function nwiFitBytes_(s, max) {
+  var n = 0, i = 0, c, d, w, step;
+  while (i < s.length) {
+    c = s.charCodeAt(i); step = 1;
+    if (c < 0x80) w = 1;
+    else if (c < 0x800) w = 2;
+    else if (c >= 0xD800 && c <= 0xDBFF && i + 1 < s.length && (d = s.charCodeAt(i + 1)) >= 0xDC00 && d <= 0xDFFF) { w = 4; step = 2; }
+    else w = 3;
+    if (n + w > max && i > 0) break;
+    n += w; i += step;
+  }
+  return i;
+}
+function nwiSet_(name, value) {
+  value = String(value);
+  var bytes = nwiBytes_(value);
+  if (name === 'TRANSCRIPTS_DOC_IDS' && bytes > NWI_PIECE_BYTES) {
+    nwiSetText_(name + '_BIG', value);
+    PropertiesService.getScriptProperties().setProperty(name, '@pieces');
+    return;
+  }
+  if (bytes > NWI_PROP_MAX_BYTES) throw new Error('Script Property ' + name + ' would hold ' + bytes + ' bytes; the limit is ' + NWI_PROP_MAX_BYTES + '. Nothing was stored.');
+  PropertiesService.getScriptProperties().setProperty(name, value);
+}
 function nwiCfg_(name) {
   var v = nwiProp_(name);
   if (v !== null) return v;
@@ -39,11 +87,18 @@ function nwiCfg_(name) {
   return NWI_DEFAULTS[name] || '';
 }
 function nwiJson_(name, fallback) {
+  // Earlier Voice and Backfill readers are still installed during the first paste steps.
+  if (name === 'VOICE_PARTS' || name === 'VOICE_PARTIAL') return nwiBigJson_(name, fallback);
+  if (name === 'SORT_QUEUE') {
+    var all = JSON.parse(nwiGetText_('SORT_QUEUE_MORE') || '{}'), main = JSON.parse(nwiProp_(name) || '{}');
+    Object.keys(main).forEach(function (k) { all[k] = main[k]; });
+    return all;
+  }
   var v = nwiProp_(name);
   if (!v) return fallback;
   try { return JSON.parse(v); } catch (e) { return fallback; }
 }
-// Script Properties hold 9 KB per value: long text and long id lists are stored in pieces of 8,000 characters. The pieces are joined
+// Script Properties hold 9 KB per value: long text and long id lists are stored in pieces of 8,000 bytes (Dec 13, 2026: it said characters). The pieces are joined
 // BEFORE the text is split, because a piece boundary can cut an id in two (until Nov 29, 2026 each piece was split on its own, which
 // lost the id at every boundary of a long list). The pieces are read as stored (not trimmed), so a space at the end of a piece is kept.
 // Since Nov 30, 2026 a save is all or nothing: the new pieces are written under a new name (<name>_a_0, _a_1, … or <name>_b_0, …),
@@ -63,9 +118,95 @@ function nwiSetText_(name, text) {
   if (!text) { drop(old ? name + '_' + old + '_' : name + '_'); props.deleteProperty(name + '_GEN'); return; }
   var gen = old === 'a' ? 'b' : 'a', prefix = name + '_' + gen + '_';
   drop(prefix); // left over from a save that was stopped
-  for (var i = 0; text.length > 0; i++) { props.setProperty(prefix + i, text.slice(0, 8000)); text = text.slice(8000); }
+  for (var i = 0; text.length > 0; i++) { var take = nwiFitBytes_(text, NWI_PIECE_BYTES); props.setProperty(prefix + i, text.slice(0, take)); text = text.slice(take); } // pieces of at most 8,000 BYTES
   props.setProperty(name + '_GEN', gen);
   drop(old ? name + '_' + old + '_' : name + '_');
+}
+// Dec 13, 2026 (Codex's second review of PR 47): a JSON value that can grow past one Script Property (9 KB). VOICE_RECOVER overflowed at
+// 77 recordings with real Drive ids. Up to 8,000 bytes it is stored as it was, in the property itself (so a copy of the code from before
+// reads it). Bigger, it is stored in pieces (nwiSetText_, all or nothing) under <name>_BIG, and the property itself holds {"__big":1}.
+// The pieces are written before the marker, and the marker is replaced before the pieces are removed: a stop part way leaves a value
+// that reads whole, old or new.
+function nwiBigJson_(name, fallback) {
+  var v = nwiProp_(name);
+  if (!v) return fallback;
+  var o = JSON.parse(v);
+  if (o && !Array.isArray(o) && o.__big === 1) return JSON.parse(nwiGetText_(name + '_BIG'));
+  return o;
+}
+function nwiSetBigJson_(name, value) {
+  var s = JSON.stringify(value), props = PropertiesService.getScriptProperties();
+  if (nwiBytes_(s) <= NWI_PIECE_BYTES) {
+    nwiSet_(name, s);
+    if (props.getProperty(name + '_BIG_GEN') !== null && props.getProperty(name + '_BIG_GEN') !== undefined) nwiSetText_(name + '_BIG', '');
+    return;
+  }
+  nwiSetText_(name + '_BIG', s);
+  nwiSet_(name, JSON.stringify({ __big: 1 }));
+}
+// ── Voice recovery helpers (moved here from Sort.gs on Dec 13, 2026) ──
+// Cloud Bridge.gs and Sort.gs call each other, so whichever of the two is pasted first would call functions that are not there yet.
+// The four below are the ones Cloud Bridge.gs needs from Sort.gs; Code.gs is pasted first, so after every paste step (Code.gs, Cloud
+// Bridge.gs, Sort.gs, Voice.gs, Backfill.gs, Consolidate.gs) each function that is called exists. scripts/gs-refs-check.js checks that.
+// The Drive id of a voice file named in the log (Dec 13, 2026, Codex review of PR 47: files are matched by id, not by name). The id
+// this project has for it (VOICE_PARTS, a saved worker state), else the one file of that name that has a stored transcript or was
+// written; else, when there is exactly one file of that name, that one (known: false, it has no saved state). Two or more files of
+// that name that nothing tells apart: { id: '', two: true }.
+function nwiVoiceIdByName_(name) {
+  var part = nwiPartOf_(name), rec = part ? nwiBigJson_('VOICE_PARTS', {})[part.base] : null;
+  var saved = rec && rec.ids && rec.ids[part.n];
+  var props = PropertiesService.getScriptProperties().getProperties(), byState = [];
+  Object.keys(props).forEach(function (k) {
+    if (k.indexOf('NWI_CLOUD_') !== 0) return;
+    var st; try { st = JSON.parse(props[k]); } catch (e) { return; }
+    if (st && st.name === name) byState.push(k.slice('NWI_CLOUD_'.length));
+  });
+  if (saved) byState.push(saved);
+  if (part && part.n === 1 && rec && rec.n1 !== false && rec.id) byState.push(rec.id);
+  var cands = [];
+  try { var it = DriveApp.getFilesByName(name); while (it.hasNext()) { var x = it.next(); if (!x.isTrashed || !x.isTrashed()) cands.push(x.getId()); } } catch (e) { return { id: '' }; }
+  if (part && part.n === 1 && cands.length > 1) return { id: '', two: true };
+  if (!cands.length && !byState.length) return { id: '' };
+  var written = nwiVoiceWritten_(), found = nwiFindMemoBlocks_(cands, true);
+  var known = cands.filter(function (id) { return found[id] || written.indexOf(id) >= 0; });
+  byState.forEach(function (id) { if (known.indexOf(id) < 0) known.push(id); });
+  if (known.length === 1) return { id: known[0], known: true };
+  if (known.length > 1) return { id: '', two: true };
+  return cands.length === 1 ? { id: cands[0], known: false } : { id: '', two: true };
+}
+// The recent-parts cache expires. Rebuild only the first-part evidence we can verify in the transcript docs.
+function nwiVoiceFirst_(name) {
+  var part = nwiPartOf_(name);
+  if (!part) return null;
+  var firstName = part.base + name.slice(part.base.length).replace(/^_p(\d+)/, function (_, digits) { return '_p' + ('0001').slice(-digits.length); });
+  var hit = nwiVoiceIdByName_(firstName);
+  if (!hit.id || !hit.known) return null;
+  var original;
+  try { original = nwiPartOf_(DriveApp.getFileById(hit.id).getName()); } catch (e) { return null; }
+  if (!original || original.base !== part.base || original.n !== 1) return null;
+  var block = nwiFindMemoBlock_(hit.id, null);
+  if (!block || !/^\(voice memo, /.test(block.text) || /^\(voice memo, [^)\n]*, part (?!1\b)/.test(block.text)) return null;
+  var lines = nwiSortText_([block.text]).split('\n');
+  if (nwiFirstSpoken_(lines) < 0) return null;
+  var rec = nwiBigJson_('VOICE_PARTS', {})[part.base];
+  if (!rec || rec.id !== hit.id || rec.n1 === false) rec = { id: hit.id, n1: true, at: Date.now(), ids: { 1: hit.id } };
+  rec.tag = nwiIsWorkMemo_(lines) ? 'work' : nwiSpokenTag_(lines) || '';
+  return rec;
+}
+// Files sent to be transcribed again by the catch-up (Dec 13): VOICE_RECOVER = [{ id, name, at, rewrite? }]. Kept, never removed.
+// rewrite: true (Codex's second review): the file is marked written (VOICE_WRITTEN) but its transcript is in no transcript doc; it is
+// transcribed again, once, until its transcript is stored. Stored with nwiSetBigJson_ (it overflowed one property at 77 recordings).
+function nwiVoiceRecovering_(id) { return nwiBigJson_('VOICE_RECOVER', []).some(function (w) { return w.id === id && !w.completed; }); }
+function nwiVoiceRewrite_(id) { return nwiBigJson_('VOICE_RECOVER', []).some(function (w) { return w.id === id && !w.completed && w.rewrite; }); }
+function nwiVoiceRecover_(id, name, written) {
+  var list = nwiBigJson_('VOICE_RECOVER', []), had = null;
+  list.forEach(function (w) { if (w.id === id) had = w; });
+  if (had && !had.completed && (had.rewrite || !written)) return false;
+  if (had) { delete had.completed; had.rewrite = true; had.again = Date.now(); }
+  else list.push(written ? { id: id, name: name, at: Date.now(), rewrite: true } : { id: id, name: name, at: Date.now() });
+  nwiSetBigJson_('VOICE_RECOVER', list);
+  nwiLog_(name, '', '', '', written ? 'sent to be transcribed again: it is marked written but its transcript is not in the transcript doc' : 'sent to be transcribed: it has no transcript and no saved state');
+  return true;
 }
 function nwiGetList_(name) {
   return nwiGetText_(name).split(',').map(function (x) { return x.trim(); }).filter(function (x) { return x; });
@@ -137,8 +278,99 @@ function nwiLogSheet_() {
 }
 function nwiLog_(file, minutes, inTok, outTok, status) {
   try {
+    if (!nwiLogOnce_(file, status)) return;
     nwiLogSheet_().appendRow([nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm:ss'), file, minutes === '' ? '' : Math.round(minutes * 10) / 10, inTok, outTok, status]);
   } catch (e) { Logger.log('log sheet failed: ' + e.message); }
+}
+
+// Dec 12, 2026: the log had grown to about 66,000 rows, mostly rows that say nothing new. The same status for the same file is
+// written once a day (a memo waiting on the daily allowance was logged every 15 minutes; so was "another run is going").
+function nwiLogOnce_(file, status) {
+  var day = nwiFmt_(new Date(), 'yyyy-MM-dd'), h = nwiSortHash_(String(file) + '|' + String(status)).slice(0, 10);
+  var seen = nwiJson_('NWI_LOG_TODAY', {});
+  if (seen.day !== day || !seen.h) seen = { day: day, h: [] };
+  if (seen.h.indexOf(h) >= 0) return false;
+  seen.h.push(h);
+  if (seen.h.length > 500) seen.h = seen.h.slice(-500);
+  try { nwiSet_('NWI_LOG_TODAY', JSON.stringify(seen)); } catch (e) { /* the row is written anyway */ }
+  return true;
+}
+
+// Dec 12, 2026: rows older than 30 days move to the spreadsheet "NW Inbox log archive" (next to the log), once a day, at most 5,000
+// rows a run. The rows are copied, read back and compared; only then are they taken out of the log. If a run stops between the two,
+// NWI_LOG_ARCHIVE_PENDING says what was copied, and the next run finishes it without copying anything twice. No row is lost.
+var NWI_LOG_KEEP_DAYS = 30, NWI_LOG_ARCHIVE_MAX = 5000, NWI_LOG_ARCHIVE_TITLE = 'NW Inbox log archive';
+var NWI_LOG_HEAD = ['time', 'file', 'minutes', 'input tokens', 'output tokens', 'status'];
+function nwiLogArchiveSheet_(logId) {
+  var id = nwiProp_('NW_LOG_ARCHIVE_ID'), ss = null;
+  if (id) { try { ss = SpreadsheetApp.openById(id); } catch (e) { ss = null; } }
+  if (!ss) {
+    var it = DriveApp.getFilesByName(NWI_LOG_ARCHIVE_TITLE);
+    while (it.hasNext()) { var f = it.next(); if (f.getMimeType() === 'application/vnd.google-apps.spreadsheet') { ss = SpreadsheetApp.openById(f.getId()); break; } }
+  }
+  if (!ss) {
+    ss = SpreadsheetApp.create(NWI_LOG_ARCHIVE_TITLE);
+    ss.getSheets()[0].appendRow(NWI_LOG_HEAD);
+    try { DriveApp.getFileById(ss.getId()).moveTo(DriveApp.getFileById(logId).getParents().next()); } catch (e) { /* stays in My Drive */ }
+  }
+  nwiSet_('NW_LOG_ARCHIVE_ID', ss.getId());
+  return ss.getSheets()[0];
+}
+function nwiLogRowsSig_(rows) {
+  return nwiSortHash_(JSON.stringify(rows.map(function (r) { return r.map(function (c) { return nwiIsDate_(c) ? c.toISOString() : String(c); }); })));
+}
+function nwiIsDate_(v) { return Object.prototype.toString.call(v) === '[object Date]'; }
+function nwiLogRowTime_(v) {
+  if (nwiIsDate_(v)) return v.getTime();
+  var s = String(v || '');
+  if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) return NaN;
+  try { return Utilities.parseDate(s, nwiTz_(), 'yyyy-MM-dd HH:mm:ss').getTime(); } catch (e) { return NaN; }
+}
+function nwiArchiveLog_() {
+  var day = nwiFmt_(new Date(), 'yyyy-MM-dd'), pend = nwiJson_('NWI_LOG_ARCHIVE_PENDING', null);
+  if (!pend && nwiProp_('NWI_LOG_ARCHIVE_DAY') === day) return;
+  var log = nwiLogSheet_(), logId = nwiProp_('NW_LOG_SHEET_ID'), arch = null, W = NWI_LOG_HEAD.length; // the archive is made only when a row moves
+  if (pend) {
+    arch = nwiLogArchiveSheet_(logId);
+    var copied = arch.getLastRow() >= pend.at + pend.n ? arch.getRange(pend.at + 1, 1, pend.n, W).getValues() : [];
+    if (copied.length && nwiLogRowsSig_(copied) === pend.sig) {
+      var still = log.getLastRow() >= pend.n + 1 ? log.getRange(2, 1, pend.n, W).getValues() : [];
+      if (still.length && nwiLogRowsSig_(still) === pend.sig) log.deleteRows(2, pend.n);
+    }
+    PropertiesService.getScriptProperties().deleteProperty('NWI_LOG_ARCHIVE_PENDING');
+  }
+  var last = log.getLastRow();
+  if (last < 2) { nwiSet_('NWI_LOG_ARCHIVE_DAY', day); return; }
+  var cutoff = Date.now() - NWI_LOG_KEEP_DAYS * 86400000, look = Math.min(last - 1, NWI_LOG_ARCHIVE_MAX), times = log.getRange(2, 1, look, 1).getValues(), k = 0;
+  while (k < times.length) { var t = nwiLogRowTime_(times[k][0]); if (!(t < cutoff)) break; k++; } // the log is in time order; stop at the first newer (or unreadable) time
+  if (!k) { nwiSet_('NWI_LOG_ARCHIVE_DAY', day); return; }
+  arch = arch || nwiLogArchiveSheet_(logId);
+  var vals = log.getRange(2, 1, k, W).getValues(), at = arch.getLastRow(), sig = nwiLogRowsSig_(vals);
+  nwiSet_('NWI_LOG_ARCHIVE_PENDING', JSON.stringify({ at: at, n: k, sig: sig }));
+  arch.getRange(at + 1, 1, k, W).setValues(vals);
+  if (nwiLogRowsSig_(arch.getRange(at + 1, 1, k, W).getValues()) !== sig) {
+    PropertiesService.getScriptProperties().deleteProperty('NWI_LOG_ARCHIVE_PENDING');
+    nwiSet_('NWI_LOG_ARCHIVE_DAY', day);
+    nwiLog_('log archive', '', '', '', 'the copy to ' + NWI_LOG_ARCHIVE_TITLE + ' did not read back the same; nothing was taken out of the log (tried again tomorrow)');
+    return;
+  }
+  log.deleteRows(2, k);
+  PropertiesService.getScriptProperties().deleteProperty('NWI_LOG_ARCHIVE_PENDING');
+  if (k < NWI_LOG_ARCHIVE_MAX) nwiSet_('NWI_LOG_ARCHIVE_DAY', day);
+  nwiLog_('log archive', '', '', '', 'moved ' + k + ' row' + (k === 1 ? '' : 's') + ' older than ' + NWI_LOG_KEEP_DAYS + ' days to ' + NWI_LOG_ARCHIVE_TITLE);
+}
+
+// Every row of "NW Inbox log" (the heading row first), for the catch-up and the archive (Dec 12, 2026).
+function nwiLogRows_() { return nwiLogSheet_().getDataRange().getValues(); }
+// Every row of "NW Inbox log archive" (the heading row first), or [] when there is none yet. Read only: it is never made for this
+// (Dec 13, 2026: the catch-up reads it too, since rows older than 30 days move there).
+function nwiLogArchiveRows_() {
+  var id = nwiProp_('NW_LOG_ARCHIVE_ID'), ss = null;
+  if (id) { try { ss = SpreadsheetApp.openById(id); } catch (e) { ss = null; } }
+  if (!ss) {
+    try { var it = DriveApp.getFilesByName(NWI_LOG_ARCHIVE_TITLE); while (it.hasNext()) { var f = it.next(); if (f.getMimeType() === 'application/vnd.google-apps.spreadsheet') { ss = SpreadsheetApp.openById(f.getId()); break; } } } catch (e) { ss = null; }
+  }
+  return ss ? ss.getSheets()[0].getDataRange().getValues() : [];
 }
 
 // ── Setup: safe to run twice ──

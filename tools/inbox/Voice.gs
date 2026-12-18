@@ -49,6 +49,8 @@ var NWI_LABEL_RE = /^(Speaker (?:\d+|unsure)|[A-Z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'
 
 function runVoiceInbox() {
   var lock = LockService.getScriptLock(), runStart = Date.now(), stopped = null;
+  // Dec 13, 2026: paused by hand (pauseVoiceInbox) while files are pasted: a timed run that still fires does nothing.
+  if (nwiVoicePaused_()) { Logger.log('Paused (pauseVoiceInbox). Run resumeVoiceInbox to start again.'); return; }
   if (!lock.tryLock(10000)) { nwiLog_('', '', '', '', 'voice run skipped: another run is going (the consolidator or an earlier voice run)'); return; }
   try {
     // Each step stands alone: a step that stops (no worker set, a Drive error) is logged, the next steps still run, and the error is
@@ -66,6 +68,8 @@ function runVoiceInbox() {
     try { nwiSortRun_(); } catch (e) { nwiLog_('', '', '', '', 'sort run stopped: ' + e.message); }
     // Dec 2: the Brain Dump lines the sorter (and the Consolidator) made go into the Brain Dump now, not when a device opens the app.
     try { nwiBdSendRun_(); } catch (e) { nwiLog_('brain dump lines', '', '', '', 'stopped: ' + e.message); }
+    // Dec 12: once a day, log rows older than 30 days move to "NW Inbox log archive" (Code.gs).
+    try { nwiArchiveLog_(); } catch (e) { nwiLog_('log archive', '', '', '', 'stopped: ' + e.message + ' (no row lost; finished next run)'); }
   } finally {
     lock.releaseLock();
     try { nwiAddVoiceSeconds_((Date.now() - runStart) / 1000); } catch (e) { /* the consolidator's budget just misses this run */ }
@@ -191,6 +195,7 @@ function nwiListReclyAudio_() {
 
 // Keep each queue property below Apps Script's per-value size limit.
 function nwiReadReclyQueue_() {
+  if (nwiProp_('RECLY_QUEUE_V2')) return nwiBigJson_('RECLY_QUEUE_V2', []);
   var count = Number(nwiProp_('RECLY_QUEUE_V2_COUNT'));
   if (!nwiProp_('RECLY_QUEUE_V2_COUNT')) return nwiJson_('RECLY_SCAN_QUEUE', []);
   var out = [];
@@ -198,12 +203,8 @@ function nwiReadReclyQueue_() {
   return out;
 }
 function nwiSaveReclyQueue_(pending) {
-  var old = Number(nwiProp_('RECLY_QUEUE_V2_COUNT')) || 0, count = 0;
-  for (var i = 0; i < pending.length; i += 40) nwiSet_('RECLY_QUEUE_V2_' + count++, JSON.stringify(pending.slice(i, i + 40)));
-  nwiSet_('RECLY_QUEUE_V2_COUNT', count);
-  var props = PropertiesService.getScriptProperties();
-  for (var j = count; j < old; j++) props.deleteProperty('RECLY_QUEUE_V2_' + j);
-  props.deleteProperty('RECLY_SCAN_QUEUE');
+  // The first successful save supersedes the old count and fixed groups of 40.
+  nwiSetBigJson_('RECLY_QUEUE_V2', pending);
 }
 
 // "20261103 091400-AB12.m4a" (Voice Memos' own file name) is read in the script time zone; otherwise the file's
@@ -297,13 +298,16 @@ function nwiRolloverTranscripts_() {
 }
 // Calls visit(doc) for the current transcript Doc (docRef when given), then the earlier ones, newest first; stops at the
 // first visit that returns something. An earlier Doc that cannot be opened is skipped.
-function nwiEachTranscriptDoc_(docRef, visit) {
+function nwiEachTranscriptDoc_(docRef, visit, strict) {
   var cur = nwiProp_('TRANSCRIPTS_DOC_ID'), ids = nwiTranscriptIds_().filter(function (x) { return x !== cur; }).reverse();
   var hit = visit(docRef || nwiTranscriptsDoc_());
   if (hit) return hit;
   for (var i = 0; i < ids.length; i++) {
     var doc;
-    try { doc = DocumentApp.openById(ids[i]); } catch (e) { nwiLog_('', '', '', '', 'transcript doc ' + ids[i] + ' not opened: ' + e.message); continue; }
+    try { doc = DocumentApp.openById(ids[i]); } catch (e) {
+      if (strict) throw new Error('check: restore access to transcript doc ' + ids[i] + ' before retrying');
+      nwiLog_('', '', '', '', 'transcript doc ' + ids[i] + ' not opened: ' + e.message); continue;
+    }
     hit = visit(doc);
     if (hit) return hit;
   }
@@ -311,7 +315,7 @@ function nwiEachTranscriptDoc_(docRef, visit) {
 }
 // A saved memo (see nwiSavedMemoBlock_) in the current transcript Doc, else in an earlier one: { text, doc } or null.
 function nwiFindMemoBlock_(id, docRef) {
-  return nwiEachTranscriptDoc_(docRef, function (doc) { var t = nwiSavedMemoBlock_(doc, id); return t ? { text: t, doc: doc } : null; });
+  return nwiEachTranscriptDoc_(docRef, function (doc) { var t = nwiSavedMemoBlock_(doc, id); return t ? { text: t, doc: doc } : null; }, true);
 }
 // A memo's paragraph, current Doc first: { p, doc } or null.
 function nwiFindMemoPara_(id, docRef) {
@@ -319,7 +323,7 @@ function nwiFindMemoPara_(id, docRef) {
 }
 // Several memos at once, each transcript Doc opened once (current first), stopping when all are found:
 // { "<file id>": { text, docId } } for the ones found.
-function nwiFindMemoBlocks_(ids) {
+function nwiFindMemoBlocks_(ids, strict) {
   var found = {};
   nwiEachTranscriptDoc_(null, function (doc) {
     ids.forEach(function (id) {
@@ -328,7 +332,7 @@ function nwiFindMemoBlocks_(ids) {
       if (t) found[id] = { text: t, docId: doc.getId() };
     });
     return ids.every(function (id) { return found[id]; }) ? true : null;
-  });
+  }, strict);
   return found;
 }
 // True when the Doc can take about n more characters.
@@ -407,13 +411,24 @@ function nwiSpokenTag_(lines) {
 // orphan: a later part whose part 1 never came (Cloud Bridge.gs waits NWI_PART_WAIT_MS for it). It is written as its own entry, to the
 // transcript doc only: whether the recording is work or private is said in part 1, so it is not copied to the Brain Dump or sorted.
 var NWI_PART_WAIT_MS = 6 * 3600000;
-function nwiPartOneWritten_(base) { var rec = nwiJson_('VOICE_PARTS', {})[base]; return !!rec && rec.n1 !== false; } // n1 is missing on records saved before Nov 30, 2026
-function nwiWriteMemo_(f, text, docRef, notes, seconds, orphan) {
+function nwiPartOneWritten_(base) { var rec = nwiBigJson_('VOICE_PARTS', {})[base]; return !!rec && rec.n1 !== false; } // n1 is missing on records saved before Nov 30, 2026
+function nwiWriteMemo_(f, text, docRef, notes, seconds, orphan, verifiedFirst) {
   var body = [];
   String(text || '').split(/\n+/).forEach(function (l) { l = l.trim(); if (l) body.push(l); });
-  var part = nwiPartOf_(f.name), parts = nwiJson_('VOICE_PARTS', {}), first = part ? parts[part.base] : null;
+  var part = nwiPartOf_(f.name), parts = nwiBigJson_('VOICE_PARTS', {}), first = part ? parts[part.base] : null;
+  if (part && part.n > 1 && !orphan) {
+    first = verifiedFirst || nwiVoiceFirst_(f.name);
+    if (first) parts[part.base] = first;
+    else orphan = true;
+  }
   if (part && part.n === 1 && first && first.orphan && first.id !== f.id) { delete parts[part.base]; first = null; } // part 1 after all, very late: its own entry
-  var later = !!(first && first.id !== f.id), dur = nwiDurText_(seconds);
+  // An old count without a verified first part is useful for timing only.
+  if (part && part.n === 1 && first && first.id !== f.id && first.n1 === undefined && !first.ids && !nwiFindMemoBlock_(first.id, null)) {
+    NWI_PART_TOTALS[part.base] = Math.max(NWI_PART_TOTALS[part.base] || 0, first.total || 0);
+    delete parts[part.base]; first = null;
+  }
+  if (part && part.n === 1 && first && first.id !== f.id) orphan = true;
+  var later = !!(first && first.id !== f.id && part.n > 1), dur = nwiDurText_(seconds);
   // How many parts the recording has: the most the files seen so far show (this run's list, the numbers, an earlier run's count).
   var total = part ? Math.max(part.n, (first && first.total) || 0, NWI_PART_TOTALS[part.base] || 0) : 0, split = !!part && total >= 2;
   // Where this part starts in the whole recording: the length of the parts before it, when every one of them is known.
@@ -440,15 +455,21 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds, orphan) {
   var tag = work ? null : later ? first.tag : nwiSpokenTag_(body);
   if (part) {
     var rec = parts[part.base] || (parts[part.base] = { id: f.id, n1: part.n === 1, orphan: !!orphan, tag: unknown ? 'unknown' : work ? 'work' : (tag || ''), labels: labels || null, at: Date.now() });
+    if (orphan && part.n === 1) rec.tag = 'unknown';
     rec.total = total; rec.durs = rec.durs || {}; rec.ids = rec.ids || {}; rec.ids[part.n] = f.id;
     if (Number(seconds) > 0) rec.durs[part.n] = Math.round(Number(seconds));
     var keys = Object.keys(parts).sort(function (a, b) { return parts[b].at - parts[a].at; });
     keys.forEach(function (k, i) { if (i >= 40 || Date.now() - parts[k].at > 3 * 86400000) delete parts[k]; });
-    nwiSet_('VOICE_PARTS', JSON.stringify(parts));
+    nwiSetBigJson_('VOICE_PARTS', parts);
   }
   if (later) nwiStoreContinuation_(f, lines.join('\n'), docRef, first.id);
   else nwiStoreMemoBlock_(f, lines.join('\n'), docRef);
-  if (unknown) nwiLog_(f.name, '', '', '', 'part 1 never arrived: written to the transcript doc only; not copied to the Brain Dump or sorted');
+  if (!nwiFindMemoBlock_(f.id, null)) throw new Error('Transcript not verified after saving. Check document access.');
+  if (part && part.n === 1 && nwiVoiceIdByName_(f.name).id !== f.id) {
+    nwiLog_(f.name, '', '', '', 'check: conflicting first parts. Verify original filenames before filing.');
+    return;
+  }
+  if (unknown) nwiLog_(f.name, '', '', '', 'part 1 never arrived: no verified first part. Check filenames and transcripts, then run catchUpVoiceParts. Kept in the transcript doc only.');
   nwiMemoDestinations_(f, part, body, later, { work: work, tag: tag, unknown: unknown }, docRef.getId());
 }
 // After the transcript is saved: the Brain Dump line, then the sort queue (Nov 27: what it says goes into Nikhil's World, Sort.gs).
@@ -457,12 +478,16 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds, orphan) {
 // (nwiFinishSavedMemo_). Until Nov 30, 2026 a failure here was logged and the file finished, so the memo stayed partly filed.
 function nwiMemoDestinations_(f, part, body, later, route, docId) {
   var failed = [];
-  if (!route.work) {
-    var rec = part ? nwiJson_('VOICE_PARTS', {})[part.base] : null, prevIds = [];
+  var incomplete = nwiJson_('VOICE_PARTIAL', {})[part ? part.base : f.id] || nwiFailedSections_(body.join('\n'));
+  if (!route.work && !incomplete) {
+    var rec = part ? nwiBigJson_('VOICE_PARTS', {})[part.base] : null, prevIds = [];
     if (rec && rec.ids) for (var k = 1; k < part.n; k++) if (rec.ids[k]) prevIds.push(rec.ids[k]);
     try { nwiToBrainDump_(f, route.tag || '', body, later, docId, prevIds); } catch (e) { failed.push('Brain Dump: ' + e.message); }
   }
-  try { nwiSortQueue_(f, part, route.unknown ? 'part 1 missing' : route.work ? 'work' : route.tag === 'private' ? 'private' : ''); }
+  try {
+    if (route.unknown && part && part.n > 1 && nwiGetList_('SORT_DONE').indexOf(part.base) >= 0) nwiSortQueue_(f, part, '');
+    else nwiSortQueue_(f, part, route.unknown ? 'part 1 missing' : route.work ? 'work' : route.tag === 'private' ? 'private' : '');
+  }
   catch (e) { failed.push('sort queue: ' + e.message); }
   if (failed.length) throw new Error(failed.join('; '));
 }
@@ -477,8 +502,10 @@ function nwiFinishSavedMemo_(f, block, docId) {
     if (/^Source audio:/.test(l)) { skipping = false; return; }
     if (l && !skipping) body.push(l);
   });
-  var part = nwiPartOf_(f.name), first = part ? nwiJson_('VOICE_PARTS', {})[part.base] : null;
-  var unknown = !!(first && first.tag === 'unknown');
+  var part = nwiPartOf_(f.name);
+  later = later || !!(part && part.n > 1);
+  var first = later && part ? nwiVoiceFirst_(f.name) : null;
+  var unknown = later ? !first : !!(part && nwiVoiceIdByName_(f.name).id !== f.id);
   var work = unknown || (later ? !!(first && first.tag === 'work') : nwiIsWorkMemo_(body));
   var tag = work ? null : later ? (first ? first.tag : '') : nwiSpokenTag_(body);
   nwiMemoDestinations_(f, part, body, later, { work: work, tag: tag, unknown: unknown }, docId);
