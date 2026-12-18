@@ -657,6 +657,29 @@ Brain Dump only from the device that saved it, the next time that device opened 
 **No new Script Properties and no new permissions.** Optional properties: `BD_APP_WAIT_MINUTES` (5), `BD_NEW_DOCS` (`false` makes
 no docs), `BD_PART_CHARS` (400000).
 
+### If the Dec 14 files are not installed yet: one install for all of it (about 35 minutes; estimates, not measured)
+
+Use this instead of the steps below when the files from the Dec 12 and Dec 14 sections are not in the NW Inbox yet. Copy each file
+from GitHub (main branch, `tools/inbox/`) with **Copy raw file**, then in the editor Ctrl+A (Cmd+A) and Ctrl+V (Cmd+V).
+
+1. **Pause (2 minutes).** Script Properties: write down what `CONSOLIDATE_ENABLED` holds (`true`, `false`, or not there). Pick
+   **pauseVoiceInbox** and click **Run**. Then set `CONSOLIDATE_ENABLED` to `false`.
+2. **Wait for a run in progress (up to 6 minutes).** Open **Executions**; when nothing shows "Running", go on.
+3. **Paste eight files (16 minutes, 2 each).** In this order, Ctrl+S (Cmd+S) after each: `Code.gs`, `Cloud Bridge.gs`, `Sort.gs`,
+   `Voice.gs`, `Backfill.gs`, `BdSend.gs`, `Delete.gs`, `Consolidate.gs`. If `BdSend` or `Delete` is not in the file list, add it
+   first: **+** next to Files, **Script**, type the name without `.gs`. After each paste every function that is called exists
+   (`scripts/gs-refs-check.js`).
+4. **Resume (2 minutes).** Pick **resumeVoiceInbox** and click **Run**; then set `CONSOLIDATE_ENABLED` back to what you wrote down.
+5. **Catch up the voice memos (2 minutes).** Pick **catchUpVoiceParts** and click **Run**.
+6. **Send what is waiting (1 minute).** Pick **sendBrainDumpLinesNow** and click **Run**. The Execution log ends with something like
+   "sent 2; made Brain Dump Dec 2026 part 2". If it says the Google Docs API is not enabled, open the link in that message, click
+   **Enable**, wait one minute and run it again.
+7. **Fill `ignore` (10 minutes).** In the log sheet, put `ignore` in Correct_To on the 23 wrong-task rows.
+8. **Look (2 minutes).** In Drive, "Brain Dump Dec 2026 part 2" is next to "Brain Dump Dec 2026". In the app's Brain Dump list,
+   entries that said "waiting" now say "sent".
+
+`CONSOLIDATE_DRY_RUN` stays `true`.
+
 ### Install steps (about 9 minutes; estimates, not measured)
 
 1. **Paste the three files (6 minutes, 2 each).** In the NW Inbox project, for each of `BdSend.gs`, `Voice.gs` and
