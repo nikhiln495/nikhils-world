@@ -328,6 +328,7 @@ function part1() {
     ok(env.bdTexts().filter(x => /^task: /.test(x)).length === 1, 'running again adds nothing to the Brain Dump');
     const env2 = cloudEnv();
     env2.bd.name = 'Brain Dump Oct 2026'; env2.drive.files[env2.bd.id].name = 'Brain Dump Oct 2026';
+    env2.props.BD_NEW_DOCS = 'false'; // since Dec 18 the NW Inbox makes the month's doc itself (scripts/bd-send-test.js 40); here it is switched off
     env2.addAudio('20261115 023900-T1.m4a', 'Task, call the bank.', 5);
     env2.twoRuns();
     ok(env2.auto().some(x => /call the bank/.test(x)) && env2.logRows().some(r => /Brain Dump not updated: no doc named "Brain Dump Nov 2026"/.test(r[5])), "no Brain Dump doc for this month: the transcript is still written and the log says why");

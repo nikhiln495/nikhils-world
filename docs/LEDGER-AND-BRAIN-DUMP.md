@@ -69,7 +69,8 @@ Rules every write follows:
 ## Brain Dump
 
 The newest Google Doc named exactly `Brain Dump <Mon> <YYYY>` (for example `Brain Dump Nov 2026`) is found with the Drive
-API. New text goes to the top: under today's H1 heading (`Monday, Nov 2, 2026` format) when that is the document's
+API. Since Dec 18, 2026 a month can have parts (`Brain Dump Dec 2026 part 2`, made by the NW Inbox at 400,000 characters); the app
+writes to the highest part of the month (`nwDumpPartOf`). New text goes to the top: under today's H1 heading (`Monday, Nov 2, 2026` format) when that is the document's
 first heading, otherwise a new H1 heading for today is inserted first. Each capture ends with
 `(from Nikhil's World, 8:10 AM)`; an optional tag (`task:`, `note:`, `wins:`, `class:`, `geog:`, `stagecraft:`, `work:`,
 `life:`, `private:`) goes in front. The write uses the Docs API with `writeControl.requiredRevisionId` from a fresh read
@@ -99,6 +100,11 @@ first heading, otherwise a new H1 heading for today is inserted first. Each capt
 
 Captures are kept through `window.storage` (`dump:captures:<YYYY_MM>`, see DATA-FORMAT.md), so every device lists them.
 Offline they wait and go out, oldest first, when back online (if signed in); only the device that made a capture sends it.
+**Since Dec 18, 2026** the NW Inbox also sends them (every 15 minutes) when the device that made one has not after 5 minutes, so an
+entry reaches the Brain Dump even if that device is closed. The app writes what the NW Inbox needs on the capture (`send`, see
+`docs/DATA-FORMAT.md`), and both sides check that a line is not already in the doc before writing it. The waiting text in the list
+says so: "saved · waiting to go in the Brain Dump doc (if this device cannot send it, the NW Inbox adds it after 5 minutes; it runs
+every 15 minutes)". `confidential:` captures still stay on the device that made them.
 
 ## Past Brain Dumps for What now? (Nov 4)
 

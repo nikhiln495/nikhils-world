@@ -2,7 +2,7 @@
 // it belongs, so nothing is missed and he does not have to relay things by hand.
 //
 //   Sources (each has a cursor, so a run reads only what is new since the last run):
-//     1. the Brain Dump (this month's "Brain Dump <Mon yyyy>" doc): paragraphs added or changed since the last run; in a section headed
+//     1. the Brain Dump (this month's "Brain Dump <Mon yyyy>" doc, and its parts "… part 2", "… part 3" since Dec 18, 2026): paragraphs added or changed since the last run; in a section headed
 //        "… from Claude Duet (nightly, verbatim)" only his "<time> Nikhil: …" lines (Claude's lines and summaries are never read)
 //     2. Gmail: every message newer than the cursor (read-only: the Gmail REST API with the gmail.readonly scope)
 //     3. Google Drive: Google Docs, text files and PDFs he owns or that are shared with him, new or changed paragraphs only
@@ -947,8 +947,15 @@ function nwcRunBrainDump_() {
     var m = nwiFmt_(d, 'MMM yyyy');
     if (done[m] || NWC.stop || nwcOut_()) return;
     done[m] = 1;
-    var doc = nwiBrainDumpDoc_(d);
-    if (doc) nwcBdDoc_(doc);
+    // Dec 18, 2026: a month can have parts (Voice.gs, nwiBrainDumpParts_). Each part is read that changed in the last 3 days, and always the
+    // newest part, so lines added to a part just before the next part was started are still read.
+    var parts = nwiBrainDumpParts_(d);
+    parts.forEach(function (p, i) {
+      if (NWC.stop || nwcOut_()) return;
+      var recent = true;
+      try { recent = Date.now() - p.file.getLastUpdated().getTime() < 3 * 86400000; } catch (e) { /* unknown: read it */ }
+      if (i === parts.length - 1 || recent) nwcBdDoc_(DocumentApp.openById(p.file.getId()));
+    });
   });
 }
 // ── A "… from Claude Duet (nightly, verbatim)" section (Nov 30, 2026) ──
@@ -1565,7 +1572,7 @@ function checkConsolidator() {
   });
   tryIt('Brain Dump', function () {
     var doc = nwiBrainDumpDoc_(new Date());
-    if (!doc) throw new Error('no doc named "Brain Dump ' + nwiFmt_(new Date(), 'MMM yyyy') + '"');
+    if (!doc) throw new Error('no doc named "' + nwiBdBase_(new Date()) + '"');
     return 'found "' + doc.getName() + '" (' + doc.getBody().getParagraphs().length + ' paragraphs); the first run reads from ' + nwcCfg_('CONSOLIDATE_FROM');
   });
   tryIt('Brain Dump Pastes', function () { var d = nwcDocByName_('Brain Dump Pastes ' + nwiFmt_(new Date(), 'MMM yyyy')); return d ? 'found' : 'not found (pastes are then read from the pointer line only)'; });

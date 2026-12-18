@@ -7,7 +7,8 @@
 // 5. backup-test.js all     — backup format 3, safe Drive sync, local-time file names, the Apps Script
 // 5a. gs-refs-check.js     — tools/inbox/*.gs as one project: no function called but missing, none defined twice, after each of the six paste steps
 // 5b. inbox-test.js        — tools/inbox/*.gs (voice memos through the Cloud Run worker, Fireflies to Drive), every Google service mocked
-// 5d. bd-send-test.js     — tools/inbox/BdSend.gs (the NW Inbox writes its own Brain Dump lines) and Delete.gs (delete by instruction)
+// 5d. bd-send-test.js     — tools/inbox/BdSend.gs (the NW Inbox writes its own Brain Dump lines, and since Dec 18 the app's after 5
+//                            minutes, and makes each month's doc and its parts) and Delete.gs (delete by instruction)
 // 5c. consolidate-test.js  — tools/inbox/Consolidate.gs (Brain Dump, Gmail and Drive into the Ledger, Nikhil's World and a private log), every Google service mocked
 // 6. sw-test.js             — opens offline at / and /nikhils-world/ (service worker, manifest, new deploys)
 // 7. notes-test.js all      — drafts in every tab, notes, the Saved / Add note / Undo bar, log tidy, Kaizen
@@ -27,6 +28,8 @@
 //                             paste links, Rejuvenate and Pause Contain Return step notes, notes on Joy, Went wrong and Today's three
 // 21. dec12-test.js all   — Dec 12 build: a shorter edit also shortens the Doc, a pasted task block is one task, the Wins tab,
 //                             done marks in any case with or without a dash, waking entries (whole routine, notes, in-place edits)
+// 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
+//                             in the Brain Dump are not written twice, the app writes to the newest part ("… part 2"), the waiting words
 // 20. babel-split-test.js — no Babel script past 500,000 characters; the second Practice part has no object-rest pattern
 // 19. pred-dump-test.js — went better, editable before/after ratings, Brain Dump lines for ratings, part and notes
 // 18. voice-rule-test.js — the strip-the-weight rule is in P_VOICE and in the system text of every Claude call
@@ -48,7 +51,7 @@ const steps = [
   ['NW Inbox project: no function missing or defined twice, after each paste step', ['gs-refs-check.js']],
   ['NW Inbox scripts (voice memos, Fireflies)', ['inbox-test.js', 'all']],
   ['NW Inbox consolidator (Brain Dump, Gmail, Drive to the Ledger and Nikhil\'s World)', ['consolidate-test.js', 'all']],
-  ['NW Inbox: Brain Dump lines sent by itself, delete by instruction', ['bd-send-test.js', 'all']],
+  ['NW Inbox: Brain Dump lines sent by itself, app entries after 5 minutes, monthly docs and parts, delete by instruction', ['bd-send-test.js', 'all']],
   ['offline (service worker)', ['sw-test.js']],
   ['drafts, notes, saved bar, cost, device room', ['notes-test.js', 'all']],
   ['build v3: waking record, counts, joy, Ledger, Brain Dump, What now, predictions', ['v3-test.js', 'all']],
@@ -66,6 +69,7 @@ const steps = [
   ['Babel scripts: size and the split Practice script', ['babel-split-test.js']],
   ['Predictions: went better, editable ratings, Brain Dump lines', ['pred-dump-test.js']],
   ['Dec 12 build: shorter edits, one task per paste, Wins tab, done marks, waking entries', ['dec12-test.js', 'all']],
+  ['Dec 18 build: app entries sent by the NW Inbox, no line twice, the newest Brain Dump part', ['dec18-test.js', 'all']],
 ];
 const results = [];
 const html = fs.readFileSync(path.join(dir, '..', 'index.html'), 'utf8');

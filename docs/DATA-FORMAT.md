@@ -351,6 +351,45 @@ like any other since Nov 25, 2026 (his ask: only confidential: stays on a device
 `__nw_dump_queue`; the first load moves all but the confidential: ones here with their status. `words` is who said it: absent or `mine`, `ai` (an AI draft) or a person's name. `pasted: true` means the
 full text of a long capture is already in the Pastes doc (so a retry only writes the pointer line).
 
+### Any device's capture can be sent by the NW Inbox (Dec 18, 2026)
+
+His ask: "why's it taking so much longer for things to go through to the brain dump from nw?" A capture waited for the device that
+made it, which sent it only when it opened the app again with Google connected. Now each capture also carries what the NW Inbox
+needs to write it the same way, and the NW Inbox (`tools/inbox/BdSend.gs`, every 15 minutes) sends it when the device has not.
+Fields added (all optional):
+
+- `send: { sig, paras, paste?, tz }`, set by the app on every save of a capture that is still `device`, refreshed when the capture
+  changes. `paras` are the exact paragraphs the app would write (`nwDumpShape`, stamp included); `paste` is `{ title, paras }` for a
+  long capture (the Pastes doc's heading and text); `tz` is the device's time zone. `sig` is
+  `JSON.stringify([text, tag || '', happenedAt || at || '', words || '', !!cascade, taskSplit === 'one' && tag has 'task:'])`; when
+  it no longer matches the capture (it was edited on a device with an older app), the NW Inbox does not use `send`.
+- `madeOn`: the device that made it, kept when the NW Inbox claims it (`dev` becomes `"NW Inbox"`, `claimedAt` the time). If the
+  claim cannot finish, or the capture changes after it, `dev` goes back to `madeOn`.
+- `sentBy: "NW Inbox"` when the NW Inbox wrote it; `foundInDoc: true` when its words were already in the Brain Dump (written by
+  hand or by an older device) and it was only marked sent.
+
+Rules, so no line goes in twice: the NW Inbox waits until a capture is 5 minutes old (`BD_APP_WAIT_MINUTES`), claims it with a
+write that succeeds only if the doc is unchanged, and writes it with a hidden named range `nw-app:<id>`; it skips a capture whose
+named range, or whose every paragraph, is already in the doc. The device checks the same thing (every paragraph already there)
+before it writes, and reads the captures again before sending one that has waited over 4 minutes. A capture without `send`
+(made on an older app) is never written by the NW Inbox; it is only looked for in the doc (at most every 6 hours) and marked sent
+if its words are there. `confidential:` captures are never in this doc, so the NW Inbox never sees them.
+
+### Monthly docs and their parts (Dec 18, 2026)
+
+Each month has one Brain Dump doc, `Brain Dump <Mon YYYY>` (`Brain Dump Jan 2027`). When it reaches 400,000 characters
+(`BD_PART_CHARS`), the NW Inbox starts `Brain Dump <Mon YYYY> part 2` in the same folder, then `part 3`, and so on, so each part can
+be downloaded and added to a project as context (400,000 characters is about 100,000 tokens). The NW Inbox makes next month's doc
+from 36 hours before the month starts, in the folder of this month's doc. It never renames, moves or deletes a doc.
+
+**How any writer finds the current doc** (the app, `Voice.gs`, `BdSend.gs`, `Consolidate.gs`, or a writer outside the repo): list
+Google Docs he owns, not trashed, named exactly `Brain Dump <Mon YYYY>` or `Brain Dump <Mon YYYY> part N`, for the current month in
+his local time zone (Mon is the three-letter month: Jan, Feb, …, Dec). The one with the highest part number is the current one
+(no `part` means part 1). Write there, newest at the top, under today's heading. Never pick a doc named `Brain Dump Pastes …` or
+`Brain Dump Confidential …`, and do not make a doc yourself: the NW Inbox makes them. A line for an earlier day goes under that
+day's heading when it is in the current part, otherwise under today's heading. A reader looking for older text reads every part.
+The Pastes doc (`Brain Dump Pastes <Mon YYYY>`) has no parts.
+
 ### Editing a sent capture (Nov 30, 2026)
 
 Fields added (all optional): `sentParas` (the exact paragraphs the app wrote, set when it is sent, or on the first edit of a

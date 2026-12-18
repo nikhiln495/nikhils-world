@@ -14792,11 +14792,14 @@ function nwDumpPlanBase(doc, paras, now = new Date(), day = null) {
     { updateParagraphStyle: { range: { startIndex: 1 + head.length + 1, endIndex: 1 + text.length }, paragraphStyle: { namedStyleType: 'NORMAL_TEXT' }, fields: 'namedStyleType' } },
   ] };
 }
+// Since Dec 18, 2026 a month can have parts, in order: "Brain Dump Dec 2026", "Brain Dump Dec 2026 part 2", "… part 3" (the NW Inbox
+// starts the next part when the current one is big, so each stays small enough to add to a project). The app writes to the highest part.
+const nwDumpPartOf = (name, title) => { const n = String(name || '').trim(); if (n === title) return 1; const m = /^ part (\d+)$/.exec(n.startsWith(title) ? n.slice(title.length) : ''); return m ? Number(m[1]) : 0; };
 async function nwDumpFindDoc(now = new Date()) {
   const title = nwDumpTitle(now);
-  const q = `mimeType='application/vnd.google-apps.document' and name='${title.replace(/'/g, "\\'")}' and trashed=false`;
-  const res = await nwGFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&orderBy=modifiedTime%20desc&pageSize=5&fields=files(id,name,modifiedTime,parents)`);
-  let f = (res.files || [])[0];
+  const q = `mimeType='application/vnd.google-apps.document' and name contains '${title.replace(/'/g, "\\'")}' and trashed=false`;
+  const res = await nwGFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&orderBy=modifiedTime%20desc&pageSize=50&fields=files(id,name,modifiedTime,parents)`);
+  let f = (res.files || []).filter(x => nwDumpPartOf(x.name, title)).sort((a, b) => nwDumpPartOf(b.name, title) - nwDumpPartOf(a.name, title))[0];
   if (!f) {
     // This month's doc isn't there yet (e.g. the 1st): use the newest doc whose name starts with "Brain Dump" (not a Pastes doc).
     const q2 = "mimeType='application/vnd.google-apps.document' and name contains 'Brain Dump' and trashed=false";
@@ -14826,6 +14829,8 @@ async function nwDumpAdd(paras, now = new Date(), opts = {}) {
     const doc = await nwDumpRead(f.id);
     const plan = nwDumpPlan(doc, paras, now, opts.day || null, opts.firstHeading || opts.link ? { firstHeading: opts.firstHeading, link: opts.link } : null);
     if (opts.dryRun) return { title: f.name, fallback: !!f.fallback, ...plan };
+    // A capture's lines already in the doc (Dec 18: the NW Inbox may have written them a moment ago): not written twice.
+    if (opts.once && paras.length) { const have = new Set(nwDocParaList(doc).map(p => p.text)); if (paras.every(x => have.has(x))) return { id: f.id, title: f.name, fallback: !!f.fallback, already: true, ...plan }; }
     try {
       await nwGFetch(`https://docs.googleapis.com/v1/documents/${f.id}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: plan.requests, writeControl: { requiredRevisionId: doc.revisionId } }) });
       return { id: f.id, title: f.name, fallback: !!f.fallback, ...plan };
@@ -14861,6 +14866,27 @@ const nwCaptures = () => {
 const nwCapEmit = () => { const l = nwCaptures(); NWC.subs.forEach(fn => fn(l)); };
 // Work captures on this device. Never trimmed: an unsent one is never dropped.
 const nwCapDeviceSet = (list) => { const ok = nwDev.set(NW_DEV.dump, list); nwCapEmit(); return ok; };
+// What the NW Inbox may write for a capture (Dec 18, 2026; his ask "why's it taking so much longer for things to go through to the brain
+// dump from nw?"). A capture waits for the device that made it (`dev`). So that it does not wait for that device to open the app again,
+// the device keeps on each capture of its own that is waiting exactly what it would write: `send: { sig, paras, paste, tz }` (the
+// paragraphs of nwDumpShape for the Brain Dump, the Pastes doc's paragraphs or null, and this device's time zone). `sig` is the
+// capture's words, tag, time, whose words, cascade and "All one task" as one string; a `send` whose `sig` no longer matches is never
+// used. When a capture has waited 5 minutes, the NW Inbox (tools/inbox/BdSend.gs) claims it (`dev` "NW Inbox", `madeOn` this device)
+// and writes it the same way; `send` goes when the capture is sent. A confidential: capture never has one (it never leaves the device).
+const nwCapSendSig = (e) => JSON.stringify([String(e.text || ''), e.tag || '', e.happenedAt || e.at || '', e.words || '', !!e.cascade, nwCapOne(e)]);
+function nwCapSendPrep(e, me) {
+  if (!e || !e.id) return;
+  if (e.status === 'device' && !e.deleted && me && e.dev === me && !nwCapIsConf(e)) {
+    const sig = nwCapSendSig(e);
+    if (e.send && e.send.sig === sig) return;
+    const shape = nwDumpShape(e.text, e.tag, new Date(e.happenedAt || e.at), e.words, e.cascade, nwCapOne(e));
+    if (!shape.paras.length) { delete e.send; return; }
+    let tz = '';
+    try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (_) {}
+    e.send = { sig, paras: shape.paras, paste: shape.paste ? shape.paste.paras : null, tz };
+  } else if (e.send && (e.status !== 'device' || e.deleted)) delete e.send;
+}
+const nwCapSendStale = (c, me) => c && c.status === 'device' && !c.deleted && !c.onlyHere && me && c.dev === me && !nwCapIsConf(c) && !(c.send && c.send.sig === nwCapSendSig(c));
 // One save at a time. Reads the month's doc from this device's copy (or the cloud), lets `mutate` change the list, stamps
 // what changed with `u`, and saves the whole doc; the storage layer merges it with the cloud copy by id.
 let nwCapChain = Promise.resolve();
@@ -14873,6 +14899,8 @@ function nwCapUpdate(mk, mutate) {
     const list = Array.isArray(doc.entries) ? doc.entries : [];
     const snap = new Map(list.map(e => [e && e.id, JSON.stringify(e)]));
     const next = mutate(list.slice()) || list;
+    const me = nwCapMe();
+    next.forEach(e => nwCapSendPrep(e, me));
     const now = Date.now();
     next.forEach(e => { if (e && e.id && snap.get(e.id) !== JSON.stringify(e)) e.u = now; });
     const out = { ...doc, month: mk, entries: next };
@@ -14909,6 +14937,12 @@ async function nwCapLoad() {
         nwCapDeviceSet(nwCapDevice().filter(c => !moved.has(c.id)));
       } catch (_) { /* stays on this device; tried again next time */ }
     }
+  }
+  // Captures of this device that are waiting and were saved before Dec 18 (or edited since on another device): given what the NW
+  // Inbox needs to send them (`send`, see nwCapSendPrep). One save per month that has any.
+  const me = nwCapMe();
+  for (const mk of months) {
+    if ((NWC.cloud[mk] || []).some(c => nwCapSendStale(c, me))) { try { await nwCapUpdate(mk, (list) => list); } catch (_) { /* tried again next time */ } }
   }
   nwCapEmit();
 }
@@ -15136,6 +15170,8 @@ function nwDumpSendWaiting() {
   if (nwDumpSending) return nwDumpSending.then(() => nwDumpSendWaiting());
   nwDumpSending = (async () => {
     await nwCapReady(); await nwCapChain;
+    // A capture that has waited 4 minutes or more may have been taken by the NW Inbox (it sends what has waited 5): read the list again first.
+    if (nwGoogleOnline() && nwCapMine().some(c => !c.onlyHere && Date.now() - Math.max(Number(c.u) || 0, Date.parse(c.at) || 0) > 4 * 60000)) { await nwCapReady(true).catch(() => {}); await nwCapChain; }
     let sent = 0, error = '', doc = null;
     for (const c of nwCapMine()) {
       try {
@@ -15153,13 +15189,13 @@ function nwDumpSendWaiting() {
         if (shape.paste && !c.pasted) {
           // The full text first (once), under its own heading, then the pointer line in the Brain Dump, linked to that
           // heading (Nov 30, his Nov 29, 1:21 PM ask: from the pointer in Google Docs he could not get to the text).
-          const pw = await nwDumpAdd(shape.paste.paras, new Date(), { paste: true, firstHeading: 'HEADING_3' });
+          const pw = await nwDumpAdd(shape.paste.paras, new Date(), { paste: true, firstHeading: 'HEADING_3', once: true });
           c.pasted = true;
           c.pasteLink = await nwPasteLink(pw.id, shape.paste.paras[0]).catch(() => null);
           await nwCapMark(c, { pasted: true, ...(c.pasteLink ? { pasteLink: c.pasteLink } : {}) }).catch(() => {});
         }
         let w = null;
-        if (shape.paras.length) { w = await nwDumpAdd(shape.paras, new Date(), { day: c.day || null, link: shape.paste && c.pasteLink ? c.pasteLink : null }); doc = { title: w.title, fallback: w.fallback }; }
+        if (shape.paras.length) { w = await nwDumpAdd(shape.paras, new Date(), { day: c.day || null, link: shape.paste && c.pasteLink ? c.pasteLink : null, once: true }); doc = { title: w.title, fallback: w.fallback }; }
         await nwCapMarkSent(c, w, shape.paste ? null : shape.paras).catch(() => {});
         sent++;
       } catch (e) { error = nwGErr(e, 'Docs'); break; }
@@ -15370,7 +15406,7 @@ function DumpPanel({ tab, onDone }) {
       <div style={{ ...nwQuickLabel, margin: '10px 0 4px' }}>CAPTURES</div>
       {!list.length ? <div style={{ fontSize: 13, color: '#9ca3af' }}>None yet.</div> : list.slice(0, shown).map(c => (
         <div key={c.id} data-nw-capture style={{ fontSize: 13, padding: '4px 0', borderBottom: '1px solid #262626', overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>
-          <span style={{ color: c.status === 'sent' ? '#86efac' : '#fbbf24' }}>{c.status === 'sent' ? 'sent' : c.onlyHere ? 'waiting, on this device only' : c.dev === 'NW Inbox' ? 'saved · the NW Inbox is adding it to the Brain Dump doc (it runs every 15 minutes)' : c.dev && c.dev !== me ? `saved · waiting for ${nwDevName(c.dev)} to add it to the Brain Dump doc (next time it opens this app with Google connected)` : 'saved · waiting to go in the Brain Dump doc'}</span> · {new Date(c.happenedAt || c.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} {nwDumpStamp(new Date(c.happenedAt || c.at))}{c.words && c.words !== 'mine' ? ` · ${c.words === 'ai' ? 'AI draft' : `words: ${c.words}`}` : ''} · {nwCapLong(c) ? nwCapLongLine(c) : `${c.tag ? c.tag + ' ' : ''}${c.text}`}
+          <span style={{ color: c.status === 'sent' ? '#86efac' : '#fbbf24' }}>{c.status === 'sent' ? 'sent' : c.onlyHere ? 'waiting, on this device only' : c.dev === 'NW Inbox' ? 'saved · the NW Inbox is adding it to the Brain Dump doc (it runs every 15 minutes)' : c.dev && c.dev !== me ? `saved · waiting for ${nwDevName(c.dev)} to add it to the Brain Dump doc (next time it opens this app with Google connected)${c.send && c.send.sig === nwCapSendSig(c) ? '; if it has not after 5 minutes, the NW Inbox adds it (it runs every 15 minutes)' : ''}` : `saved · waiting to go in the Brain Dump doc${c.send && c.send.sig === nwCapSendSig(c) ? ' (if this device cannot send it, the NW Inbox adds it after 5 minutes; it runs every 15 minutes)' : ''}`}</span> · {new Date(c.happenedAt || c.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} {nwDumpStamp(new Date(c.happenedAt || c.at))}{c.words && c.words !== 'mine' ? ` · ${c.words === 'ai' ? 'AI draft' : `words: ${c.words}`}` : ''} · {nwCapLong(c) ? nwCapLongLine(c) : `${c.tag ? c.tag + ' ' : ''}${c.text}`}
           {editing === c.id ? <DumpEdit capture={c} tab={tab} onClose={() => setEditing(null)} /> : <div><button style={nwQuickBtn} onClick={() => setEditing(c.id)}>Edit</button>{' '}
             {window.NwDeleteButton && <window.NwDeleteButton style={nwQuickBtn} onDelete={async () => {
               let where = false, error;

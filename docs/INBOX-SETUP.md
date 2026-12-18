@@ -570,3 +570,40 @@ Shapes: `docs/DATA-FORMAT.md` ("Dec 13, 2026: review of PR 47 (voice catch-up â€
 6. **Look (1 minute).** The "NW Inbox log" gets one row for each; the next voice run (every 15 minutes) carries on from there.
 
 The consolidator is untouched by this part. Its dry run, its Log rows and what turning the dry run off does are as they were.
+
+
+## Dec 18, 2026: app entries sent from any device, and a new Brain Dump doc each month (BdSend.gs)
+
+His ask: "why's it taking so much longer for things to go through to the brain dump from nw?" An entry saved in the app went to the
+Brain Dump only from the device that saved it, the next time that device opened the app with Google connected. Now:
+
+- **The NW Inbox sends app entries too.** On every voice run (every 15 minutes) it writes any app entry that its own device has not
+  sent after 5 minutes, exactly as the app would (same words, same stamp, same Pastes doc for a long one), and marks it sent. Both
+  sides check that the line is not already in the doc, so it is never written twice. `confidential:` entries stay on their device.
+  Entries saved by a device on the older app are only marked sent if their words are already in the doc.
+- **Each month's doc is made for you.** From 36 hours before a month starts, the NW Inbox makes `Brain Dump <Mon YYYY>` (for January:
+  **Brain Dump Jan 2027**) in the same folder as this month's. When a doc reaches 400,000 characters (about 100,000 tokens, small
+  enough to add to a project as context), it makes `Brain Dump <Mon YYYY> part 2`, then `part 3`. Every writer (the app, voice,
+  the Consolidator) writes to the highest part. December is already about 630,000 characters, so **Brain Dump Dec 2026 part 2**
+  appears on the first run; December's first doc stays as it is. How a writer outside this repo finds the current doc:
+  `docs/DATA-FORMAT.md`, "Monthly docs and their parts".
+
+**No new Script Properties and no new permissions.** Optional properties: `BD_APP_WAIT_MINUTES` (5), `BD_NEW_DOCS` (`false` makes
+no docs), `BD_PART_CHARS` (400000).
+
+### Install steps (about 9 minutes; estimates, not measured)
+
+1. **Paste the three files (6 minutes, 2 each).** In the NW Inbox project, for each of `BdSend.gs`, `Voice.gs` and
+   `Consolidate.gs`: open the file on GitHub (main branch, `tools/inbox/`), click **Copy raw file** (the two-squares icon at the top
+   right of the file), click that file in the Apps Script editor, press Ctrl+A (Cmd+A), then Ctrl+V (Cmd+V). Press Ctrl+S (Cmd+S)
+   once after the third file.
+2. **Run it once (1 minute).** Pick **sendBrainDumpLinesNow** in the function list next to **Debug** and click **Run**. The
+   Execution log ends with something like "sent 2; made Brain Dump Dec 2026 part 2". No Google permission screen should appear; if one does, click through it.
+3. **Look (2 minutes).** In Drive, "Brain Dump Dec 2026 part 2" is next to "Brain Dump Dec 2026". In the app's Brain Dump list,
+   entries that said "waiting" now say "sent".
+
+If the Execution log says the Google Docs API is not enabled for the project: open the link in that message, click **Enable**,
+wait one minute and run step 2 again (2 minutes).
+
+To turn the new parts off: Script Property `BD_NEW_DOCS` = `false`. To stop the NW Inbox sending any Brain Dump lines:
+`BD_SEND_ENABLED` = `false` (the app sends them, as before).
