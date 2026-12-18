@@ -11004,7 +11004,7 @@ function TodayScreen({ data, onLog, onStart, onWaking, onAddUpdate, onEditEntry,
       )}
 
       <LedgerStrip />
-      {/* Today's three and What now? are dated when they are saved: the "Next Practice entry" field is for the next rep
+      {/* Today's three and What now? are dated when they are saved: the "Practice entry date and time" field is for the next rep
           only (it stays set as a draft until a rep is logged, so it could date a pick or a result to an old day). */}
       <ThreeCard />
       <WhatNow todayLog={todayLog} onLog={onLog} />
@@ -18261,7 +18261,7 @@ function PracticeApp() {
           </div>
         )}
         <PNote msg={msg} />
-        {(['today', 'library', 'learn'].includes(screen) || stack.length > 0) && <EntryDateTime label="Next Practice entry date and time" value={repWhen || pDateTime()} onChange={setRepWhen} />}
+        {(['today', 'library', 'learn'].includes(screen) || stack.length > 0) && <EntryDateTime label={stack.length > 0 ? "Current entry date and time" : "Practice entry date and time"} value={repWhen || pDateTime()} onChange={setRepWhen} />}
         {body}
       </div>
     </div>

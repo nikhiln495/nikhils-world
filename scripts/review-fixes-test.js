@@ -444,7 +444,7 @@ const checks = {
     const ctx = await openPractice({ seed, now: '2026-11-28T21:00:00' });
     const { page } = ctx;
     // He set the next Practice entry to yesterday morning and has not logged a rep yet.
-    await page.getByLabel('Next Practice entry date and time', { exact: true }).fill('2026-11-27T08:00');
+    await page.getByLabel('Practice entry date and time', { exact: true }).fill('2026-11-27T08:00');
     await wait(page, 300);
     await page.locator('[data-pr-three-checkin] summary').click();
     await page.locator('#pr-three-checkin').fill('Did the reading');
