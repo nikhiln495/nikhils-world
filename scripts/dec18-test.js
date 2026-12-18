@@ -55,9 +55,10 @@ const checks = {
     await wait(page, 2500);
     // Save offline-from-Google first (no send), then put its exact line in the doc, as the NW Inbox would have.
     const c = await page.evaluate(async () => { const c = window.nwBrainDump.add('TEST return the blender', 'task:'); await c.saved; return { id: c.id }; });
-    await wait(page, 2500);
-    const before = fake.doc.paras.map(p => p.text);
-    const line = before.find(t => /TEST return the blender/.test(t));
+    // The first send can take a few seconds on a slow machine (CI): wait for the line, up to 15 s.
+    let before = [], line;
+    for (let i = 0; i < 30 && !line; i++) { await wait(page, 500); before = fake.doc.paras.map(p => p.text); line = before.find(t => /TEST return the blender/.test(t)); }
+    await wait(page, 500);
     ok(!!line, 'the device sent it as usual → ' + JSON.stringify(before));
     // Mark it waiting again, as if the "sent" mark had not reached this device, and send again.
     await page.evaluate(async (id) => {
