@@ -227,7 +227,7 @@
       const hasId = (e) => e.id !== undefined && e.id !== null && e.id !== '';
       const entryIdOf = (e) => (hasId(e) ? String(e.id) : 'h_' + hashOf(JSON.stringify(e)));
       const entryU = (e) => Number(e.u) || Date.parse(e.at) || 0;
-      const mergeEntries = (a, b) => {
+      const mergeEntries = (a, b, key = '') => {
         const by = new Map();
         const add = (e) => {
           if (!e || typeof e !== 'object' || Array.isArray(e)) return;
@@ -237,9 +237,23 @@
         const A = parseObj(a), B = parseObj(b);
         (Array.isArray(A.entries) ? A.entries : []).forEach(add);
         (Array.isArray(B.entries) ? B.entries : []).forEach(add);
+        // A capture's delivery is a receipt shared with the NW Inbox. Ordinary offline/content saves may change its words,
+        // but cannot erase or replace the cloud's pinned destination or active claim. Only updateCapture (below), or the
+        // Inbox's conditional write, changes that receipt after reading its current version.
+        if (/^dump:captures:\d{4}_\d\d$/.test(key)) (Array.isArray(A.entries) ? A.entries : []).forEach(remote => {
+          if (!remote || !remote.delivery) return;
+          const id = entryIdOf(remote), item = by.get(id);
+          if (!item) return;
+          const kept = { ...item, delivery: remote.delivery };
+          if (!remote.delivery.done) {
+            ['dev', 'madeOn', 'claimedAt'].forEach(k => { if (Object.prototype.hasOwnProperty.call(remote, k)) kept[k] = remote[k]; else delete kept[k]; });
+            kept.status = remote.status;
+          }
+          by.set(id, kept);
+        });
         return JSON.stringify(Object.assign({}, A, B, { entries: [...by.values()] }));
       };
-      const mergerOf = (key) => (DRAFTS_KEY.test(key) ? mergeDrafts : NOTES_KEY.test(key) ? mergeNotes : ENTRIES_KEY.test(key) ? mergeEntries : null);
+      const mergerOf = (key) => (DRAFTS_KEY.test(key) ? mergeDrafts : NOTES_KEY.test(key) ? mergeNotes : ENTRIES_KEY.test(key) ? (a, b) => mergeEntries(a, b, key) : null);
 
       // ── Sizes, in UTF-8 bytes, by Firestore's own rules ──
       const enc = new TextEncoder();
@@ -836,6 +850,57 @@
         return docs.map(d => d.value).join('');
       };
 
+      // Transactional capture lists: a delivery claim and an ordinary content save must both preserve the latest receipt,
+      // even when the month's value is split. The caller reads the manifest in this transaction before calling these helpers.
+      const readCaptureValue = async (tx, id, fields) => {
+        if (!fields) return '{}';
+        if (fields.folding || (Array.isArray(fields.parts) && fields.parts.length)) throw new Error('This capture list cannot be updated safely; its entries are still saved and waiting.');
+        let source = fields.value;
+        if (fields.split) {
+          const sp = fields.split, ids = sp.pieces;
+          if (!Array.isArray(ids) || !ids.length || ids.length !== sp.count || new Set(ids).size !== ids.length || typeof sp.gen !== 'string' || !sp.gen || ids.some(p => typeof p !== 'string' || !p.startsWith(id + '__split_'))) throw new Error('This capture list has an invalid piece manifest; nothing was sent.');
+          const pieces = await Promise.all(ids.map(p => tx.get(ref(p))));
+          const values = pieces.map((s, i) => {
+            const p = s.exists ? s.data() : null;
+            if (!p || p.splitOf !== id || p.gen !== sp.gen || p.index !== i || p.count !== sp.count || typeof p.value !== 'string') throw new Error('A piece of this capture list is missing or changed; nothing was sent.');
+            return p.value;
+          });
+          source = values.join('');
+          if (sp.bytes != null && sp.bytes !== utf8(source)) throw new Error('This capture list is incomplete; nothing was sent.');
+        }
+        if (typeof source !== 'string') throw new Error('This capture list could not be read; nothing was sent.');
+        let parsed;
+        try { parsed = JSON.parse(source); } catch (_) { throw new Error('This capture list could not be read; nothing was sent.'); }
+        if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object' || (parsed.entries !== undefined && !Array.isArray(parsed.entries))) throw new Error('This capture list has no readable entries.');
+        return source;
+      };
+      const writeCaptureValue = async (tx, key, id, fields, value, at, attempt) => {
+        let main = { ...(fields || {}), key, value, updatedAt: new Date(at) };
+        delete main.split;
+        const writes = [];
+        if (docBytes(id, main) > SAFE) {
+          const chunks = splitUtf8(value, PIECE_MAX), gen = at.toString(36) + Math.random().toString(36).slice(2, 10) + '_' + attempt.toString(36);
+          const ids = chunks.map((_, i) => `${id}__split_${gen}_${i}`);
+          // All reads precede all writes. Even a generation collision must never overwrite another writer's immutable pieces.
+          const occupied = await Promise.all(ids.map(p => tx.get(ref(p))));
+          if (occupied.some(s => s.exists)) throw new Error('This capture save needs a fresh piece generation; it is still saved and waiting.');
+          chunks.forEach((chunk, i) => writes.push({ id: ids[i], fields: { key, splitOf: id, gen, index: i, count: chunks.length, value: chunk } }));
+          main = { ...main, value: null, split: { gen, count: chunks.length, pieces: ids, bytes: utf8(value) } };
+        }
+        writes.push({ id, fields: main });
+        if (writes.some(w => docBytes(w.id, w.fields) > SAFE)) throw new Error('This capture list has metadata too large to save safely; nothing was sent.');
+        // Encoded field sizes leave a 2 MiB margin for Commit and index overhead below the Standard transaction limit.
+        if (writes.reduce((sum, w) => sum + docBytes(w.id, w.fields), 0) > 8 * MB) throw new Error('This capture list is too large for one delivery transaction; its entries are still saved and waiting.');
+        writes.forEach(w => tx.set(ref(w.id), w.fields));
+        return main;
+      };
+      const cleanCapturePieces = (previous, written) => {
+        if (!written || !previous || !Array.isArray(previous.pieces)) return;
+        // Only the final successful attempt's old manifest may be retired, after the replacement is confirmed.
+        const stay = new Set(written.split && Array.isArray(written.split.pieces) ? written.split.pieces : []);
+        previous.pieces.filter(p => !stay.has(p)).forEach(del);
+      };
+
       // Writes one doc. Over SAFE, its text value goes into new pieces first (each confirmed), then the
       // doc is pointed at them, then the old pieces are deleted — a failed save never leaves a mix.
       const writeDoc = async (id, fields, prevSplit) => {
@@ -1104,6 +1169,24 @@
       // in between, the SDK reads again and runs this again. Returns the doc written, or null when the doc is
       // split, has sealed parts or is over SAFE: the read-merge-write in cloudWrite handles those.
       const entriesWrite = async (key, id, value, at) => {
+        if (/^dump:captures:\d{4}_\d\d$/.test(key)) {
+          // Ordinary edits still use setInChain's device copy/upload queue on failure. Never fall back to an unconditional
+          // cloud write here: it could erase a delivery claim, or another capture, from the latest split value.
+          if (!db || typeof db.runTransaction !== 'function') throw new Error('The capture is waiting for its cloud save.');
+          let merged = value, written = null, previousSplit = null, attempt = 0;
+          await timed(db.runTransaction(async tx => {
+            written = null; previousSplit = null;
+            const snap = await tx.get(ref(id)), current = snap.exists ? (snap.data() || {}) : null;
+            const source = await readCaptureValue(tx, id, current);
+            merged = mergeEntries(source, value, key);
+            written = await writeCaptureValue(tx, key, id, current, merged, at, ++attempt);
+            previousSplit = current && current.split;
+          }), id);
+          cleanCapturePieces(previousSplit, written);
+          dev.setItem(key, merged); metaCache.set(id, metaOf(written)); seenSet(id, at, 0);
+          measure(id, written); measureKey(key, merged);
+          return written;
+        }
         if (!db || typeof db.runTransaction !== 'function') return null;
         let merged = value, written = null;
         try {
@@ -1112,7 +1195,7 @@
           const s = await tx.get(ref(id));
           const cur = s.exists ? (s.data() || {}) : null;
           if (cur && (cur.split || cur.folding || (Array.isArray(cur.parts) && cur.parts.length) || typeof cur.value !== 'string')) return;
-          merged = mergeEntries(cur ? cur.value : '{}', value);
+          merged = mergeEntries(cur ? cur.value : '{}', value, key);
           const next = Object.assign({}, cur || {}, { key, value: merged, updatedAt: new Date(at) });
           if (docBytes(id, next) > SAFE) return;
           tx.set(ref(id), next);
@@ -1562,6 +1645,48 @@
           // A restore never trusts what this session read before (docs may have been removed since).
           if (opts.restore) { metaCache.delete(id); legacyIds.delete(key); idxCache.delete(id); }
           return serial(id, () => setInChain(key, id, value, opts));
+        },
+
+        // Delivery claims and receipts must be conditional on the latest capture, unlike an ordinary content save. This
+        // online-only transaction never queues a claim or falls back to a last-write-wins save. Split lists use the same
+        // immutable piece format as ordinary storage: all reads precede writes, and fresh pieces and the manifest commit
+        // together. Old pieces are retired only after the replacement manifest commits. mutate is synchronous and may run again.
+        updateCapture: async (key, captureId, mutate) => {
+          await ready();
+          if (!/^dump:captures:\d{4}_\d\d$/.test(key) || typeof mutate !== 'function') throw new Error('Invalid capture transaction');
+          const id = sanitiseKey(key);
+          return serial(id, async () => {
+            if (!db || typeof db.runTransaction !== 'function' || isOffline() || inQueue(id)) throw new Error('The capture is waiting for its cloud save before it can be sent.');
+            let current = null, written = null, fullValue = null, previousSplit = null, at = 0, attempt = 0;
+            await timed(db.runTransaction(async tx => {
+              current = null; written = null; fullValue = null; previousSplit = null;
+              const snap = await tx.get(ref(id)), fields = snap.exists ? (snap.data() || {}) : null;
+              if (!fields) throw new Error('This capture list cannot be claimed safely; its entries are still saved and waiting.');
+              const source = await readCaptureValue(tx, id, fields);
+              let value;
+              try { value = JSON.parse(source); } catch (_) { throw new Error('This capture list could not be read; nothing was sent.'); }
+              if (!value || !Array.isArray(value.entries)) throw new Error('This capture list has no readable entries.');
+              if (value.entries.filter(e => e && e.id === captureId).length > 1) throw new Error('This capture appears more than once; nothing was sent.');
+              const n = value.entries.findIndex(e => e && e.id === captureId);
+              if (n < 0) return;
+              current = JSON.parse(JSON.stringify(value.entries[n]));
+              const next = mutate(JSON.parse(JSON.stringify(current)));
+              if (!next) return;
+              if (typeof next.then === 'function') throw new Error('A capture transaction must finish its change synchronously.');
+              if (next.id !== captureId) throw new Error('A capture transaction cannot change its identity.');
+              at = Date.now(); next.u = at; value.entries[n] = next;
+              fullValue = JSON.stringify(value);
+              written = await writeCaptureValue(tx, key, id, fields, fullValue, at, ++attempt);
+              previousSplit = fields.split;
+              current = JSON.parse(JSON.stringify(next));
+            }), id);
+            if (written) {
+              cleanCapturePieces(previousSplit, written);
+              dev.setItem(key, fullValue); metaCache.set(id, metaOf(written)); seenSet(id, at, 0);
+              measure(id, written); measureKey(key, fullValue);
+            }
+            return current ? { capture: current, changed: !!written, where: 'cloud' } : null;
+          });
         },
 
         // Deletes one item of a key in SEALED_LOG_KEYS (works for any key). target: { date } for date-keyed
@@ -14756,6 +14881,8 @@ function nwDumpPlan(doc, paras, now = new Date(), day = null, look = null) {
   const start = plan.bodyStart, first = paras[0].length;
   if (look.firstHeading) plan.requests.push({ updateParagraphStyle: { range: { startIndex: start, endIndex: start + first + 1 }, paragraphStyle: { namedStyleType: look.firstHeading }, fields: 'namedStyleType' } });
   if (look.link) plan.requests.push({ updateTextStyle: { range: { startIndex: start, endIndex: start + first }, textStyle: { link: { url: look.link } }, fields: 'link' } });
+  // The identity and text are committed together. Equal words on another day are another capture.
+  if (look.mark) plan.requests.push({ createNamedRange: { name: look.mark, range: { startIndex: start, endIndex: start + paras.join('\n').length } } });
   return plan;
 }
 function nwDumpPlanBase(doc, paras, now = new Date(), day = null) {
@@ -14821,17 +14948,72 @@ async function nwDumpPasteDoc(now = new Date(), title = nwDumpPasteTitle(now)) {
   return { id: made.id, name: made.name || title, made: true };
 }
 async function nwDumpRead(id) { return nwGFetch(`https://docs.googleapis.com/v1/documents/${id}`); }
-// Reads fresh, then writes with requiredRevisionId; a stale revision is read again (up to 3 tries). Never edits or deletes text.
+const nwDumpCaptureMark = (id, paste = false) => `${paste ? 'nw-app-paste:' : 'nw-app:'}${id}`;
+const nwDumpMarkedRanges = (doc, name) => (((doc.namedRanges || {})[name] || {}).namedRanges || []).flatMap(n => (n.ranges || []).map(r => ({ ...r, namedRangeId: n.namedRangeId })));
+// Older retries can have the durable Docs marker but no capture receipt (for example, a previous sender stopped before its
+// status save). Recover that identity across the relevant months/parts before choosing a new destination; never infer it from words.
+async function nwDumpFindCapture(c, paste = false) {
+  const now = new Date(), titleOf = paste ? nwDumpPasteTitle : nwDumpTitle;
+  const titles = [...new Set([now, c.at, c.happenedAt, c.sentAt, c.claimedAt].filter(Boolean).map(d => titleOf(new Date(d))))];
+  const files = new Map();
+  if (!paste && c.sentDoc && c.sentDoc.id) files.set(c.sentDoc.id, { id: c.sentDoc.id, name: c.sentDoc.title || '' });
+  if (paste && c.pasteLink) { const m = /\/document\/d\/([^/]+)/.exec(c.pasteLink); if (m) files.set(m[1], { id: m[1], name: '' }); }
+  let current = null;
+  for (const title of titles) {
+    const q = `mimeType='application/vnd.google-apps.document' and name contains '${title.replace(/'/g, "\\'")}' and trashed=false`;
+    let token = '';
+    do {
+      const r = await nwGFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&pageSize=100&fields=nextPageToken,files(id,name,parents)${token ? `&pageToken=${encodeURIComponent(token)}` : ''}`);
+      const list = (r.files || []).filter(f => paste ? f.name === title : nwDumpPartOf(f.name, title));
+      list.forEach(f => files.set(f.id, f));
+      if (title === titleOf(now)) {
+        const top = list.sort((a, b) => paste ? 0 : nwDumpPartOf(b.name, title) - nwDumpPartOf(a.name, title))[0];
+        if (top && (!current || paste || nwDumpPartOf(top.name, title) > nwDumpPartOf(current.name, title))) current = top;
+      }
+      token = r.nextPageToken || '';
+    } while (token);
+  }
+  let found = null;
+  const mark = nwDumpCaptureMark(c.id, paste);
+  for (const f of files.values()) {
+    const meta = await nwGFetch(`https://docs.googleapis.com/v1/documents/${f.id}?fields=documentId,title,namedRanges`);
+    const ranges = nwDumpMarkedRanges(meta, mark);
+    if (!ranges.length) continue;
+    if (found || ranges.length !== 1) throw new Error('This capture has more than one marked destination; nothing was added.');
+    const doc = await nwDumpRead(f.id), fresh = nwDumpMarkedRanges(doc, mark);
+    if (fresh.length !== 1) throw new Error('The capture marker changed while it was being recovered; try again.');
+    const r = fresh[0];
+    const paras = nwDocParaList(doc).filter(p => p.start >= r.startIndex && p.end - 1 <= r.endIndex).map(p => p.text);
+    if (!paras.length || !nwDumpEditPlan(doc, paras, paras, mark).changed) throw new Error('The marked capture could not be safely recovered; nothing was added.');
+    found = { doc: { id: f.id, title: f.name || meta.title || '' }, paras };
+  }
+  return { ...found, current };
+}
+// Reads fresh, then writes with requiredRevisionId; a stale revision is read again (up to 3 tries). An update replaces only its own marked, unchanged prior delivery.
 async function nwDumpAdd(paras, now = new Date(), opts = {}) {
-  const f = opts.conf ? await nwDumpPasteDoc(now, nwDumpConfTitle(now)) : opts.paste ? await nwDumpPasteDoc(now) : await nwDumpFindDoc(now);
+  const f = opts.doc ? { id: opts.doc.id, name: opts.doc.title || opts.doc.name || '' } : opts.conf ? await nwDumpPasteDoc(now, nwDumpConfTitle(now)) : opts.paste ? await nwDumpPasteDoc(now) : await nwDumpFindDoc(now);
+  const mark = opts.captureId ? nwDumpCaptureMark(opts.captureId, !!opts.paste) : null;
   let last = null;
   for (let tries = 0; tries < 3; tries++) {
     const doc = await nwDumpRead(f.id);
-    const plan = nwDumpPlan(doc, paras, now, opts.day || null, opts.firstHeading || opts.link ? { firstHeading: opts.firstHeading, link: opts.link } : null);
+    let plan = nwDumpPlan(doc, paras, now, opts.day || null, { firstHeading: opts.firstHeading, link: opts.link, mark });
     if (opts.dryRun) return { title: f.name, fallback: !!f.fallback, ...plan };
-    // A capture's lines already in the doc (Dec 18: the NW Inbox may have written them a moment ago): not written twice.
-    if (opts.once && paras.length) { const have = new Set(nwDocParaList(doc).map(p => p.text)); if (paras.every(x => have.has(x))) return { id: f.id, title: f.name, fallback: !!f.fallback, already: true, ...plan }; }
+    // Only this capture's marker proves delivery. Text alone can match a distinct capture on another day.
+    if (mark && nwDumpMarkedRanges(doc, mark).length) {
+      const same = nwDumpEditPlan(doc, paras, paras, mark);
+      if (same.changed) return { id: f.id, title: f.name, fallback: !!f.fallback, already: true, ...plan };
+      if (!opts.previousParas) throw Object.assign(new Error('This capture is marked in the Doc with different words; its saved delivery needs to finish before sending an edit.'), { code: 'capture-changed' });
+      const edit = nwDumpEditPlan(doc, opts.previousParas, paras, mark);
+      if (!edit.changed) throw Object.assign(new Error(edit.why), { code: 'capture-changed' });
+      const start = edit.bodyStart, end = start + paras.join('\n').length;
+      const requests = edit.requests.slice();
+      requests.push({ updateParagraphStyle: { range: { startIndex: start, endIndex: end }, paragraphStyle: { namedStyleType: 'NORMAL_TEXT' }, fields: 'namedStyleType' } });
+      if (opts.firstHeading) requests.push({ updateParagraphStyle: { range: { startIndex: start, endIndex: start + paras[0].length }, paragraphStyle: { namedStyleType: opts.firstHeading }, fields: 'namedStyleType' } });
+      requests.push({ updateTextStyle: { range: { startIndex: start, endIndex: start + paras[0].length }, textStyle: opts.link ? { link: { url: opts.link } } : {}, fields: 'link' } });
+      plan = { ...plan, bodyStart: start, requests };
+    } else if (opts.previousParas) throw Object.assign(new Error('The marker for the earlier delivery was not found; nothing was added or changed.'), { code: 'capture-changed' });
     try {
+      if (opts.beforeWrite) await opts.beforeWrite();
       await nwGFetch(`https://docs.googleapis.com/v1/documents/${f.id}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: plan.requests, writeControl: { requiredRevisionId: doc.revisionId } }) });
       return { id: f.id, title: f.name, fallback: !!f.fallback, ...plan };
     } catch (e) {
@@ -14874,9 +15056,9 @@ const nwCapDeviceSet = (list) => { const ok = nwDev.set(NW_DEV.dump, list); nwCa
 // used. When a capture has waited 5 minutes, the NW Inbox (tools/inbox/BdSend.gs) claims it (`dev` "NW Inbox", `madeOn` this device)
 // and writes it the same way; `send` goes when the capture is sent. A confidential: capture never has one (it never leaves the device).
 const nwCapSendSig = (e) => JSON.stringify([String(e.text || ''), e.tag || '', e.happenedAt || e.at || '', e.words || '', !!e.cascade, nwCapOne(e)]);
-function nwCapSendPrep(e, me) {
+function nwCapSendPrep(e, me, edited = false) {
   if (!e || !e.id) return;
-  if (e.status === 'device' && !e.deleted && me && e.dev === me && !nwCapIsConf(e)) {
+  if (e.status === 'device' && !e.deleted && me && (e.dev === me || edited) && !nwCapIsConf(e)) {
     const sig = nwCapSendSig(e);
     if (e.send && e.send.sig === sig) return;
     const shape = nwDumpShape(e.text, e.tag, new Date(e.happenedAt || e.at), e.words, e.cascade, nwCapOne(e));
@@ -14995,6 +15177,78 @@ function nwCapRestore(c) {
 }
 const NW_DOC_LINE_STAYS = 'The line already in the Brain Dump Doc stays (the app never removes a line from the Doc).';
 const nwCapMarkSent = (c, w, paras) => nwCapMark(c, { status: 'sent', sentAt: new Date().toISOString(), ...(paras ? { sentParas: paras } : {}), ...(w && w.id ? { sentDoc: { id: w.id, title: w.title } } : {}) });
+// Claims and receipts use the storage layer's conditional transaction. Every writer adopts a pending snapshot, so a retry
+// uses the same document after part/month rollover. A later edit gets a new snapshot only after the earlier one is finished.
+const nwCapCanSend = (c, me) => c && !c.deleted && c.status === 'device' && (!c.dev || c.dev === me);
+function nwCapRemember(c, mk) {
+  if (!c) return;
+  const list = NWC.cloud[mk] || [];
+  NWC.cloud[mk] = list.some(x => x && x.id === c.id) ? list.map(x => x && x.id === c.id ? c : x) : list.concat([c]);
+  nwCapEmit();
+}
+async function nwCapDeliveryStart(c) {
+  const mk = c.storageMonth || nwCapMonth(c), me = nwCapMe(), sig = nwCapSendSig(c), old = c.delivery;
+  let candidate = old && !old.done ? old : null;
+  if (!candidate) {
+    const shape = c.send && c.send.sig === sig ? { paras: c.send.paras, paste: c.send.paste ? { paras: c.send.paste } : null }
+      : nwDumpShape(c.text, c.tag, new Date(c.happenedAt || c.at), c.words, c.cascade, nwCapOne(c));
+    const now = new Date(), recovered = old ? null : await nwDumpFindCapture(c);
+    const f = old && old.doc ? old.doc : recovered && recovered.doc || c.sentDoc || recovered && recovered.current || await nwDumpFindDoc(now);
+    let pasteDoc = old && old.pasteDoc;
+    let recoveredPaste = null;
+    if (shape.paste && !pasteDoc) {
+      recoveredPaste = await nwDumpFindCapture(c, true);
+      const p = recoveredPaste.doc || recoveredPaste.current || await nwDumpPasteDoc(now);
+      pasteDoc = { id: p.id, title: p.title || p.name || '' };
+    }
+    let tz = c.send && c.send.tz;
+    if (!tz) { try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (_) {} }
+    candidate = { sig, doc: { id: f.id, title: f.title || f.name || '' }, paras: shape.paras.slice(), paste: shape.paste ? shape.paste.paras.slice() : null, tz: tz || '', day: c.day || null,
+      ...(pasteDoc ? { pasteDoc } : {}), ...(c.sentParas ? { previousParas: c.sentParas.slice() } : {}),
+      ...(old ? { previousParas: old.paras.slice(), ...(old.paste || old.previousPaste ? { previousPaste: (old.paste || old.previousPaste).slice() } : {}) } : {}) };
+  }
+  if (!window.storage.updateCapture) throw new Error('The capture is saved, but its cloud delivery cannot be claimed yet.');
+  const r = await window.storage.updateCapture(nwCapKey(mk), c.id, hit => {
+    if (!nwCapCanSend(hit, me)) return null;
+    if (hit.delivery && !hit.delivery.done) return null; // use the authoritative pending snapshot returned below
+    if (nwCapSendSig(hit) !== sig) return null; // edited while the document lookup was running; the next send uses the new words
+    const prior = hit.delivery;
+    const delivery = { ...candidate, ...(prior ? { doc: prior.doc, ...(prior.pasteDoc ? { pasteDoc: prior.pasteDoc } : {}), previousParas: prior.paras.slice(), ...(prior.paste || prior.previousPaste ? { previousPaste: (prior.paste || prior.previousPaste).slice() } : {}) } : {}) };
+    delete delivery.done;
+    const send = hit.send && hit.send.sig === sig ? hit.send : { sig, paras: delivery.paras.slice(), paste: delivery.paste ? delivery.paste.slice() : null, tz: delivery.tz };
+    return { ...hit, ...(me ? { dev: me } : {}), send, delivery };
+  });
+  const hit = r && r.capture;
+  nwCapRemember(hit, mk);
+  if (!nwCapCanSend(hit, me) || !hit.delivery || hit.delivery.done) return null;
+  return { capture: { ...hit, storageMonth: mk }, delivery: hit.delivery };
+}
+async function nwCapDeliveryFinish(c, delivery, pasteLink) {
+  const mk = c.storageMonth || nwCapMonth(c);
+  const r = await window.storage.updateCapture(nwCapKey(mk), c.id, hit => {
+    if (!nwCapCanSend(hit, nwCapMe()) || nwCapIsConf(hit)) return null;
+    const active = hit.delivery;
+    if (!active || active.sig !== delivery.sig || active.doc.id !== delivery.doc.id || JSON.stringify(active.paras) !== JSON.stringify(delivery.paras)) return null;
+    const same = nwCapSendSig(hit) === delivery.sig, out = { ...hit, delivery: { ...active, done: true }, sentDoc: delivery.doc };
+    delete out.delivery.previousParas;
+    if (delivery.paste) delete out.delivery.previousPaste;
+    if (delivery.paste) delete out.sentParas; else out.sentParas = delivery.paras.slice();
+    out.pasted = !!delivery.paste;
+    if (!delivery.paste) delete out.pasteLink;
+    if (pasteLink) out.pasteLink = pasteLink;
+    if (same && !hit.deleted) { out.status = 'sent'; out.sentAt = new Date().toISOString(); delete out.send; }
+    else { out.status = 'device'; if (out.madeOn && out.dev === 'NW Inbox') { out.dev = out.madeOn; delete out.madeOn; delete out.claimedAt; } }
+    return out;
+  });
+  nwCapRemember(r && r.capture, mk);
+  return r && r.capture;
+}
+async function nwCapDeliveryCheck(c, delivery) {
+  const mk = c.storageMonth || nwCapMonth(c);
+  const r = await window.storage.updateCapture(nwCapKey(mk), c.id, () => null), hit = r && r.capture;
+  const d = hit && hit.delivery;
+  if (!nwCapCanSend(hit, nwCapMe()) || nwCapIsConf(hit) || !d || d.sig !== delivery.sig || d.doc.id !== delivery.doc.id || JSON.stringify(d.paras) !== JSON.stringify(delivery.paras)) throw new Error('This capture changed hands or was removed while sending; its saved delivery is left for the current writer.');
+}
 // The captures this device sends: its own (and its confidential: captures), oldest first, so the newest ends up on top.
 const nwCapMine = () => { const me = nwCapMe(); return nwCaptures().filter(c => c.status === 'device' && (c.onlyHere || !c.dev || c.dev === me)); };
 // ── Editing a capture that is already in the Brain Dump Doc (Nov 30; his Nov 29, 1:15 PM ask) ──
@@ -15040,22 +15294,26 @@ async function nwDumpDocOf(c) {
   const f = (res.files || [])[0];
   return f ? { id: f.id, name: f.name } : { missing: title };
 }
-// Returns { changed: true } or { changed: false, why }. Throws only when Google could not be reached or refused.
-async function nwDumpEditDoc(c) {
-  const { from, to } = c.docEdit;
+// A marked capture is found by identity, then checked against its last written words. Older unmarked captures still require one
+// unambiguous, consecutive match. Both an explicit edit and a waiting delivery changed during a retry use this same guarded plan.
+function nwDumpEditPlan(doc, from, to, mark = null) {
   if (!to.length) return { changed: false, why: 'the edit has no lines' };
-  const f = await nwDumpDocOf(c);
-  if (f.missing) return { changed: false, why: `the Doc it was sent to ("${f.missing}") was not found` };
-  for (let tries = 0; tries < 3; tries++) {
-    const doc = await nwDumpRead(f.id);
-    const list = nwDocParaList(doc);
-    const pos = [];
+  const list = nwDocParaList(doc), ranges = mark ? nwDumpMarkedRanges(doc, mark) : [];
+  let pos = [];
+  if (ranges.length) {
+    if (ranges.length !== 1) return { changed: false, why: 'this capture has more than one marked range in the Doc' };
+    const r = ranges[0];
+    pos = list.filter(p => p.start >= r.startIndex && p.end - 1 <= r.endIndex);
+    if (!pos.length || pos[0].start !== r.startIndex || pos[pos.length - 1].end - 1 !== r.endIndex || pos.length !== from.length || pos.some((p, i) => p.text !== from[i])) return { changed: false, why: 'the marked capture no longer has the exact words the app last wrote (it may have been changed in the Doc)' };
+  } else {
     for (const t of from) {
       const hits = list.filter(p => p.text === t);
       if (!hits.length) return { changed: false, why: 'no paragraph in the Doc has the exact words and time stamp the app wrote (it may have been changed in the Doc)' };
       if (hits.length > 1) return { changed: false, why: `${hits.length} paragraphs in the Doc have these exact words and time stamp, so the app cannot tell which one it wrote` };
       pos.push(hits[0]);
     }
+  }
+  if (!pos.length) return { changed: false, why: 'the capture has no saved paragraphs to identify' };
     // Next to each other: no other element between them (n), and no gap in the Doc's own positions (start = the end of the one before).
     if (pos.some((p, i) => p.n !== pos[0].n + i || (i > 0 && p.start !== pos[i - 1].end))) return { changed: false, why: 'its lines are no longer next to each other in the Doc' };
     // Nothing but text is ever cut: a paragraph that is deleted or rewritten must hold only text (no photo or other item added in the Doc).
@@ -15078,15 +15336,52 @@ async function nwDumpEditDoc(c) {
       if (pos[i].end - 1 > pos[i].start) requests.push({ deleteContentRange: { range: { startIndex: pos[i].start, endIndex: pos[i].end - 1 } } });
       if (to[i]) requests.push({ insertText: { location: { index: pos[i].start }, text: to[i] } });
     }
-    if (!requests.length) return { changed: true };
+    if (!requests.length) return { changed: true, requests: [], removed: 0, bodyStart: pos[0].start };
+    // Renew the range after changing the text; a whole-text replacement can otherwise collapse the old range.
+    if (mark) {
+      [...new Set(ranges.map(r => r.namedRangeId).filter(Boolean))].forEach(id => requests.unshift({ deleteNamedRange: { namedRangeId: id } }));
+      requests.push({ createNamedRange: { name: mark, range: { startIndex: pos[0].start, endIndex: pos[0].start + to.join('\n').length } } });
+    }
+    return { changed: true, requests, removed: Math.max(0, from.length - to.length), bodyStart: pos[0].start };
+}
+// Returns { changed: true } or { changed: false, why }. Throws only when Google could not be reached or refused.
+async function nwDumpEditDoc(c) {
+  const { from, to } = c.docEdit;
+  if (!to.length) return { changed: false, why: 'the edit has no lines' };
+  const f = await nwDumpDocOf(c);
+  if (f.missing) return { changed: false, why: `the Doc it was sent to ("${f.missing}") was not found` };
+  for (let tries = 0; tries < 3; tries++) {
+    const doc = await nwDumpRead(f.id);
+    const mark = c.id ? nwDumpCaptureMark(c.id) : null;
+    if (mark && nwDumpMarkedRanges(doc, mark).length && nwDumpEditPlan(doc, to, to, mark).changed) return { changed: true, removed: Math.max(0, from.length - to.length) };
+    const plan = nwDumpEditPlan(doc, from, to, mark);
+    if (!plan.changed || !plan.requests.length) return plan;
     try {
-      await nwGFetch(`https://docs.googleapis.com/v1/documents/${f.id}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests, writeControl: { requiredRevisionId: doc.revisionId } }) });
-      return { changed: true, removed: Math.max(0, from.length - to.length) };
+      await nwGFetch(`https://docs.googleapis.com/v1/documents/${f.id}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: plan.requests, writeControl: { requiredRevisionId: doc.revisionId } }) });
+      return { changed: true, removed: plan.removed };
     } catch (e) {
       if (!(e.status === 400 && /revision|precondition/i.test(`${e.message} ${JSON.stringify(e.body || {})}`))) throw e;
     }
   }
   throw Object.assign(new Error('The Brain Dump changed while sending, three times. Nothing was changed; it is tried again later.'), { code: 'stale' });
+}
+async function nwCapDocEditFinish(c, d, result) {
+  const doneAt = new Date().toISOString();
+  if (!result.changed || c.onlyHere) return nwCapMark(c, result.changed ? { sentParas: d.to, docEdit: { ...d, status: 'sent', doneAt, ...(result.removed ? { removed: result.removed } : {}) } } : { docEdit: { ...d, status: 'not-changed', why: result.why, doneAt } });
+  const mk = c.storageMonth || nwCapMonth(c);
+  const r = await window.storage.updateCapture(nwCapKey(mk), c.id, hit => {
+    if (hit.deleted || nwCapIsConf(hit)) return null;
+    const out = { ...hit, sentParas: d.to.slice() }, latest = hit.docEdit;
+    if (hit.delivery && hit.delivery.done && hit.sentDoc && hit.delivery.doc.id === hit.sentDoc.id) {
+      out.delivery = { ...hit.delivery, sig: nwCapSendSig(c), paras: d.to.slice() };
+      delete out.delivery.previousParas;
+    }
+    if (latest && latest.at === d.at && JSON.stringify(latest.to) === JSON.stringify(d.to)) out.docEdit = { ...latest, status: 'sent', doneAt, ...(result.removed ? { removed: result.removed } : {}) };
+    else if (latest && latest.status === 'waiting') out.docEdit = { ...latest, from: d.to.slice() };
+    return out;
+  });
+  nwCapRemember(r && r.capture, mk);
+  return r && r.where;
 }
 // Saves an edit of a capture (its words, tags, whose words, date and time). For a sent one, the Doc edit waits on the capture
 // and is sent at once when online and signed in. Returns what nwCapMark returns ('cloud' | 'device-only'); throws if not stored.
@@ -15096,6 +15391,9 @@ async function nwCapEdit(c0, next) {
   const at = new Date().toISOString();
   const before = { text: c.text, tag: c.tag || '', words: c.words || '', ...(c.taskSplit ? { taskSplit: c.taskSplit } : {}), ...(c.happenedAt ? { happenedAt: c.happenedAt } : {}), ...(c.day ? { day: c.day } : {}) };
   const patch = { ...next, edits: [...(c.edits || []), { at, from: before }] };
+  // An explicit edit can happen on another device or while the NW Inbox owns the send. Keep its NEW payload beside the pinned
+  // earlier delivery, so finishing that delivery never discards this edit and the next send can replace its own marked paragraphs.
+  if (c.status === 'device' && !c.onlyHere) { const after = { ...c, ...next }; nwCapSendPrep(after, nwCapMe(), true); patch.send = after.send; }
   // What the app wrote to the Doc is kept the first time, so a later edit still looks for those words, not the edited ones.
   if (c.status === 'sent' && !Array.isArray(c.sentParas) && !c.pasted) patch.sentParas = nwCapSentParas(c);
   if (c.status === 'sent') {
@@ -15173,31 +15471,34 @@ function nwDumpSendWaiting() {
     // A capture that has waited 4 minutes or more may have been taken by the NW Inbox (it sends what has waited 5): read the list again first.
     if (nwGoogleOnline() && nwCapMine().some(c => !c.onlyHere && Date.now() - Math.max(Number(c.u) || 0, Date.parse(c.at) || 0) > 4 * 60000)) { await nwCapReady(true).catch(() => {}); await nwCapChain; }
     let sent = 0, error = '', doc = null;
-    for (const c of nwCapMine()) {
+    for (const original of nwCapMine()) {
       try {
-        const when = new Date(c.happenedAt || c.at);
-        const shape = nwDumpShape(c.text, c.tag, when, c.words, c.cascade, nwCapOne(c));
+        let c = original;
         if (nwCapIsConf(c)) {
+          const shape = nwDumpShape(c.text, c.tag, new Date(c.happenedAt || c.at), c.words, c.cascade, nwCapOne(c));
           // All of it to the Confidential doc; nothing, not even a pointer line, in the main Brain Dump.
           const confParas = shape.paste ? shape.paste.paras : shape.paras;
-          const w = await nwDumpAdd(confParas, new Date(), { conf: true });
+          const w = await nwDumpAdd(confParas, new Date(), { conf: true, captureId: c.id });
           doc = { title: w.title, fallback: false };
           await nwCapMarkSent(c, w, confParas).catch(() => {});
           sent++;
           continue;
         }
-        if (shape.paste && !c.pasted) {
+        const claim = await nwCapDeliveryStart(c);
+        if (!claim) continue;
+        c = claim.capture;
+        const delivery = claim.delivery;
+        let pasteLink = null;
+        if (delivery.paste) {
           // The full text first (once), under its own heading, then the pointer line in the Brain Dump, linked to that
           // heading (Nov 30, his Nov 29, 1:21 PM ask: from the pointer in Google Docs he could not get to the text).
-          const pw = await nwDumpAdd(shape.paste.paras, new Date(), { paste: true, firstHeading: 'HEADING_3', once: true });
-          c.pasted = true;
-          c.pasteLink = await nwPasteLink(pw.id, shape.paste.paras[0]).catch(() => null);
-          await nwCapMark(c, { pasted: true, ...(c.pasteLink ? { pasteLink: c.pasteLink } : {}) }).catch(() => {});
+          const pw = await nwDumpAdd(delivery.paste, new Date(), { paste: true, firstHeading: 'HEADING_3', captureId: c.id, doc: delivery.pasteDoc, previousParas: delivery.previousPaste, beforeWrite: () => nwCapDeliveryCheck(c, delivery) });
+          pasteLink = await nwPasteLink(pw.id, delivery.paste[0]).catch(() => null);
         }
         let w = null;
-        if (shape.paras.length) { w = await nwDumpAdd(shape.paras, new Date(), { day: c.day || null, link: shape.paste && c.pasteLink ? c.pasteLink : null, once: true }); doc = { title: w.title, fallback: w.fallback }; }
-        await nwCapMarkSent(c, w, shape.paste ? null : shape.paras).catch(() => {});
-        sent++;
+        if (delivery.paras.length) { w = await nwDumpAdd(delivery.paras, new Date(), { day: delivery.day || null, link: pasteLink, captureId: c.id, doc: delivery.doc, previousParas: delivery.previousParas, beforeWrite: () => nwCapDeliveryCheck(c, delivery) }); doc = { title: w.title, fallback: w.fallback }; }
+        const finished = await nwCapDeliveryFinish(c, delivery, pasteLink);
+        if (finished && finished.status === 'sent' && nwCapSendSig(finished) === delivery.sig) sent++;
       } catch (e) { error = nwGErr(e, 'Docs'); break; }
     }
     // Edits of captures already in the Doc (Nov 30), waiting on this device: each changes its own paragraphs, or says why not.
@@ -15205,8 +15506,8 @@ function nwDumpSendWaiting() {
     if (!error) for (const c of nwCapEditsMine()) {
       try {
         const r = await nwDumpEditDoc(c);
-        const d = c.docEdit, doneAt = new Date().toISOString();
-        await nwCapMark(c, r.changed ? { sentParas: d.to, docEdit: { ...d, status: 'sent', doneAt, ...(r.removed ? { removed: r.removed } : {}) } } : { docEdit: { ...d, status: 'not-changed', why: r.why, doneAt } });
+        const d = c.docEdit;
+        await nwCapDocEditFinish(c, d, r);
         edited++;
       } catch (e) { error = nwGErr(e, 'Docs'); break; }
     }

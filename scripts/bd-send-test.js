@@ -29,12 +29,12 @@ const send = (env) => env.run('(function () { return JSON.stringify(nwiBdSendRun
 function partSend() {
   console.log('\n[39. The NW Inbox writes its own Brain Dump lines, under the memo\'s day, and marks them sent]');
   {
-    const env = env0([cap(), cap({ id: 'd_vtest2', text: 'TEST the bus will be late', tag: 'predict:', at: '2026-11-29T18:05:00.000Z', day: '2026-11-29' }),
+    const env = withDocsApi(env0([cap(), cap({ id: 'd_vtest2', text: 'TEST the bus will be late', tag: 'predict:', at: '2026-11-29T18:05:00.000Z', day: '2026-11-29' }),
       cap({ id: 'd_app1', text: 'TEST typed in the app', tag: 'note:', dev: 'iPhone Safari k3f9' }),
-      cap({ id: 'd_sent1', text: 'TEST already sent', status: 'sent', dev: 'Mac Safari lxws' })]);
+      cap({ id: 'd_sent1', text: 'TEST already sent', status: 'sent', dev: 'Mac Safari lxws' })]));
     const r = JSON.parse(send(env));
     const bd = env.bdTexts();
-    ok(r.sent === 2, 'two waiting NW Inbox lines sent → ' + JSON.stringify(r));
+    ok(r.sent === 2 && !r.problems.length, 'two waiting NW Inbox lines sent without a delivery problem → ' + JSON.stringify(r));
     ok(bd[4] === "joy: TEST garlic bread with Corky · with Corky (from Nikhil's World, 3:45 PM)" && bd[3] === 'Thursday, Nov 26, 2026', "the joy goes right under its own day's heading, in the app's exact shape and stamp (the memo's time) → " + JSON.stringify(bd));
     ok(bd[1] === "predict: TEST the bus will be late (from Nikhil's World, 9:05 AM)" && bd[0] === 'Sunday, Nov 29, 2026', "the prediction goes under today's heading");
     ok(!bd.some(x => /TEST typed in the app|TEST already sent/.test(x)), 'a capture made in the app (it has a device) and one already sent are left alone');
@@ -119,7 +119,10 @@ function withDocsApi(env) {
   const rest = (d) => {
     d.rev = d.rev || 1;
     const named = {};
-    (d.named || []).filter(n => d.children.includes(n.r)).forEach(n => { const L = layout(d).find(x => x.r === n.r); (named[n.name] = named[n.name] || { name: n.name, namedRanges: [] }).namedRanges.push({ name: n.name, ranges: [{ startIndex: L.start, endIndex: L.end - 1 }] }); });
+    (d.named || []).filter(n => d.children.includes(n.first || n.r) && d.children.includes(n.last || n.r)).forEach(n => {
+      const L = layout(d), first = L.find(x => x.r === (n.first || n.r)), last = L.find(x => x.r === (n.last || n.r));
+      (named[n.name] = named[n.name] || { name: n.name, namedRanges: [] }).namedRanges.push({ name: n.name, ranges: [{ startIndex: first.start + (n.startOffset || 0), endIndex: n.endOffset == null ? last.end - 1 : last.start + n.endOffset }] });
+    });
     return { documentId: d.id, title: d.name, revisionId: 'rev' + d.rev, namedRanges: named, body: { content: [{ startIndex: 0, endIndex: 1, sectionBreak: {} }].concat(layout(d).map(({ r, start, end }) => {
       if (/^HEADING/.test(r.heading)) r.hid = r.hid || 'h.t' + (hid++);
       return { startIndex: start, endIndex: end, paragraph: { paragraphStyle: Object.assign({ namedStyleType: toRest[r.heading] || 'NORMAL_TEXT' }, r.hid ? { headingId: r.hid } : {}), elements: [{ textRun: { content: r.text + '\n' } }] } };
@@ -133,15 +136,27 @@ function withDocsApi(env) {
       const made = pieces.slice(0, -1).map(t => ({ text: t, heading: hit.r.heading, attrs: {}, doc: d }));
       hit.r.text = pieces[pieces.length - 1];
       d.children.splice(k, 0, ...made);
+    } else if (q.deleteContentRange) {
+      const { startIndex: a, endIndex: b } = q.deleteContentRange.range, L = layout(d);
+      const first = L.find(x => a >= x.start && a < x.end), last = L.find(x => b > x.start && b <= x.end);
+      if (!first || !last || b > last.end - 1) throw new Error('fake Docs: unsupported deletion boundary');
+      first.r.text = first.r.text.slice(0, a - first.start) + last.r.text.slice(b - last.start);
+      const i = d.children.indexOf(first.r), j = d.children.indexOf(last.r);
+      d.children.splice(i + 1, j - i);
     } else if (q.updateParagraphStyle) {
       const { startIndex: a, endIndex: b } = q.updateParagraphStyle.range;
       layout(d).forEach(x => { if (x.start < b && x.end > a) { x.r.heading = fromRest[q.updateParagraphStyle.paragraphStyle.namedStyleType]; if (!/^HEADING/.test(x.r.heading)) delete x.r.hid; } });
     } else if (q.updateTextStyle) {
-      const { startIndex: a } = q.updateTextStyle.range, x = layout(d).find(y => a >= y.start && a < y.end);
-      x.r.link = q.updateTextStyle.textStyle.link.url;
+      const { startIndex: a, endIndex: b } = q.updateTextStyle.range;
+      layout(d).filter(x => x.start < b && x.end > a).forEach(x => {
+        if (q.updateTextStyle.textStyle.link) x.r.link = q.updateTextStyle.textStyle.link.url; else delete x.r.link;
+      });
     } else if (q.createNamedRange) {
-      const a = q.createNamedRange.range.startIndex, x = layout(d).find(y => a >= y.start && a < y.end);
-      d.named = d.named || []; d.named.push({ name: q.createNamedRange.name, r: x.r });
+      const { startIndex: a, endIndex: b } = q.createNamedRange.range, L = layout(d);
+      const first = L.find(y => a >= y.start && a < y.end), last = L.find(y => b > y.start && b <= y.end);
+      d.named = d.named || []; d.named.push({ name: q.createNamedRange.name, r: first.r, first: first.r, last: last.r, startOffset: a - first.start, endOffset: b - last.start });
+    } else if (q.deleteNamedRange) {
+      d.named = (d.named || []).filter(n => n.name !== q.deleteNamedRange.name);
     } else throw new Error('fake Docs API: request not handled ' + JSON.stringify(q));
   };
   const base = env.route;
@@ -158,6 +173,7 @@ function withDocsApi(env) {
     if (c.body.writeControl && c.body.writeControl.requiredRevisionId !== 'rev' + d.rev) return { code: 400, body: { error: { code: 400, message: 'The required revision ID does not match the latest revision.', status: 'FAILED_PRECONDITION' } } };
     c.body.requests.forEach(q => apply(d, q));
     d.rev++;
+    env.drive.files[d.id].updated = new Date(new Date(NOW).getTime() + d.rev * 1000);
     return { code: 200, body: { documentId: d.id, writeControl: { requiredRevisionId: 'rev' + d.rev } } };
   };
   return env;
@@ -174,6 +190,12 @@ const appCap = (o = {}) => {
 };
 const appEnv = (list, opts) => withDocsApi(env0(list, opts));
 const LINE = "note: TEST saved on the phone (from Nikhil's World, 1:10 PM)";
+const appLine = (doc, text = LINE, id = 'd_app9') => {
+  const paragraph = { text, heading: 'NORMAL', attrs: {}, doc };
+  doc.children.splice(1, 0, paragraph);
+  doc.named = doc.named || []; doc.named.push({ name: 'nw-app:' + id, r: paragraph });
+  return paragraph;
+};
 
 function partApp() {
   console.log('\n[40. Entries saved in the app on any device: the NW Inbox adds them after 5 minutes, once]');
@@ -196,14 +218,14 @@ function partApp() {
   {
     console.log('\n[40b. Its device wrote the line a moment before: not written twice]');
     const env = appEnv([appCap()]);
-    env.bd.children.splice(1, 0, { text: LINE, heading: 'NORMAL', attrs: {}, doc: env.bd });
+    appLine(env.bd);
     send(env);
     ok(env.bdTexts().filter(x => x === LINE).length === 1 && caps(env)[0].status === 'sent', 'one line, marked sent');
   }
   {
     console.log('\n[40c. Its device writes the line between the read and the write: the write is refused, read again, and not added]');
     const env = appEnv([appCap()]);
-    env.beforeWrite = (d) => { d.children.splice(1, 0, { text: LINE, heading: 'NORMAL', attrs: {}, doc: d }); d.rev = (d.rev || 1) + 1; };
+    env.beforeWrite = (d) => { appLine(d); d.rev = (d.rev || 1) + 1; };
     send(env);
     ok(env.bdTexts().filter(x => x === LINE).length === 1 && caps(env)[0].status === 'sent', 'one line, marked sent → ' + JSON.stringify(env.bdTexts()));
   }
@@ -236,7 +258,7 @@ function partApp() {
     ok(caps(env).find(x => x.id === 'd_stale9').status === 'device' && caps(env).find(x => x.id === 'd_stale9').dev === 'iPhone Safari k3f9', 'the changed one still waits for its own device');
   }
   {
-    console.log('\n[40f. An entry from before this change (no send) whose words were added to the Brain Dump by hand: marked sent, nothing written]');
+    console.log('\n[40f. An entry from before this change: equal words added by hand are not proof this capture was delivered]');
     const old = appCap({ id: 'd_hand9', text: 'TEST wrong: left the lock at the station, a long line typed in the app', tag: 'wrong:', send: null, dev: 'Linux Chrome zk0f' });
     const notThere = appCap({ id: 'd_wait9', text: 'TEST nobody added this one anywhere yet', send: null });
     const env = appEnv([old, notThere]);
@@ -244,7 +266,7 @@ function partApp() {
     const before = env.bdTexts().length;
     send(env);
     const c = caps(env).find(x => x.id === 'd_hand9');
-    ok(c.status === 'sent' && c.foundInDoc === true && c.dev === 'Linux Chrome zk0f' && c.sentDoc.id === env.bd.id && env.bdTexts().length === before, 'marked sent (found in the doc), not written again → ' + JSON.stringify(c));
+    ok(c.status === 'device' && !c.foundInDoc && c.dev === 'Linux Chrome zk0f' && env.bdTexts().length === before, 'kept waiting, nothing written: equal words cannot identify its capture or date → ' + JSON.stringify(c));
     ok(caps(env).find(x => x.id === 'd_wait9').status === 'device', 'one not in the doc keeps waiting for its device, unwritten');
   }
   {
@@ -263,7 +285,7 @@ function partApp() {
     console.log('\n[40h. Claimed in a run that stopped before it was marked sent: finished next run, once]');
     const c0 = appCap(); c0.dev = 'NW Inbox'; c0.madeOn = 'iPhone Safari k3f9'; c0.claimedAt = '2026-11-29T22:20:00.000Z';
     const env = appEnv([c0]);
-    env.bd.children.splice(1, 0, { text: LINE, heading: 'NORMAL', attrs: {}, doc: env.bd });
+    appLine(env.bd);
     send(env);
     ok(caps(env)[0].status === 'sent' && env.bdTexts().filter(x => x === LINE).length === 1, 'marked sent, not written twice');
     console.log('\n[40i. Claimed, then changed in the app before it was sent: given back to its device]');
@@ -274,14 +296,166 @@ function partApp() {
     ok(g.status === 'device' && g.dev === 'iPhone Safari k3f9' && !g.madeOn && !env2.bdTexts().some(x => /TEST changed/.test(x)), 'its device sends the new words → ' + JSON.stringify(g));
   }
   {
-    console.log('\n[40j. The month\'s entry list is split (over 900,000 bytes): the line is written once, the device marks it sent]');
+    console.log('\n[40j. The month\'s entry list is split (over 900,000 bytes): leave it for the app rather than write without a receipt]');
     const env = appEnv([]);
     const value = { month: '2026_11', entries: [appCap()] };
     env.fs.dump_captures_2026_11 = { fields: { key: { stringValue: 'dump:captures:2026_11' }, split: { mapValue: { fields: { pieces: { arrayValue: { values: [{ stringValue: 'dump_captures_2026_11__piece0' }] } } } } }, updatedAt: { timestampValue: '2026-11-29T22:10:00Z' } }, updateTime: 't900' };
     env.fs.dump_captures_2026_11__piece0 = { fields: { value: { stringValue: JSON.stringify(value) } }, updateTime: 't901' };
     send(env); send(env);
-    ok(env.bdTexts().filter(x => x === LINE).length === 1, 'written once, over two runs → ' + JSON.stringify(env.bdTexts()));
+    ok(!env.bdTexts().includes(LINE) && env.logRows().some(row => /cannot save a delivery receipt/.test(row[5])), 'left pending over two runs, with an explicit log reason → ' + JSON.stringify(env.bdTexts()));
     ok(env.fs.dump_captures_2026_11.updateTime === 't900' && !env.fsWrites.some(w => /dump_captures/.test(w.id)), 'the split list is never written (only the app writes split docs)');
+  }
+}
+
+// Interleavings missing from the original tests: the user edits during a send, the final status write fails, or another writer
+// pins a different destination while this writer is reading Drive. These use the same mocked APIs and updateTime preconditions.
+function partAppSafety() {
+  const edit = (env, text, tag = 'task:') => {
+    const value = env.fsVal('dump_captures_2026_11'), c = value.entries[0];
+    c.text = text; c.tag = tag; c.u = Date.parse(NOW);
+    c.send = { sig: sigOf(c), paras: [`${tag ? tag + ' ' : ''}${text} (from Nikhil's World, 1:10 PM)`], paste: null, tz: 'America/Anchorage' };
+    env.fsPut('dump_captures_2026_11', value);
+    return c.send.paras[0];
+  };
+  const failSentMarks = env => {
+    const base = env.route;
+    env.failSent = true;
+    env.route = call => {
+      const value = call.body && call.body.fields && call.body.fields.value;
+      if (env.failSent && /firestore/.test(call.url) && value && JSON.parse(value.stringValue).entries?.some(c => c.status === 'sent')) return { code: 500, body: { error: { message: 'TEST final status write unavailable' } } };
+      return base(call);
+    };
+  };
+  console.log('\n[42. Capture identity, immutable delivery receipts and edits during delivery]');
+  {
+    const yesterday = appCap({ id: 'd_yesterday', at: '2026-11-28T22:10:00.000Z', happenedAt: '2026-11-28T22:10:00.000Z', u: 1, day: '2026-11-28' });
+    const today = appCap({ id: 'd_today', day: '2026-11-29' });
+    const env = appEnv([yesterday, today]);
+    send(env);
+    ok(env.bdTexts().filter(text => text === LINE).length === 2 && caps(env).every(c => c.status === 'sent'), 'same words and clock time on different days remain two captures, both delivered');
+    ok(['nw-app:d_yesterday', 'nw-app:d_today'].every(name => env.bd.named.some(n => n.name === name)), 'each occurrence has its own identity marker');
+    send(env);
+    ok(env.bdTexts().filter(text => text === LINE).length === 2, 'retrying those distinct captures adds neither twice');
+  }
+  {
+    const env = appEnv([appCap()]); let latest;
+    env.beforeWrite = () => { latest = edit(env, 'TEST edited during the Docs write'); };
+    send(env);
+    const pending = caps(env)[0];
+    ok(pending.status === 'device' && pending.send.sig === sigOf(pending) && pending.delivery.done && pending.delivery.paras[0] === LINE, 'an edit with a fresh valid send payload is still pending after the old snapshot was written');
+    env.advance(6 * 60000); send(env);
+    ok(caps(env)[0].status === 'sent' && env.bdTexts().includes(latest) && !env.bdTexts().includes(LINE), 'the next run replaces the exact old capture by identity, then marks the new revision sent');
+    ok(env.bd.named.filter(n => n.name === 'nw-app:d_app9').length === 1, 'replacement keeps exactly one capture marker');
+  }
+  {
+    const env = appEnv([appCap()]), base = env.route; let edited = false, latest;
+    env.route = call => {
+      const m = DOCS_RE.exec(call.url);
+      if (!edited && m && !m[2] && caps(env)[0].dev !== 'NW Inbox') { edited = true; latest = edit(env, 'TEST edited before the claim'); }
+      return base(call);
+    };
+    send(env);
+    ok(caps(env)[0].status === 'device' && !env.bdTexts().includes(LINE), 'an edit between the list read and claim invalidates the old signature; nothing stale is written');
+    env.advance(6 * 60000); send(env);
+    ok(caps(env)[0].status === 'sent' && env.bdTexts().includes(latest), 'the valid newer capture is sent on its next eligible run');
+  }
+  {
+    const env = appEnv([appCap()]), base = env.route; let edited = false, latest;
+    env.route = call => {
+      const value = call.body && call.body.fields && call.body.fields.value;
+      if (!edited && /firestore/.test(call.url) && value && JSON.parse(value.stringValue).entries?.some(c => c.status === 'sent')) {
+        edited = true; latest = edit(env, 'TEST edited before the sent CAS commits');
+      }
+      return base(call); // the fake rejects the now-stale updateTime; the real callback reruns against the new version
+    };
+    send(env);
+    ok(edited && caps(env)[0].status === 'device' && caps(env)[0].send.sig === sigOf(caps(env)[0]), 'an edit at final status commit survives the CAS retry and is not falsely marked sent');
+    env.advance(6 * 60000); send(env);
+    ok(caps(env)[0].status === 'sent' && env.bdTexts().includes(latest) && !env.bdTexts().includes(LINE), 'that finalization-race edit also reaches the same Doc once');
+  }
+  for (const change of ['deleted', 'confidential', 'owner']) {
+    const env = appEnv([appCap()]), base = env.route; let changed = false;
+    env.route = call => {
+      const m = DOCS_RE.exec(call.url);
+      if (!changed && m && !m[2] && caps(env)[0].dev === 'NW Inbox') {
+        changed = true;
+        const value = env.fsVal('dump_captures_2026_11'), c = value.entries[0];
+        if (change === 'deleted') c.deleted = true;
+        if (change === 'confidential') c.tag = 'confidential:';
+        if (change === 'owner') { c.dev = 'Mac Safari other'; delete c.madeOn; }
+        env.fsPut('dump_captures_2026_11', value);
+      }
+      return base(call);
+    };
+    send(env);
+    ok(changed && !env.bdTexts().includes(LINE) && caps(env)[0].status === 'device', change + ' changed after the claim: recheck stops the Docs write and sent mark');
+  }
+  {
+    const env = appEnv([appCap()]), base = env.route;
+    const other = env.newDoc('Brain Dump Nov 2026 part 2', ['']); let pinned = false;
+    env.route = call => {
+      const value = call.body && call.body.fields && call.body.fields.value;
+      if (!pinned && /firestore/.test(call.url) && value && JSON.parse(value.stringValue).entries?.some(c => c.delivery && !c.delivery.done)) {
+        pinned = true;
+        const latest = env.fsVal('dump_captures_2026_11'), c = latest.entries[0];
+        c.delivery = { sig: c.send.sig, doc: { id: env.bd.id, title: env.bd.name }, paras: c.send.paras.slice(), paste: null, tz: c.send.tz, day: c.day || null };
+        env.fsPut('dump_captures_2026_11', latest);
+      }
+      return base(call);
+    };
+    send(env);
+    ok(pinned && caps(env)[0].delivery.doc.id === env.bd.id && env.bdTexts().includes(LINE) && !other.children.some(p => p.text === LINE), 'a concurrent app transaction wins the route pin: the Inbox adopts it after its CAS retry instead of writing the newest part');
+  }
+  for (const rollover of ['part', 'month']) {
+    const env = appEnv([appCap()]);
+    if (rollover === 'part') env.props.BD_PART_CHARS = String(env.bdTexts().join('\n').length + 10);
+    failSentMarks(env);
+    const first = JSON.parse(send(env)), pinned = caps(env)[0].delivery;
+    ok(first.problems.length === 1 && pinned.doc.id === env.bd.id && !pinned.done && env.bdTexts().includes(LINE), rollover + ' rollover: a failed sent mark retains the original pending delivery receipt');
+    env.failSent = false;
+    env.advance(rollover === 'month' ? 2 * 86400000 : 15 * 60000);
+    send(env);
+    const copies = Object.values(env.docs).flatMap(d => d.children.filter(p => p.text === LINE));
+    ok(copies.length === 1 && caps(env)[0].status === 'sent' && caps(env)[0].sentDoc.id === env.bd.id, rollover + ' rollover: retry checks its original Doc, without adding a copy to the new Doc');
+  }
+  {
+    const env = appEnv([appCap()]); failSentMarks(env); send(env);
+    const latest = edit(env, 'TEST edited after an interrupted delivery');
+    env.failSent = false; env.advance(15 * 60000); send(env);
+    ok(caps(env)[0].status === 'device' && caps(env)[0].delivery.done && caps(env)[0].send.sig === sigOf(caps(env)[0]), 'retrying an interrupted old snapshot does not mistake its marker for delivery of a newer edit');
+    env.advance(6 * 60000); send(env);
+    ok(caps(env)[0].status === 'sent' && env.bdTexts().includes(latest) && !env.bdTexts().includes(LINE), 'the newer revision then replaces that marker safely, with no old copy left');
+  }
+  {
+    const env = appEnv([appCap()]); appLine(env.bd);
+    const p2 = env.newDoc('Brain Dump Nov 2026 part 2', ['']);
+    send(env);
+    ok(caps(env)[0].sentDoc.id === env.bd.id && !p2.children.some(p => p.text === LINE), 'an older device that lost the delivery receipt still recovers the same-ID marker in a previous part');
+  }
+  {
+    const env = appEnv([appCap()]);
+    env.beforeWrite = () => { edit(env, 'TEST edited while the Doc was sending'); };
+    send(env);
+    env.bd.children.find(p => p.text === LINE).text = 'TEST manually corrected directly in the Doc';
+    env.advance(6 * 60000);
+    const next = JSON.parse(send(env));
+    ok(caps(env)[0].status === 'device' && next.problems.length === 1 && env.bdTexts().includes('TEST manually corrected directly in the Doc'), 'a manual change to the marked content is not overwritten or falsely marked sent; it waits for review');
+  }
+  {
+    const body = Array.from({ length: 13 }, (_, i) => 'TEST old paste line ' + (i + 1));
+    const c = appCap({ id: 'd_paste_edit', text: body.join('\n'), tag: '' });
+    c.send = { sig: sigOf(c), paras: ['TEST old paste pointer'], paste: ['TEST paste heading', ...body], tz: 'America/Anchorage' };
+    const env = appEnv([c]);
+    env.beforeWrite = () => {
+      const value = env.fsVal('dump_captures_2026_11'), latest = value.entries[0];
+      latest.text = body.map(line => line.replace('old', 'new')).join('\n'); latest.u = Date.parse(NOW);
+      latest.send = { sig: sigOf(latest), paras: ['TEST new paste pointer'], paste: ['TEST revised paste heading', ...latest.text.split('\n')], tz: 'America/Anchorage' };
+      env.fsPut('dump_captures_2026_11', value);
+    };
+    send(env); env.advance(6 * 60000); const next = JSON.parse(send(env));
+    const pd = Object.values(env.docs).find(d => d.name === 'Brain Dump Pastes Nov 2026');
+    ok(!next.problems.length && caps(env)[0].status === 'sent' && pd.children.some(p => p.text === 'TEST new paste line 13') && !pd.children.some(p => p.text === 'TEST old paste line 13'), 'a long paste edited during delivery replaces its own whole marked range, including every paragraph');
+    ok(env.bdTexts().includes('TEST new paste pointer') && !env.bdTexts().includes('TEST old paste pointer') && pd.named.filter(n => n.name === 'nw-app-paste:d_paste_edit').length === 1, 'its main pointer is replaced and the paste keeps one stable identity marker');
   }
 }
 
@@ -354,6 +528,7 @@ function partDelete() {
 const only = process.argv[2];
 try { if (!only || only === 'all' || only === 'send') partSend(); } catch (e) { failures++; console.log('  ✗ send threw:', e.message); }
 try { if (!only || only === 'all' || only === 'app') partApp(); } catch (e) { failures++; console.log('  ✗ app threw:', e.stack); }
+try { if (!only || only === 'all' || only === 'safety') partAppSafety(); } catch (e) { failures++; console.log('  ✗ app safety threw:', e.stack); }
 try { if (!only || only === 'all' || only === 'docs') partDocs(); } catch (e) { failures++; console.log('  ✗ docs threw:', e.stack); }
 try { if (!only || only === 'all' || only === 'delete') partDelete(); } catch (e) { failures++; console.log('  ✗ delete threw:', e.message); }
 console.log(`\n${passes} passed, ${failures} failed`);

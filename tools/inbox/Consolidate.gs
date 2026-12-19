@@ -1229,14 +1229,12 @@ function nwcRunBrainDump_() {
     var m = nwiFmt_(d, 'MMM yyyy');
     if (done[m] || NWC.stop || nwcOut_()) return;
     done[m] = 1;
-    // Dec 18, 2026: a month can have parts (Voice.gs, nwiBrainDumpParts_). Each part is read that changed in the last 3 days, and always the
-    // newest part, so lines added to a part just before the next part was started are still read.
+    // Dec 19, 2026: read every part, including an older part never scanned or left incomplete during an outage. nwcBdDoc_ keeps
+    // paragraph hashes, so only unseen or changed text reaches the model; a file's age cannot prove that its text was processed.
     var parts = nwiBrainDumpParts_(d);
-    parts.forEach(function (p, i) {
+    parts.forEach(function (p) {
       if (NWC.stop || nwcOut_()) return;
-      var recent = true;
-      try { recent = Date.now() - p.file.getLastUpdated().getTime() < 3 * 86400000; } catch (e) { /* unknown: read it */ }
-      if (i === parts.length - 1 || recent) nwcBdDoc_(DocumentApp.openById(p.file.getId()));
+      nwcBdDoc_(DocumentApp.openById(p.file.getId()));
     });
   });
 }
@@ -1740,6 +1738,9 @@ function nwcJournalRecover_() {
     try {
       var wl = j.where && j.where.ledger, when = nwiFmt_(new Date(j.at), 'MMM d, h:mm a'), state = nwcWriteState_(L, wl);
       if (state === 'no') return; // nothing of it is in the Ledger: nothing to record
+      // A new task's journal intent has no row numbers yet. Only after every key and the write's proof have been validated, recover
+      // the current rows too, so a later ignore or change of kind can take back the addition. Corrections still resolve the keys again.
+      if (state === 'yes') wl.rows = wl.keys.map(function (k) { return nwcFindByKey_(L, k).row; });
       var tail = ' (written ' + when + '; its log status could not be saved then, so it was recorded at the start of the next run)';
       var unproven = 'check: a write to the Ledger (' + when + ') may have been made for this item, but what is in the Ledger cannot be shown to be that write; nothing is recorded as filed. Look at "' + ((wl && wl.task) || 'the task') + '" in the Ledger';
       if (j.mode === 'run') {

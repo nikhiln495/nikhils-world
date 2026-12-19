@@ -2227,6 +2227,84 @@ t('PB11 (item 11). a near match is a check row, never a silent skip, a duplicate
   ok(preds() === 1 && e3.rows().filter(r => r.Kind === 'prediction').some(r => r.Status === 'check' && /nearly the same words/.test(r.Went_To)), 'prediction: a near match is a check row, nothing added → ' + preds());
   ok(!/claude|codex/i.test(JSON.stringify([env.rows(), e2.rows(), e3.rows()])), 'no row names Claude or Codex');
 });
+// ───────────────────────── Dec 19, 2026: PR 51 recovery and older Brain Dump parts ─────────────────────────
+const recoveredAddition = (mode) => {
+  const env = cEnv({ dry: mode === 'replay' }).setup();
+  env.bucketList = [INBOX_BUCKET, SPARK, WEEK, DROPPED_BUCKET];
+  env.addMail({ id: 'recover-add-' + mode, from: 'Nikhil <me@x.com>', body: 'Note to self: call the plumber about the sink.' });
+  env.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink', confidence: mode === 'corrected' ? 0.4 : 0.9 })]);
+  if (mode !== 'run') {
+    env.go();
+    env.props.CONSOLIDATE_DRY_RUN = 'false';
+    if (mode === 'corrected') setCorrect(env, () => true, 'task');
+  }
+  env.sheetBreak = (c) => c.method === 'post' && (mode === 'run'
+    ? /Log!A1.*:append|Log%21A1.*:append/.test(c.url)
+    : /values:batchUpdate/.test(c.url) && (c.body.data || []).some(d => d.range === 'Log!H2'));
+  env.go(); env.sheetBreak = null;
+  ok(env.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber').length === 2 && /Call the plumber/.test(journalText(env)), mode + ': the task was added but its log save failed');
+  env.go();
+  return env;
+};
+t('R51C1. a recovered task addition can be ignored after a failed fresh, replay or correction log save', () => {
+  ['run', 'replay', 'corrected'].forEach(mode => {
+    const env = recoveredAddition(mode), r = env.rows().find(x => x.Kind === 'task'), plan = planOfRow(env, r);
+    eq(plan.where.ledger.rows, env.ledgerObjs().filter(x => x.Parent_Task === 'Call the plumber').map(x => x.row), mode + ': recovery retains the current row numbers alongside the keys');
+    // Shift every task down after recovery: undo still follows the keys, not the row numbers recovered above.
+    env.ledger().splice(1, 0, lrowCells({ Parent_Task: 'Another task', Step_Num: 'Step 1', Step_Action: 'Keep this one', Bucket: WEEK }));
+    setCorrect(env, x => x.Kind === 'task', 'ignore'); env.go();
+    const taskRows = env.ledgerObjs().filter(x => x.Parent_Task === 'Call the plumber');
+    ok(taskRows.length === 2 && taskRows.every(x => x.Bucket === DROPPED_BUCKET), mode + ': ignore drops every recovered task step');
+    ok(env.rows().find(x => x.Kind === 'task').Status === 'corrected', mode + ': the log reports corrected only after the take-back');
+    ok(env.ledgerObjs().find(x => x.Parent_Task === 'Another task').Bucket === WEEK, mode + ': the row inserted above is untouched');
+    const writes = env.ledgerWrites().length; env.go();
+    ok(env.ledgerWrites().length === writes, mode + ': a later run does not repeat the correction');
+  });
+});
+t('R51C2. a recovered addition supports a change of kind and refuses an ambiguous take-back', () => {
+  const env = recoveredAddition('corrected');
+  setCorrect(env, x => x.Kind === 'task', 'joy'); env.go();
+  ok(env.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber').every(r => r.Bucket === DROPPED_BUCKET), 'changing a recovered task correction to joy takes back the old task');
+  const r = env.rows().find(x => x.Kind === 'task'), plan = planOfRow(env, r);
+  ok(r.Status === 'corrected' && plan.corr.kind === 'joy' && plan.corr.filed === true, 'the new kind is filed and recorded');
+  const e2 = recoveredAddition('run');
+  const first = e2.ledgerObjs().find(x => x.Parent_Task === 'Call the plumber');
+  e2.ledger().push(lrowCells(first));
+  const before = JSON.stringify(e2.ledger()), writes = e2.ledgerWrites().length;
+  setCorrect(e2, x => x.Kind === 'task', 'ignore'); e2.go();
+  ok(JSON.stringify(e2.ledger()) === before && e2.ledgerWrites().length === writes, 'a key now matches two rows: no step of the task is changed');
+  ok(e2.rows().find(x => x.Kind === 'task').Status === 'check', 'an ambiguous take-back stays check, never corrected');
+});
+t('R51C3. an unread older Brain Dump part is processed after rollover even when unchanged for more than three days', () => {
+  const env = cEnv().setup();
+  env.setBd([{ h: 'Tuesday, Nov 24, 2026' }, "Note to self: call the plumber about the sink. (from Nikhil's World, 12:00 PM)"]);
+  env.drive.files[env.bd.id].updated = new Date('2026-11-24T22:00:00Z');
+  env.newDoc('Brain Dump Nov 2026 part 2', [{ text: TODAY, heading: 'HEADING1' }]);
+  env.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]);
+  env.go();
+  ok(env.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber').length === 2, 'the unread task in the older part reaches the Ledger');
+  ok(env.rows().filter(r => r.Kind === 'task' && r.Status === 'filed').length === 1, 'one filed log row records the task');
+  const calls = env.gemCalls.length, writes = env.ledgerWrites().length; env.go();
+  ok(env.gemCalls.length === calls && env.ledgerWrites().length === writes, 'paragraph state prevents another model call or another task on the next scan');
+});
+t('R51C4. an incomplete older Brain Dump part resumes after a multi-day outage without processing completed paragraphs twice', () => {
+  const env = cEnv({ now: '2026-11-24T22:30:00Z' }).setup();
+  env.setBd([{ h: 'Tuesday, Nov 24, 2026' }].concat(Array.from({ length: 9 }, (_, i) => "Remember batch entry number " + (i + 1) + ". (from Nikhil's World, 12:00 PM)")));
+  env.drive.files[env.bd.id].updated = new Date('2026-11-24T22:00:00Z');
+  env.gemMs = 300000; env.go(); // one eight-paragraph batch uses the run's time budget
+  ok(env.gemCalls.length === 1, 'the first run stops after one model call');
+  const state = env.tab('State').find(r => r.Key === env.bd.id);
+  ok(state && Number(state.Count) === 8, 'eight paragraphs are checkpointed, one remains unread');
+  env.newDoc('Brain Dump Nov 2026 part 2', [{ text: 'Saturday, Nov 28, 2026', heading: 'HEADING1' }]);
+  env.advance(4 * 86400000); env.gemMs = 0; env.go();
+  ok(env.gemCalls.length === 2, 'after four days and rollover, the remaining paragraph is processed');
+  const resumed = JSON.stringify(env.gemCalls[1] && env.gemCalls[1].body) || '';
+  ok((resumed.match(/Remember batch entry number/g) || []).length === 1, 'the resumed request contains only the remaining paragraph');
+  const complete = env.tab('State').find(r => r.Key === env.bd.id);
+  ok(complete && Number(complete.Count) === 9, 'all nine paragraphs are checkpointed');
+  env.go();
+  ok(env.gemCalls.length === 2, 'a later scan makes no repeated model call');
+});
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
 else {

@@ -37,6 +37,7 @@
 // Plus: index.html must not call api.anthropic.com directly (everything goes through the AI proxy), and must never
 // send tool_choice of type 'tool' or 'any'.
 // The live Firestore is never touched: every run uses an in-memory mock or fake Firestore.
+// PR 51 review regressions also run without a browser: conditional capture storage and delivery/marker races.
 const { spawnSync } = require('child_process');
 const fs = require('fs');
 const path = require('path');
@@ -44,6 +45,8 @@ const path = require('path');
 const dir = __dirname;
 const steps = [
   ['storage-layer check', ['storage-layer-check.js']],
+  ['capture storage: conditional claims, split lists and stale edits', ['capture-storage-test.js']],
+  ['capture delivery: identities, edits and interrupted retries', ['capture-delivery-test.js']],
   ['page load', ['p1-check.js']],
   ['screen scenarios', ['p1-test.js', 'all']],
   ['storage layer', ['storage-test.js', 'all']],

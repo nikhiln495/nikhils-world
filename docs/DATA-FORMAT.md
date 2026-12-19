@@ -359,21 +359,37 @@ needs to write it the same way, and the NW Inbox (`tools/inbox/BdSend.gs`, every
 Fields added (all optional):
 
 - `send: { sig, paras, paste?, tz }`, set by the app on every save of a capture that is still `device`, refreshed when the capture
-  changes. `paras` are the exact paragraphs the app would write (`nwDumpShape`, stamp included); `paste` is `{ title, paras }` for a
-  long capture (the Pastes doc's heading and text); `tz` is the device's time zone. `sig` is
+  changes. `paras` are the exact paragraphs the app would write (`nwDumpShape`, stamp included); `paste` is an array containing a
+  long capture's heading and full text for the Pastes doc; `tz` is the device's time zone. `sig` is
   `JSON.stringify([text, tag || '', happenedAt || at || '', words || '', !!cascade, taskSplit === 'one' && tag has 'task:'])`; when
   it no longer matches the capture (it was edited on a device with an older app), the NW Inbox does not use `send`.
 - `madeOn`: the device that made it, kept when the NW Inbox claims it (`dev` becomes `"NW Inbox"`, `claimedAt` the time). If the
   claim cannot finish, or the capture changes after it, `dev` goes back to `madeOn`.
-- `sentBy: "NW Inbox"` when the NW Inbox wrote it; `foundInDoc: true` when its words were already in the Brain Dump (written by
-  hand or by an older device) and it was only marked sent.
+- `delivery: { sig, doc: { id, title }, paras, paste, tz, day, pasteDoc?, previousParas?, previousPaste?, done? }` is the delivery
+  receipt (Dec 19 review). Before writing either Google Doc, the sender pins the destination and the exact capture version in a
+  conditional database write. A retry finishes that receipt in the same Docs, including across a part or month change. `done`
+  records delivery of that snapshot; it does not by itself mean a newer edit has been delivered. Completed receipts remain as
+  the destination and exact paragraph baseline for later edits. Ordinary app edits preserve the cloud receipt and an active claim.
+- `sentBy: "NW Inbox"` when the NW Inbox wrote it; `foundInDoc: true` when the same capture's identity marker and exact paragraphs
+  prove it was already delivered and it was only marked sent. Matching words alone do not establish delivery.
 
-Rules, so no line goes in twice: the NW Inbox waits until a capture is 5 minutes old (`BD_APP_WAIT_MINUTES`), claims it with a
-write that succeeds only if the doc is unchanged, and writes it with a hidden named range `nw-app:<id>`; it skips a capture whose
-named range, or whose every paragraph, is already in the doc. The device checks the same thing (every paragraph already there)
-before it writes, and reads the captures again before sending one that has waited over 4 minutes. A capture without `send`
-(made on an older app) is never written by the NW Inbox; it is only looked for in the doc (at most every 6 hours) and marked sent
-if its words are there. `confidential:` captures are never in this doc, so the NW Inbox never sees them.
+The NW Inbox waits until a capture is 5 minutes old (`BD_APP_WAIT_MINUTES`) and picks it up on its next run, normally within
+5–20 minutes when the timer and services are available. The app uses a Firestore transaction through `window.storage.updateCapture`
+for delivery transitions; the NW Inbox uses an update-time precondition. Both pin the same authoritative receipt before writing.
+The app's transaction also handles a split capture list by reading its manifest and pieces, validating them, and writing a new
+piece generation and manifest atomically. The NW Inbox leaves split or otherwise unwritable capture lists for the app, with a
+reason in the log; it never writes an app capture without first saving its receipt. Offline app saves still use the normal queue.
+
+Both writers use hidden named ranges `nw-app:<id>` for the main entry and `nw-app-paste:<id>` for its full paste. The marker is
+written atomically with its paragraphs. A retry verifies that marker's exact paragraphs; a legitimate new capture with identical
+words has a different id and is written separately. An edit replaces only its own marked paragraphs and only while they still
+match the delivered baseline. A manually changed or ambiguous range is left for review. Google Docs revision checks protect the
+read/write interval. The sent mark is conditional on the current capture still matching the delivered signature: a newer edit
+stays pending with its original destination and baseline.
+
+A capture without a usable `send` (made on an older app) is never newly written by the NW Inbox. It is checked at most every six
+hours and marked sent only when its own marker and exact paragraphs prove delivery. Unmarked manual copies remain waiting for
+review or their device; a matching phrase anywhere in a monthly Doc is not sufficient. `confidential:` captures stay on their device.
 
 ### Monthly docs and their parts (Dec 18, 2026)
 
@@ -388,7 +404,10 @@ his local time zone (Mon is the three-letter month: Jan, Feb, …, Dec). The one
 (no `part` means part 1). Write there, newest at the top, under today's heading. Never pick a doc named `Brain Dump Pastes …` or
 `Brain Dump Confidential …`, and do not make a doc yourself: the NW Inbox makes them. A line for an earlier day goes under that
 day's heading when it is in the current part, otherwise under today's heading. A reader looking for older text reads every part.
-The Pastes doc (`Brain Dump Pastes <Mon YYYY>`) has no parts.
+The Pastes doc (`Brain Dump Pastes <Mon YYYY>`) has no parts. This selection rule applies to a new delivery: an existing delivery
+receipt keeps its original destination for retries and edits. The consolidator checks every part in the months it already scans,
+including previously unread parts older than three days. Its paragraph hashes prevent repeated processing, and incomplete work
+resumes on a later run.
 
 ### Editing a sent capture (Nov 30, 2026)
 

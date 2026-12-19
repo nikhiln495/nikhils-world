@@ -112,6 +112,59 @@ const checks = {
     ok(cap.dev === 'Other Phone abcd' && cap.send && cap.send.sig === other.send.sig, "this device leaves another device's capture (and its send) alone");
     await finish(ctx, '4');
   },
+
+  async '5 dated captures'() {
+    console.log('\n[5. Equal words and clock times on different days remain separate; Mark DONE changes only its capture]');
+    const fake = G.makeGoogle({ doc: { title: 'Brain Dump Nov 2026', paras: [{ text: 'Sunday, Nov 29, 2026', style: 'HEADING_1' }, { text: 'TEST original words stay' }] } });
+    const ctx = await openPage({ now: NOW, fakeFirestore: seedCaps([]), token: true, google: fake.handler });
+    const { page } = ctx;
+    await wait(page, 2500);
+    const ids = await page.evaluate(async () => {
+      const first = window.nwBrainDump.add('TEST daily plant watering', 'task:', { happenedAt: '2026-11-29T19:00:00.000Z', day: '2026-11-29' });
+      await first.saved; await window.nwBrainDump.sendWaiting();
+      const second = window.nwBrainDump.add('TEST daily plant watering', 'task:', { happenedAt: '2026-11-30T19:00:00.000Z', day: '2026-11-30' });
+      await second.saved; await window.nwBrainDump.sendWaiting();
+      return [first.id, second.id];
+    });
+    ok(fake.doc.paras.filter(p => /TEST daily plant watering/.test(p.text)).length === 2, 'both days have their own paragraph, even with identical words and time');
+    ok(ids.every(id => fake.doc.namedRanges['nw-app:' + id]), 'each paragraph has its own stable capture marker');
+    await page.locator('[data-nw-quick="dump"]').click();
+    await wait(page, 800);
+    const row = page.locator('[data-nw-capture]').filter({ hasText: 'TEST daily plant watering' }).filter({ hasText: 'Nov 30' });
+    await row.getByRole('button', { name: 'Mark DONE', exact: true }).click();
+    await wait(page, 1600);
+    const c = (await cloud(page, 'dump_captures_2026_11')).entries.find(e => e.id === ids[1]);
+    ok(c.docEdit && c.docEdit.status === 'sent', 'the chosen dated capture is editable despite matching text on another day');
+    const tasks = fake.doc.paras.filter(p => /TEST daily plant watering/.test(p.text));
+    ok(tasks.length === 2 && tasks.filter(p => / - DONE$/.test(p.text)).length === 1, 'only one of the two captures was changed');
+    const marked = id => { const r = fake.doc.namedRanges['nw-app:' + id].namedRanges[0].ranges[0]; return fake.doc.paras.map(p => p.text + '\n').join('').slice(r.startIndex - 1, r.endIndex - 1); };
+    ok(!/ - DONE$/.test(marked(ids[0])) && / - DONE$/.test(marked(ids[1])), 'the Nov 30 marker is DONE; the Nov 29 marker still holds the unchanged text');
+    ok(c.delivery && c.delivery.done && JSON.stringify(c.delivery.paras) === JSON.stringify(c.sentParas), 'the successful edit updates its delivery baseline too');
+    await finish(ctx, '5');
+  },
+
+  async '6 stale capture save'() {
+    console.log('\n[6. A newer stale-device content save preserves the cloud delivery destination and active Inbox claim]');
+    const ctx = await openPage({ now: NOW, fakeFirestore: seedCaps([]) });
+    const { page } = ctx;
+    await wait(page, 2500);
+    const result = await page.evaluate(async () => {
+      const c = window.nwBrainDump.add('TEST stale-device original', 'task:'); await c.saved;
+      const key = 'dump:captures:2026_11', docId = 'dump_captures_2026_11';
+      const old = JSON.parse((await window.storage.get(key)).value);
+      const remote = window.__fakeDocs.get(docId), value = JSON.parse(remote.value), hit = value.entries.find(e => e.id === c.id);
+      hit.madeOn = hit.dev; hit.dev = 'NW Inbox'; hit.claimedAt = new Date().toISOString();
+      hit.delivery = { sig: hit.send.sig, doc: { id: 'TEST_PINNED_DOC', title: 'Brain Dump Nov 2026' }, paras: hit.send.paras.slice(), paste: null, tz: 'America/Anchorage' };
+      window.__fakeDocs.set(docId, { ...remote, value: JSON.stringify(value) });
+      const local = old.entries.find(e => e.id === c.id); local.text = 'TEST newer offline words'; local.u = Date.now() + 100;
+      await window.storage.set(key, JSON.stringify(old));
+      return JSON.parse(window.__fakeDocs.get(docId).value).entries.find(e => e.id === c.id);
+    });
+    ok(result.text === 'TEST newer offline words', 'the newer user words survive');
+    ok(result.delivery && result.delivery.doc.id === 'TEST_PINNED_DOC', 'the durable destination cannot be erased by the stale snapshot');
+    ok(result.dev === 'NW Inbox' && !!result.madeOn && !!result.claimedAt && result.status === 'device', 'the active Inbox claim stays in force');
+    await finish(ctx, '6');
+  },
 };
 
 async function main() {

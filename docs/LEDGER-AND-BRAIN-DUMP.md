@@ -102,9 +102,14 @@ Captures are kept through `window.storage` (`dump:captures:<YYYY_MM>`, see DATA-
 Offline they wait and go out, oldest first, when back online (if signed in); only the device that made a capture sends it.
 **Since Dec 18, 2026** the NW Inbox also sends them (every 15 minutes) when the device that made one has not after 5 minutes, so an
 entry reaches the Brain Dump even if that device is closed. The app writes what the NW Inbox needs on the capture (`send`, see
-`docs/DATA-FORMAT.md`), and both sides check that a line is not already in the doc before writing it. The waiting text in the list
+`docs/DATA-FORMAT.md`). Since the Dec 19 review, both sides save the delivery's exact version and destination before writing and
+identify it by its capture id, so separate daily entries with identical words remain separate. A retry uses the original Doc,
+and an edit made during sending stays pending until that newer text is delivered. The waiting text in the list
 says so: "saved · waiting to go in the Brain Dump doc (if this device cannot send it, the NW Inbox adds it after 5 minutes; it runs
-every 15 minutes)". `confidential:` captures still stay on the device that made them.
+every 15 minutes)". This means the next scheduled run after the five-minute wait, normally 5–20 minutes with working services.
+The NW Inbox leaves a split or otherwise unwritable capture list for the app and records the reason in its log. Older captures
+without delivery data are marked sent only with identity evidence; an unmarked manual copy needs review. `confidential:` captures
+still stay on the device that made them.
 
 ## Past Brain Dumps for What now? (Nov 4)
 

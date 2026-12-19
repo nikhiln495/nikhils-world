@@ -644,18 +644,28 @@ His ask: "why's it taking so much longer for things to go through to the brain d
 Brain Dump only from the device that saved it, the next time that device opened the app with Google connected. Now:
 
 - **The NW Inbox sends app entries too.** On every voice run (every 15 minutes) it writes any app entry that its own device has not
-  sent after 5 minutes, exactly as the app would (same words, same stamp, same Pastes doc for a long one), and marks it sent. Both
-  sides check that the line is not already in the doc, so it is never written twice. `confidential:` entries stay on their device.
-  Entries saved by a device on the older app are only marked sent if their words are already in the doc.
+  sent after 5 minutes, exactly as the app would (same words, same stamp, same Pastes doc for a long one). With working services,
+  the next scheduled run normally picks it up in 5–20 minutes. Both sides use the capture's id and a saved delivery receipt to
+  recognize retries. Separate entries with identical words remain separate, and an edit made during sending stays pending until
+  its own text has been delivered. `confidential:` entries stay on their device. Split or otherwise unwritable capture lists stay
+  for the app to send, with a reason in the Inbox log. Old captures without delivery data are marked sent only when their identity
+  marker and exact paragraphs prove delivery; unmarked manual copies remain waiting for review.
 - **Each month's doc is made for you.** From 36 hours before a month starts, the NW Inbox makes `Brain Dump <Mon YYYY>` (for January:
   **Brain Dump Jan 2027**) in the same folder as this month's. When a doc reaches 400,000 characters (about 100,000 tokens, small
   enough to add to a project as context), it makes `Brain Dump <Mon YYYY> part 2`, then `part 3`. Every writer (the app, voice,
-  the Consolidator) writes to the highest part. December is already about 630,000 characters, so **Brain Dump Dec 2026 part 2**
+  the Consolidator) starts new deliveries in the highest part. Retries and edits keep the destination saved before the first write.
+  The consolidator checks all parts in the months it already scans, even an older part left unread during a pause; its paragraph
+  history prevents repeated processing. December is already about 630,000 characters, so **Brain Dump Dec 2026 part 2**
   appears on the first run; December's first doc stays as it is. How a writer outside this repo finds the current doc:
   `docs/DATA-FORMAT.md`, "Monthly docs and their parts".
 
 **No new Script Properties and no new permissions.** Optional properties: `BD_APP_WAIT_MINUTES` (5), `BD_NEW_DOCS` (`false` makes
 no docs), `BD_PART_CHARS` (400000).
+
+**Dec 19 review fixes.** Recovery of an added Ledger task now resolves its current rows from the validated keys before recording
+the recovered plan. `ignore` and changes of kind can therefore correct recovered additions; an ambiguous target still stays `check`.
+Use the app and Inbox files from the same updated PR: their shared delivery receipt and marker format is described in
+`docs/DATA-FORMAT.md`.
 
 ### If the Dec 14 files are not installed yet: one install for all of it (about 35 minutes; estimates, not measured)
 
