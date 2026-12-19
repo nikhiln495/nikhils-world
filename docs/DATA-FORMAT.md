@@ -351,6 +351,64 @@ like any other since Nov 25, 2026 (his ask: only confidential: stays on a device
 `__nw_dump_queue`; the first load moves all but the confidential: ones here with their status. `words` is who said it: absent or `mine`, `ai` (an AI draft) or a person's name. `pasted: true` means the
 full text of a long capture is already in the Pastes doc (so a retry only writes the pointer line).
 
+### Any device's capture can be sent by the NW Inbox (Dec 18, 2026)
+
+His ask: "why's it taking so much longer for things to go through to the brain dump from nw?" A capture waited for the device that
+made it, which sent it only when it opened the app again with Google connected. Now each capture also carries what the NW Inbox
+needs to write it the same way, and the NW Inbox (`tools/inbox/BdSend.gs`, every 15 minutes) sends it when the device has not.
+Fields added (all optional):
+
+- `send: { sig, paras, paste?, tz }`, set by the app on every save of a capture that is still `device`, refreshed when the capture
+  changes. `paras` are the exact paragraphs the app would write (`nwDumpShape`, stamp included); `paste` is an array containing a
+  long capture's heading and full text for the Pastes doc; `tz` is the device's time zone. `sig` is
+  `JSON.stringify([text, tag || '', happenedAt || at || '', words || '', !!cascade, taskSplit === 'one' && tag has 'task:'])`; when
+  it no longer matches the capture (it was edited on a device with an older app), the NW Inbox does not use `send`.
+- `madeOn`: the device that made it, kept when the NW Inbox claims it (`dev` becomes `"NW Inbox"`, `claimedAt` the time). If the
+  claim cannot finish, or the capture changes after it, `dev` goes back to `madeOn`.
+- `delivery: { sig, doc: { id, title }, paras, paste, tz, day, pasteDoc?, previousParas?, previousPaste?, done? }` is the delivery
+  receipt (Dec 19 review). Before writing either Google Doc, the sender pins the destination and the exact capture version in a
+  conditional database write. A retry finishes that receipt in the same Docs, including across a part or month change. `done`
+  records delivery of that snapshot; it does not by itself mean a newer edit has been delivered. Completed receipts remain as
+  the destination and exact paragraph baseline for later edits. Ordinary app edits preserve the cloud receipt and an active claim.
+- `sentBy: "NW Inbox"` when the NW Inbox wrote it; `foundInDoc: true` when the same capture's identity marker and exact paragraphs
+  prove it was already delivered and it was only marked sent. Matching words alone do not establish delivery.
+
+The NW Inbox waits until a capture is 5 minutes old (`BD_APP_WAIT_MINUTES`) and picks it up on its next run, normally within
+5–20 minutes when the timer and services are available. The app uses a Firestore transaction through `window.storage.updateCapture`
+for delivery transitions; the NW Inbox uses an update-time precondition. Both pin the same authoritative receipt before writing.
+The app's transaction also handles a split capture list by reading its manifest and pieces, validating them, and writing a new
+piece generation and manifest atomically. The NW Inbox leaves split or otherwise unwritable capture lists for the app, with a
+reason in the log; it never writes an app capture without first saving its receipt. Offline app saves still use the normal queue.
+
+Both writers use hidden named ranges `nw-app:<id>` for the main entry and `nw-app-paste:<id>` for its full paste. The marker is
+written atomically with its paragraphs. A retry verifies that marker's exact paragraphs; a legitimate new capture with identical
+words has a different id and is written separately. An edit replaces only its own marked paragraphs and only while they still
+match the delivered baseline. A manually changed or ambiguous range is left for review. Google Docs revision checks protect the
+read/write interval. The sent mark is conditional on the current capture still matching the delivered signature: a newer edit
+stays pending with its original destination and baseline.
+
+A capture without a usable `send` (made on an older app) is never newly written by the NW Inbox. It is checked at most every six
+hours and marked sent only when its own marker and exact paragraphs prove delivery. Unmarked manual copies remain waiting for
+review or their device; a matching phrase anywhere in a monthly Doc is not sufficient. `confidential:` captures stay on their device.
+
+### Monthly docs and their parts (Dec 18, 2026)
+
+Each month has one Brain Dump doc, `Brain Dump <Mon YYYY>` (`Brain Dump Jan 2027`). When it reaches 400,000 characters
+(`BD_PART_CHARS`), the NW Inbox starts `Brain Dump <Mon YYYY> part 2` in the same folder, then `part 3`, and so on, so each part can
+be downloaded and added to a project as context (400,000 characters is about 100,000 tokens). The NW Inbox makes next month's doc
+from 36 hours before the month starts, in the folder of this month's doc. It never renames, moves or deletes a doc.
+
+**How any writer finds the current doc** (the app, `Voice.gs`, `BdSend.gs`, `Consolidate.gs`, or a writer outside the repo): list
+Google Docs he owns, not trashed, named exactly `Brain Dump <Mon YYYY>` or `Brain Dump <Mon YYYY> part N`, for the current month in
+his local time zone (Mon is the three-letter month: Jan, Feb, …, Dec). The one with the highest part number is the current one
+(no `part` means part 1). Write there, newest at the top, under today's heading. Never pick a doc named `Brain Dump Pastes …` or
+`Brain Dump Confidential …`, and do not make a doc yourself: the NW Inbox makes them. A line for an earlier day goes under that
+day's heading when it is in the current part, otherwise under today's heading. A reader looking for older text reads every part.
+The Pastes doc (`Brain Dump Pastes <Mon YYYY>`) has no parts. This selection rule applies to a new delivery: an existing delivery
+receipt keeps its original destination for retries and edits. The consolidator checks every part in the months it already scans,
+including previously unread parts older than three days. Its paragraph hashes prevent repeated processing, and incomplete work
+resumes on a later run.
+
 ### Editing a sent capture (Nov 30, 2026)
 
 Fields added (all optional): `sentParas` (the exact paragraphs the app wrote, set when it is sent, or on the first edit of a
@@ -623,6 +681,43 @@ characters>…', full text: <link to the transcript doc> (voice, <h:mm AM/PM>)`.
   pastes (`Code.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`) every function that is called exists
   (`scripts/gs-refs-check.js`). `Consolidate.gs` is not changed by this PR.
 
+### Dec 14, 2026: the consolidator, conservative rules
+
+An item whose Ledger target is not certain is never written, and stays uncertain through every replay, correction, retry and recovery.
+
+**Keys and identity.**
+- A Ledger key is `{ task, step, action }`, each a non-empty string. `trello` may still be in an old plan; it is never read. `nwcKeyOk_`.
+- `plan.ident = { task, keys, added }`: the first Ledger identity of a plan, saved when a plan names an existing row (`added: false`),
+  or when an addition was really made (`added: true`, status `filed`). First write wins; nothing replaces or clears it
+  (`nwcSaveWhere_`, `nwcPinIdent_`). `plan.where` is what is filed now (a take-back sets it to null; the identity stays). A planned
+  change to a row needs exactly one key (several: `check`).
+- A plan is **uncertain** (`nwcUncertain_`) when `plan.uncertain` is true, or `plan.replan` is set, or `where.ledger` names rows but its
+  keys are missing, empty, not a list or not all whole (`nwcKeyless_`). It is never replayed and never planned again: its log row
+  becomes `check` (Went_To `check: where this item was meant to go in the Ledger is not certain …`) and `plan.uncertain` is set. A
+  Correct_To of `task`, `task_update` or `done` on it gives `check: Correct_To "<value>" was not applied …`; other values apply.
+- Gone: `plan.replan` is no longer written, `NWC.planOnly`, `nwcReplan_`, `nwcReplanDue_` and `CONSOLIDATE_REPLAN_WAIT_HOURS`. Rows
+  already `stale` stay as they are, and a Correct_To typed on one is the item's.
+
+**Rows.** `nwcPickRow_`, `nwcKeyed_`: a planned key finds exactly one row by task, step and action; a row that is done gets an update
+or comment only as `check`. Before every write, `Done` and `Completed_At` of each target row are compared with what was read, with
+the cells being written (`nwcRowsMoved_`).
+
+**Correct_To.** One item = every log row with its Item_Id. `nwcGroupCorrect_` reads Correct_To fresh from each; one value is the item's,
+two are a `check` (Went_To `check: the log rows of this item hold different Correct_To values (…)`). `nwcPrimary_` (the first row that is
+not `stale`) carries it out; the others get Status `corrected` and Went_To `… (this item was handled on log row N)`. A decision of
+`check` stays `check` (the correction is tried again next run).
+
+**Journal.** `NWC_JOURNAL` entries are written first (`nwcSetCells_`, `nwcTask_`): `{ id, row, mode, value, kind, at, where: { ledger:
+{ task, rows, keys, added, comment, done? } }, it?, u?, lines? }`. For an addition, `comment` is the first row's comment line. Recovery
+(`nwcWriteState_`): `yes` = the comment line is on the row (for several keys, each key is exactly one row); `no` = no row for any key
+(or, for a change, no comment line): the entry is dropped; `unproven` = anything else (rows with the same words but not the comment
+line, a key that is not exactly one row, a done mark with no comment line): a `check` row, `plan.uncertain`, nothing recorded as filed.
+An entry that cannot be settled stays and puts the item in `NWC.blocked` for the run (corrections wait, replay skips, a fresh item is a
+`check` row).
+
+**Near matches.** `nwcDupKind_` gives `exact` (normalized words equal), `fuzzy` (contains, or 80% of 5+ words shared) or none; `exact`
+skips as before, `fuzzy` is a `check` row for joy, win, Went wrong, prediction and rep. An earlier joy is only marked a win by an exact match.
+
 ## Entries filed by the consolidator (NW Inbox `Consolidate.gs`, Nov 29, 2026)
 
 `tools/inbox/Consolidate.gs` reads the Brain Dump, Gmail and Drive and files what it finds. It follows "Writing from outside the app"
@@ -666,13 +761,15 @@ any row, the heading row too), `My_*`, `Pin`, `AI_Queue`,
 **The log sheet "NW Consolidator log"** (private, in the root of My Drive since Nov 30, 2026; not the Ledger spreadsheet):
 - `Log`: `Time, Source, Source_Link, Kind, Quote, Went_To, Confidence, Status, Correct_To, Note, Item_Id, Plan`. `Status` is `filed`, `check`
   (the check list), `ignored`, `dry-run` (what would have happened), `pending` (a correction made in the dry run, or one whose write
-  failed: filed later) or `corrected`. `Went_To` says where it went or why it waits. `Note` is
+  failed: filed later), `corrected`, or (kept from Dec 13, 2026) `stale` (an old dry-run plan; a Correct_To typed on it is the item's). `Went_To` says where it went or why it waits. `Note` is
   his (the script never writes it). `Item_Id` is `<source>:<message id | paragraph hash | file id:paragraph hash>:<kind>:<quote hash>`
   (`…:ignored` and `…:none` for set-aside and empty items). `Plan` is JSON: `{ it: the item, u: the source in brief, where: { ledger: { task, rows }
   | fs: { key, id, kind } | bd: { docId, day, text } }, lines? }`, enough to file it later (after a dry run) or to correct it. Since Nov 30,
   2026 `where.ledger` also has `added` (true: rows it added), `comment` (the line it added) and `done: { stamp, prev }`; `where.fs` has
   `added`, `ids`, `values` (an outcome) or `win`. A plan over 45,000 characters is `state:plan:<item id>:<n>` in the cell and its text in
-  n State rows `plan:<item id>#<k>`. A run reads `Log!A2:K` and a row's Plan only when it needs it.
+  n State rows `plan:<item id>#<k>`. A run reads `Log!A2:K` and a row's Plan only when it needs it. Since Dec 14, 2026 a plan can also hold
+  `ident`, `uncertain` and `corr` (see "Dec 14, 2026: the consolidator, conservative rules"); `where.ledger.keys` are `{ task, step, action }` and a
+  new task's `where.ledger` has `comment`.
 - `Learned_Rules`: `Date, Rule, Why`. A rule is `ignore sender: <address>`, `ignore domain: <domain>`, `ignore folder: <name>`, `ignore topic: <word>`;
   any other text is given to the model as a hint.
 - `Wins`: `Time, Source, Quote, Link` (work wins). `State`: `Key, Name, Updated, Count, Hashes` (the paragraph hashes seen per doc or file; a PDF
