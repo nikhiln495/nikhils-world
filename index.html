@@ -14991,7 +14991,7 @@ async function nwDumpFindCapture(c, paste = false) {
 }
 // Reads fresh, then writes with requiredRevisionId; a stale revision is read again (up to 3 tries). An update replaces only its own marked, unchanged prior delivery.
 async function nwDumpAdd(paras, now = new Date(), opts = {}) {
-  const f = opts.doc ? { id: opts.doc.id, name: opts.doc.title || opts.doc.name || '' } : opts.conf ? await nwDumpPasteDoc(now, nwDumpConfTitle(now)) : opts.paste ? await nwDumpPasteDoc(now) : await nwDumpFindDoc(now);
+  const f = opts.doc ? { id: opts.doc.id, name: opts.doc.title || opts.doc.name || '', fallback: !!opts.doc.fallback } : opts.conf ? await nwDumpPasteDoc(now, nwDumpConfTitle(now)) : opts.paste ? await nwDumpPasteDoc(now) : await nwDumpFindDoc(now);
   const mark = opts.captureId ? nwDumpCaptureMark(opts.captureId, !!opts.paste) : null;
   let last = null;
   for (let tries = 0; tries < 3; tries++) {
@@ -15203,7 +15203,7 @@ async function nwCapDeliveryStart(c) {
     }
     let tz = c.send && c.send.tz;
     if (!tz) { try { tz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (_) {} }
-    candidate = { sig, doc: { id: f.id, title: f.title || f.name || '' }, paras: shape.paras.slice(), paste: shape.paste ? shape.paste.paras.slice() : null, tz: tz || '', day: c.day || null,
+    candidate = { sig, doc: { id: f.id, title: f.title || f.name || '', ...(f.fallback ? { fallback: true } : {}) }, paras: shape.paras.slice(), paste: shape.paste ? shape.paste.paras.slice() : null, tz: tz || '', day: c.day || null,
       ...(pasteDoc ? { pasteDoc } : {}), ...(c.sentParas ? { previousParas: c.sentParas.slice() } : {}),
       ...(old ? { previousParas: old.paras.slice(), ...(old.paste || old.previousPaste ? { previousPaste: (old.paste || old.previousPaste).slice() } : {}) } : {}) };
   }
