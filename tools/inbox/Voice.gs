@@ -667,15 +667,38 @@ function nwiStoreContinuation_(f, block, docRef, firstId) {
 }
 
 // ── Spoken tags reach the Brain Dump (Nov 15) ──
-// This month's "Brain Dump <Mon> <yyyy>" (the app's own doc). Not made here: when it is not found, the log says so.
-function nwiBrainDumpDoc_(when) {
-  var name = 'Brain Dump ' + nwiFmt_(when, 'MMM yyyy');
-  var me = Session.getEffectiveUser().getEmail(), it = DriveApp.getFilesByName(name);
-  while (it.hasNext()) {
-    var f = it.next();
-    if (f.getMimeType() === 'application/vnd.google-apps.document' && (!f.getOwner() || f.getOwner().getEmail() === me)) return DocumentApp.openById(f.getId());
+// This month's Brain Dump (the app's own doc). Since Dec 18, 2026 a month can have parts, in order: "Brain Dump Dec 2026", then
+// "Brain Dump Dec 2026 part 2", "Brain Dump Dec 2026 part 3", … (BdSend.gs, nwiBdEnsureDocs_, starts the next part once the current
+// one passes BD_PART_CHARS characters, and makes next month's doc a day and a half ahead). Every writer adds to the highest part;
+// readers read all of them. tz (optional) picks the month in another time zone (an app capture's own). null when there is none.
+function nwiBrainDumpDoc_(when, tz) {
+  var parts = nwiBrainDumpParts_(when, tz);
+  return parts.length ? DocumentApp.openById(parts[parts.length - 1].file.getId()) : null;
+}
+function nwiBdBase_(when, tz) { return 'Brain Dump ' + Utilities.formatDate(when, tz || nwiTz_(), 'MMM yyyy'); }
+// The month's Brain Dump files, part 1 first: [{ file, part, name }]. Only Google Docs he owns, not in the trash. Part 1 has no
+// "part" in its name; the list stops at the first part number that is missing.
+var NWI_BD_PARTS_MAX = 60;
+function nwiBrainDumpParts_(when, tz) {
+  var base = nwiBdBase_(when, tz), me = Session.getEffectiveUser().getEmail(), out = [];
+  var find = function (name) {
+    var it = DriveApp.getFilesByName(name);
+    while (it.hasNext()) {
+      var f = it.next();
+      if (f.getMimeType() !== 'application/vnd.google-apps.document') continue;
+      try { if (f.isTrashed()) continue; } catch (e) { /* unknown: kept */ }
+      if (!f.getOwner() || f.getOwner().getEmail() === me) return f;
+    }
+    return null;
+  };
+  var one = find(base);
+  if (one) out.push({ file: one, part: 1, name: base });
+  for (var n = 2; n <= NWI_BD_PARTS_MAX; n++) {
+    var f = find(base + ' part ' + n);
+    if (!f) break;
+    out.push({ file: f, part: n, name: base + ' part ' + n });
   }
-  return null;
+  return out;
 }
 // One paragraph, under the day heading in the app's format ("Sunday, Nov 15, 2026"), at the top of that day like the
 // app's own captures. The spoken tag becomes "task:" in front; speaker labels stay on their own lines; it ends
@@ -688,7 +711,7 @@ function nwiToBrainDump_(f, tag, lines, later, docId, prevIds) {
   var written = nwiGetList_('VOICE_BD_WRITTEN');
   if (written.indexOf(f.id) >= 0 || !lines.length) return;
   var doc = nwiBrainDumpDoc_(f.recorded);
-  if (!doc) { nwiLog_(f.name, '', '', '', 'Brain Dump not updated: no doc named "Brain Dump ' + nwiFmt_(f.recorded, 'MMM yyyy') + '"'); return; }
+  if (!doc) { nwiLog_(f.name, '', '', '', 'Brain Dump not updated: no doc named "' + nwiBdBase_(f.recorded) + '"'); return; }
   if (nwiBdMarked_(doc, f.id)) { nwiBdWritten_([f.id]); return; } // written before; the run stopped before VOICE_BD_WRITTEN was saved
   var text = nwiBrainDumpText_(f.recorded, tag, lines, later, docId || nwiProp_('TRANSCRIPTS_DOC_ID'));
   var heading = Utilities.formatDate(f.recorded, nwiTz_(), 'EEEE, MMM d, yyyy');

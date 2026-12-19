@@ -153,6 +153,17 @@ function pageInit({ seed, now, offline, noList, fakeFirestore }) {
       get: async (key) => { log.push(['get', key]); return mem.has(key) ? { value: mem.get(key) } : null; },
       getAll: async (key) => { log.push(['get', key]); return mem.has(key) ? { value: mem.get(key) } : null; },
       set: async (key, value) => { log.push(['set', key]); mem.set(key, value); return 'cloud'; },
+      updateCapture: async (key, id, mutate) => {
+        log.push(['updateCapture', key, id]);
+        if (window.__offline) throw new Error('The capture is waiting for its cloud save before it can be sent.');
+        const value = JSON.parse(mem.get(key) || '{}');
+        const n = (value.entries || []).findIndex(e => e && e.id === id);
+        if (n < 0) return null;
+        const current = JSON.parse(JSON.stringify(value.entries[n]));
+        const next = mutate(JSON.parse(JSON.stringify(current)));
+        if (next) { next.u = Date.now(); value.entries[n] = next; mem.set(key, JSON.stringify(value)); }
+        return { capture: JSON.parse(JSON.stringify(next || current)), changed: !!next, where: 'cloud' };
+      },
       exportAll: async () => null,
       exportAllDocs: async () => null,
       isCloudReady: () => false,

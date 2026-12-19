@@ -520,8 +520,8 @@ These are in the same change as the Dec 13 fixes below: install both at once wit
 ## Dec 13, 2026: fixes from reviews of the Dec 12 change (voice)
 
 Reviews of the Dec 12 change found ways the voice catch-up could drop or misfile a part, and Script Property sizes that were counted in
-characters. This part (PR A) changes the voice files only: `Code.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`.
-`Consolidate.gs` stays as it is today; the consolidator's changes are a second part (PR B) that goes on top of this one.
+characters. The voice part (PR A) changes `Code.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Voice.gs`, `Backfill.gs`. The consolidator's
+changes are the second part (PR B, "Dec 14, 2026" below), which goes on top of it: its install steps cover both.
 Shapes: `docs/DATA-FORMAT.md` ("Dec 13, 2026: review of PR 47 (voice catch-up …)").
 
 - **Sizes in bytes.** Every Script Property is cut and counted in UTF-8 bytes (a Hindi letter is 3, an emoji 4), never characters, so a
@@ -570,3 +570,139 @@ Shapes: `docs/DATA-FORMAT.md` ("Dec 13, 2026: review of PR 47 (voice catch-up �
 6. **Look (1 minute).** The "NW Inbox log" gets one row for each; the next voice run (every 15 minutes) carries on from there.
 
 The consolidator is untouched by this part. Its dry run, its Log rows and what turning the dry run off does are as they were.
+
+## Dec 14, 2026: the consolidator, conservative rules (PR B, on top of the voice part)
+
+One rule runs through everything below: **if the consolidator is not sure which Ledger row an item was about, it writes nothing and the
+row in the log says `check`. It stays that way.** Waiting, going live, a retry, a correction or a recovery never makes it sure.
+Shapes: `docs/DATA-FORMAT.md` ("Dec 14, 2026: the consolidator, conservative rules").
+
+- **A plan without a whole Ledger key is never filed.** A key is a task, a step and a step action, each not empty (Trello is not part
+  of it). A dry-run plan saved before Dec 12, one with an empty or damaged list of keys, and one that was planned again from such a
+  plan become a `check` row when the dry run is off, and stay one: not planned again, not filed after 24 hours or after any wait. The
+  plan and the evidence stay in the row. (The "planned again after `CONSOLIDATE_REPLAN_WAIT_HOURS`" step is gone, and so is that
+  property.) Plans already planned again by an earlier build are `check` rows too.
+- **Correct_To on such a row.** `task`, `task_update` and `done` are not applied to it (Went_To says so, the row stays `check`): nothing
+  in it says which Ledger row you meant, and a row found today by its name may be another one. `ignore`, `not mine` and `wrong task`
+  still apply (they write nothing to the Ledger), and so do kinds that are not Ledger kinds (`joy`, `prediction`, …). Do it in the
+  Ledger by hand if it is still needed.
+- **An old completion or update with no reliable evidence of its step is a `check` row.** The consolidator never picks a replacement
+  step: not "the only open step", not "the first open row", not the task's name alone.
+- **The identity of an item is permanent.** The first Ledger row a plan names (or the rows a filed addition wrote) is saved as
+  `plan.ident` and is never replaced or cleared: a check, a skipped item, a failed correction, an undo or a take-back never turns the
+  item into a match by task name.
+- **Trello is retired.** A row is found by its task, step number and step action. A Trello column is read with the rest of the sheet
+  (and is never written), but no decision, saved plan or message uses it; a missing, renamed or doubled Trello column or card id
+  alone never makes a `check` row. The old code is still in the script, switched off by `NWC_TRELLO_ACTIVE = false`.
+- **Planned items are not changed into something else.** A planned comment whose row is gone is `check` (never a new task). A planned
+  new task whose task is already open is skipped ("already in the Ledger"), never turned into a comment, also when you correct it to
+  `task`. An item the consolidator is seeing for the first time still becomes a comment on an open task of that name, as before.
+- **One item, one action, and Correct_To always wins.** An item can have several rows in the log (the same Item_Id). What you type in
+  Correct_To on any of them (an old `stale` one too) is the item's, including `ignore`, whenever you type it; it is read again from
+  every row right before each write. One row (the first that is not `stale`) carries it out; the others say where. Two different values
+  on rows of one item make a `check` row until they agree.
+- **A check stays a check.** A correction whose decision is `check` for any reason (two tasks could match, the step is done, the row
+  moved) leaves the row `check` and tries again next run; it is never marked `corrected` without a write.
+- **A finished step is never written to.** An update or a comment that names a finished step is a `check` row even when another step
+  of the task is open; and the step's `Done` and `Completed_At` are compared again right before every write, a Comments-only write
+  included.
+- **Order of a write.** The intent is saved in the journal first, then Correct_To is read again, then the Ledger row is read again,
+  then the cells are written. A write given up before it is made leaves no journal entry.
+- **The journal is intent, not proof.** At the start of the next run an entry counts as written only when its comment line (the quote,
+  the source and the time) is on the row. Written and proven: the log row is set to what was written. Nothing there: the entry is
+  dropped. Something with the same words is there but is not proven to be this write (a task you made by hand, rows that cannot be told
+  apart): the item is a `check` row and nothing is recorded as filed. An entry that cannot be settled this run stays, and until it is,
+  that item is left alone (a correction on it waits; a new log row for it says `check`).
+- **A near match is a `check` row.** Words that are the same once normalized (also an edited paragraph whose quote is unchanged) are
+  still skipped. Words that only contain each other, or share 80% of their words, are no longer skipped: for a joy, win, Went wrong,
+  prediction or rep the row is `check` ("nearly the same words"), nothing is filed, and an earlier joy is never marked a win by it. The
+  timing rules for practice reps (one per practice within 60 minutes, one waking ladder a morning) are separate and still skip.
+
+**The 23 wrong-task rows: yes, fill `ignore` on them first.** They are old plans, so they can no longer be filed anyway (no whole key:
+`check`). `ignore` is still the right answer: it takes them off the check list and teaches the consolidator that those items were wrong.
+
+### Install steps (PR A and PR B together, about 25 minutes; estimates, not measured)
+
+If the voice part (PR A) is already installed, do steps 1, 2, 4 and 5 and in step 3 paste only `Consolidate.gs`.
+
+1. **Pause (2 minutes).** Script Properties: write down what `CONSOLIDATE_ENABLED` holds (`true`, `false`, or not there). Pick
+   **pauseVoiceInbox** and click **Run** (this copy stops the voice timer; a pause by the new copy also stops the consolidator and saves
+   its value). Then set `CONSOLIDATE_ENABLED` to `false`.
+2. **Wait for a run in progress (up to 6 minutes).** Open **Executions**; when nothing shows "Running", go on.
+3. **Paste the six files (8 minutes).** In this order, then Ctrl+S (Cmd+S) after each: `Code.gs`, `Cloud Bridge.gs`, `Sort.gs`,
+   `Voice.gs`, `Backfill.gs`, `Consolidate.gs`. After each paste every function that is called exists (`scripts/gs-refs-check.js`).
+4. **Resume (2 minutes).** Pick **resumeVoiceInbox** and click **Run**; then set `CONSOLIDATE_ENABLED` back to what you wrote down.
+5. **Fill `ignore` (10 minutes).** In the log sheet, put `ignore` in Correct_To on the 23 wrong-task rows.
+6. **Catch up (2 minutes, only if the voice part is new).** Pick **catchUpVoiceParts** and click **Run**.
+
+`CONSOLIDATE_DRY_RUN` stays `true`. When you turn it off, each `dry-run` row that has a whole key and no Correct_To is decided against
+the Ledger as it is then, found by its saved key; every other row stays as it is.
+
+## Dec 18, 2026: app entries sent from any device, and a new Brain Dump doc each month (BdSend.gs)
+
+His ask: "why's it taking so much longer for things to go through to the brain dump from nw?" An entry saved in the app went to the
+Brain Dump only from the device that saved it, the next time that device opened the app with Google connected. Now:
+
+- **The NW Inbox sends app entries too.** On every voice run (every 15 minutes) it writes any app entry that its own device has not
+  sent after 5 minutes, exactly as the app would (same words, same stamp, same Pastes doc for a long one). With working services,
+  the next scheduled run normally picks it up in 5–20 minutes. Both sides use the capture's id and a saved delivery receipt to
+  recognize retries. Separate entries with identical words remain separate, and an edit made during sending stays pending until
+  its own text has been delivered. `confidential:` entries stay on their device. Split or otherwise unwritable capture lists stay
+  for the app to send, with a reason in the Inbox log. Old captures without delivery data are marked sent only when their identity
+  marker and exact paragraphs prove delivery; unmarked manual copies remain waiting for review.
+- **Each month's doc is made for you.** From 36 hours before a month starts, the NW Inbox makes `Brain Dump <Mon YYYY>` (for January:
+  **Brain Dump Jan 2027**) in the same folder as this month's. When a doc reaches 400,000 characters (about 100,000 tokens, small
+  enough to add to a project as context), it makes `Brain Dump <Mon YYYY> part 2`, then `part 3`. Every writer (the app, voice,
+  the Consolidator) starts new deliveries in the highest part. Retries and edits keep the destination saved before the first write.
+  The consolidator checks all parts in the months it already scans, even an older part left unread during a pause; its paragraph
+  history prevents repeated processing. December is already about 630,000 characters, so **Brain Dump Dec 2026 part 2**
+  appears on the first run; December's first doc stays as it is. How a writer outside this repo finds the current doc:
+  `docs/DATA-FORMAT.md`, "Monthly docs and their parts".
+
+**No new Script Properties and no new permissions.** Optional properties: `BD_APP_WAIT_MINUTES` (5), `BD_NEW_DOCS` (`false` makes
+no docs), `BD_PART_CHARS` (400000).
+
+**Dec 19 review fixes.** Recovery of an added Ledger task now resolves its current rows from the validated keys before recording
+the recovered plan. `ignore` and changes of kind can therefore correct recovered additions; an ambiguous target still stays `check`.
+Use the app and Inbox files from the same updated PR: their shared delivery receipt and marker format is described in
+`docs/DATA-FORMAT.md`.
+
+### If the Dec 14 files are not installed yet: one install for all of it (about 35 minutes; estimates, not measured)
+
+Use this instead of the steps below when the files from the Dec 12 and Dec 14 sections are not in the NW Inbox yet. Copy each file
+from GitHub (main branch, `tools/inbox/`) with **Copy raw file**, then in the editor Ctrl+A (Cmd+A) and Ctrl+V (Cmd+V).
+
+1. **Pause (2 minutes).** Script Properties: write down what `CONSOLIDATE_ENABLED` holds (`true`, `false`, or not there). Pick
+   **pauseVoiceInbox** and click **Run**. Then set `CONSOLIDATE_ENABLED` to `false`.
+2. **Wait for a run in progress (up to 6 minutes).** Open **Executions**; when nothing shows "Running", go on.
+3. **Paste eight files (16 minutes, 2 each).** In this order, Ctrl+S (Cmd+S) after each: `Code.gs`, `Cloud Bridge.gs`, `Sort.gs`,
+   `Voice.gs`, `Backfill.gs`, `BdSend.gs`, `Delete.gs`, `Consolidate.gs`. If `BdSend` or `Delete` is not in the file list, add it
+   first: **+** next to Files, **Script**, type the name without `.gs`. After each paste every function that is called exists
+   (`scripts/gs-refs-check.js`).
+4. **Resume (2 minutes).** Pick **resumeVoiceInbox** and click **Run**; then set `CONSOLIDATE_ENABLED` back to what you wrote down.
+5. **Catch up the voice memos (2 minutes).** Pick **catchUpVoiceParts** and click **Run**.
+6. **Send what is waiting (1 minute).** Pick **sendBrainDumpLinesNow** and click **Run**. The Execution log ends with something like
+   "sent 2; made Brain Dump Dec 2026 part 2". If it says the Google Docs API is not enabled, open the link in that message, click
+   **Enable**, wait one minute and run it again.
+7. **Fill `ignore` (10 minutes).** In the log sheet, put `ignore` in Correct_To on the 23 wrong-task rows.
+8. **Look (2 minutes).** In Drive, "Brain Dump Dec 2026 part 2" is next to "Brain Dump Dec 2026". In the app's Brain Dump list,
+   entries that said "waiting" now say "sent".
+
+`CONSOLIDATE_DRY_RUN` stays `true`.
+
+### Install steps (about 9 minutes; estimates, not measured)
+
+1. **Paste the three files (6 minutes, 2 each).** In the NW Inbox project, for each of `BdSend.gs`, `Voice.gs` and
+   `Consolidate.gs`: open the file on GitHub (main branch, `tools/inbox/`), click **Copy raw file** (the two-squares icon at the top
+   right of the file), click that file in the Apps Script editor, press Ctrl+A (Cmd+A), then Ctrl+V (Cmd+V). Press Ctrl+S (Cmd+S)
+   once after the third file.
+2. **Run it once (1 minute).** Pick **sendBrainDumpLinesNow** in the function list next to **Debug** and click **Run**. The
+   Execution log ends with something like "sent 2; made Brain Dump Dec 2026 part 2". No Google permission screen should appear; if one does, click through it.
+3. **Look (2 minutes).** In Drive, "Brain Dump Dec 2026 part 2" is next to "Brain Dump Dec 2026". In the app's Brain Dump list,
+   entries that said "waiting" now say "sent".
+
+If the Execution log says the Google Docs API is not enabled for the project: open the link in that message, click **Enable**,
+wait one minute and run step 2 again (2 minutes).
+
+To turn the new parts off: Script Property `BD_NEW_DOCS` = `false`. To stop the NW Inbox sending any Brain Dump lines:
+`BD_SEND_ENABLED` = `false` (the app sends them, as before).

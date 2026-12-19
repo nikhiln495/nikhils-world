@@ -26,8 +26,8 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
     sheets: JSON.parse(JSON.stringify(sheet)),
     formulas,                      // optional { Ledger: [[...]] } served for valueRenderOption=FORMULA
     apiDisabled: null,
-    doc: doc ? { id: docId, title: doc.title, revision: 1, paras: JSON.parse(JSON.stringify(doc.paras || [])) } : null,
-    extra: new Map(extraDocs.map(e => [e.id, { id: e.id, title: e.title, revision: 1, paras: JSON.parse(JSON.stringify(e.paras)) }])),
+    doc: doc ? { id: docId, title: doc.title, revision: 1, paras: JSON.parse(JSON.stringify(doc.paras || [])), namedRanges: JSON.parse(JSON.stringify(doc.namedRanges || {})) } : null,
+    extra: new Map(extraDocs.map(e => [e.id, { id: e.id, title: e.title, revision: 1, paras: JSON.parse(JSON.stringify(e.paras)), namedRanges: JSON.parse(JSON.stringify(e.namedRanges || {})) }])),
     driveFiles: (driveFiles || (doc ? [{ id: docId, name: doc.title, modifiedTime: '2026-11-02T10:00:00Z', parents: ['FAKE_BRAIN_DUMP_FOLDER'] }] : [])).concat(extraDocs.map(e => ({ id: e.id, name: e.title, modifiedTime: e.modifiedTime || '2026-10-31T10:00:00Z' }))),
     staleOnce: 0,                  // the next N Docs reads are followed by another writer's change (revision moves)
     reads: { docs: 0 },
@@ -123,7 +123,17 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
     return out;
   };
   const styleAt = (paras, pos) => { let a = 0; for (const p of paras) { const e = a + p.text.length + 1; if (pos >= a && pos < e) return p.style || 'NORMAL_TEXT'; a = e; } return 'NORMAL_TEXT'; };
+  // Named ranges follow existing text when another capture is inserted before it. Edits in the app explicitly renew their own
+  // range in the same batch, but other captures' ranges still need the shifts Google Docs applies.
+  function moveRanges(d, start, end, added) {
+    const position = n => n <= start ? n : n >= end ? n - (end - start) : start;
+    Object.values(d.namedRanges || {}).forEach(group => (group.namedRanges || []).forEach(n => (n.ranges || []).forEach(r => {
+      if (end > start) { r.startIndex = position(r.startIndex); r.endIndex = position(r.endIndex); }
+      if (added) { if (start <= r.startIndex) { r.startIndex += added; r.endIndex += added; } else if (start < r.endIndex) r.endIndex += added; }
+    })));
+  }
   function applyInsert(d, index, text) {
+    moveRanges(d, index, index, text.length);
     const old = d.paras, oldFull = old.map(p => p.text + '\n').join(''), pos = index - 1;
     const inherit = styleAt(old, Math.min(pos, oldFull.length - 1));
     const next = oldFull.slice(0, pos) + text + oldFull.slice(pos);
@@ -173,7 +183,7 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
   // A link on text inside one paragraph (updateTextStyle with textStyle.link), kept on the paragraph for the tests.
   function applyLink(d, start, end, link) {
     let a = 1;
-    for (const p of d.paras) { const e = a + p.text.length + 1; if (start >= a && end <= e) { p.link = link; return true; } a = e; }
+    for (const p of d.paras) { const e = a + p.text.length + 1; if (start >= a && end <= e) { if (link) p.link = link; else delete p.link; return true; } a = e; }
     return false;
   }
   async function docs(route, url, req) {
@@ -186,7 +196,7 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
     if (req.method() === 'GET') {
       F.reads.docs++;
       if (!main) F.reads.extra = (F.reads.extra || 0) + 1;
-      const body = { documentId: d.id, title: d.title, revisionId: 'rev' + d.revision, body: { content: content(d) } };
+      const body = { documentId: d.id, title: d.title, revisionId: 'rev' + d.revision, namedRanges: d.namedRanges || {}, body: { content: content(d) } };
       if (main && F.staleOnce > 0) { F.staleOnce--; d.revision++; d.paras.push({ text: 'Added by another device meanwhile', style: 'NORMAL_TEXT' }); }
       return json(route, 200, body);
     }
@@ -202,16 +212,29 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
           let a = 1; let why = '';
           d.paras.forEach(p => { const s0 = a, e0 = a + p.text.length + 1; a = e0; if (p.table && s0 < rg.endIndex && e0 > rg.startIndex) why = 'table'; if (p.image && e0 - 2 >= rg.startIndex && e0 - 2 < rg.endIndex) why = why || 'image'; });
           if (why) F.writes.push({ api: 'docs', doc: d.id, kind: 'FORBIDDEN', reason: why, r });
-          else if (applyDelete(d, rg.startIndex, rg.endIndex)) F.writes.push({ api: 'docs', doc: d.id, kind: 'deleteText', range: rg });
-          else if (applyDeleteParas(d, rg.startIndex, rg.endIndex)) F.writes.push({ api: 'docs', doc: d.id, kind: 'deleteParagraph', range: rg });
+          else if (applyDelete(d, rg.startIndex, rg.endIndex)) { moveRanges(d, rg.startIndex, rg.endIndex, 0); F.writes.push({ api: 'docs', doc: d.id, kind: 'deleteText', range: rg }); }
+          else if (applyDeleteParas(d, rg.startIndex, rg.endIndex)) { moveRanges(d, rg.startIndex, rg.endIndex, 0); F.writes.push({ api: 'docs', doc: d.id, kind: 'deleteParagraph', range: rg }); }
           else F.writes.push({ api: 'docs', doc: d.id, kind: 'FORBIDDEN', r });
         }
-        if (r.updateTextStyle && r.updateTextStyle.textStyle && r.updateTextStyle.textStyle.link) {
+        if (r.updateTextStyle && r.updateTextStyle.textStyle && (r.updateTextStyle.textStyle.link || r.updateTextStyle.fields === 'link')) {
           const rg = r.updateTextStyle.range;
-          applyLink(d, rg.startIndex, rg.endIndex, r.updateTextStyle.textStyle.link);
-          F.writes.push({ api: 'docs', doc: d.id, kind: 'link', range: rg, link: r.updateTextStyle.textStyle.link });
+          const link = r.updateTextStyle.textStyle.link || null;
+          applyLink(d, rg.startIndex, rg.endIndex, link);
+          F.writes.push({ api: 'docs', doc: d.id, kind: 'link', range: rg, link });
         }
         if (r.replaceAllText) F.writes.push({ api: 'docs', doc: d.id, kind: 'FORBIDDEN', r });
+        if (r.deleteNamedRange) {
+          const names = r.deleteNamedRange.name ? [r.deleteNamedRange.name] : Object.keys(d.namedRanges || {});
+          names.forEach(name => { const g = (d.namedRanges || {})[name]; if (!g) return; g.namedRanges = r.deleteNamedRange.name ? [] : g.namedRanges.filter(n => n.namedRangeId !== r.deleteNamedRange.namedRangeId); if (!g.namedRanges.length) delete d.namedRanges[name]; });
+          F.writes.push({ api: 'docs', doc: d.id, kind: 'deleteNamedRange', ...r.deleteNamedRange });
+        }
+        if (r.createNamedRange) {
+          const name = r.createNamedRange.name;
+          d.namedRanges = d.namedRanges || {};
+          const group = d.namedRanges[name] || (d.namedRanges[name] = { name, namedRanges: [] });
+          group.namedRanges.push({ name, namedRangeId: 'nr.fake' + (F.nextRange = (F.nextRange || 0) + 1), ranges: [{ ...r.createNamedRange.range }] });
+          F.writes.push({ api: 'docs', doc: d.id, kind: 'createNamedRange', name, range: r.createNamedRange.range });
+        }
       });
       d.revision++;
       return json(route, 200, { documentId: d.id, writeControl: { requiredRevisionId: 'rev' + d.revision } });
@@ -229,7 +252,7 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
       const body = req.postDataJSON() || {};
       if (body.mimeType !== 'application/vnd.google-apps.document') return err(route, 400, 'Unsupported by the fake: only Google Docs are created');
       const id = 'FAKE_DOC_NEW_' + (F.extra.size + 1);
-      F.extra.set(id, { id, title: body.name, revision: 1, paras: [] });
+      F.extra.set(id, { id, title: body.name, revision: 1, paras: [], namedRanges: {} });
       F.driveFiles.push({ id, name: body.name, modifiedTime: '2026-11-15T10:00:00Z', parents: body.parents || [] });
       F.writes.push({ api: 'drive', kind: 'create', id, name: body.name, parents: body.parents || [] });
       return json(route, 200, { id, name: body.name, parents: body.parents || [] });

@@ -542,7 +542,9 @@ async function part2() {
     await wait(page, 600);
     await page.locator('[data-nw-quick="dump"]').click();
     await page.locator('textarea[aria-label="Brain Dump text"]').fill('Stale test');
-    fake.staleOnce = 1;
+    // Two moves: sending reads the doc once to look for this capture's marker, then again right before the write; the second
+    // move comes after that last read, so the first write is refused and retried.
+    fake.staleOnce = 2;
     await page.locator('[data-nw-dump]').getByRole('button', { name: 'Send', exact: true }).click();
     await wait(page, 1500);
     ps = fake.doc.paras;

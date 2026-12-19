@@ -53,7 +53,12 @@ const checks = {
     await btn(row, 'Mark DONE').click();
     await wait(page, 1500);
     ok(JSON.stringify(docTexts(fake)) === JSON.stringify([HEAD, `task: TEST buy oat milk ${STAMP} - DONE`, 'TEST a line he typed in the Doc himself']), 'the Doc: only that paragraph changed, " - DONE" added at its very end, after the stamp (as he types it, and as the Consolidator writes it) → ' + JSON.stringify(docTexts(fake)));
-    ok(forbidden(fake) === 0 && fake.writes.every(w => w.api !== 'docs' || ['insertText', 'deleteText'].includes(w.kind)), 'no paragraph removed: only text inside the paragraph was replaced');
+    ok(forbidden(fake) === 0 && fake.writes.every(w => w.api !== 'docs' || ['insertText', 'deleteText', 'createNamedRange'].includes(w.kind)), 'no paragraph removed: only its text changed, plus its capture identity marker');
+    const marked = fake.doc.namedRanges && fake.doc.namedRanges['nw-app:d_test1'];
+    const ranges = marked && marked.namedRanges && marked.namedRanges.length === 1 ? marked.namedRanges[0].ranges || [] : [];
+    const markerWrites = fake.writes.filter(w => w.api === 'docs' && w.kind === 'createNamedRange');
+    const markedText = ranges.length === 1 ? fake.doc.paras.map(p => p.text + '\n').join('').slice(ranges[0].startIndex - 1, ranges[0].endIndex - 1) : null;
+    ok(markerWrites.length === 1 && markerWrites[0].name === 'nw-app:d_test1' && markedText === `task: TEST buy oat milk ${STAMP} - DONE`, 'the one new marker names this capture and covers exactly its edited paragraph');
     let c = (await cloud(page, 'dump_captures_2026_11')).entries.find(e => e.id === 'd_test1');
     ok(c.text === 'TEST buy oat milk - DONE', "the app's copy says DONE too");
     ok(Array.isArray(c.edits) && c.edits.length === 1 && c.edits[0].from.text === 'TEST buy oat milk', 'the revision record keeps what it said before → ' + JSON.stringify(c.edits));

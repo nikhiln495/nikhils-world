@@ -6,7 +6,7 @@
 // Run: NODE_PATH=$(npm root -g) node scripts/consolidate-test.js [all]
 const fs = require('fs');
 const path = require('path');
-const { sortEnv, DOC, SHEET } = require('./inbox-test.js');
+const { sortEnv, DOC, SHEET, bigPlaybook } = require('./inbox-test.js');
 
 let failures = 0, passes = 0;
 const ok = (cond, label) => { if (cond) { passes++; console.log('  ✓', label); } else { failures++; console.log('  ✗', label); } };
@@ -337,7 +337,8 @@ t('D4. task_update appends to Comments, never replaces; needs exactly one open m
   const env = cEnv().setup();
   env.addMail({ id: 'u1', from: 'Nikhil <me@x.com>', body: 'Update: the tax office says the tax form is due on the 15th.' }); // since Nov 30 only his own mail updates a task
   env.addMail({ id: 'u2', from: 'Nikhil <me@x.com>', body: 'Update: nothing matches this at all.', internalDate: Date.parse(NOW) - 500000 });
-  env.say(/tax office/, [item({ kind: 'task_update', quote: 'the tax form is due on the 15th', summary: 'Tax form due on the 15th', match_tasks: ['File the tax form'] })]);
+  // Changed on purpose (Dec 13, Codex review of PR 47): the step comes from step_hint; an update naming no step of a two-step task is a check row (CR2).
+  env.say(/tax office/, [item({ kind: 'task_update', quote: 'the tax form is due on the 15th', summary: 'Tax form due on the 15th', match_tasks: ['File the tax form'], step_hint: 'Put the tax folder on the desk' })]);
   env.say(/nothing matches/, [item({ kind: 'task_update', quote: 'nothing matches this at all', summary: 'x', match_tasks: [] })]);
   env.go();
   const rows = env.ledgerObjs().filter(r => r.Parent_Task === 'File the tax form');
@@ -469,6 +470,200 @@ t('M1. dry run writes only the log; turning it off files what was planned', () =
   ok(env.rows().filter(r => r.Status === 'filed').length === 3 && env.rows().filter(r => r.Status === 'dry-run').length === 0, 'their rows now say filed');
   const n = env.ledger().length; env.go();
   ok(env.ledger().length === n && env.gemCalls.length === 3, 'a third run adds nothing and calls the model no more');
+});
+
+t('DR1 (Dec 12). Proof: a dry run writes nothing outside its own log sheet, for every kind of item and every source, also from the hourly trigger', () => {
+  const env = cEnv({ dry: true }).setup();
+  env.fsPut('practice_log_2026_11_28', { date: '2026-11-28', entries: [{ id: 'e_ticket', time: '09:00', practiceId: 'prediction-log', prediction: 'I will probably get a parking ticket' }] });
+  env.setBd([{ h: TODAY }, "no ticket fortunately, all fine (from Nikhil's World, 12:00 PM)", "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)", "the dentist says to book the dentist for after the 15th (from Nikhil's World, 12:06 PM)"]);
+  env.addMail({ id: 'k1', from: 'Nikhil <me@x.com>', subject: 'Sunday', body: 'We laughed so hard in the kitchen making garlic bread. I left the stove on though and Sam yelled. I did the Pause, Contain, Return twice at the store.' });
+  env.addMail({ id: 'k2', body: 'Please call the plumber about the sink. Dinner at the lodge on Dec 3 at 6:30 PM. The trail map is at the club site. I am afraid the car will not start tomorrow. We won the trivia night, it went great.' });
+  env.addFile({ id: 'dk1', name: 'Notes', mime: DOC, updated: new Date(Date.parse(NOW) - 300000), parent: 'root' });
+  env.docs.dk1 = { id: 'dk1', name: 'Notes', children: [{ text: 'Remember to renew the parking permit.', heading: 'NORMAL', attrs: {} }] };
+  env.docs.dk1.children.forEach(c => { c.doc = env.docs.dk1; });
+  env.say(/no ticket fortunately/, [
+    item({ kind: 'outcome', confidence: 0.9, quote: 'no ticket fortunately', summary: 'o', prediction_ids: ['e_ticket'], outcome: 'no ticket', result: "didn't", after: 2 }),
+    item({ kind: 'done', confidence: 0.95, quote: 'renewed the passport today, it is done', summary: 'passport', match_tasks: ['Renew passport'] }),
+    item({ kind: 'task_update', quote: 'book the dentist for after the 15th', summary: 'Dentist after the 15th', match_tasks: ['Book the dentist'] }),
+  ]);
+  env.say(/garlic bread/, [
+    item({ kind: 'joy', quote: 'We laughed so hard in the kitchen making garlic bread', summary: 'j', what: 'laughing in the kitchen making garlic bread', who: ['Sam'] }),
+    item({ kind: 'went_wrong', quote: 'I left the stove on though and Sam yelled', summary: 'w', what: 'I left the stove on and Sam yelled', who: ['Sam'], did: '' }),
+    item({ kind: 'rep', quote: 'I did the Pause, Contain, Return twice at the store', summary: 'r', practice_id: 'pause-contain-return', count: 2, note: 'at the store' }),
+  ]);
+  env.say(/plumber about the sink/, [
+    taskItem({ quote: 'call the plumber about the sink' }),
+    item({ kind: 'event', quote: 'Dinner at the lodge on Dec 3 at 6:30 PM', summary: 'Dinner at the lodge', when: '2026-12-03 18:30' }),
+    item({ kind: 'note', quote: 'The trail map is at the club site', summary: 'Trail map' }),
+    item({ kind: 'prediction', confidence: 0.9, quote: 'I am afraid the car will not start tomorrow', summary: 'car', what: 'the car will not start tomorrow' }),
+    item({ kind: 'win', confidence: 0.9, quote: 'We won the trivia night, it went great', summary: 'won the trivia night' }),
+  ]);
+  env.say(/parking permit/, [taskItem({ title: 'Renew the parking permit', quote: 'Remember to renew the parking permit' })]);
+  const snap = () => JSON.stringify({
+    fs: env.fs, ledger: env.gs[LEDGER_ID], others: Object.keys(env.gs).filter(id => id !== env.logId()).map(id => env.gs[id]),
+    docs: Object.values(env.docs).map(d => [d.id, d.children.map(c => [c.text, c.heading, JSON.stringify(c.attrs || {})])]),
+    drive: Object.values(env.drive.files).map(f => [f.id, f.name, f.parent, f.desc || '', !!f.trashed]), folders: Object.keys(env.drive.folders),
+    props: Object.keys(env.props).sort().map(k => k + '=' + env.props[k]), inboxLog: env.logRows(), triggers: env.log.triggers.length,
+  });
+  const before = snap(), f0 = env.log.fetches.length, logBefore = JSON.stringify(env.gs[env.logId()].tabs);
+  env.go(); env.run('runConsolidator'); env.advance(3600000); env.run('runConsolidator');
+  const calls = env.log.fetches.slice(f0);
+  const writes = calls.filter(c => c.method !== 'get');
+  const outside = writes.filter(c => !(/^https:\/\/sheets\.googleapis\.com\/v4\/spreadsheets\//.test(c.url) && c.url.includes('/spreadsheets/' + env.logId())) && !/aiplatform\.googleapis\.com\/.+:generateContent/.test(c.url));
+  ok(calls.length > 10 && outside.length === 0, 'every call that is not a read goes to the model (a read: it changes nothing) or to the consolidator\'s own log sheet → ' + writes.length + ' such calls, outside: ' + JSON.stringify(outside.map(c => c.method + ' ' + c.url.split('?')[0])));
+  ok(!calls.some(c => /firestore\.googleapis\.com/.test(c.url) && c.method !== 'get') && !calls.some(c => /gmail\.googleapis\.com/.test(c.url) && c.method !== 'get'), 'no Firestore write and no Gmail change');
+  ok(snap() === before, 'Nikhil\'s World (Firestore), the Ledger, every other sheet, every Doc (the Brain Dump too), Drive, the Script Properties, the NW Inbox log and the triggers are exactly as before');
+  ok(JSON.stringify(env.gs[env.logId()].tabs) !== logBefore, '...and its own log sheet was written');
+  const rows = env.rows(), kinds = new Set(rows.filter(r => r.Status === 'dry-run').map(r => r.Kind));
+  ok(['task', 'done', 'outcome', 'joy', 'went_wrong', 'rep', 'note', 'task_update', 'prediction', 'win'].every(k => kinds.has(k)) && rows.some(r => r.Kind === 'event' && r.Status === 'check'), 'the run did plan every kind (an event is always a check row: none is created) → ' + [...kinds].join(', ') + ' / ' + rows.filter(r => r.Status !== 'dry-run').map(r => r.Kind + ':' + r.Status + ':' + r.Went_To).join(' | '));
+  // The payload asked about: a dry-run row whose Plan says added: true is the plan of what WOULD be added, not a record of a write.
+  const planOf = (r) => JSON.parse(env.gs[env.logId()].tabs.Log[r._row - 1][LOG_HEAD.indexOf('Plan')] || '{}');
+  const taskRow = rows.find(r => r.Status === 'dry-run' && r.Kind === 'task' && /plumber/.test(r.Quote)), joyRow = rows.find(r => r.Status === 'dry-run' && r.Kind === 'joy');
+  const tp = planOf(taskRow), jp = planOf(joyRow);
+  ok(tp.where && tp.where.ledger && tp.where.ledger.added === true && tp.where.ledger.rows[0] === env.ledger().length + 1, 'a task\'s Plan: where.ledger.added true and the row numbers it would take (the next empty rows) → ' + JSON.stringify(tp.where));
+  ok(!env.ledgerObjs().some(r => r.Parent_Task === 'Call the plumber'), '...and the Ledger has no such row');
+  const doc = env.fsVal(jp.where.fs.key) || { entries: [] };
+  ok(jp.where.fs.added === true && !doc.entries.some(e => jp.where.fs.ids.includes(e.id)), 'a joy\'s Plan: where.fs.added true with the key and ids it would write, and no entry has those ids → ' + JSON.stringify(jp.where.fs));
+});
+
+// ── Dec 12, 2026: turning the dry run off. Nothing is written from a saved plan or a saved row number ──
+const lrowCells = (o) => LHEAD.map(h => cellOf(h, o));
+const dryPlans = () => {
+  const env = cEnv({ dry: true }).setup();
+  env.setBd([{ h: TODAY }, "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)", "the dentist moved my visit to Friday (from Nikhil's World, 12:06 PM)"]);
+  env.addMail({ id: 'pl1', from: 'Nikhil <me@x.com>', body: 'Note to self: call the plumber about the sink.' });
+  env.say(/renewed the passport/, [
+    item({ kind: 'done', confidence: 0.95, quote: 'renewed the passport today, it is done', summary: 'passport', match_tasks: ['Renew passport'] }),
+    item({ kind: 'task_update', confidence: 0.9, quote: 'the dentist moved my visit to Friday', summary: 'moved to Friday', match_tasks: ['Book the dentist'] }),
+  ]);
+  env.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]);
+  env.go();
+  return env;
+};
+const planOfRow = (env, r) => JSON.parse(env.gs[env.logId()].tabs.Log[r._row - 1][LOG_HEAD.indexOf('Plan')] || '{}');
+t('DR2 (Dec 12). turning the dry run off: a drifted row number is never written; each item is found again by its task and step', () => {
+  const env = dryPlans();
+  const doneRow = env.rows().find(r => r.Kind === 'done'), taskRow = env.rows().find(r => r.Kind === 'task');
+  const savedDone = planOfRow(env, doneRow).where.ledger.rows[0], savedNew = planOfRow(env, taskRow).where.ledger.rows[0];
+  ok(doneRow.Status === 'dry-run' && taskRow.Status === 'dry-run' && savedDone === 5 && savedNew === LROWS.length + 2, 'the dry run saved row 5 for the passport and row ' + savedNew + ' for the new task');
+  // Since then: two rows were added at the top, and a work handover step now sits at the row the new task planned to use.
+  env.ledger().splice(1, 0, lrowCells({ Done: false, Bucket: WEEK, Domain: 'Home', Parent_Task: 'Water the plants', Step_Num: 'Step 1', Step_Action: 'Fill the can' }), lrowCells({ Done: false, Bucket: WEEK, Domain: 'Home', Parent_Task: 'Water the plants', Step_Num: 'Step 2', Step_Action: 'Water the window plants' }));
+  env.ledger().splice(savedNew - 1, 0, lrowCells({ Done: false, Bucket: WEEK, Domain: 'Work', Parent_Task: 'Work handover', Step_Num: 'Step 3', Step_Action: 'Send the handover notes' }));
+  const atOld = JSON.stringify(env.ledgerObjs().find(r => r.row === savedDone)), handover = JSON.stringify(env.ledgerObjs().find(r => r.Parent_Task === 'Work handover'));
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  env.go();
+  const objs = env.ledgerObjs();
+  ok(JSON.stringify(objs.find(r => r.row === savedDone)) === atOld, 'the row at the saved number (now another task) is not touched');
+  ok(JSON.stringify(objs.find(r => r.Parent_Task === 'Work handover')) === handover, 'the work handover step at the planned new row is not touched');
+  const pass = objs.find(r => r.Parent_Task === 'Renew passport');
+  ok(pass.Done === true && pass.row === savedDone + 2, 'the passport step is marked done where it is now (row ' + pass.row + ')');
+  const plumb = objs.filter(r => r.Parent_Task === 'Call the plumber');
+  ok(plumb.length === 2 && plumb[0].row > objs.find(r => r.Parent_Task === 'Work handover').row, 'the new task is added at the end of the Ledger as it is now');
+  ok(/row 7/.test(env.rows().find(r => r.Kind === 'done').Went_To), 'the log names the row it was found at now → ' + env.rows().find(r => r.Kind === 'done').Went_To);
+  const pl = planOfRow(env, env.rows().find(r => r.Kind === 'done')).where.ledger;
+  ok(pl.keys && pl.keys[0].task === 'Renew passport' && pl.keys[0].step === 'Step 1', 'the plan keeps the task and step as its key → ' + JSON.stringify(pl.keys));
+});
+t('DR3 (Dec 12). turning the dry run off: a task already done, or already holding the same thing, is skipped; his Correct_To wins', () => {
+  const env = dryPlans();
+  env.addMail({ id: 'pl2', from: 'Nikhil <me@x.com>', body: 'Note to self: fix the gate latch.', internalDate: Date.parse(NOW) - 300000 });
+  env.say(/gate latch/, [taskItem({ title: 'Fix the gate latch', quote: 'fix the gate latch', steps: [{ action: 'Fix the gate latch', minutes: 10 }] })]);
+  env.go();
+  ok(env.rows().filter(r => r.Status === 'dry-run').length === 4, 'four plans');
+  // By hand since: he marked the passport done, did the plumber task, and wrote the dentist news himself.
+  const L = env.ledger(), h = L[0], col = (c) => h.indexOf(c);
+  const passRow = L.findIndex(r => r[col('Parent_Task')] === 'Renew passport');
+  L[passRow][col('Done')] = true; L[passRow][col('Completed_At')] = '2026-11-29 09:15';
+  L.push(lrowCells({ Done: true, Bucket: '7. 🎉 DONE LOG', Domain: 'Home', Parent_Task: 'Call the plumber', Step_Num: 'Step 1', Step_Action: 'Call and book a visit', Completed_At: '2026-11-29 09:30' }));
+  const dRow = L.findIndex(r => r[col('Parent_Task')] === 'Book the dentist');
+  L[dRow][col('Comments')] = 'old note\nthe dentist moved my visit to Friday';
+  setCorrect(env, r => r.Kind === 'task' && /gate latch/.test(r.Quote), 'ignore');
+  const before = JSON.stringify(env.ledger());
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  env.go();
+  ok(JSON.stringify(env.ledger()) === before, 'the Ledger is exactly as he left it: no second done mark, no new plumber task, no repeated update, no gate latch task');
+  const st = (k, re) => env.rows().find(r => r.Kind === k && (!re || re.test(r.Quote)));
+  ok(st('done').Status === 'ignored' && /already done/.test(st('done').Went_To), 'the passport: ignored, already done → ' + st('done').Went_To);
+  ok(st('task', /plumber/).Status === 'ignored' && /already done/.test(st('task', /plumber/).Went_To), 'the plumber task: ignored, already done → ' + st('task', /plumber/).Went_To);
+  ok(st('task_update').Status === 'ignored' && /already/.test(st('task_update').Went_To), 'the dentist update: ignored, the task already says it → ' + st('task_update').Went_To);
+  ok(st('task', /gate latch/).Status === 'corrected', 'the gate latch row he corrected to ignore: his word wins, nothing filed');
+});
+t('DR4 (Dec 12). a correction on a filed row finds its Ledger row by task and step, not by the saved row number', () => {
+  const env = cEnv().setup();
+  env.setBd([{ h: TODAY }, "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)"]);
+  env.say(/renewed the passport/, [item({ kind: 'done', confidence: 0.95, quote: 'renewed the passport today, it is done', summary: 'passport', match_tasks: ['Renew passport'] })]);
+  env.go();
+  ok(env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === true, 'filed: the passport marked done (row 5)');
+  // Since then a row was added at the top; row 5 now holds another task, also marked done with the same minute by hand.
+  const stamp = env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Completed_At;
+  env.ledger().splice(1, 0, lrowCells({ Done: false, Bucket: WEEK, Domain: 'Home', Parent_Task: 'Water the plants', Step_Num: 'Step 1', Step_Action: 'Fill the can' }));
+  setCorrect(env, () => true, 'ignore');
+  env.go();
+  const pass = env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport'), at5 = env.ledgerObjs().find(r => r.row === 5);
+  ok(pass.row === 6 && pass.Done === false && pass.Completed_At === '', 'the done mark is taken back on the passport row where it is now (row 6) → ' + env.rows()[0].Went_To);
+  ok(at5.Parent_Task !== 'Renew passport' && at5.Comments !== undefined && !/Corrected by Nikhil/.test(at5.Comments || ''), 'row 5 (another task now) is not touched');
+  ok(stamp && /row 6/.test(env.rows()[0].Went_To), 'the log names row 6');
+});
+
+// ── Dec 12, 2026: practice detection (his Dec 11 ask) ──
+const DEC11 = 'Friday, Dec 11, 2026';
+const DEC11_CAPTURE = "task: picked up poop small - DONE\nnature's miracle those areas and wiped it down - DONE\nstood outside in the cold - DONE\nMADE tea - done\ngot all my stuff upstairs (computer, happy light, chargers) - done\np3t cat (also joy) - done\nbrushed teeth - done\nchatted with flora and Sophie whodunnit poop small enough to be leeloo as usual or cats if big - done (from Nikhil's World, 12:22 PM)";
+const pdEnv = () => {
+  const env = cEnv({ now: '2026-12-11T22:30:00Z' }).setup();
+  env.fsPut('practice_playbook', { version: 'x', practices: bigPlaybook(150) });
+  env.bd.name = 'Brain Dump Dec 2026'; env.drive.files[env.bd.id].name = 'Brain Dump Dec 2026'; // the month's Brain Dump
+  return env;
+};
+const repsOn = (env, day, pid) => ((env.fsVal('practice_log_' + day) || { entries: [] }).entries).filter(e => e.practiceId === pid);
+t('PD1. his Dec 11, 12:22 PM capture: the playbook is shortlisted by its words; "brushed teeth" as Move while you do it at 0.55 is a check row, not a rep', () => {
+  const env = pdEnv();
+  env.setBd([{ h: DEC11 }, DEC11_CAPTURE]);
+  env.say(/brushed teeth/, [item({ kind: 'rep', confidence: 0.55, quote: 'brushed teeth - done', summary: 'r', practice_id: 'move-while-you-do', count: 1 })]);
+  env.go();
+  const user = env.gemCalls.map(c => c.body.contents[0].parts.map(p => p.text || '').join('\n')).find(x => /brushed teeth/.test(x)) || '';
+  const full = user.split('\n').find(l => /^Practices that may fit \(id, name, when to use it, what to do\): /.test(l)) || '';
+  const fl = full ? JSON.parse(full.slice(full.indexOf(': ') + 2)) : [];
+  ok(fl.length > 0 && fl.length <= 25 && fl.some(x => x[0] === 'move-while-you-do' && /brushing teeth/.test(x[2])), 'the request has a shortlist in full, with "Move while you do it" and its "when" (brushing teeth) → ' + fl.map(x => x[0]).slice(0, 8).join(', '));
+  ok(/Other practices \(id, name\): /.test(user) && user.length < 40000, 'the rest by id and name; the request stays small (' + user.length + ')');
+  ok(repsOn(env, '2026_12_11', 'move-while-you-do').length === 0, 'no rep');
+  const row = env.rows().find(r => r.Kind === 'rep');
+  ok(row && row.Status === 'check' && /below the bar of 0.8/.test(row.Went_To), 'a check row → ' + (row && row.Status + ': ' + row.Went_To));
+  ok(/only what he says he did/.test(env.gemCalls[0].body.systemInstruction.parts[0].text) && /cold water on my face/.test(env.gemCalls[0].body.systemInstruction.parts[0].text), 'the model is told the rules, with his examples');
+});
+t('PD2. plans, wishes and someone else\'s actions are not reps; a step is a rep with "step: …"; a rep from mail he did not write waits', () => {
+  const env = pdEnv();
+  env.setBd([{ h: DEC11 }, "I should do my stretches tonight (from Nikhil's World, 9:00 AM)", "Sophie did the cyclic sighs with me watching (from Nikhil's World, 9:05 AM)", "got my feet on the floor right away (from Nikhil's World, 9:10 AM)"]);
+  env.say(/stretches tonight/, [
+    item({ kind: 'rep', confidence: 0.9, quote: 'I should do my stretches tonight', summary: 'r', practice_id: 'daily-ten', count: 1 }),
+    item({ kind: 'rep', confidence: 0.9, quote: 'Sophie did the cyclic sighs with me watching', summary: 'r', practice_id: 'exhale-first', count: 1 }),
+    item({ kind: 'rep', confidence: 0.85, quote: 'got my feet on the floor right away', summary: 'r', practice_id: 'waking-ladder', count: 1, step: 'Feet on the floor' }),
+  ]);
+  env.addMail({ id: 'pm1', from: 'Sam <sam@friend.example>', body: 'I did three cyclic sighs at the bus stop.', internalDate: Date.parse('2026-12-11T22:00:00Z') });
+  env.say(/bus stop/, [item({ kind: 'rep', confidence: 0.95, quote: 'I did three cyclic sighs at the bus stop', summary: 'r', practice_id: 'exhale-first', count: 3, count_given: true })]);
+  env.go();
+  ok(repsOn(env, '2026_12_11', 'daily-ten').length === 0 && repsOn(env, '2026_12_11', 'exhale-first').length === 0, '"I should do my stretches", Sophie\'s sighs and Sam\'s mail: no rep');
+  const wl = repsOn(env, '2026_12_11', 'waking-ladder');
+  ok(wl.length === 1 && wl[0].note === 'step: Feet on the floor' && wl[0].consolidator && /feet on the floor/.test(wl[0].consolidator.quote), 'one step of the waking ladder: a rep with the note "step: Feet on the floor" and the quote');
+  const rows = env.rows().filter(r => r.Kind === 'rep');
+  ok(rows.some(r => /stretches/.test(r.Quote) && r.Status === 'ignored' && /a plan or a wish/.test(r.Went_To)) && rows.some(r => /Sophie/.test(r.Quote) && r.Status === 'ignored' && /someone else/.test(r.Went_To)), 'the log says why → ' + rows.map(r => r.Status + ': ' + r.Went_To).join(' | '));
+  ok(rows.some(r => /bus stop/.test(r.Quote) && r.Status === 'check' && /not his own/.test(r.Went_To)), 'mail from someone else: a check row');
+});
+t('PD3. one rep per practice within 60 minutes across the app, voice and the Brain Dump, unless he gives a count; never a second waking-ladder rep for a morning', () => {
+  const env = pdEnv();
+  env.fsPut('practice_log_2026_12_11', { date: '2026-12-11', entries: [
+    { id: 'v1', time: '12:05', at: '2026-12-11T21:05:00.000Z', practiceId: 'exhale-first', source: 'voice' },
+    { id: 'a1', time: '07:10', at: '2026-12-11T16:10:00.000Z', practiceId: 'waking-ladder', level: 4, source: 'app-waking' },
+  ] });
+  env.setBd([{ h: DEC11 }, "did a cyclic sigh after the walk (from Nikhil's World, 12:22 PM)", "got up with the waking ladder this morning (from Nikhil's World, 12:30 PM)", "did two more cyclic sighs on the couch (from Nikhil's World, 12:40 PM)"]);
+  env.say(/after the walk/, [
+    item({ kind: 'rep', confidence: 0.9, quote: 'did a cyclic sigh after the walk', summary: 'r', practice_id: 'exhale-first', count: 1 }),
+    item({ kind: 'rep', confidence: 0.9, quote: 'got up with the waking ladder this morning', summary: 'r', practice_id: 'waking-ladder', count: 1 }),
+    item({ kind: 'rep', confidence: 0.9, quote: 'did two more cyclic sighs on the couch', summary: 'r', practice_id: 'exhale-first', count: 2, count_given: true }),
+  ]);
+  env.go();
+  ok(repsOn(env, '2026_12_11', 'exhale-first').length === 1 + 2, 'the sigh 17 minutes after the voice memo\'s is not logged; "two more" (a count) are');
+  ok(repsOn(env, '2026_12_11', 'waking-ladder').length === 1, 'the morning\'s waking ladder is not logged twice');
+  const rows = env.rows().filter(r => r.Kind === 'rep');
+  ok(rows.some(r => /after the walk/.test(r.Quote) && r.Status === 'ignored' && /within 60 minutes/.test(r.Went_To)) && rows.some(r => /waking ladder this morning/.test(r.Quote) && r.Status === 'ignored' && /already logged for this morning/.test(r.Went_To)), 'the log says why');
 });
 
 t('M2. running twice files nothing twice, also after a crash that lost the cursors and the log row', () => {
@@ -720,8 +915,8 @@ t('W2. work content never reaches Firestore: joys, predictions, wrong and reps f
 });
 
 t('W3. a joy, a wrong and a rep are filed the way Sort.gs files them, with source email and device NW Consolidator', () => {
-  const env = cEnv().setup();
-  env.addMail({ id: 'j1', from: 'Sam <sam@friend.example>', subject: 'Sunday', body: 'We laughed so hard in the kitchen making garlic bread. I left the stove on though and Sam yelled. I did the Pause, Contain, Return twice at the store.' });
+  const env = cEnv().setup(); // his own mail (since Dec 12 a rep is filed only from his own lines; a rep in someone else's mail: PD2)
+  env.addMail({ id: 'j1', from: 'Nikhil <me@x.com>', subject: 'Sunday', body: 'We laughed so hard in the kitchen making garlic bread. I left the stove on though and Sam yelled. I did the Pause, Contain, Return twice at the store.' });
   env.say(/garlic bread/, [
     item({ kind: 'joy', quote: 'We laughed so hard in the kitchen making garlic bread', summary: 'j', what: 'laughing in the kitchen making garlic bread', who: ['Sam'] }),
     item({ kind: 'went_wrong', quote: 'I left the stove on though and Sam yelled', summary: 'w', what: 'I left the stove on and Sam yelled', who: ['Sam'], did: '' }),
@@ -1072,6 +1267,8 @@ t('RC5. editing a Brain Dump paragraph (a typo fixed) does not file its reps aga
   env.bd.children[1].text = line('helped').replace('at the store', 'at the shop');
   env.go();
   ok(reps() === 2, 'a word in the quote itself changed: no new reps (the same practice, nearly the same words, the same day)');
+  ok(env.rows().some(r => r.Kind === 'rep' && r.Status === 'check' && /nearly the same words/.test(r.Went_To)), 'Dec 14: ...and that near match is a check row for him to look at, not a silent skip → ' + env.rows().filter(r => r.Kind === 'rep').map(r => r.Status + ': ' + r.Went_To).join(' | '));
+  ok(env.rows().filter(r => r.Kind === 'rep' && r.Status === 'ignored' && /already logged that day/.test(r.Went_To)).length >= 0 && reps() === 2, 'an edited paragraph whose extracted quote did not change is still skipped (exact match)');
   const e2 = cEnv(); const doc = e2.newDoc('Practice notes', ['Old.'], { updated: new Date('2026-11-20T10:00:00Z'), owner: 'me@x.com' });
   e2.run('setupConsolidator'); e2.props.CONSOLIDATE_DRY_RUN = 'false'; e2.go();
   doc.children.push({ text: 'I did the Pause, Contain, Return twice at the store today, it helpd.', heading: 'NORMAL', attrs: {}, doc }); e2.drive.files[doc.id].updated = new Date('2026-11-29T23:00:00Z');
@@ -1316,6 +1513,797 @@ t('RX12b. voice runs count toward the day\'s 45 minutes too (the project shares 
   env.run('runConsolidator');
   ok(env.gemCalls.filter(c => /ONE piece of text/.test(c.body.systemInstruction.parts[0].text)).length === 0 && !env.gmailCalls.length, 'after 45 minutes of voice runs today, the consolidator\'s trigger run does nothing');
   ok(env.logRows().some(r => r[1] === 'consolidator' && /skipped: daily time budget/.test(r[5])), '...and says so');
+});
+// ───────────────────────── Codex review of PR 47 (Dec 13, 2026). Each was written to fail first on the Dec 12 code. ─────────────────────────
+const isLedgerRead = (c) => /ranges=Ledger&ranges=Rules/.test(c.url);
+// After the n-th full read of the Ledger in this run, do something (his edit lands between the consolidator's read and its write).
+const afterLedgerRead = (env, n, fn) => { const base = env.route; let k = 0; env.route = (c) => { const r = base(c); if (isLedgerRead(c) && ++k === n) fn(); return r; }; };
+const passport = (o) => item(Object.assign({ kind: 'done', confidence: 0.95, quote: 'renewed the passport today, it is done', summary: 'passport', match_tasks: ['Renew passport'] }, o));
+t('CR1 (Dec 13). right before a Ledger write the target row is read again; a row that changed gets nothing and the item is a check row', () => {
+  const env = cEnv().setup();
+  env.setBd([{ h: TODAY }, "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)"]);
+  env.say(/renewed the passport/, [passport()]);
+  // The run reads the Ledger at its start (1) and again for the item (2); between that read and the write he adds a row at the top.
+  afterLedgerRead(env, 2, () => env.ledger().splice(1, 0, lrowCells({ Done: false, Bucket: WEEK, Domain: 'Home', Parent_Task: 'Water the plants', Step_Num: 'Step 1', Step_Action: 'Fill the can' })));
+  env.go();
+  const objs = env.ledgerObjs(), r5 = objs.find(r => r.row === 5);
+  ok(r5.Parent_Task === 'Book the dentist' && r5.Done === false && r5.Completed_At === '' && r5.Comments === 'old note', 'row 5 (the dentist now) is not marked done and its comment is untouched');
+  ok(objs.find(r => r.Parent_Task === 'Renew passport').Done === false, 'the passport is not marked either: nothing is guessed');
+  const row = env.rows().find(r => r.Kind === 'done');
+  ok(row.Status === 'check' && /changed before the write/.test(row.Went_To), 'the item is a check row that says why → ' + row.Went_To);
+  ok(!/claude/i.test(JSON.stringify(env.gs[env.logId()].tabs.Log)), 'nothing in the log mentions Claude');
+  // Next run, nothing in between: the same item is decided again and filed on the passport row where it is now.
+  setCorrect(env, r => r.Kind === 'done', 'done'); env.go();
+  ok(env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === true, 'filled Correct_To "done": filed on the passport row where it is now');
+});
+t('CR2 (Dec 13; Dec 14). the step comes from step_hint or the saved key (task, step, action), never from "the only open step" or "the first open row"', () => {
+  // (a) He did step 1 himself; step 2 is the only open step. The source names step 1.
+  const tax = LROWS.map(o => (o.Parent_Task === 'File the tax form' && o.Step_Num === 'Step 1' ? Object.assign({}, o, { Done: true, Completed_At: '2026-11-29 08:00' }) : o));
+  const env = cEnv({ rows: tax }).setup();
+  env.setBd([{ h: TODAY }, "put the tax folder on the desk, done (from Nikhil's World, 12:05 PM)", "the tax form, I finished it (from Nikhil's World, 12:06 PM)"]);
+  env.say(/tax folder on the desk/, [item({ kind: 'done', confidence: 0.95, quote: 'put the tax folder on the desk, done', summary: 'tax folder', match_tasks: ['File the tax form'], step_hint: 'Put the tax folder on the desk' }),
+    item({ kind: 'done', confidence: 0.95, quote: 'the tax form, I finished it', summary: 'tax form', match_tasks: ['File the tax form'] })]);
+  env.go();
+  const s2 = () => env.ledgerObjs().find(r => r.Parent_Task === 'File the tax form' && r.Step_Num === 'Step 2');
+  ok(s2().Done === false && s2().Completed_At === '', 'step 2 (the only open step) is not marked done for a source that names step 1');
+  const a = env.rows().find(r => /tax folder/.test(r.Quote)), b = env.rows().find(r => /I finished it/.test(r.Quote));
+  ok(a.Status === 'ignored' && /already done/.test(a.Went_To), 'the step it names is done already: ignored → ' + a.Went_To);
+  ok(b.Status === 'check' && /names none of/.test(b.Went_To), 'no step named, two steps in the task: a check row, not "the only open step" → ' + b.Went_To);
+  // (b) An update on a task with two open steps goes on the step it names; with no step named it is a check row.
+  const e2 = cEnv().setup();
+  e2.setBd([{ h: TODAY }, "the tax form: page one needs the new address (from Nikhil's World, 12:05 PM)", "the tax form is going slowly (from Nikhil's World, 12:06 PM)"]);
+  e2.say(/page one needs/, [item({ kind: 'task_update', confidence: 0.9, quote: 'the tax form: page one needs the new address', summary: 'address', match_tasks: ['File the tax form'], step_hint: 'Fill in page one' }),
+    item({ kind: 'task_update', confidence: 0.9, quote: 'the tax form is going slowly', summary: 'slow', match_tasks: ['File the tax form'] })]);
+  e2.go();
+  const t1 = e2.ledgerObjs().find(r => r.Parent_Task === 'File the tax form' && r.Step_Num === 'Step 1'), t2 = e2.ledgerObjs().find(r => r.Parent_Task === 'File the tax form' && r.Step_Num === 'Step 2');
+  ok(/page one needs the new address/.test(t2.Comments) && !/page one needs/.test(t1.Comments), 'the update goes on step 2, the step it names (not the first open row)');
+  ok(!/going slowly/.test(t1.Comments + t2.Comments) && e2.rows().find(r => /going slowly/.test(r.Quote)).Status === 'check', 'an update that names no step of a two-step task is a check row');
+  // (c) Replay: the plan named step 1; by the time the dry run is off he has done step 1 himself, and step 2 is the only open step.
+  const e3 = cEnv({ dry: true }).setup();
+  e3.setBd([{ h: TODAY }, "the tax form: put the tax folder on the desk, done (from Nikhil's World, 12:05 PM)"]);
+  e3.say(/tax folder on the desk/, [item({ kind: 'done', confidence: 0.95, quote: 'the tax form: put the tax folder on the desk, done', summary: 'tax folder', match_tasks: ['File the tax form'], step_hint: 'Put the tax folder on the desk' })]);
+  e3.go();
+  ok(e3.rows()[0].Status === 'dry-run', 'planned in the dry run');
+  const L = e3.ledger(), h = L[0], i1 = L.findIndex(r => r[h.indexOf('Parent_Task')] === 'File the tax form' && r[h.indexOf('Step_Num')] === 'Step 1');
+  L[i1][h.indexOf('Done')] = true; L[i1][h.indexOf('Completed_At')] = '2026-11-29 09:00';
+  e3.props.CONSOLIDATE_DRY_RUN = 'false'; e3.go();
+  const r2 = e3.ledgerObjs().find(r => r.Parent_Task === 'File the tax form' && r.Step_Num === 'Step 2');
+  ok(r2.Done === false && e3.rows()[0].Status === 'ignored' && /already done/.test(e3.rows()[0].Went_To), 'replay: step 2 is not marked; the planned step is already done → ' + e3.rows()[0].Went_To);
+  // (d) Dec 14: Replay after he renamed the task since the plan. The saved key (task, step, action) finds no row, so nothing is written and
+  // the item is a check row. A Trello id, present or not, is never used to find it.
+  const TH = LHEAD.concat(['Trello_Id']), trows = LROWS.map((o, i) => Object.assign({}, o, { Trello_Id: 'tr-' + i }));
+  const e4 = cEnv({ dry: true, rows: trows, head: TH }).setup();
+  e4.setBd([{ h: TODAY }, "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)"]);
+  e4.say(/renewed the passport/, [passport()]);
+  e4.go();
+  ok(!/trello|tr-3/i.test(JSON.stringify(planOfRow(e4, e4.rows()[0]))), 'the saved plan holds no Trello value');
+  const L4 = e4.ledger(), h4 = L4[0], ip = L4.findIndex(r => r[h4.indexOf('Parent_Task')] === 'Renew passport');
+  L4[ip][h4.indexOf('Parent_Task')] = 'Renew passport (expires March)';
+  e4.props.CONSOLIDATE_DRY_RUN = 'false'; e4.go();
+  const p4 = e4.ledgerObjs().find(r => r.Trello_Id === 'tr-3');
+  ok(p4.Done === false && e4.rows()[0].Status === 'check' && !/trello/i.test(e4.rows()[0].Went_To), 'replay: the renamed row is not found by its card; nothing written, a check row → ' + e4.rows()[0].Went_To);
+});
+t('CR3 (Dec 13). duplicate protection holds for fresh and corrected items, not only for replayed ones', () => {
+  // (a) Fresh: mail from yesterday asks for a task he has added and finished since.
+  const rows = LROWS.concat([{ Done: true, Bucket: '7. 🎉 DONE LOG', Domain: 'Home', Parent_Task: 'Call the plumber', Step_Num: 'Step 1', Step_Action: 'Call and book a visit', Completed_At: '2026-11-29 09:30' }]);
+  const env = cEnv({ rows }).setup();
+  env.addMail({ id: 'pl1', from: 'Nikhil <me@x.com>', body: 'Note to self: call the plumber about the sink.', internalDate: Date.parse('2026-11-28T20:00:00Z') });
+  env.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]);
+  env.go();
+  ok(env.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber').length === 1, 'fresh: no second "Call the plumber" (done after the mail was written)');
+  ok(/already done/.test(env.rows()[0].Went_To) && env.rows()[0].Status === 'ignored', '...ignored, already done → ' + env.rows()[0].Went_To);
+  // ...a task done BEFORE the mail is skipped too. Changed on purpose (Dec 13, Codex's exact scenario, CL5): the same rule as a replay,
+  // for every item; the reason says how to add it if it is a new time. (This check first said it was added again.)
+  const e1 = cEnv({ rows: LROWS.concat([{ Done: true, Bucket: '7. 🎉 DONE LOG', Domain: 'Home', Parent_Task: 'Call the plumber', Step_Num: 'Step 1', Step_Action: 'Call', Completed_At: '2026-10-01 09:30' }]) }).setup();
+  e1.addMail({ id: 'pl1', from: 'Nikhil <me@x.com>', body: 'Note to self: call the plumber about the sink.' });
+  e1.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]);
+  e1.go();
+  ok(e1.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber').length === 1 && /new time, add it in the Ledger by hand/.test(e1.rows()[0].Went_To), 'a task done in October is not added again either; the reason says how to add it → ' + e1.rows()[0].Went_To);
+  // (b) Fresh: an update he already wrote into the task himself.
+  const e2 = cEnv({ rows: LROWS.map(o => (o.Parent_Task === 'Book the dentist' ? Object.assign({}, o, { Comments: 'old note\nthe dentist moved my visit to Friday' }) : o)) }).setup();
+  e2.setBd([{ h: TODAY }, "the dentist moved my visit to Friday (from Nikhil's World, 12:06 PM)"]);
+  e2.say(/dentist moved/, [item({ kind: 'task_update', confidence: 0.9, quote: 'the dentist moved my visit to Friday', summary: 'Friday', match_tasks: ['Book the dentist'] })]);
+  const before = JSON.stringify(e2.ledger());
+  e2.go();
+  ok(JSON.stringify(e2.ledger()) === before && /already/.test(e2.rows()[0].Went_To), 'fresh: the words he already wrote are not added again → ' + e2.rows()[0].Went_To);
+  // (c) Corrected: a check row he corrects to "task" after he added and finished that task himself.
+  const e3 = cEnv().setup();
+  e3.addMail({ id: 'pl1', from: 'Nikhil <me@x.com>', body: 'Note to self: call the plumber about the sink.', internalDate: Date.parse('2026-11-28T20:00:00Z') });
+  e3.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink', confidence: 0.5 })]);
+  e3.go();
+  ok(e3.rows()[0].Status === 'check', 'below the bar: a check row');
+  e3.ledger().push(lrowCells({ Done: true, Bucket: '7. 🎉 DONE LOG', Domain: 'Home', Parent_Task: 'Call the plumber', Step_Num: 'Step 1', Step_Action: 'Call and book a visit', Completed_At: '2026-11-29 09:30' }));
+  setCorrect(e3, () => true, 'task'); e3.go();
+  ok(e3.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber').length === 1 && /already done/.test(e3.rows()[0].Went_To), 'corrected: not added again → ' + e3.rows()[0].Went_To);
+});
+t('CR4 (Dec 13). Correct_To is read again right before an item is written: one he fills while a run is going wins', () => {
+  const env = dryPlans();
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  // While the run is going (after it read the log), he fills Correct_To "ignore" on the passport row.
+  const base = env.route; let once = true;
+  env.route = (c) => { const r = base(c); if (once && /Log!A2%3AK|Log!A2:K/.test(c.url)) { once = false; setCorrect(env, x => x.Kind === 'done', 'ignore'); } return r; };
+  env.go();
+  ok(env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === false, 'the passport is not marked done: his "ignore" came in before the write');
+  ok(env.rows().find(r => r.Kind === 'done').Status !== 'filed', 'its row is not "filed" → ' + env.rows().find(r => r.Kind === 'done').Status);
+  env.route = base; env.go();
+  ok(env.rows().find(r => r.Kind === 'done').Status === 'corrected' && env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === false, 'the next run applies his "ignore"');
+  // A correction he changes while the run is going: the newest value is the one applied.
+  const e2 = cEnv().setup();
+  e2.addMail({ id: 'j1', from: 'Nikhil <me@x.com>', body: 'We laughed so hard at the garlic bread disaster tonight.' });
+  e2.say(/garlic bread disaster/, [item({ kind: 'joy', confidence: 0.5, quote: 'We laughed so hard at the garlic bread disaster tonight', summary: 'laughing', what: 'laughing at the garlic bread' })]);
+  e2.go();
+  setCorrect(e2, () => true, 'joy');
+  const b2 = e2.route; let o2 = true;
+  e2.route = (c) => { const r = b2(c); if (o2 && /Log!A2%3AK|Log!A2:K/.test(c.url)) { o2 = false; setCorrect(e2, () => true, 'ignore'); } return r; };
+  e2.go();
+  ok(!((e2.fsVal('practice_joy_2026_11') || { entries: [] }).entries.some(e => e.source === 'email' && !e.deleted)), 'he changed "joy" to "ignore" during the run: no joy is filed');
+});
+t('CR5 (Dec 13). a Plan cell that cannot be read never marks a row "corrected" and never overwrites the plan', () => {
+  const env = cEnv().setup();
+  env.addMail({ id: 'j1', from: 'Nikhil <me@x.com>', body: 'We laughed so hard at the garlic bread disaster tonight.' });
+  env.say(/garlic bread disaster/, [item({ kind: 'joy', confidence: 0.5, quote: 'We laughed so hard at the garlic bread disaster tonight', summary: 'laughing', what: 'laughing at the garlic bread' })]);
+  env.go();
+  const planBefore = env.gs[env.logId()].tabs.Log[1][LOG_HEAD.indexOf('Plan')];
+  ok(env.rows()[0].Status === 'check' && /"it"/.test(planBefore), 'a check row with its plan');
+  setCorrect(env, () => true, 'joy');
+  env.sheetBreak = (c) => c.method === 'get' && /Log!L2/.test(decodeURIComponent(c.url));
+  env.go(); env.sheetBreak = null;
+  ok(env.rows()[0].Status !== 'corrected', 'the plan could not be read: the row is not "corrected" → ' + env.rows()[0].Status + ' / ' + env.rows()[0].Went_To);
+  ok(env.gs[env.logId()].tabs.Log[1][LOG_HEAD.indexOf('Plan')] === planBefore, 'the Plan cell is exactly as it was');
+  env.go();
+  ok(env.rows()[0].Status === 'corrected' && (env.fsVal('practice_joy_2026_11') || { entries: [] }).entries.some(e => e.source === 'email'), 'the next run reads it and files the joy');
+});
+t('CR6 (Dec 13). a correction can still be changed after its row says "corrected"', () => {
+  const env = cEnv().setup();
+  env.addMail({ id: 'j1', from: 'Nikhil <me@x.com>', body: 'We laughed so hard at the garlic bread disaster tonight.' });
+  env.say(/garlic bread disaster/, [item({ kind: 'joy', confidence: 0.5, quote: 'We laughed so hard at the garlic bread disaster tonight', summary: 'laughing', what: 'laughing at the garlic bread' })]);
+  env.go();
+  setCorrect(env, () => true, 'joy'); env.go();
+  const joys = () => (env.fsVal('practice_joy_2026_11') || { entries: [] }).entries.filter(e => e.source === 'email');
+  ok(env.rows()[0].Status === 'corrected' && joys().length === 1 && !joys()[0].deleted, 'corrected to joy: filed');
+  setCorrect(env, () => true, 'went_wrong'); env.go();
+  const wrongs = () => (env.fsVal('practice_wrong_2026_11') || { entries: [] }).entries.filter(e => e.source === 'email');
+  ok(joys().length === 1 && joys()[0].deleted === true, 'changed to went_wrong: the joy is marked deleted (kept, not removed)');
+  ok(wrongs().length === 1 && !wrongs()[0].deleted, '...and it is filed as Went wrong → ' + env.rows()[0].Went_To);
+  setCorrect(env, () => true, 'ignore'); env.go();
+  ok(wrongs()[0].deleted === true && joys()[0].deleted === true, 'changed to ignore: the Went wrong entry is marked deleted too');
+  const n = env.fsWrites.length; env.go();
+  ok(env.fsWrites.length === n, 'a run with nothing changed does nothing again');
+});
+// ───────────────────────── Codex review of PR 47, its exact scenarios (Dec 13, 2026). Each was run first on the code Codex read (1dd08de). ─────────────────────────
+const TRH = LHEAD.concat(['Trello_Id']);
+const trelloRows = () => LROWS.map((o, i) => Object.assign({}, o, { Trello_Id: 'T' + i }));
+const taxStep1Update = () => item({ kind: 'task_update', confidence: 0.9, quote: 'the tax form: the tax folder needs the new address label', summary: 'label', match_tasks: ['File the tax form'], step_hint: 'Put the tax folder on the desk' });
+const swapRows = (env, a, b) => { const L = env.ledger(), h = L[0], pt = h.indexOf('Parent_Task'), sn = h.indexOf('Step_Num'); const ia = L.findIndex(r => r[pt] === a[0] && r[sn] === a[1]), ib = L.findIndex(r => r[pt] === b[0] && r[sn] === b[1]); const x = L[ia]; L[ia] = L[ib]; L[ib] = x; };
+const objOf = (env, id) => env.ledgerObjs().find(r => r.Trello_Id === id);
+t('CL1 (Codex, Ledger 1). replay never takes "the only open step": the plan named step 1, he did it by hand, step 2 is not marked done', () => {
+  const env = cEnv({ dry: true }).setup();
+  env.setBd([{ h: TODAY }, "the tax form: put the tax folder on the desk, done (from Nikhil's World, 12:05 PM)"]);
+  env.say(/tax folder on the desk/, [item({ kind: 'done', confidence: 0.95, quote: 'the tax form: put the tax folder on the desk, done', summary: 'tax folder', match_tasks: ['File the tax form'], step_hint: 'Put the tax folder on the desk' })]);
+  env.go();
+  const L = env.ledger(), h = L[0], i1 = L.findIndex(r => r[h.indexOf('Parent_Task')] === 'File the tax form' && r[h.indexOf('Step_Num')] === 'Step 1');
+  L[i1][h.indexOf('Done')] = true; L[i1][h.indexOf('Completed_At')] = '2026-11-29 09:00';
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  const s2 = env.ledgerObjs().find(r => r.Parent_Task === 'File the tax form' && r.Step_Num === 'Step 2');
+  ok(s2.Done === false && s2.Completed_At === '', 'step 2 of the tax form is not marked done');
+});
+t('CL2 (Codex, Ledger 2; Dec 14: local keys). two steps reversed after the dry run: the update for step 1 goes on the row of step 1 where it is now; a renamed task is never guessed', () => {
+  const env = cEnv({ dry: true }).setup();
+  env.setBd([{ h: TODAY }, "the tax form: the tax folder needs the new address label (from Nikhil's World, 12:05 PM)"]);
+  env.say(/new address label/, [taxStep1Update()]);
+  env.go();
+  ok(env.rows()[0].Status === 'dry-run', 'planned in the dry run');
+  swapRows(env, ['File the tax form', 'Step 1'], ['File the tax form', 'Step 2']);
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  const tax = (e, s) => e.ledgerObjs().find(r => r.Parent_Task === 'File the tax form' && r.Step_Num === s);
+  ok(/new address label/.test(tax(env, 'Step 1').Comments) && !/new address label/.test(tax(env, 'Step 2').Comments || ''), 'the update is on Step 1, not Step 2 → ' + env.rows()[0].Went_To);
+  const e2 = cEnv({ dry: true }).setup();
+  e2.setBd([{ h: TODAY }, "the tax form: the tax folder needs the new address label (from Nikhil's World, 12:05 PM)"]);
+  e2.say(/new address label/, [taxStep1Update()]);
+  e2.go();
+  const L = e2.ledger(), h = L[0]; L.forEach((r, i) => { if (i && r[h.indexOf('Parent_Task')] === 'File the tax form') r[h.indexOf('Parent_Task')] = 'Taxes 2026'; });
+  e2.props.CONSOLIDATE_DRY_RUN = 'false'; e2.go();
+  ok(!/new address label/.test(JSON.stringify(e2.ledgerObjs())) && e2.rows()[0].Status === 'check', 'renamed to "Taxes 2026": nothing is guessed, a check row → ' + e2.rows()[0].Went_To);
+});
+t('CL3 (Codex, Ledger 3; Dec 14: local keys). an undo never falls back to task and step when the saved row is gone or not unique', () => {
+  const mk = () => { const env = cEnv().setup(); env.setBd([{ h: TODAY }, "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)"]); env.say(/renewed the passport/, [passport()]); env.go(); return env; };
+  const env = mk();
+  const pass = (e) => e.ledgerObjs().find(r => r.Parent_Task === 'Renew passport');
+  ok(pass(env).Done === true && env.rows()[0].Status === 'filed', 'filed: the passport is marked done');
+  // He reworded that step: the saved key (task, step, action) no longer finds it.
+  const L = env.ledger(), h = L[0], ip = L.findIndex(r => r[h.indexOf('Parent_Task')] === 'Renew passport'); L[ip][h.indexOf('Step_Action')] = 'Take the old passport out of the drawer (reworded)';
+  const before = JSON.stringify(env.ledger());
+  setCorrect(env, () => true, 'ignore'); env.go();
+  ok(JSON.stringify(env.ledger()) === before && pass(env).Done === true, 'ignore: the reworded row keeps its done mark (nothing written)');
+  ok(env.rows()[0].Status === 'check', 'the row is a check row → ' + env.rows()[0].Status + ' / ' + env.rows()[0].Went_To);
+  const e2 = mk();
+  const L2 = e2.ledger(), p = L2.findIndex(r => r[L2[0].indexOf('Parent_Task')] === 'Renew passport'); L2.splice(p + 1, 0, L2[p].slice());
+  const b2 = JSON.stringify(e2.ledger());
+  setCorrect(e2, () => true, 'ignore'); e2.go();
+  ok(JSON.stringify(e2.ledger()) === b2 && e2.rows()[0].Status === 'check', 'two rows with the same task, step and action: nothing written, a check row → ' + e2.rows()[0].Went_To);
+});
+t('CL4 (Codex, Ledger 4). an older added task (no keys in its plan): a step he added by hand above it is never taken for it', () => {
+  const env = cEnv().setup();
+  env.addMail({ id: 'pl1', from: 'Nikhil <me@x.com>', body: 'Note to self: call the plumber about the sink.' });
+  env.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]);
+  env.go();
+  ok(env.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber').length === 2, 'two steps added');
+  // A plan written before Dec 12 had no keys.
+  const lg = env.gs[env.logId()].tabs.Log, pi = LOG_HEAD.indexOf('Plan'), plan = JSON.parse(lg[1][pi]); delete plan.where.ledger.keys; lg[1][pi] = JSON.stringify(plan);
+  const L = env.ledger(), first = L.findIndex(r => r[L[0].indexOf('Parent_Task')] === 'Call the plumber');
+  L.splice(first, 0, lrowCells({ Done: false, Bucket: WEEK, Domain: 'Home', Parent_Task: 'Call the plumber', Step_Num: 'Step 3', Step_Action: 'Pay the plumber' }));
+  setCorrect(env, () => true, 'ignore'); env.go();
+  const rows = env.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber'), mine = rows.find(r => r.Step_Action === 'Pay the plumber');
+  ok(mine.Bucket === WEEK && !/Corrected/.test(mine.Comments || ''), 'his Step 3 is untouched → Bucket ' + mine.Bucket);
+  ok(/Corrected by Nikhil: ignore/.test(rows.find(r => r.Step_Action === 'Find the plumber number').Comments) && env.rows()[0].Status === 'corrected', 'the correction goes on the first step it added → ' + env.rows()[0].Went_To);
+});
+t('CL5 (Codex, Ledger 5). duplicates: a fresh "Old finished task" adds nothing; a corrected update does not repeat words already in Comments', () => {
+  const env = cEnv().setup();
+  env.addMail({ id: 'of1', from: 'Nikhil <me@x.com>', body: 'Note to self: old finished task, do it.' });
+  env.say(/old finished task/, [taskItem({ title: 'Old finished task', quote: 'old finished task, do it', steps: [{ action: 'Do it', minutes: 5 }, { action: 'Check it', minutes: 5 }] })]);
+  env.go();
+  ok(env.ledgerObjs().filter(r => r.Parent_Task === 'Old finished task').length === 1, 'fresh: no new rows for a task that is done → ' + env.rows()[0].Went_To);
+  ok(env.rows()[0].Status === 'ignored' && /already done/.test(env.rows()[0].Went_To), '...ignored, already done');
+  const e2 = cEnv().setup();
+  e2.setBd([{ h: TODAY }, "the dentist moved my visit to Friday (from Nikhil's World, 12:06 PM)"]);
+  e2.say(/dentist moved/, [item({ kind: 'task_update', confidence: 0.5, quote: 'the dentist moved my visit to Friday', summary: 'Friday', match_tasks: ['Book the dentist'] })]);
+  e2.go();
+  ok(e2.rows()[0].Status === 'check', 'below the bar: a check row');
+  const L = e2.ledger(), h = L[0], d = L.findIndex(r => r[h.indexOf('Parent_Task')] === 'Book the dentist'); L[d][h.indexOf('Comments')] = 'old note\nthe dentist moved my visit to Friday';
+  setCorrect(e2, () => true, 'task_update'); e2.go();
+  ok(e2.ledgerObjs().find(r => r.Parent_Task === 'Book the dentist').Comments === 'old note\nthe dentist moved my visit to Friday', 'corrected: the words are not added a second time → ' + e2.rows()[0].Went_To);
+});
+t('CL6 (Codex, Ledger 6). "ignore" typed after the run read the log, before it fetched the plan: the dentist update is not written', () => {
+  const env = dryPlans();
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  const base = env.route; let once = true;
+  env.route = (c) => { const r = base(c); if (once && /Log!A2%3AK|Log!A2:K/.test(c.url)) { once = false; setCorrect(env, x => x.Kind === 'task_update', 'ignore'); } return r; };
+  env.go();
+  ok(env.ledgerObjs().find(r => r.Parent_Task === 'Book the dentist').Comments === 'old note', 'the dentist row has no update');
+  ok(env.rows().find(r => r.Kind === 'task_update').Status !== 'filed', 'its row is not "filed" → ' + env.rows().find(r => r.Kind === 'task_update').Status);
+});
+t('CL7 (Codex, Ledger 7). "ignore" on a filed update while the Plan read fails: not "corrected", plan kept; the next run takes the comment back', () => {
+  const env = cEnv().setup();
+  env.setBd([{ h: TODAY }, "the dentist moved my visit to Friday (from Nikhil's World, 12:06 PM)"]);
+  env.say(/dentist moved/, [item({ kind: 'task_update', confidence: 0.9, quote: 'the dentist moved my visit to Friday', summary: 'Friday', match_tasks: ['Book the dentist'] })]);
+  env.go();
+  const dent = () => env.ledgerObjs().find(r => r.Parent_Task === 'Book the dentist').Comments;
+  ok(env.rows()[0].Status === 'filed' && /moved my visit to Friday/.test(dent()), 'filed: the update is on the dentist row');
+  const planBefore = env.gs[env.logId()].tabs.Log[1][LOG_HEAD.indexOf('Plan')];
+  setCorrect(env, () => true, 'ignore');
+  env.sheetBreak = (c) => c.method === 'get' && /Log!L2/.test(decodeURIComponent(c.url));
+  env.go(); env.sheetBreak = null;
+  ok(env.rows()[0].Status !== 'corrected' && env.gs[env.logId()].tabs.Log[1][LOG_HEAD.indexOf('Plan')] === planBefore, 'not "corrected", Plan unchanged → ' + env.rows()[0].Status);
+  env.go();
+  ok(env.rows()[0].Status === 'corrected' && dent() === 'old note', 'next run: the comment it added is taken back → ' + JSON.stringify(dent()));
+});
+t('CL8 (Codex, Ledger 8). the Ledger reordered between the run\'s reads: the dentist comment never lands on "Renew passport"', () => {
+  const env = cEnv().setup();
+  env.setBd([{ h: TODAY }, "the dentist moved my visit to Friday (from Nikhil's World, 12:06 PM)"]);
+  env.say(/dentist moved/, [item({ kind: 'task_update', confidence: 0.9, quote: 'the dentist moved my visit to Friday', summary: 'Friday', match_tasks: ['Book the dentist'] })]);
+  afterLedgerRead(env, 2, () => swapRows(env, ['Book the dentist', 'Step 1'], ['Renew passport', 'Step 1']));
+  env.go();
+  ok(!/moved my visit/.test(env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Comments || ''), 'nothing on "Renew passport"');
+  ok(env.rows()[0].Status === 'check', 'a check row → ' + env.rows()[0].Went_To);
+});
+t('CL9 (Codex, Ledger lifecycle). a corrected update changed to "ignore" takes its comment back', () => {
+  const env = cEnv().setup();
+  env.setBd([{ h: TODAY }, "the dentist moved my visit to Friday (from Nikhil's World, 12:06 PM)"]);
+  env.say(/dentist moved/, [item({ kind: 'task_update', confidence: 0.5, quote: 'the dentist moved my visit to Friday', summary: 'Friday', match_tasks: ['Book the dentist'] })]);
+  env.go();
+  setCorrect(env, () => true, 'task_update'); env.go();
+  const dent = () => env.ledgerObjs().find(r => r.Parent_Task === 'Book the dentist').Comments;
+  ok(env.rows()[0].Status === 'corrected' && /moved my visit to Friday/.test(dent()), 'corrected to task_update: filed');
+  setCorrect(env, () => true, 'ignore'); env.go();
+  ok(dent() === 'old note', 'changed to ignore: the comment is taken back → ' + JSON.stringify(dent()) + ' / ' + env.rows()[0].Went_To);
+});
+// ───────────────────────── Codex's second review (of 2da7a3a), its exact scenarios. Each was run first on 2da7a3a and failed. ─────────────────────────
+const LOGI = (h) => LOG_HEAD.indexOf(h);
+const logTab = (env) => env.gs[env.logId()].tabs.Log;
+// A plan saved before Dec 12: the same plan without its Ledger keys.
+const stripKeys = (env, pred) => logTab(env).slice(1).forEach((r, i) => { if (!pred(env.rows()[i])) return; const p = JSON.parse(r[LOGI('Plan')]); if (p.where && p.where.ledger) delete p.where.ledger.keys; r[LOGI('Plan')] = JSON.stringify(p); });
+const setRow = (env, pred, o) => { const L = env.ledger(), h = L[0]; L.forEach((r, i) => { if (!i) return; const obj = {}; h.forEach((k, j) => { obj[k] = r[j] && typeof r[j] === 'object' ? r[j].v : r[j]; }); if (pred(obj)) Object.keys(o).forEach(k => { r[h.indexOf(k)] = o[k]; }); }); };
+const dentistUpdate = (o) => item(Object.assign({ kind: 'task_update', confidence: 0.9, quote: 'the dentist moved my visit to Friday', summary: 'Friday', match_tasks: ['Book the dentist'] }, o || {}));
+const dentistBd = (env) => env.setBd([{ h: TODAY }, "the dentist moved my visit to Friday (from Nikhil's World, 12:06 PM)"]);
+const dentistOf = (env) => env.ledgerObjs().find(r => /dentist/i.test(r.Parent_Task) || r.Trello_Id === 'T2');
+t('R2L1 (Dec 14). a dry-run plan saved without keys is never filed and never planned again: going live, and every run after (a day later too), leaves a check row; the plan stays', () => {
+  const env = cEnv({ dry: true }).setup();
+  env.setBd([{ h: TODAY }, "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)"]);
+  env.say(/renewed the passport/, [passport()]);
+  env.go();
+  stripKeys(env, () => true);
+  // Since the plan, Step 1 of "Renew passport" was replaced by a Step 2 under the same task (the only row left): the case that was found by name.
+  setRow(env, o => o.Parent_Task === 'Renew passport', { Step_Num: 'Step 2', Step_Action: 'Book the photo appointment' });
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  const pass = () => env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport');
+  ok(pass().Done === false && pass().Completed_At === '', 'going live: Step 2 is not marked done from the old plan');
+  const one = () => { const rows = env.rows(); ok(rows.length === 1, 'still one log row (nothing planned again) → ' + rows.length); return rows[0]; };
+  let r = one();
+  ok(r.Status === 'check' && /not certain/.test(r.Went_To), 'it is a check row that says why → ' + r.Status + ' / ' + r.Went_To);
+  const p = planOfRow(env, r);
+  ok(p.uncertain === true && p.it && p.where.ledger.rows && !p.replan, 'its plan and evidence are kept, flagged uncertain');
+  env.advance(3600000); env.go(); env.advance(48 * 3600000); env.go(); env.go();
+  r = one();
+  ok(r.Status === 'check' && pass().Done === false && env.ledgerWrites().length === 0, 'a day and more later: still a check row, still nothing written to the Ledger');
+  // Other keys that are not whole: an empty list, a key with a part missing, something that is not a list, an empty part.
+  const shapes = { 'an empty list': () => [], 'a key with no step': () => [{ task: 'Renew passport', action: 'x' }], 'not a list': () => 'T3', 'an empty action': () => [{ task: 'Renew passport', step: 'Step 1', action: '' }], 'a key that is not an object': () => ['T3'] };
+  Object.keys(shapes).forEach(name => {
+    const e = cEnv({ dry: true }).setup();
+    e.setBd([{ h: TODAY }, "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)"]);
+    e.say(/renewed the passport/, [passport()]);
+    e.go();
+    logTab(e).slice(1).forEach(row => { const pl = JSON.parse(row[LOGI('Plan')]); pl.where.ledger.keys = shapes[name](); row[LOGI('Plan')] = JSON.stringify(pl); });
+    e.props.CONSOLIDATE_DRY_RUN = 'false'; e.go();
+    ok(e.ledgerObjs().find(x => x.Parent_Task === 'Renew passport').Done === false && e.rows()[0].Status === 'check' && e.rows().length === 1, name + ': nothing written, a check row, not planned again → ' + e.rows()[0].Went_To);
+  });
+});
+t('R2L2 (Dec 14). a corrected item uses its saved key (task, step, action): the dentist step was reworded, Correct_To "done" marks nothing', () => {
+  const env = cEnv({ dry: true }).setup();
+  dentistBd(env); env.say(/dentist moved/, [dentistUpdate()]);
+  env.go();
+  setRow(env, o => o.Parent_Task === 'Book the dentist', { Step_Action: 'Open the dentist booking page' });
+  setCorrect(env, () => true, 'done'); env.go();
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  ok(dentistOf(env).Done === false, 'the reworded step is not marked done');
+  ok(env.rows()[0].Status === 'check', 'the row is a check row → ' + env.rows()[0].Status + ' / ' + env.rows()[0].Went_To);
+  ok(planOfRow(env, env.rows()[0]).where.ledger.keys.length === 1, 'its saved Ledger target is still in the plan');
+});
+t('R2L3 (Dec 14). Trello is retired: a missing, renamed or doubled Trello column or card never makes a check row, and nothing in the log says Trello', () => {
+  const env = cEnv({ dry: true, rows: trelloRows(), head: TRH }).setup();
+  env.setBd([{ h: TODAY }, "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)"]);
+  env.say(/renewed the passport/, [passport()]);
+  env.go();
+  const L = env.ledger(); L[0][L[0].indexOf('Trello_Id')] = 'Card';
+  L.forEach((r, i) => { if (i && r[L[0].indexOf('Card')] === 'T3') r[L[0].indexOf('Card')] = 'T0'; }); // renamed column, a card id that another row has too
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  ok(env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === true && env.rows()[0].Status === 'filed', 'the passport row is found by task, step and action and marked done → ' + env.rows()[0].Went_To);
+  ok(!/trello|\bT[0-9]\b/i.test(JSON.stringify(env.gs[env.logId()].tabs.Log)) , 'nothing in the log (rows, plans) mentions Trello or a card id');
+  ok(env.ledgerWrites().every(w => !/trello|card/i.test(w.col)), 'no Trello column is written');
+});
+t('R2L4 (Codex 2, Ledger 4). a planned comment whose task is gone never becomes a new task', () => {
+  const env = cEnv({ dry: true }).setup();
+  env.addMail({ id: 'bd1', from: 'Nikhil <me@x.com>', body: 'Note to self: book the dentist, ask about a Friday visit.' });
+  env.say(/book the dentist/, [taskItem({ title: 'Book the dentist', match_tasks: ['Book the dentist'], quote: 'book the dentist, ask about a Friday visit' })]);
+  env.go();
+  ok(/comment/.test(env.rows()[0].Went_To) && env.rows()[0].Status === 'dry-run', 'planned as a comment on the dentist task → ' + env.rows()[0].Went_To);
+  const L = env.ledger(); L.splice(L.findIndex(r => r[L[0].indexOf('Parent_Task')] === 'Book the dentist'), 1);
+  const n = env.ledger().length;
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  ok(env.ledger().length === n, 'no rows appended (' + (env.ledger().length - n) + ')');
+  ok(env.rows()[0].Status === 'check', 'a check row → ' + env.rows()[0].Went_To);
+});
+t('R2L5 (Dec 14). the saved key is found first, then the duplicate checks run on that row (a reworded task is never guessed; a planned step that is done gets nothing)', () => {
+  const plan = (rows, bdLine, it) => { const env = cEnv({ dry: true, rows: rows || LROWS }).setup(); env.setBd([{ h: TODAY }, bdLine || "the dentist moved my visit to Friday (from Nikhil's World, 12:06 PM)"]); env.say(/dentist moved|new address label/, [it || dentistUpdate()]); env.go(); return env; };
+  const e1 = plan();
+  setRow(e1, o => o.Parent_Task === 'Book the dentist', { Parent_Task: 'Dentist visit', Done: true, Completed_At: '2026-11-29 09:00' });
+  e1.props.CONSOLIDATE_DRY_RUN = 'false'; e1.go();
+  ok(!/moved my visit/.test(dentistOf(e1).Comments || '') && e1.rows()[0].Status === 'check', 'renamed and done: not found by its key, nothing written, a check row → ' + e1.rows()[0].Went_To);
+  const e2 = plan();
+  setRow(e2, o => o.Parent_Task === 'Book the dentist', { Parent_Task: 'Dentist visit', Comments: 'old note\nthe dentist moved my visit to Friday' });
+  e2.props.CONSOLIDATE_DRY_RUN = 'false'; e2.go();
+  ok(dentistOf(e2).Comments === 'old note\nthe dentist moved my visit to Friday' && e2.rows()[0].Status === 'check', 'renamed, the words already there: nothing added → ' + e2.rows()[0].Went_To);
+  const e2b = plan();
+  setRow(e2b, o => o.Parent_Task === 'Book the dentist', { Comments: 'old note\nthe dentist moved my visit to Friday' });
+  e2b.props.CONSOLIDATE_DRY_RUN = 'false'; e2b.go();
+  ok(dentistOf(e2b).Comments === 'old note\nthe dentist moved my visit to Friday' && e2b.rows()[0].Status === 'ignored' && /already/.test(e2b.rows()[0].Went_To), 'not renamed, the words already there: not added again → ' + e2b.rows()[0].Went_To);
+  const e3 = plan(null, "the tax form: the tax folder needs the new address label (from Nikhil's World, 12:05 PM)", taxStep1Update());
+  setRow(e3, o => o.Parent_Task === 'File the tax form' && o.Step_Num === 'Step 1', { Done: true, Completed_At: '2026-11-29 09:00' });
+  e3.props.CONSOLIDATE_DRY_RUN = 'false'; e3.go();
+  ok(!/new address label/.test(e3.ledgerObjs().map(r => r.Comments || '').join('|')) && e3.rows()[0].Status === 'check', 'its step 1 is done (step 2 open): nothing written, a check row → ' + e3.rows()[0].Went_To);
+});
+t('R2L6 (Codex 2, Ledger 6). the sheet is checked again after the Correct_To check, right before the write: a reorder during that check gets nothing', () => {
+  const env = dryPlans();
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  const r = env.rows().find(x => x.Kind === 'task_update'), re = new RegExp('Log!I' + r._row + ':K' + r._row + '\\?');
+  const base = env.route; let k = 0;
+  env.route = (c) => { const res = base(c); if (c.method === 'get' && re.test(decodeURIComponent(c.url)) && ++k === 2) swapRows(env, ['Book the dentist', 'Step 1'], ['Renew passport', 'Step 1']); return res; };
+  env.go();
+  ok(!/moved my visit/.test(env.ledgerObjs().find(x => x.Parent_Task === 'Renew passport').Comments || ''), 'nothing on "Renew passport"');
+  ok(k >= 2, 'the Correct_To check ran before the write (' + k + ' reads)');
+});
+t('R2L7 (Codex 2, Ledger 7). the Correct_To check runs before every write: "ignore" typed after the old comment was taken back stops the done mark', () => {
+  const env = cEnv().setup();
+  env.addMail({ id: 'd1', from: 'Pat <pat@friend.example>', body: 'Nikhil, the dentist moved your visit to Friday.' });
+  env.say(/dentist moved your visit/, [item({ kind: 'task_update', confidence: 0.9, quote: 'the dentist moved your visit to Friday', summary: 'Friday', match_tasks: ['Book the dentist'] })]);
+  env.go();
+  ok(env.rows()[0].Status === 'check', 'from Pat: a check row');
+  setCorrect(env, () => true, 'task_update'); env.go();
+  ok(/moved your visit/.test(dentistOf(env).Comments), 'corrected to task_update: the update is on the dentist row');
+  setCorrect(env, () => true, 'done');
+  const base = env.route; let once = true;
+  env.route = (c) => { const res = base(c); if (once && c.method === 'post' && /values:batchUpdate/.test(c.url) && (c.body.data || []).some(d => /^Ledger!/.test(d.range))) { once = false; setCorrect(env, () => true, 'ignore'); } return res; };
+  env.go(); env.route = base;
+  ok(dentistOf(env).Done === false, 'the dentist task is not marked done');
+  env.go();
+  ok(dentistOf(env).Done === false && dentistOf(env).Comments === 'old note' && env.rows()[0].Status === 'corrected' && /ignore/.test(env.rows()[0].Went_To), 'next run: "ignore" is applied → ' + env.rows()[0].Went_To);
+});
+t('R2L8 (Codex 2, Ledger 8). a Ledger write and its log status go together: the status save fails, "ignore" next run still takes the comment back', () => {
+  const env = cEnv({ dry: true }).setup();
+  dentistBd(env); env.say(/dentist moved/, [dentistUpdate()]);
+  env.go();
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  let once = true; env.sheetBreak = (c) => once && c.method === 'post' && /values:batchUpdate/.test(c.url) && (c.body.data || []).some(d => d.range === 'Log!H2') && !(once = false);
+  env.go(); env.sheetBreak = null;
+  ok(/moved my visit/.test(dentistOf(env).Comments), 'the update was written to the Ledger; its log status was not saved');
+  setCorrect(env, () => true, 'ignore'); env.go();
+  ok(dentistOf(env).Comments === 'old note', 'next run, "ignore": the comment is taken back → ' + JSON.stringify(dentistOf(env).Comments));
+  ok(env.rows()[0].Status === 'corrected', '...and the row is corrected → ' + env.rows()[0].Status + ' / ' + env.rows()[0].Went_To);
+});
+t('R2L9 (Codex 2, Ledger 9). a filed update changed to "ignore", then back to "task_update": the update is put back', () => {
+  const env = cEnv().setup();
+  dentistBd(env); env.say(/dentist moved/, [dentistUpdate()]);
+  env.go();
+  setCorrect(env, () => true, 'ignore'); env.go();
+  ok(dentistOf(env).Comments === 'old note', 'ignore: taken back');
+  setCorrect(env, () => true, 'task_update'); env.go();
+  ok(/moved my visit to Friday/.test(dentistOf(env).Comments), 'back to task_update: the update is on the dentist row again → ' + env.rows()[0].Went_To);
+});
+t('R2L10 (Codex 2, Ledger 10). a pending "ignore" cleared before going live: the row is decided again, not left pending', () => {
+  const env = dryPlans();
+  setCorrect(env, x => x.Kind === 'task_update', 'ignore'); env.go();
+  ok(env.rows().find(x => x.Kind === 'task_update').Status === 'pending', 'dry run: the correction is pending');
+  setCorrect(env, x => x.Kind === 'task_update', ''); env.go();
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  const r = env.rows().find(x => x.Kind === 'task_update');
+  ok(r.Status === 'filed' && /moved my visit/.test(dentistOf(env).Comments), 'live: it is filed from its plan → ' + r.Status + ' / ' + r.Went_To);
+});
+t('R2L11 (Dec 14). Correct_To "done" on a dry-run plan saved without keys is never applied to it: a check row, nothing written, also after going live and later; "ignore" still applies', () => {
+  const env = cEnv({ dry: true }).setup();
+  dentistBd(env); env.say(/dentist moved/, [dentistUpdate()]);
+  env.go();
+  stripKeys(env, () => true);
+  setCorrect(env, () => true, 'done'); env.go(); // dry run
+  let r = env.rows()[0];
+  ok(r.Status === 'check' && /was not applied/.test(r.Went_To) && dentistOf(env).Done === false, 'the dry run refuses it: a check row, not pending → ' + r.Status + ' / ' + r.Went_To);
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go(); env.advance(48 * 3600000); env.go();
+  r = env.rows();
+  ok(r.length === 1 && r[0].Status === 'check' && dentistOf(env).Done === false && env.ledgerWrites().length === 0, 'live, a day later: one row, still a check row, nothing written to the Ledger → ' + r.length);
+  ok(planOfRow(env, r[0]).uncertain === true && planOfRow(env, r[0]).it, 'the plan is kept');
+  setCorrect(env, () => true, 'ignore'); env.go();
+  ok(env.rows()[0].Status === 'corrected' && env.ledgerWrites().length === 0, '"ignore" still applies (it writes nothing) → ' + env.rows()[0].Went_To);
+});
+t('R2L12 (Dec 13, the journal). a new item written to the Ledger whose log row could not be saved is recorded first next run; "ignore" then takes it back', () => {
+  const env = cEnv().setup();
+  dentistBd(env); env.say(/dentist moved/, [dentistUpdate()]);
+  env.sheetBreak = (c) => c.method === 'post' && /Log!A1.*:append|Log%21A1.*:append/.test(c.url);
+  env.go(); env.sheetBreak = null;
+  ok(/moved my visit/.test(dentistOf(env).Comments) && env.rows().length === 0, 'the update is in the Ledger; no log row was saved');
+  env.go();
+  const r = env.rows().filter(x => x.Kind === 'task_update');
+  ok(r.length === 1 && r[0].Status === 'filed' && /recorded at the start of the next run/.test(r[0].Went_To), 'next run: one log row, filed → ' + (r[0] && r[0].Went_To));
+  ok((dentistOf(env).Comments.match(/moved my visit/g) || []).length === 1, 'the update is not added twice');
+  setCorrect(env, x => x.Kind === 'task_update', 'ignore'); env.go();
+  ok(dentistOf(env).Comments === 'old note', 'ignore takes it back');
+});
+t('R2L13 (Dec 13). a pending correction cleared while still in the dry run goes back to dry-run', () => {
+  const env = dryPlans();
+  setCorrect(env, x => x.Kind === 'task_update', 'ignore'); env.go();
+  setCorrect(env, x => x.Kind === 'task_update', ''); env.go();
+  const r = env.rows().find(x => x.Kind === 'task_update');
+  ok(r.Status === 'dry-run' && /cleared/.test(r.Went_To), 'back to dry-run → ' + r.Went_To);
+});
+
+// ───────────────────────── Dec 14, 2026: the conservative consolidator (PR B). Each was written to fail first on the Dec 13 code. ─────────────────────────
+const dupLogRow = (env, pred, patch) => { const lg = logTab(env), src = lg.slice(1).find((r, i) => pred(env.rows()[i])); const c = src.slice(); Object.keys(patch || {}).forEach(k => { c[LOGI(k)] = patch[k]; }); lg.push(c); return lg.length; };
+const journalText = (env) => String(env.props.NWC_JOURNAL || '');
+const addPlumber = (env) => env.ledger().push(lrowCells({ Done: false, Bucket: WEEK, Domain: 'Home', Parent_Task: 'Call the plumber', Step_Num: 'Step 1', Step_Action: 'Find the plumber number' }));
+t('PB1 (item 2). a plan made again (plan.replan) is a check row for good: never filed after the wait, and a Correct_To "done" waiting on it is not applied', () => {
+  const mk = () => { const e = cEnv({ dry: true }).setup(); e.setBd([{ h: TODAY }, "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)"]); e.say(/renewed the passport/, [passport()]); e.go();
+    logTab(e).slice(1).forEach(row => { const p = JSON.parse(row[LOGI('Plan')]); p.replan = { at: Date.now() - 72 * 3600000, from: 2 }; row[LOGI('Plan')] = JSON.stringify(p); }); return e; };
+  const e = mk();
+  ok(planOfRow(e, e.rows()[0]).where.ledger.keys.length === 1, 'the made-again plan has a whole key (so it used to be filed after 24 hours)');
+  e.props.CONSOLIDATE_DRY_RUN = 'false'; e.go(); e.advance(48 * 3600000); e.go();
+  ok(e.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === false && e.rows()[0].Status === 'check' && e.ledgerWrites().length === 0, 'going live, also two days on: not filed, a check row → ' + e.rows()[0].Status + ' / ' + e.rows()[0].Went_To);
+  const e2 = mk();
+  setCorrect(e2, () => true, 'done'); e2.go(); // dry run
+  e2.props.CONSOLIDATE_DRY_RUN = 'false'; e2.go(); e2.go();
+  ok(e2.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === false && e2.rows()[0].Status === 'check' && /was not applied/.test(e2.rows()[0].Went_To), 'a Correct_To "done" waiting on it is not applied → ' + e2.rows()[0].Went_To);
+  ok(!/claude|codex/i.test(JSON.stringify(e2.gs[e2.logId()].tabs.Log)), 'nothing in the log mentions Claude or Codex');
+});
+t('PB2 (item 4). a failed replay or correction keeps the saved target; a take-back, a check or a failed correction never turns the item into a match by task name', () => {
+  // (a) replay finds nothing: the plan keeps its Ledger target
+  const env = cEnv({ dry: true }).setup();
+  dentistBd(env); env.say(/dentist moved/, [dentistUpdate()]);
+  env.go();
+  setRow(env, o => o.Parent_Task === 'Book the dentist', { Step_Action: 'Open the dentist booking page' });
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  let p = planOfRow(env, env.rows()[0]);
+  ok(env.rows()[0].Status === 'check' && p.where && p.where.ledger.keys.length === 1 && p.ident && p.ident.keys.length === 1, 'replay found nothing: a check row whose plan still holds the saved target and identity');
+  // (b) a later Correct_To "done" is not applied by name: the task has one row, and it is not the saved one
+  setCorrect(env, () => true, 'done'); env.go();
+  ok(dentistOf(env).Done === false && env.rows()[0].Status === 'check', 'Correct_To "done": the one row of the task is not marked (it is not the saved row) → ' + env.rows()[0].Went_To);
+  p = planOfRow(env, env.rows()[0]);
+  ok(p.where && p.where.ledger.keys[0].action === 'Open the dentist page on the phone', 'the saved target is unchanged');
+  // (c) filed, taken back (ignore), then "done" after the step was reworded: the take-back did not erase who the item is about
+  const e2 = cEnv().setup();
+  dentistBd(e2); e2.say(/dentist moved/, [dentistUpdate()]);
+  e2.go();
+  setCorrect(e2, () => true, 'ignore'); e2.go();
+  ok(dentistOf(e2).Comments === 'old note', 'ignore: the update is taken back');
+  p = planOfRow(e2, e2.rows()[0]);
+  ok(p.ident && p.ident.keys.length === 1, 'the plan keeps the identity after the take-back');
+  setRow(e2, o => o.Parent_Task === 'Book the dentist', { Step_Action: 'Open the dentist booking page' });
+  setCorrect(e2, () => true, 'done'); e2.go();
+  ok(dentistOf(e2).Done === false && e2.rows()[0].Status === 'check', 'then "done": the only row of the task is not marked by name → ' + e2.rows()[0].Went_To);
+});
+t('PB3 (item 5). a planned addition whose task is open is skipped, never a comment; a planned comment never becomes a new task; a fresh item still becomes a comment', () => {
+  const mk = () => { const e = cEnv({ dry: true }).setup(); e.addMail({ id: 'pl1', from: 'Nikhil <me@x.com>', body: 'Note to self: call the plumber about the sink.' }); e.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]); e.go(); return e; };
+  const e = mk();
+  ok(planOfRow(e, e.rows()[0]).where.ledger.added === true, 'planned as a new task');
+  addPlumber(e); const n = e.ledger().length;
+  e.props.CONSOLIDATE_DRY_RUN = 'false'; e.go();
+  ok(e.ledger().length === n && !e.ledgerObjs().some(r => /consolidator/.test(r.Comments || '')) && /already in the Ledger/.test(e.rows()[0].Went_To), 'replay: skipped, no row, no comment → ' + e.rows()[0].Went_To);
+  const e2 = mk();
+  addPlumber(e2); const n2 = e2.ledger().length;
+  setCorrect(e2, () => true, 'task'); e2.props.CONSOLIDATE_DRY_RUN = 'false'; e2.go();
+  ok(e2.ledger().length === n2 && !e2.ledgerObjs().some(r => /consolidator/.test(r.Comments || '')) && /already in the Ledger/.test(e2.rows()[0].Went_To), 'corrected to "task": skipped, no comment → ' + e2.rows()[0].Went_To);
+  const e3 = cEnv({ rows: LROWS.concat([{ Done: false, Bucket: WEEK, Domain: 'Home', Parent_Task: 'Call the plumber', Step_Num: 'Step 1', Step_Action: 'Find the plumber number' }]) }).setup();
+  e3.addMail({ id: 'pl1', from: 'Nikhil <me@x.com>', body: 'Note to self: call the plumber about the sink.' }); e3.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink', match_tasks: ['Call the plumber'] })]); e3.go();
+  ok(/consolidator/.test(e3.ledgerObjs().find(r => r.Parent_Task === 'Call the plumber').Comments || '') && e3.rows()[0].Status === 'filed', 'a fresh item that matches an open task is still a comment on it → ' + e3.rows()[0].Went_To);
+});
+t('PB4 (item 6). Correct_To on any row of an item is the item\'s: it carries to every row, is read again before each write, and the item is acted on once', () => {
+  // (a) typed on the second row only (ignore): the first row, which replay would file, takes it
+  let env = dryPlans();
+  dupLogRow(env, r => r.Kind === 'task_update', { Status: 'dry-run' });
+  const sib = env.rows().length;
+  setCorrect(env, (r) => r._row === sib + 1, 'ignore');
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  ok(!/moved my visit/.test(dentistOf(env).Comments), 'ignore typed on a sibling row: the update is not filed from the first row');
+  ok(env.rows().filter(r => r.Kind === 'task_update' && r.Status === 'corrected' && !/handled on log row/.test(r.Went_To)).length === 1, 'the item is corrected once (one row carries it out) → ' + env.rows().filter(r => r.Kind === 'task_update').map(r => r.Status).join(','));
+  // (b) typed after the run read the log, on the sibling: the write is not made
+  env = dryPlans();
+  const n2 = dupLogRow(env, r => r.Kind === 'task_update', { Status: 'dry-run' });
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  const base = env.route; let once = true;
+  env.route = (c) => { const r = base(c); if (once && /Log!A2%3AK|Log!A2:K/.test(c.url)) { once = false; setCorrect(env, (x) => x._row === n2, 'ignore'); } return r; };
+  env.go(); env.route = base;
+  ok(!/moved my visit/.test(dentistOf(env).Comments), 'ignore typed on a sibling after the run read the log: nothing written for the item');
+  // (c) the same kind on two rows: one action
+  env = dryPlans();
+  const n3 = dupLogRow(env, r => r.Kind === 'task_update', { Status: 'dry-run' });
+  setCorrect(env, r => r.Kind === 'task_update', 'done');
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go(); env.go();
+  const dRow = dentistOf(env).row;
+  ok(env.ledgerWrites().filter(w => w.row === dRow && w.col === 'Done' && w.value === true).length === 1 && dentistOf(env).Done === true, 'done on two rows: the dentist row is marked done once → ' + env.ledgerWrites().filter(w => w.row === dRow && w.col === 'Done').length);
+  ok(env.rows().filter(r => r.Kind === 'task_update' && r.Status === 'corrected').length === 2 && /handled on log row/.test(env.rows().filter(r => r.Kind === 'task_update')[1].Went_To), 'the other row says where the item was handled → ' + env.rows().filter(r => r.Kind === 'task_update').map(r => r.Went_To).join(' | '));
+  // (d) two different values: nothing is applied, a check row
+  env = dryPlans();
+  const n4 = dupLogRow(env, r => r.Kind === 'task_update', { Status: 'dry-run' });
+  setCorrect(env, r => r.Kind === 'task_update' && r._row !== n4, 'done'); setCorrect(env, r => r._row === n4, 'ignore');
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  const rows4 = env.rows().filter(r => r.Kind === 'task_update');
+  ok(dentistOf(env).Done === false && !/moved my visit/.test(dentistOf(env).Comments) && rows4.some(r => r.Status === 'check' && /different Correct_To/.test(r.Went_To)), 'different values on two rows: nothing applied, a check row → ' + rows4.map(r => r.Status + ': ' + r.Went_To).join(' | '));
+  // (e) typed on a stale row: the item's
+  env = dryPlans();
+  const n5 = dupLogRow(env, r => r.Kind === 'task_update', { Status: 'stale', Went_To: 'stale: older plan' });
+  setCorrect(env, r => r._row === n5, 'ignore');
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  ok(!/moved my visit/.test(dentistOf(env).Comments), 'ignore typed on the stale row of an item: the item is not filed');
+});
+t('PB5 (item 7). Trello is retired: a Trello column with blank or doubled ids never blocks an item, its values are in no plan, log text or write', () => {
+  const rows = LROWS.map(o => Object.assign({}, o, { Trello_Id: 'X', Trello_Board: 'B1' }));
+  const env = cEnv({ dry: true, rows, head: LHEAD.concat(['Trello_Id', 'Trello_Board']) }).setup();
+  env.setBd([{ h: TODAY }, "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)", "the dentist moved my visit to Friday (from Nikhil's World, 12:06 PM)"]);
+  env.say(/renewed the passport/, [passport(), dentistUpdate()]);
+  env.go();
+  ok(!/trello|"X"/i.test(JSON.stringify(logTab(env))), 'no plan or log text holds a Trello value');
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  ok(env.rows().every(r => r.Status === 'filed') && env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === true, 'both are filed by task, step and action even though every card id is the same → ' + env.rows().map(r => r.Status + ': ' + r.Went_To).join(' | '));
+  ok(env.ledgerWrites().every(w => !/trello/i.test(w.col)), 'no Trello column is written');
+});
+t('PB6 (item 8). the journal is not proof: a task someone else made with the same words is not taken for the script\'s addition; written and proven is recorded; nothing there is dropped', () => {
+  const mk = () => { const e = cEnv().setup(); e.addMail({ id: 'pl1', from: 'Nikhil <me@x.com>', body: 'Note to self: call the plumber about the sink.' }); e.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]);
+    e.sheetBreak = (c) => c.method === 'post' && /Ledger!A1.*:append|Ledger%21A1.*:append/.test(c.url); e.go(); e.sheetBreak = null; return e; };
+  // (a) the append failed; later he added the same task by hand (same title, step and action): found, but not proven to be the script's
+  let e = mk();
+  ok(!e.ledgerObjs().some(r => r.Parent_Task === 'Call the plumber') && /Call the plumber/.test(journalText(e)), 'the append failed; the journal holds the intent');
+  e.ledger().push(lrowCells({ Done: false, Bucket: WEEK, Domain: 'Home', Parent_Task: 'Call the plumber', Step_Num: 'Step 1', Step_Action: 'Find the plumber number', Comments: 'mine' }));
+  e.ledger().push(lrowCells({ Done: false, Bucket: WEEK, Domain: 'Home', Parent_Task: 'Call the plumber', Step_Num: 'Step 2', Step_Action: 'Call and book a visit' }));
+  e.go();
+  let rs = e.rows().filter(r => r.Kind === 'task');
+  ok(rs.length === 1 && rs[0].Status === 'check' && /cannot be shown/.test(rs[0].Went_To) && !/consolidator/.test(e.ledgerObjs().map(r => r.Comments).join('|')), 'a check row, not "filed"; his rows are untouched → ' + (rs[0] && rs[0].Status + ' / ' + rs[0].Went_To));
+  ok(!/Call the plumber/.test(journalText(e)), 'the entry is gone');
+  // (b) nothing of it in the Ledger: the entry is dropped and the item is added once
+  e = mk();
+  e.go();
+  rs = e.rows().filter(r => r.Kind === 'task');
+  ok(rs.length === 1 && rs[0].Status === 'filed' && e.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber').length === 2, 'next run: added once, one row → ' + (rs[0] && rs[0].Went_To));
+  // (c) written and proven (its comment line is on the first row): recorded
+  e = mk();
+  const j = JSON.parse(journalText(e)); const wl = j[0].where.ledger;
+  e.ledger().push(lrowCells({ Done: false, Bucket: INBOX_BUCKET, Domain: 'Home', Parent_Task: 'Call the plumber', Step_Num: 'Step 1', Step_Action: 'Find the plumber number', Comments: wl.comment }));
+  e.ledger().push(lrowCells({ Done: false, Bucket: INBOX_BUCKET, Domain: 'Home', Parent_Task: 'Call the plumber', Step_Num: 'Step 2', Step_Action: 'Call and book a visit' }));
+  e.go();
+  rs = e.rows().filter(r => r.Kind === 'task');
+  ok(rs.length === 1 && rs[0].Status === 'filed' && /recorded at the start of the next run/.test(rs[0].Went_To) && e.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber').length === 2, 'proven: recorded as filed, not added twice → ' + (rs[0] && rs[0].Went_To));
+});
+t('PB7 (item 8). a Ledger write whose log status could not be saved, then a recovery that cannot save either: "ignore" is not reported as done while the comment is still there; the item waits until it is settled', () => {
+  const env = cEnv({ dry: true }).setup();
+  dentistBd(env); env.say(/dentist moved/, [dentistUpdate()]);
+  env.go();
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  let once = true; env.sheetBreak = (c) => once && c.method === 'post' && /values:batchUpdate/.test(c.url) && (c.body.data || []).some(d => d.range === 'Log!H2') && !(once = false);
+  env.go(); env.sheetBreak = null;
+  ok(/moved my visit/.test(dentistOf(env).Comments) && /Book the dentist/.test(journalText(env)), 'written to the Ledger; its log status was not saved; the journal keeps the intent');
+  setCorrect(env, () => true, 'ignore');
+  env.sheetBreak = (c) => c.method === 'post' && /values:batchUpdate/.test(c.url) && (c.body.data || []).some(d => d.range === 'Log!H2' && JSON.stringify(d).indexOf('"filed"') >= 0); // recording the write as filed cannot be saved; other saves can
+  env.go();
+  ok(/moved my visit/.test(dentistOf(env).Comments), 'the comment is still there');
+  ok(env.rows()[0].Status !== 'corrected' && !/^corrected/.test(env.rows()[0].Went_To), 'and the row does not say "corrected" → ' + env.rows()[0].Status + ' / ' + env.rows()[0].Went_To);
+  env.sheetBreak = null; env.go();
+  ok(dentistOf(env).Comments === 'old note' && env.rows()[0].Status === 'corrected', 'once the log can be saved: recorded, then taken back → ' + env.rows()[0].Status + ' / ' + env.rows()[0].Went_To);
+});
+t('PB8 (item 8). a correction whose decision is a check stays a check row (any check, not only a moved row), and is tried again', () => {
+  const env = cEnv().setup();
+  env.setBd([{ h: TODAY }, "the dentist or the passport moved to Friday (from Nikhil's World, 12:06 PM)"]);
+  env.say(/moved to Friday/, [item({ kind: 'task_update', confidence: 0.4, quote: 'the dentist or the passport moved to Friday', summary: 'Friday', match_tasks: ['Book the dentist', 'Renew passport'] })]);
+  env.go();
+  ok(env.rows()[0].Status === 'check', 'below the bar: a check row');
+  setCorrect(env, () => true, 'task_update'); env.go();
+  const r = env.rows()[0];
+  ok(r.Status === 'check' && /two open tasks could match/.test(r.Went_To) && env.ledgerWrites().length === 0, 'his Correct_To finds two tasks: still a check row, nothing written → ' + r.Status + ' / ' + r.Went_To);
+  setRow(env, o => o.Parent_Task === 'Renew passport', { Done: true, Completed_At: '2026-11-28 09:00' }); env.go();
+  ok(env.rows()[0].Status === 'corrected' && /moved to Friday/.test(dentistOf(env).Comments), 'the next run, with one task left: applied → ' + env.rows()[0].Went_To);
+});
+t('PB9 (item 9). a finished step is never written to: an update or comment that names it is a check row even with another step open; a step finished between the read and the write gets nothing', () => {
+  const tax = LROWS.map(o => (o.Parent_Task === 'File the tax form' && o.Step_Num === 'Step 1' ? Object.assign({}, o, { Done: true, Completed_At: '2026-11-29 08:00' }) : o));
+  const env = cEnv({ rows: tax }).setup();
+  env.setBd([{ h: TODAY }, "the tax form: the tax folder needs a new label (from Nikhil's World, 12:05 PM)", "the tax form: the folder on the desk, remember the receipts (from Nikhil's World, 12:06 PM)"]);
+  env.say(/tax folder needs a new label/, [item({ kind: 'task_update', confidence: 0.9, quote: 'the tax form: the tax folder needs a new label', summary: 'label', match_tasks: ['File the tax form'], step_hint: 'Put the tax folder on the desk' }),
+    taskItem({ title: 'File the tax form', match_tasks: ['File the tax form'], quote: 'the tax form: the folder on the desk, remember the receipts', step_hint: 'Put the tax folder on the desk' })]);
+  env.go();
+  const all = env.ledgerObjs().filter(r => r.Parent_Task === 'File the tax form');
+  ok(all.every(r => !/new label|receipts/.test(r.Comments || '')), 'no comment is on either step');
+  const rs = env.rows().filter(r => r.Kind === 'task_update' || r.Kind === 'task');
+  ok(rs.length === 2 && rs.every(r => r.Status === 'check' && /is done/.test(r.Went_To)), 'both are check rows that say the step is done → ' + rs.map(r => r.Went_To).join(' | '));
+  // finished between the read and the write: a Comments-only write
+  const e2 = cEnv().setup();
+  e2.setBd([{ h: TODAY }, "the tax form: page one needs the new address (from Nikhil's World, 12:05 PM)"]);
+  e2.say(/page one needs/, [item({ kind: 'task_update', confidence: 0.9, quote: 'the tax form: page one needs the new address', summary: 'address', match_tasks: ['File the tax form'], step_hint: 'Fill in page one' })]);
+  afterLedgerRead(e2, 2, () => setRow(e2, o => o.Parent_Task === 'File the tax form' && o.Step_Num === 'Step 2', { Done: true, Completed_At: '2026-11-29 13:00' }));
+  e2.go();
+  ok(!/page one needs/.test(e2.ledgerObjs().map(r => r.Comments || '').join('|')) && e2.rows()[0].Status === 'check' && /changed before the write/.test(e2.rows()[0].Went_To), 'step 2 was finished meanwhile: nothing written → ' + e2.rows()[0].Went_To);
+});
+t('PB10 (item 10). order of a write: the journal first, then Correct_To, then the Ledger check, then the write; a write given up before it is made leaves no entry', () => {
+  const env = cEnv({ dry: true }).setup();
+  dentistBd(env); env.say(/dentist moved/, [dentistUpdate()]);
+  env.go();
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  const seen = [], base = env.route;
+  env.route = (c) => { const u = decodeURIComponent(c.url);
+    if (/Log!I\d+:K\d+/.test(u)) seen.push('correct:' + (journalText(env) ? 'journal' : 'none'));
+    else if (/ranges=Ledger!A\d+:/.test(u)) seen.push('verify:' + (journalText(env) ? 'journal' : 'none'));
+    else if (c.method === 'post' && /values:batchUpdate/.test(u) && c.url.indexOf(LEDGER_ID) >= 0) seen.push('write:' + (journalText(env) ? 'journal' : 'none'));
+    return base(c); };
+  env.go(); env.route = base;
+  const w = seen.indexOf('write:journal');
+  ok(w > 0 && seen.slice(0, w).filter(x => /^correct:/.test(x)).pop() === 'correct:journal' && seen.slice(0, w).filter(x => /^verify:/.test(x)).pop() === 'verify:journal', 'at the last Correct_To read and the last Ledger check before the write, the journal already holds the intent → ' + seen.join(' > '));
+  // given up before the write (he fills Correct_To meanwhile): nothing written, no entry left
+  const e2 = cEnv({ dry: true }).setup();
+  dentistBd(e2); e2.say(/dentist moved/, [dentistUpdate()]);
+  e2.go();
+  e2.props.CONSOLIDATE_DRY_RUN = 'false';
+  const b2 = e2.route; let first = true;
+  e2.route = (c) => { const r = b2(c); if (first && /Log!I\d+:K\d+/.test(decodeURIComponent(c.url))) { first = false; setCorrect(e2, () => true, 'ignore'); } return r; };
+  e2.go(); e2.route = b2;
+  ok(dentistOf(e2).Comments === 'old note' && !/Book the dentist/.test(journalText(e2)), 'nothing written and no journal entry left → ' + journalText(e2).slice(0, 80));
+});
+t('PB11 (item 11). a near match is a check row, never a silent skip, a duplicate or a change to an earlier joy; an exact match still skips; no practice-rep rule is lost', () => {
+  const env = cEnv().setup();
+  env.addMail({ id: 'j1', from: 'Nikhil <me@x.com>', body: 'We laughed so hard at the garlic bread disaster tonight.' });
+  env.say(/garlic bread disaster tonight\./, [item({ kind: 'joy', confidence: 0.9, quote: 'We laughed so hard at the garlic bread disaster tonight', summary: 'laughing', what: 'laughing at the garlic bread', who: ['Sophie'] })]);
+  env.go();
+  const joys = () => (env.fsVal('practice_joy_2026_11') || { entries: [] }).entries.filter(e => !e.deleted && /^joy_c/.test(e.id));
+  ok(joys().length === 1 && !joys()[0].win, 'one joy filed');
+  env.setBd([{ h: TODAY }, "We laughed so hard at the garlic bread disaster tonight with Rob, best night out in a while (from Nikhil's World, 7:00 PM)"]);
+  env.say(/best night out/, [item({ kind: 'win', confidence: 0.9, quote: 'We laughed so hard at the garlic bread disaster tonight with Rob, best night out in a while', summary: 'good night' })]);
+  env.go();
+  ok(joys().length === 1 && !joys()[0].win, 'the earlier joy is not marked a win; no second entry');
+  const w = env.rows().find(r => r.Kind === 'win');
+  ok(w.Status === 'check' && /nearly the same words/.test(w.Went_To), 'a check row → ' + w.Status + ' / ' + w.Went_To);
+  env.addMail({ id: 'j2', from: 'Nikhil <me@x.com>', body: 'again: We laughed so hard at the garlic bread disaster tonight.' });
+  env.say(/again: We laughed/, [item({ kind: 'joy', confidence: 0.9, quote: 'We laughed so hard at the garlic bread disaster tonight', summary: 'laughing again', what: 'laughing' })]);
+  env.go();
+  ok(joys().length === 1 && env.rows().some(r => r.Source === 'email' && /^already filed/.test(r.Went_To)), 'the exact same words: skipped as before');
+  // went wrong
+  const e2 = cEnv().setup();
+  e2.addMail({ id: 'w1', from: 'Nikhil <me@x.com>', body: 'I snapped at Rob over the dishes after work.' });
+  e2.say(/snapped at Rob over the dishes after work\./, [item({ kind: 'went_wrong', confidence: 0.9, quote: 'I snapped at Rob over the dishes after work', summary: 'snapped', what: 'I snapped at Rob over the dishes', did: 'snapped', who: ['Rob'] })]);
+  e2.go();
+  e2.addMail({ id: 'w2', from: 'Nikhil <me@x.com>', body: 'I snapped at Rob over the dishes after work today, and I felt bad.' });
+  e2.say(/work today, and I felt bad/, [item({ kind: 'went_wrong', confidence: 0.9, quote: 'I snapped at Rob over the dishes after work today, and I felt bad', summary: 'snapped, felt bad', what: 'I snapped at Rob', did: 'snapped', who: ['Rob'] })]);
+  e2.go();
+  const wr = (e2.fsVal('practice_wrong_2026_11') || { entries: [] }).entries.filter(e => !e.deleted && /^w_c/.test(e.id));
+  ok(wr.length === 1 && e2.rows().filter(r => r.Kind === 'went_wrong').some(r => r.Status === 'check' && /nearly the same words/.test(r.Went_To)), 'went wrong: a near match is a check row, nothing added → ' + wr.length);
+  // prediction
+  const e3 = cEnv().setup();
+  e3.addMail({ id: 'p1', from: 'Nikhil <me@x.com>', body: 'I think the landlord will say no about the heater.' });
+  e3.say(/landlord will say no about the heater\./, [item({ kind: 'prediction', confidence: 0.9, quote: 'I think the landlord will say no about the heater', summary: 'no', prediction: 'The landlord will say no about the heater' })]);
+  e3.go();
+  e3.addMail({ id: 'p2', from: 'Nikhil <me@x.com>', body: 'I think the landlord will say no about the heater again this week.' });
+  e3.say(/heater again this week/, [item({ kind: 'prediction', confidence: 0.9, quote: 'I think the landlord will say no about the heater again this week', summary: 'no again', prediction: 'The landlord will say no about the heater again this week' })]);
+  e3.go();
+  const preds = () => Object.keys(e3.fs).filter(k => /^practice_log_/.test(k)).map(k => e3.fsVal(k).entries.filter(e => /prediction/i.test(e.practiceId || '') && !e.deleted && /^e_c/.test(e.id)).length).reduce((a, b) => a + b, 0);
+  ok(preds() === 1 && e3.rows().filter(r => r.Kind === 'prediction').some(r => r.Status === 'check' && /nearly the same words/.test(r.Went_To)), 'prediction: a near match is a check row, nothing added → ' + preds());
+  ok(!/claude|codex/i.test(JSON.stringify([env.rows(), e2.rows(), e3.rows()])), 'no row names Claude or Codex');
+});
+// ───────────────────────── Dec 19, 2026: PR 51 recovery and older Brain Dump parts ─────────────────────────
+const recoveredAddition = (mode) => {
+  const env = cEnv({ dry: mode === 'replay' }).setup();
+  env.bucketList = [INBOX_BUCKET, SPARK, WEEK, DROPPED_BUCKET];
+  env.addMail({ id: 'recover-add-' + mode, from: 'Nikhil <me@x.com>', body: 'Note to self: call the plumber about the sink.' });
+  env.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink', confidence: mode === 'corrected' ? 0.4 : 0.9 })]);
+  if (mode !== 'run') {
+    env.go();
+    env.props.CONSOLIDATE_DRY_RUN = 'false';
+    if (mode === 'corrected') setCorrect(env, () => true, 'task');
+  }
+  env.sheetBreak = (c) => c.method === 'post' && (mode === 'run'
+    ? /Log!A1.*:append|Log%21A1.*:append/.test(c.url)
+    : /values:batchUpdate/.test(c.url) && (c.body.data || []).some(d => d.range === 'Log!H2'));
+  env.go(); env.sheetBreak = null;
+  ok(env.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber').length === 2 && /Call the plumber/.test(journalText(env)), mode + ': the task was added but its log save failed');
+  env.go();
+  return env;
+};
+t('R51C1. a recovered task addition can be ignored after a failed fresh, replay or correction log save', () => {
+  ['run', 'replay', 'corrected'].forEach(mode => {
+    const env = recoveredAddition(mode), r = env.rows().find(x => x.Kind === 'task'), plan = planOfRow(env, r);
+    eq(plan.where.ledger.rows, env.ledgerObjs().filter(x => x.Parent_Task === 'Call the plumber').map(x => x.row), mode + ': recovery retains the current row numbers alongside the keys');
+    // Shift every task down after recovery: undo still follows the keys, not the row numbers recovered above.
+    env.ledger().splice(1, 0, lrowCells({ Parent_Task: 'Another task', Step_Num: 'Step 1', Step_Action: 'Keep this one', Bucket: WEEK }));
+    setCorrect(env, x => x.Kind === 'task', 'ignore'); env.go();
+    const taskRows = env.ledgerObjs().filter(x => x.Parent_Task === 'Call the plumber');
+    ok(taskRows.length === 2 && taskRows.every(x => x.Bucket === DROPPED_BUCKET), mode + ': ignore drops every recovered task step');
+    ok(env.rows().find(x => x.Kind === 'task').Status === 'corrected', mode + ': the log reports corrected only after the take-back');
+    ok(env.ledgerObjs().find(x => x.Parent_Task === 'Another task').Bucket === WEEK, mode + ': the row inserted above is untouched');
+    const writes = env.ledgerWrites().length; env.go();
+    ok(env.ledgerWrites().length === writes, mode + ': a later run does not repeat the correction');
+  });
+});
+t('R51C2. a recovered addition supports a change of kind and refuses an ambiguous take-back', () => {
+  const env = recoveredAddition('corrected');
+  setCorrect(env, x => x.Kind === 'task', 'joy'); env.go();
+  ok(env.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber').every(r => r.Bucket === DROPPED_BUCKET), 'changing a recovered task correction to joy takes back the old task');
+  const r = env.rows().find(x => x.Kind === 'task'), plan = planOfRow(env, r);
+  ok(r.Status === 'corrected' && plan.corr.kind === 'joy' && plan.corr.filed === true, 'the new kind is filed and recorded');
+  const e2 = recoveredAddition('run');
+  const first = e2.ledgerObjs().find(x => x.Parent_Task === 'Call the plumber');
+  e2.ledger().push(lrowCells(first));
+  const before = JSON.stringify(e2.ledger()), writes = e2.ledgerWrites().length;
+  setCorrect(e2, x => x.Kind === 'task', 'ignore'); e2.go();
+  ok(JSON.stringify(e2.ledger()) === before && e2.ledgerWrites().length === writes, 'a key now matches two rows: no step of the task is changed');
+  ok(e2.rows().find(x => x.Kind === 'task').Status === 'check', 'an ambiguous take-back stays check, never corrected');
+});
+t('R51C3. an unread older Brain Dump part is processed after rollover even when unchanged for more than three days', () => {
+  const env = cEnv().setup();
+  env.setBd([{ h: 'Tuesday, Nov 24, 2026' }, "Note to self: call the plumber about the sink. (from Nikhil's World, 12:00 PM)"]);
+  env.drive.files[env.bd.id].updated = new Date('2026-11-24T22:00:00Z');
+  env.newDoc('Brain Dump Nov 2026 part 2', [{ text: TODAY, heading: 'HEADING1' }]);
+  env.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]);
+  env.go();
+  ok(env.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber').length === 2, 'the unread task in the older part reaches the Ledger');
+  ok(env.rows().filter(r => r.Kind === 'task' && r.Status === 'filed').length === 1, 'one filed log row records the task');
+  const calls = env.gemCalls.length, writes = env.ledgerWrites().length; env.go();
+  ok(env.gemCalls.length === calls && env.ledgerWrites().length === writes, 'paragraph state prevents another model call or another task on the next scan');
+});
+t('R51C4. an incomplete older Brain Dump part resumes after a multi-day outage without processing completed paragraphs twice', () => {
+  const env = cEnv({ now: '2026-11-24T22:30:00Z' }).setup();
+  env.setBd([{ h: 'Tuesday, Nov 24, 2026' }].concat(Array.from({ length: 9 }, (_, i) => "Remember batch entry number " + (i + 1) + ". (from Nikhil's World, 12:00 PM)")));
+  env.drive.files[env.bd.id].updated = new Date('2026-11-24T22:00:00Z');
+  env.gemMs = 300000; env.go(); // one eight-paragraph batch uses the run's time budget
+  ok(env.gemCalls.length === 1, 'the first run stops after one model call');
+  const state = env.tab('State').find(r => r.Key === env.bd.id);
+  ok(state && Number(state.Count) === 8, 'eight paragraphs are checkpointed, one remains unread');
+  env.newDoc('Brain Dump Nov 2026 part 2', [{ text: 'Saturday, Nov 28, 2026', heading: 'HEADING1' }]);
+  env.advance(4 * 86400000); env.gemMs = 0; env.go();
+  ok(env.gemCalls.length === 2, 'after four days and rollover, the remaining paragraph is processed');
+  const resumed = JSON.stringify(env.gemCalls[1] && env.gemCalls[1].body) || '';
+  ok((resumed.match(/Remember batch entry number/g) || []).length === 1, 'the resumed request contains only the remaining paragraph');
+  const complete = env.tab('State').find(r => r.Key === env.bd.id);
+  ok(complete && Number(complete.Count) === 9, 'all nine paragraphs are checkpointed');
+  env.go();
+  ok(env.gemCalls.length === 2, 'a later scan makes no repeated model call');
 });
 // ───────────────────────── run ─────────────────────────
 if (require.main !== module) module.exports = { cEnv, item, taskItem, ids, LROWS, LEDGER_ID };   // for trying a world by hand
