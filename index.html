@@ -15637,6 +15637,59 @@ function DumpEdit({ capture, tab, onClose }) {
   </div>;
 }
 // VOICE RECOVERY START. All reads use the connected Drive. No Firestore recovery records.
+// One optional, read-only review file. It is never a worker job or a sorting receipt.
+const nwVrReviewName='nw1.review.v1.json';
+function nwVrReviewRows(data){
+  if(data?.version!==1||!Array.isArray(data.rows)||data.rows.length>5000)throw Error('Invalid recovery index.');
+  const seen=new Set();
+  return data.rows.map(item=>{
+    if(!item||typeof item.audio!=='string'||!/^[A-Za-z0-9_-]{10,128}$/.test(item.audio)||seen.has(item.audio)||
+       typeof item.title!=='string'||!item.title.trim()||item.title.length>180||
+       typeof item.text!=='string'||!item.text.trim()||item.text.length>250000||
+       !['draft','note','unclear'].includes(item.kind))throw Error('Incomplete or duplicate entry in the recovery index.');
+    seen.add(item.audio);
+    return {audio:item.audio,title:item.title,kind:item.kind,text:item.text};
+  });
+}
+async function nwVrReadReview(folder){
+  const q=await nwGFetch(nwVrApi+'/'+folder.id+'?fields=shared,ownedByMe,trashed,name');
+  if(q.ownedByMe!==true||q.shared!==false||q.trashed!==false||q.name!=='NW Voice Recovery')throw Error('Check the privacy of your recovery folder.');
+  const matches=await nwVrFiles("'"+folder.id+"' in parents and name='"+nwVrReviewName+"'");
+  const file=nwVrOnly(matches,'private recovery index');
+  if(file.shared!==false||!(Number(file.size)>0&&Number(file.size)<=4194304))throw Error('Check the recovery index size and sharing.');
+  return nwVrReviewRows(await nwGFetch(nwVrApi+'/'+file.id+'?alt=media'));
+}
+function NwVrArchive({folder,working,work}){
+  const [items,setItems]=useState(null),[term,setTerm]=useState(''),[tab,setTab]=useState('All'),[take,setTake]=useState(8);
+  const buttons={...nwQuickBtn,minHeight:44,padding:'7px 10px'};
+  const labels={draft:'Audio drafts',note:'Sorting notes',unclear:'Unclear or quiet'};
+  const needle=term.trim().toLowerCase();
+  const hits=(items||[]).filter(r=>(tab==='All'||tab===r.kind)&&(!needle||(r.title+' '+r.text).toLowerCase().includes(needle)));
+  return <section aria-label="Recovered text" style={{borderTop:'1px solid #465063',padding:'10px 0',marginBottom:8}}>
+    <button style={{...buttons,...nwQuickBtnOn}} disabled={working} aria-expanded={!!items} onClick={()=>{
+      if(items){setItems(null);setTab('All');setTerm('');setTake(8);}
+      else work(async()=>setItems(await nwVrReadReview(folder)));
+    }}>{items?'Close recovered text':'Open recovered text'}</button>
+    {items&&<>
+      <p>These private notes and transcripts supplement the originals. Opening them doesn’t file tasks or change the queue.</p>
+      <input type="search" aria-label="Search recovered text" placeholder="Search words, date or recording ID" style={{...nwQuickInput,width:'100%',boxSizing:'border-box'}} value={term} onChange={e=>{setTerm(e.target.value);setTake(8);}}/>
+      <div style={{display:'flex',gap:6,flexWrap:'wrap',margin:'8px 0'}}>{['All',...Object.keys(labels)].map(t=><button key={t} style={{...buttons,...(t===tab?nwQuickBtnOn:{})}} aria-pressed={t===tab} onClick={()=>{setTab(t);setTake(8);}}>{labels[t]||t}</button>)}</div>
+      <small role="status">{hits.length} of {items.length} audio parts · Times inside a draft start at the beginning of that file.</small>
+      {hits.slice(0,take).map(r=><details key={r.audio} style={{borderBottom:'1px solid #465063'}}>
+        <summary style={{padding:'12px 0',cursor:'pointer'}}>{r.title} · {labels[r.kind]}</summary>
+        <a href={'https://drive.google.com/file/d/'+r.audio+'/view'} style={{color:'#9edbd8',display:'inline-block',padding:'10px 0'}} target="_blank" rel="noreferrer">Listen to source ↗</a>
+        <div style={{whiteSpace:'pre-wrap',marginBottom:12,userSelect:'text'}}>{r.text}</div>
+      </details>)}
+      {hits.length>take&&<button style={buttons} onClick={()=>setTake(take+12)}>Show more recovered parts</button>}
+    </>}
+  </section>;
+}
+function nwVrCheckDraft(text){
+  if(typeof text!=='string')return 'No usable draft';
+  const words=text.replace(/^\s*(?:Speaker (?:\d+|unsure|unknown):|Automatic draft[^\n]*|Section times[^\n]*)/gim,'').replace(/\[[^\]]*\]|<[^>]*>/g,'');
+  if(!/[\p{L}\p{N}]/u.test(words))return 'No clear words · check audio';
+  return /no intelligible speech|inaudible|no complete draft|not transcribed|could not be transcribed|transcription failed/i.test(text)?'Check unclear passages':'Read draft';
+}
 const nwVrApi='https://www.googleapis.com/drive/v3/files';
 const nwVrKey=/^\d{8}T\d{6}Z_(watch|phone)_[A-Z0-9]{8}$/;
 async function nwVrFiles(q){
@@ -15697,8 +15750,8 @@ async function nwVrHints(logId){
       return;
     }
     if(/came after its recording|late part/i.test(note))item.late.add(part);
-    if(/hold|held|not transcribed|could not be transcribed|failed|skipped: under|problem|unavailable|transcript not verified/i.test(note))item.issues.add(part);
     if(/cloud draft saved/i.test(note))item.issues.delete(part);
+    if(/hold|held|not transcribed|could not be transcribed|failed|skipped: under|problem|unavailable|transcript not verified|no complete draft|no intelligible speech|no usable (?:words|draft)/i.test(note))item.issues.add(part);
   });
   return out;
 }
@@ -15709,6 +15762,7 @@ async function nwVrList(){
   if(queue.shared!==false)throw Error('Recovery requires an owner-only folder.');
   const children=f=>"'"+f.id+"' in parents";
   const entries=await nwVrFiles(children(queue)+" and name contains 'nw1.'");
+  const archive=entries.filter(f=>f.name===nwVrReviewName);
   const markers=entries.filter(f=>f.name==='nw1.connection.json');
   const setup='Run setupVoiceRecovery in the Inbox script to link your recordings.';
   if(markers.length!==1||markers[0].shared!==false||Number(markers[0].size)>4096)throw Error(setup);
@@ -15738,7 +15792,18 @@ async function nwVrList(){
     r.alert=!!(r.hint?.recording||r.hint?.late.size||r.hint?.issues.size);
     r.review=r.jobs.some(j=>['ready','attempt','failed'].includes(j.state));
   }
-  return {queue,connected:true,scribe:config.scribe===true,rows:rows.sort((a,b)=>b.name.localeCompare(a.name)),hints:!!hints};
+  return {queue,archive:archive.length>0,connected:true,scribe:config.scribe===true,rows:rows.sort((a,b)=>b.name.localeCompare(a.name)),hints:!!hints};
+}
+async function nwVrReadText(rec){
+  const f=nwVrOnly(await nwVrFiles("'"+rec.id+"' in parents and name='"+rec.name+".transcript.txt'"),'Recly transcript');
+  if(f.shared!==false||Number(f.size)>2097152||!(Number(f.size)>0))throw Error('No readable private text export. You can still listen to the original.');
+  const token=window.nwGoogle?.token();
+  if(!token)throw Error('Connect Google and try again.');
+  const res=await fetch(nwVrApi+'/'+encodeURIComponent(f.id)+'?alt=media',{headers:{Authorization:'Bearer '+token},cache:'no-store'});
+  if(!res.ok)throw Error('Could not read the transcript. Refresh and check the connected Google account.');
+  const body=await res.text();
+  if(!body.trim()||body.length>2097152)throw Error('This text export is empty or too large.');
+  return body;
 }
 async function nwVrParts(r){
   const files=await nwVrFiles("'"+r.id+"' in parents");
@@ -15764,6 +15829,7 @@ function VoiceRecovery({onDraft,canDraft}){
   const [db,setDb]=useState(null),[busy,setBusy]=useState(false),[msg,setMsg]=useState('');
   const [filter,setFilter]=useState('All'),[search,setSearch]=useState(''),[limit,setLimit]=useState(10);
   const [id,setId]=useState(''),[parts,setParts]=useState([]),[pick,setPick]=useState([]),[result,setResult]=useState(null);
+  const [localText,setLocalText]=useState('');
   const [notes,setNotes]=useDeviceDraft('voice-recovery-notes',{});
   const draft=notes[id]||'';
   const setDraft=value=>setNotes(prev=>{
@@ -15778,7 +15844,7 @@ function VoiceRecovery({onDraft,canDraft}){
     try{await fn();}catch(e){setMsg(e.message||'Could not connect. Refresh before retrying.');}
     finally{setBusy(false);lock.current=false;}
   };
-  const reset=()=>{setParts([]);setPick([]);setResult(null);setId('');};
+  const reset=()=>{setLocalText('');setParts([]);setPick([]);setResult(null);setId('');};
   const refresh=()=>work(async()=>{
     reset();setDb(null);
     if(!window.nwGoogle.token())await window.nwGoogle.connect();
@@ -15807,6 +15873,7 @@ function VoiceRecovery({onDraft,canDraft}){
     <p>Catch up gathers existing drafts for review. Skip hides a recording here and leaves normal Inbox processing alone. Nothing is filed automatically.</p>
     <div role="status" style={{color:'#fcd68e'}}>{msg}</div>
     {db&&<>
+      {db.archive&&<NwVrArchive folder={db.queue} working={busy} work={work}/>}
       <input type="search" aria-label="Find recording" style={{...nwQuickInput,width:'100%',boxSizing:'border-box'}} value={search} placeholder="Date, Watch, phone or recording ID" onChange={e=>{setSearch(e.target.value);setLimit(10);}}/>
       <div style={{...row,margin:'10px 0'}}>{['Flagged','All','Queue','Results','Skipped'].map(f=><button key={f} disabled={busy} aria-pressed={f===filter} style={{...button,...(f===filter?nwQuickBtnOn:{})}} onClick={()=>{setFilter(f);setLimit(10);}}>{f}</button>)}</div>
       <small>{rows.length} recordings · Local time · {db.hints?'Flags use recent log history':'Log unavailable. Browse All.'}</small>
@@ -15818,10 +15885,17 @@ function VoiceRecovery({onDraft,canDraft}){
             {nwVrTime(r.name)} · {r.name.split('_')[1]} {open?'−':'+'}<br/><small style={{color:'#c4ccdb'}}>{r.name.slice(-8)} {notes[r.id]?' · Unsent note':''}{r.active?' · In queue':r.review?' · View result':''}</small>
           </button>
           {r.hint?.recording&&<div style={{color:'#fcd68e'}}>{r.hint.recording}</div>}
-          {!!r.hint?.late.size&&<div style={{color:'#fcd68e'}}>Arrived after sorting · Parts {[...r.hint.late].join(', ')} may already be filed.</div>}
+          {!!r.hint?.late.size&&<div style={{color:'#fcd68e'}}>Late after sorting · Parts {[...r.hint.late].join(', ')}. Check what was filed before adding anything.</div>}
           {!!r.hint?.issues.size&&<div style={{color:'#fcd68e'}}>Check parts {[...r.hint.issues].join(', ')}</div>}
           {open&&<div>
             <a style={{color:'#9edbd8'}} href={'https://drive.google.com/drive/folders/'+r.id} target="_blank" rel="noreferrer">Original folder ↗</a>
+            <div style={{margin:'10px 0'}}>
+              <button disabled={busy} style={button} aria-expanded={!!localText} onClick={()=>localText?setLocalText(''):work(async()=>setLocalText(await nwVrReadText(r)))}>{localText?'Close Recly text':'Read existing Recly text'}</button>
+              {localText&&<div style={{whiteSpace:'pre-wrap',maxHeight:'42vh',overflowY:'auto',padding:'10px 0',userSelect:'text'}}>{localText}</div>}
+              {!!parts.length&&<details><summary style={{cursor:'pointer',padding:'10px 0'}}>Listen to original audio · {parts.length} {parts.length===1?'part':'parts'}</summary>
+                {parts.map(p=><div key={p.part}><a style={{display:'inline-block',padding:'12px 0',color:'#9edbd8'}} href={'https://drive.google.com/file/d/'+p.id+'/view'} target="_blank" rel="noreferrer">Part {p.part} · {fmt(p.startOffsetSec)}–{fmt(p.startOffsetSec+p.durationSec)} ↗</a></div>)}
+              </details>}
+            </div>
             {r.jobs.filter(j=>['catch','scribe'].includes(j.mode)).map(j=><div key={j.id} style={row}>
               {j.mode==='scribe'?'ElevenLabs · '+j.part:'Catch up'} · {j.state==='attempt'?'Check ElevenLabs usage':j.state==='working'&&Date.now()-Date.parse(j.createdTime)>3600000?'Check interrupted request in Drive':j.state}
               {['ready','failed','attempt'].includes(j.state)&&<button disabled={busy} style={button} onClick={()=>work(async()=>{setResult(null);setResult(await nwGFetch(nwVrApi+'/'+j.id+'?alt=media')||{error:'No saved response. Check usage.'});})}>Review</button>}
@@ -15829,10 +15903,16 @@ function VoiceRecovery({onDraft,canDraft}){
             {result&&<div style={{padding:'8px 0'}}>
               {result.error&&<p>{result.error}</p>}
               {!!result.missing?.length&&<p>Missing or unclear · {result.missing.join(', ')}</p>}
-              {result.parts?.map(p=><details key={p.part}><summary style={{padding:'10px 0'}}>Part {p.part} · {p.text?'Read draft':'No usable draft'}</summary><div style={{whiteSpace:'pre-wrap'}}>{p.text}</div></details>)}
+              {result.parts?.map(p=>{
+                const source=parts.find(v=>v.part===p.part&&v.id===p.audio);
+                return <details key={p.part}><summary style={{padding:'10px 0'}}>Part {p.part} · {nwVrCheckDraft(p.text)}</summary>
+                  {source&&<a href={'https://drive.google.com/file/d/'+source.id+'/view'} style={{color:'#9edbd8',display:'inline-block',padding:'10px 0'}} target="_blank" rel="noreferrer">Listen to this part ↗</a>}
+                  <div style={{whiteSpace:'pre-wrap'}}>{p.text}</div>
+                </details>;
+              })}
               {result.recly&&<details><summary>Recly text for comparison · entire recording</summary><div style={{whiteSpace:'pre-wrap'}}>{result.recly}</div></details>}
             </div>}
-            {(result?.parts||draft)&&<>
+            {(result?.parts||localText||draft)&&<>
               <small>Your note stays on this device until you move or clear it.</small>
               <textarea style={{...nwQuickInput,width:'100%',boxSizing:'border-box'}} value={draft} onChange={e=>setDraft(e.target.value)} placeholder="Write only what was missed…" aria-label="Missing note"/>
               <button disabled={!draft.trim()||!canDraft||busy} style={button} onClick={()=>{if(onDraft(draft.trim()))setDraft('');}}>Use as unsent Brain Dump draft</button>
