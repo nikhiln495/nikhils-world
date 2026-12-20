@@ -15810,17 +15810,19 @@ async function nwVrParts(r){
   const mf=nwVrOnly(files.filter(f=>f.name===r.name+'.meta.json'),'final metadata file');
   if(Number(mf.size)>1048576)throw Error('Metadata file too large. Check the original folder.');
   const m=await nwGFetch(nwVrApi+'/'+mf.id+'?alt=media');
-  if(m?.status!=='finalized'||m.drive?.folderId!==r.id||!Array.isArray(m.parts)||!m.parts.length||m.parts.length>500||m.gaps?.length)throw Error('Recording is incomplete. Check the source folder.');
+  if(m?.status!=='finalized'||m.drive?.folderId!==r.id||!Array.isArray(m.parts)||!m.parts.length||m.parts.length>500||(m.gaps!==undefined&&!Array.isArray(m.gaps)))throw Error('Recording is incomplete. Check the source folder.');
+  // Permit local inspection of intact parts. An interrupted recording never becomes queueable.
+  const interrupted=!!m.gaps?.length;
   return m.parts.map((p,i)=>{
     const file=nwVrOnly(files.filter(f=>f.name===p.file),'audio file for part '+(i+1));
     if(p.part!==i+1||p.file!==r.name+'_p'+String(i+1).padStart(3,'0')+'_mono.m4a'||Number(file.size)!==p.bytes)throw Error('Part mismatch. No request sent.');
-    return {...p,id:file.id,eligible:file.shared===false&&Number.isFinite(p.durationSec)&&p.durationSec>0&&p.durationSec<=310&&p.bytes<=12582912&&/^[a-f0-9]{64}$/.test(p.sha256)&&file.sha256Checksum===p.sha256};
+    return {...p,id:file.id,interrupted,eligible:!interrupted&&file.shared===false&&Number.isFinite(p.durationSec)&&p.durationSec>0&&p.durationSec<=310&&p.bytes<=12582912&&/^[a-f0-9]{64}$/.test(p.sha256)&&file.sha256Checksum===p.sha256};
   });
 }
 async function nwVrWrite(queue,r,mode,p){
   const auth=await nwGFetch(nwVrApi+'/'+queue.id+'?fields=ownedByMe,shared,trashed,name');
   if(!auth.ownedByMe||auth.shared!==false||auth.trashed||auth.name!=='NW Voice Recovery')throw Error('Check your recovery folder.');
-  if(mode==='scribe'&&!p?.eligible)throw Error('Unverified audio. No request sent.');
+  if(mode==='scribe'&&(!p?.eligible||p.interrupted))throw Error('Unverified audio. No request sent.');
   const name=['nw1',r.name,r.id,mode,p?.part||0,p?.sha256||'none',['skip','restore'].includes(mode)?'choice':'pending','json'].join('.');
   const result=await nwGFetch(nwVrApi+'?fields=id,name',{method:'POST',body:JSON.stringify({name,parents:[queue.id],mimeType:'application/json'})});
   if(!result?.id)throw Error('Refresh to verify your choice before trying again.');
@@ -15853,6 +15855,7 @@ function VoiceRecovery({onDraft,canDraft}){
   });
   const choose=(r,mode,selected=[])=>work(async()=>{
     if(mode==='scribe'&&(!selected.length||!window.confirm('Send '+selected.length+' audio part(s) from '+nwVrTime(r.name)+' to ElevenLabs Scribe? This uses paid credits. Parts '+selected.map(p=>p.part).join(', ')+'.')))return;
+    if(['catch','scribe'].includes(mode)&&(!parts.length||parts.some(p=>p.interrupted)))throw Error('Only playback is available for this recording.');
     const requests=mode==='scribe'?selected:[null];let sent=0;
     try{
       for(const p of requests){await nwVrWrite(db.queue,r,mode,p);sent++;}
@@ -15867,7 +15870,7 @@ function VoiceRecovery({onDraft,canDraft}){
   const fmt=s=>!Number.isFinite(s)?'unknown':Math.floor(s/60)+':'+String(Math.floor(s%60)).padStart(2,'0');
   const term=search.trim().toLowerCase();
   const rows=(db?.rows||[]).filter(r=>(filter==='Skipped'?r.skipped:!r.skipped&&(filter==='All'||(filter==='Flagged'&&r.alert)||(filter==='Queue'&&r.active)||(filter==='Results'&&r.review)))&&(!term||(r.name+' '+nwVrTime(r.name)).toLowerCase().includes(term)));
-  const selected=parts.filter(p=>pick.includes(p.part));
+  const selected=parts.filter(p=>p.eligible&&pick.includes(p.part));
   return <section aria-label="Voice recovery" style={{fontSize:14,lineHeight:1.5,overflowWrap:'anywhere'}}>
     <div style={row}><strong style={{fontSize:18,flex:1}}>Voice recovery</strong><button disabled={busy} style={button} onClick={refresh}>{busy?'Working…':db?'Refresh':'Load recordings'}</button></div>
     <p>Catch up gathers existing drafts for review. Skip hides a recording here and leaves normal Inbox processing alone. Nothing is filed automatically.</p>
@@ -15892,6 +15895,7 @@ function VoiceRecovery({onDraft,canDraft}){
             <div style={{margin:'10px 0'}}>
               <button disabled={busy} style={button} aria-expanded={!!localText} onClick={()=>localText?setLocalText(''):work(async()=>setLocalText(await nwVrReadText(r)))}>{localText?'Close Recly text':'Read existing Recly text'}</button>
               {localText&&<div style={{whiteSpace:'pre-wrap',maxHeight:'42vh',overflowY:'auto',padding:'10px 0',userSelect:'text'}}>{localText}</div>}
+              {parts.some(p=>p.interrupted)&&<p role="status">Recly reported an interruption. You can listen to the saved parts and check existing text. Sending this recording for processing is disabled.</p>}
               {!!parts.length&&<details><summary style={{cursor:'pointer',padding:'10px 0'}}>Listen to original audio · {parts.length} {parts.length===1?'part':'parts'}</summary>
                 {parts.map(p=><div key={p.part}><a style={{display:'inline-block',padding:'12px 0',color:'#9edbd8'}} href={'https://drive.google.com/file/d/'+p.id+'/view'} target="_blank" rel="noreferrer">Part {p.part} · {fmt(p.startOffsetSec)}–{fmt(p.startOffsetSec+p.durationSec)} ↗</a></div>)}
               </details>}
@@ -15919,7 +15923,7 @@ function VoiceRecovery({onDraft,canDraft}){
               {!canDraft&&<p>Finish your existing Brain Dump draft first.</p>}
             </>}
             {r.active?<p>One request per available Inbox run. Refresh to check progress. Submitted requests cannot be cancelled here.</p>:r.skipped?<button style={button} disabled={busy} onClick={()=>choose(r,'restore')}>Undo skip</button>:<>
-              <div style={{...row,margin:'10px 0'}}><button style={{...button,...nwQuickBtnOn}} disabled={busy||!db.connected||!parts.length} onClick={()=>choose(r,'catch')}>Catch up</button><button style={button} disabled={busy} onClick={()=>choose(r,'skip')}>Skip</button></div>
+              <div style={{...row,margin:'10px 0'}}><button style={{...button,...nwQuickBtnOn}} disabled={busy||!db.connected||!parts.length||parts.some(p=>p.interrupted)} onClick={()=>choose(r,'catch')}>Catch up</button><button style={button} disabled={busy} onClick={()=>choose(r,'skip')}>Skip</button></div>
               <details><summary style={{padding:'10px 0'}}>ElevenLabs · select audio</summary>
                 <p>{db.scribe?'ElevenLabs key configured.':'ElevenLabs is off. Set ELEVENLABS_API_KEY in Apps Script properties and run setupVoiceRecovery again.'} Only checked parts go to Scribe. Paid credits apply. Results use the spoken language.</p>
                 {parts.map(p=>{
