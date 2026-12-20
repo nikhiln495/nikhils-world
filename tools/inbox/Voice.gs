@@ -26,7 +26,7 @@ var NWI_PROMPT = 'Transcribe this audio recording verbatim. Use light punctuatio
 // as well as asked of the worker, so it holds whatever the worker returned. map: { "<label as written>": "<new label>" }.
 function nwiNikhilMap_(lines) {
   var first = NWI_LABEL_RE.exec(String(lines[nwiFirstSpoken_(lines)] || ''));
-  if (!first) return null;
+  if (!first || /^(?:private|work)$/i.test(first[1])) return null;
   var map = {}, n = 2;
   map[first[1]] = 'Nikhil';
   lines.forEach(function (l) {
@@ -53,6 +53,8 @@ function runVoiceInbox() {
   if (nwiVoicePaused_()) { Logger.log('Paused (pauseVoiceInbox). Run resumeVoiceInbox to start again.'); return; }
   if (!lock.tryLock(10000)) { nwiLog_('', '', '', '', 'voice run skipped: another run is going (the consolidator or an earlier voice run)'); return; }
   try {
+    // Check the import before looking up waiting groups or consuming worker results.
+    nwiRecMode_();
     // Each step stands alone: a step that stops (no worker set, a Drive error) is logged, the next steps still run, and the error is
     // thrown at the end so the run still shows as failed. Until Nov 29, 2026 a stop in the first step skipped the sorter, so a memo
     // that was written was not sorted.
@@ -70,6 +72,11 @@ function runVoiceInbox() {
     try { nwiBdSendRun_(); } catch (e) { nwiLog_('brain dump lines', '', '', '', 'stopped: ' + e.message); }
     // Dec 12: once a day, log rows older than 30 days move to "NW Inbox log archive" (Code.gs).
     try { nwiArchiveLog_(); } catch (e) { nwiLog_('log archive', '', '', '', 'stopped: ' + e.message + ' (no row lost; finished next run)'); }
+    // Recovery runs last under the same lock. Leave time for normal Inbox traffic.
+    if (!stopped && Date.now()-runStart<180000 && nwiProp_('NW_RECOVERY_FOLDER_ID')) {
+      NWI_DEADLINE=runStart+300000;
+      try { nwrOne_(); } catch (e) { Logger.log('Voice recovery unavailable. Verify the private folder and request state.'); }
+    }
   } finally {
     lock.releaseLock();
     try { nwiAddVoiceSeconds_((Date.now() - runStart) / 1000); } catch (e) { /* the consolidator's budget just misses this run */ }
@@ -116,16 +123,61 @@ function nwiVoiceRun_(runStart) {
   var files = nwiCloudPendingFiles_(nwiCollectVoiceFiles_(folders));
   if (!files.length) return;
   nwiCountParts_(files);
-  files.sort(function (a, b) { return (a.recorded - b.recorded) || a.name.localeCompare(b.name); }); // process recording parts in ascending order
-  var docRef;
-  try { docRef = nwiRolloverTranscripts_(); } catch (e) { nwiLog_('', '', '', '', 'stopped: ' + e.message); return; }
-  for (var i = 0; i < files.length; i++) {
-    if (Date.now() - started > NWI_RUN_BUDGET_MS) break;
-    // Checked before every file: a run of several long memos can pass the limit part way through.
-    try { nwiVoiceOne_(files[i], folders, nwiRolloverTranscripts_()); }
-    catch (e) { nwiLog_(files[i].name, '', '', '', 'processing interrupted: ' + e.message); }
-    // A file that cannot fit today's remaining allowance must not block smaller files.
+  // Always finish reserved work first. The bridge makes the final admission and cost checks.
+  var slots = nwiVoiceSlots_(), written = nwiVoiceWritten_(), poll = [], resume = [], fresh = [];
+  files.sort(function (a,b) { return a.recorded - b.recorded || a.name.localeCompare(b.name); });
+  files.forEach(function (f) {
+    var phase = slots.saved[f.id];
+    if (phase === 'blocked') return;
+    if (phase === 'uploading' || phase === 'ready') resume.push(f);
+    else if (phase || written.indexOf(f.id) >= 0) poll.push(f);
+    else fresh.push(f);
+  });
+  poll = poll.concat(resume);
+  // The first free slot alternates between a recent or waiting group and the oldest available file.
+  // All parts in a group share the same priority and the earliest part goes first.
+  var oldest = nwiProp_('NWI_OLDEST_NEXT') === '1';
+  var quick = fresh.filter(function (f) { return f.fast; }).sort(function (a,b) {
+    return b.recorded - a.recorded || a.name.localeCompare(b.name);
+  }), used = Object.create(null), p = 0, a = 0, b = 0;
+  while (Date.now() <= NWI_DEADLINE) {
+    var f, mixed = false;
+    if (p < poll.length) f = poll[p++];
+    else {
+      if (slots.full) break; // no archive opens, history scans or reservations for blocked uploads
+      while (a < fresh.length && used[fresh[a].id]) a++;
+      while (b < quick.length && used[quick[b].id]) b++;
+      if (a >= fresh.length) break;
+      mixed = b < quick.length && quick[b].id !== fresh[a].id;
+      f = mixed && !oldest ? quick[b++] : fresh[a++];
+      used[f.id] = true;
+    }
+    // A deferred retry might become due while two other jobs are running.
+    if (slots.busy >= 2 && (slots.saved[f.id] === 'uploading' || slots.saved[f.id] === 'ready')) continue;
+    try { nwiVoiceOne_(f, folders, nwiRolloverTranscripts_()); }
+    catch (e) { nwiLog_(f.name, '', '', '', 'processing interrupted: ' + e.message); }
+    slots = nwiVoiceSlots_();
+    if (mixed && slots.saved[f.id] && slots.saved[f.id] !== 'blocked') {
+      oldest = !oldest;
+      nwiSet_('NWI_OLDEST_NEXT', oldest ? '1' : '0');
+    }
   }
+}
+function nwiVoiceSlots_() {
+  var props = PropertiesService.getScriptProperties().getProperties(), saved = Object.create(null), count = 0, busy = 0;
+  Object.keys(props).forEach(function (k) {
+    if (k.indexOf('NWI_CLOUD_') !== 0) return;
+    var s = JSON.parse(props[k]);
+    if (!s || typeof s !== 'object' || Array.isArray(s)) throw new Error('Invalid saved voice job. Review before starting more work.');
+    // Keep the same exclusions as nwiCloudVoiceOne_. Re-read after each file, including failures.
+    var blocked = s.phase === 'held' || s.phase === 'source-waiting' || s.phase === 'cleared' || s.retryAt > Date.now();
+    saved[k.slice('NWI_CLOUD_'.length)] = blocked ? 'blocked' : (s.phase || 'finishing');
+    if (!blocked && !s.waitSince && !s.finishTries) {
+      count++;
+      if (s.phase !== 'uploading' && s.phase !== 'ready') busy++;
+    }
+  });
+  return {saved:saved, busy:busy, full:count >= 2};
 }
 
 // Both sources share one lock, queue and daily cap. A source failure does not
@@ -174,23 +226,92 @@ function nwiListReclyAudio_() {
   if (!isFinite(after)) throw new Error('Set VOICE_IMPORT_AFTER to an ISO timestamp before importing Recly audio.');
   var pending = nwiReadReclyQueue_();
   if (!pending.length || pending[0].root !== root) pending = [{ root: root, id: root }];
-  var out = [], scanned = 0;
-  while (pending.length && scanned++ < 100 && out.length < 30) {
-    if (NWI_DEADLINE && Date.now() > NWI_DEADLINE) break;
-    var next = pending.shift(), folder;
-    try { folder = DriveApp.getFolderById(next.id); }
-    catch (e) { nwiLog_('Recly folder ' + next.id, '', '', '', 'scan skipped: ' + e.message); continue; }
-    nwiListAudio_(folder).forEach(function (f) {
-      if (f.file.getDateCreated().getTime() > after && !/^NW Inbox processed:/.test(f.file.getDescription() || '')) {
-        f.keepInPlace = true;
-        out.push(f);
+  var now = Date.now(), end = Math.min(NWI_DEADLINE || Infinity, now + 45000);
+  var extra = Math.min(end, now + 15000), out = [], visited = Object.create(null), again = [];
+  var key = 'NWI_FAST_RECLY_V1', cache = nwiJson_(key, {});
+  var queue = cache && cache.root === root && cache.after === after && Array.isArray(cache.ids) ? cache.ids.slice(0,64) : [];
+  var state = PropertiesService.getScriptProperties().getProperties();
+  function read(folder, fast, verified) {
+    var id = folder.getId();
+    if (visited[id]) return;
+    var audio = nwiListAudio_(folder).filter(function (f) {
+      return f.file.getDateCreated().getTime() > after && !/^NW Inbox processed:/.test(f.file.getDescription() || '');
+    });
+    if (audio.length && !verified && !nwiVoiceWithin_(folder, root)) return;
+    visited[id] = true;
+    if (audio.some(function (f) { return !state['NWI_CLOUD_'+f.id]; })) again.push(id);
+    audio.forEach(function (f) { f.keepInPlace = true; f.fast = fast; out.push(f); });
+  }
+  function visit(id, fast) {
+    try {
+      var folder = DriveApp.getFolderById(id);
+      if (!visited[id] && nwiVoiceWithin_(folder, root)) read(folder, fast, true);
+    } catch (e) { /* an optional hint never supersedes the ordinary scan */ }
+  }
+  // First revisit an unfinished group even when the recursive cursor has moved past it.
+  try {
+    var groups = nwiSortQueueRead_();
+    Object.keys(groups).filter(function (k) {
+      return nwiRecKey_(k) && groups[k] && !groups[k].conflict &&
+        (!groups[k].hold || /parts queued|metadata has not arrived|recording not finalized|audio count/.test(groups[k].hold));
+    }).sort().reverse().slice(0,3).forEach(function (k) {
+      if (Date.now() >= extra) return;
+      try {
+        var parents = DriveApp.getFileById(groups[k].ids[0]).getParents(), folder = parents.next();
+        if (!parents.hasNext() && folder.getName() === k) visit(folder.getId(), true);
+      } catch (e) { /* stale group */ }
+    });
+  } catch (e) { nwiLog_('Recly','','','','pending location check skipped'); }
+  // Folder names use a UTC start stamp. A local month boundary can put them in an adjacent folder.
+  try {
+    var top = DriveApp.getFolderById(root), months = {}, recent = [];
+    var dates = [-1,0,1].map(function (n) {
+      var d = new Date(now+n*86400000).toISOString();
+      months[d.slice(0,7)] = true;
+      return "title contains '" + d.slice(0,10).replace(/-/g,'') + "T'";
+    });
+    Object.keys(months).forEach(function (month) {
+      if (Date.now() >= extra) return;
+      var it = top.getFoldersByName(month);
+      while (it.hasNext() && recent.length < 48 && Date.now() < extra) {
+        var found = it.next().searchFolders('trashed = false and ('+dates.join(' or ')+')');
+        while (found.hasNext() && recent.length < 48 && Date.now() < extra) {
+          var item = found.next(), name = item.getName();
+          if (nwiRecKey_(name)) recent.push({id:item.getId(),name:name});
+        }
       }
     });
-    var children = folder.getFolders();
-    while (children.hasNext()) pending.push({ root: root, id: children.next().getId() });
+    recent.sort(function (a,b) { return b.name.localeCompare(a.name); }).slice(0,6).forEach(function (x) {
+      if (Date.now() < extra) visit(x.id,true);
+    });
+  } catch (e) { nwiLog_('Recly','','','','recent folder scan skipped. Normal scan continues.'); }
+  for (var j=0; j<6 && queue.length && Date.now()<extra; j++) visit(queue.shift(),false);
+  var limit = Math.max(30, out.length + 10), scanned = 0;
+  while (pending.length && scanned++ < 100 && out.length < limit && Date.now() < end) {
+    var next = pending.shift(), folder;
+    try {
+      folder = DriveApp.getFolderById(next.id);
+      read(folder,false);
+      var children = folder.getFolders();
+      while (children.hasNext()) pending.push({root:root,id:children.next().getId()});
+    } catch (e) { nwiLog_('Recly folder ' + next.id, '', '', '', 'scan skipped: ' + e.message); }
   }
+  again.forEach(function (id) { if (queue.length < 64 && queue.indexOf(id)<0) queue.push(id); });
+  var value = JSON.stringify({root:root,after:after,ids:queue});
+  if (value.length <= 8000 && value !== nwiProp_(key)) nwiSet_(key,value);
   nwiSaveReclyQueue_(pending);
   return out;
+}
+function nwiVoiceWithin_(folder, root) {
+  for (var i=0; i<12; i++) {
+    if (folder.isTrashed()) return false;
+    if (folder.getId() === root) return true;
+    var parents = folder.getParents();
+    if (!parents.hasNext()) return false;
+    folder = parents.next();
+    if (parents.hasNext()) return false;
+  }
+  return false;
 }
 
 // Keep each queue property below Apps Script's per-value size limit.
@@ -395,10 +516,26 @@ function nwiFirstSpoken_(lines) {
   for (var i = 0; i < lines.length; i++) if (!nwiIsWorkerLine_(lines[i])) return i;
   return -1;
 }
+// Ignore leading speaker and sound labels for routing only. Keep the saved words unchanged.
+function nwiOpeningWords_(lines) {
+  for (var i = 0; i < lines.length; i++) {
+    var t = String(lines[i] || '').trim();
+    if (/^(work|private)\b/i.test(t)) return t;
+    if (nwiIsWorkerLine_(t)) continue;
+    for (var j = 0; j < 2; j++) {
+      t = t.replace(/^(?:(?:\[[^\]]*\]|<[^>]*>|\((?:inaudible|unintelligible|noise|silence|background noise)\))\s*)+/i, '').trim();
+      if (/^(work|private)\b/i.test(t)) return t;
+      if (!j) t = /^Speaker (?:unknown|unsure|\d+):/i.test(t) ? t.replace(/^Speaker (?:unknown|unsure|\d+):\s*/i, '') : t.replace(NWI_LABEL_RE, '').trim();
+    }
+    if (/[\p{L}\p{N}]/u.test(t) && !/^(?:inaudible|unintelligible|no intelligible speech|silence|background noise|no speech)[.!?]*$/i.test(t)) return t;
+  }
+  return '';
+}
 // True when the memo's first spoken words are "work" (after any heading, note or speaker label).
-function nwiIsWorkMemo_(lines) { return /^work\b/i.test(String(lines[nwiFirstSpoken_(lines)] || '').replace(NWI_LABEL_RE, '').trim()); }
+function nwiIsWorkMemo_(lines) { return /^work\b/i.test(nwiOpeningWords_(lines)); }
 // The tag word a memo starts with (after any section heading, note or speaker label), or null.
 function nwiSpokenTag_(lines) {
+  if (/^private\b/i.test(nwiOpeningWords_(lines))) return 'private';
   var first = String(lines[nwiFirstSpoken_(lines)] || '').replace(NWI_LABEL_RE, '').trim();
   var m = /^([A-Za-z]+)\b/.exec(first);
   var w = m ? m[1].toLowerCase() : '';
@@ -469,7 +606,7 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds, orphan, verifiedFirst) {
     nwiLog_(f.name, '', '', '', 'check: conflicting first parts. Verify original filenames before filing.');
     return;
   }
-  if (unknown) nwiLog_(f.name, '', '', '', 'part 1 never arrived: no verified first part. Check filenames and transcripts, then run catchUpVoiceParts. Kept in the transcript doc only.');
+  if (unknown) nwiLog_(f.name, '', '', '', 'part 1 never arrived or is ambiguous. Check the original recording and transcript in Recover voice. No Brain Dump entry for this part.');
   nwiMemoDestinations_(f, part, body, later, { work: work, tag: tag, unknown: unknown }, docRef.getId());
 }
 // After the transcript is saved: the Brain Dump line, then the sort queue (Nov 27: what it says goes into Nikhil's World, Sort.gs).
@@ -752,7 +889,11 @@ var NWI_BD_MAX_CHARS = 1500, NWI_BD_MAX_LINES = 12;
 function nwiBrainDumpText_(when, tag, lines, later, docId, forcePointer) {
   var out = lines.slice(), fi = Math.max(0, nwiFirstSpoken_(out));
   var label = (NWI_LABEL_RE.exec(out[fi] || '') || [''])[0];
-  if (tag && !later) out[fi] = label + String(out[fi] || '').slice(label.length).replace(/^[A-Za-z]+\b[\s,.:;!-]*/, '');
+  if (tag && !later) {
+    var rest = String(out[fi] || '').slice(label.length);
+    if ((/^[A-Za-z]+\b/.exec(rest) || [''])[0].toLowerCase() === tag)
+      out[fi] = label + rest.replace(/^[A-Za-z]+\b[\s,.:;!-]*/, '');
+  }
   if (!String(out[fi] || '').slice(label.length).trim()) out.splice(fi, 1); // the memo was only the tag word on its first spoken line
   var multi = out.some(function (l) { return NWI_LABEL_RE.test(l); });
   // Tagged: "task: …". Untagged: the text as said (Nov 16). Either way speaker labels stay on their own lines.
@@ -835,3 +976,165 @@ function nwiTrimRolling_(doc) {
   });
 }
 
+
+
+// NW voice recovery. Only explicit owner requests in this private Drive folder.
+// Output stays separate from the originals, receipts, Brain Dump and Ledger.
+function nwrPrivate_(f) {
+  var r=UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/'+encodeURIComponent(f.getId())+'?fields=ownedByMe,shared,trashed,parents,mimeType,driveId,name,size',
+    {headers:{Authorization:'Bearer '+nwiToken_()},muteHttpExceptions:true});
+  if(r.getResponseCode()!==200) throw Error('Access check failed');
+  var m=JSON.parse(r.getContentText());
+  if(!m.ownedByMe || m.shared!==false || m.trashed || m.driveId) throw Error('Owner-only access required');
+  return m;
+}
+function nwrSource_(job) {
+  var dir=DriveApp.getFolderById(job.folder), parents=dir.getParents(), month=parents.next();
+  if(dir.getName()!==job.key || parents.hasNext() || !/^\d{4}-\d\d$/.test(month.getName()) ||
+     !nwiVoiceWithin_(dir,nwiProp_('RECLY_ROOT_FOLDER_ID'))) throw Error('Invalid source');
+  var up=month.getParents();
+  if(up.next().getId()!==nwiProp_('RECLY_ROOT_FOLDER_ID') || up.hasNext()) throw Error('Unexpected month');
+  var iter=dir.getFilesByName(job.key+'.meta.json'), mf=iter.next();
+  if(iter.hasNext() || mf.getSize()>1048576) throw Error('Missing or duplicate manifest');
+  var meta=JSON.parse(mf.getBlob().getDataAsString());
+  if(!Array.isArray(meta.parts)||!meta.parts.length||meta.parts.length>500) throw Error('Invalid manifest');
+  var byName=Object.create(null), it=dir.getFiles();
+  while(it.hasNext()){
+    var f=it.next(), name=f.getName();
+    if(byName[name]) throw Error('Duplicate filename');
+    byName[name]=f;
+  }
+  var files=meta.parts.map(function(p){return byName[p.file];});
+  var ids=files.map(function(f){return f.getId();});
+  if(nwiRecManifest_(job.key,{ids:ids})) throw Error('Incomplete recording');
+  return {meta:meta,files:files,ids:ids,fallback:byName[job.key+'.transcript.txt']};
+}
+function nwrCatch_(src) {
+  var found=nwiFindMemoBlocks_(src.ids,true),missing=[];
+  var parts=src.ids.map(function(id,i){
+    var words=nwiRecWords_(found[id]);
+    if(!words) missing.push(i+1);
+    return {part:i+1,text:words||'',audio:id};
+  });
+  var alt=src.fallback;
+  return {parts:parts,missing:missing,recly:missing.length&&alt&&alt.getSize()<1000000?alt.getBlob().getDataAsString():''};
+}
+function nwrSend_(job,src,claim) {
+  var p=src.meta.parts[job.part-1], f=src.files[job.part-1], key=nwiProp_('ELEVENLABS_API_KEY');
+  if(!key) return {error:'ElevenLabs is not connected. Set ELEVENLABS_API_KEY in the Inbox script properties.'};
+  if(!p||!f||p.sha256!==job.hash||p.part!==job.part||!(p.durationSec>0&&p.durationSec<=310)||f.getSize()>12582912) throw Error('Part mismatch');
+  nwrPrivate_(f);
+  var blob=f.getBlob();
+  var digest=Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256,blob.getBytes()).map(function(n){return ('0'+(n&255).toString(16)).slice(-2);}).join('');
+  if(digest!==job.hash) throw Error('Changed audio');
+  if(!claim()) return {error:'A request for these exact bytes was already attempted. Check the previous result first.'};
+  var r=UrlFetchApp.fetch('https://api.elevenlabs.io/v1/speech-to-text',{
+    method:'post',headers:{'xi-api-key':key},followRedirects:false,muteHttpExceptions:true,
+    payload:{model_id:'scribe_v2',file:blob.setName('part.m4a'),diarize:'true'}
+  });
+  if(r.getResponseCode()!==200) return {error:'Provider returned '+r.getResponseCode()+'. Check usage before retrying.'};
+  var result=JSON.parse(r.getContentText());
+  if(typeof result.text!=='string'||!result.text.trim()) return {error:'No readable words returned. Review the original.'};
+  return {parts:[{part:job.part,text:result.text,audio:f.getId()}],language:result.language_code||''};
+}
+// Verify the current Drive state, not just the potentially stale search result.
+function nwrRequest_(file,id,name) {
+  var m=nwrPrivate_(file);
+  if(!m.parents||m.parents.length!==1||m.parents[0]!==id||m.mimeType!=='application/json'||m.name!==name)
+    throw Error('Request changed');
+  return m.size==='0'||m.size===0;
+}
+// Called only from runVoiceInbox while holding the script lock.
+function nwrOne_() {
+  // An unset folder leaves installations without recovery untouched.
+  var id=nwiProp_('NW_RECOVERY_FOLDER_ID');
+  if(!id) return;
+  var dir=DriveApp.getFolderById(id);
+  if(dir.getName()!=='NW Voice Recovery'||dir.isTrashed()) return;
+  var q=dir.searchFiles("trashed = false and title contains 'nw1.'"), jobs=[],seen={};
+  while(q.hasNext()) {
+    var f=q.next(),m=/^nw1\.(\d{8}T\d{6}Z_(?:watch|phone)_[A-Z0-9]{8})\.([A-Za-z0-9_-]{10,100})\.(catch|scribe)\.(\d+)\.([a-f0-9]{64}|none)\.(pending|attempt|ready|failed|working)\.json$/.exec(f.getName());
+    if(!m) continue;
+    if(m[6]==='pending'||m[6]==='working') jobs.push({file:f,name:m[0],key:m[1],folder:m[2],mode:m[3],part:Number(m[4]),hash:m[5],state:m[6],at:f.getDateCreated().getTime()});
+    if(m[3]==='scribe' && /^(attempt|ready)$/.test(m[6])) seen[m[5]]=true;
+  }
+  if(!jobs.length) return;
+  nwrPrivate_(dir);
+  jobs.sort(function(a,b){return a.at-b.at;});
+  var job,file,name,attempted=false,out;
+  for(var i=0;i<jobs.length;i++){
+    if(typeof NWI_DEADLINE!=='undefined'&&NWI_DEADLINE&&Date.now()>=NWI_DEADLINE) return;
+    var candidate=jobs[i];
+    try {
+      var empty=nwrRequest_(candidate.file,id,candidate.name);
+      if(candidate.state==='working'){
+        // The last locked run stopped before finishing. Paid sends always leave
+        // working before the POST. Preserve any result already written.
+        if(empty) candidate.file.setContent(JSON.stringify({error:'Interrupted before completion. Review the recording and choose again.'}));
+        candidate.file.setName(candidate.name.replace('.working.json','.failed.json'));
+        continue;
+      }
+      if(!empty) continue;
+    } catch(e) {continue;} // A moved, shared or unreadable item must not block the queue.
+    job=candidate; file=job.file; name=job.name;
+    break;
+  }
+  if(!job) return;
+  function mark(state){
+    var next=name.replace(/\.[a-z]+\.json$/,'.'+state+'.json');
+    file.setName(next);
+    name=next;
+  }
+  mark('working');
+  try {
+    if(Date.now()-job.at>86400000) out={error:'Expired after 24 hours. Choose again.'};
+    else {
+      var src=nwrSource_(job);
+      if(job.mode==='catch') out=nwrCatch_(src);
+      else out=nwrSend_(job,src,function(){
+        var claim='NWR_ATTEMPT_'+job.hash;
+        if(nwiProp_(claim)||seen[job.hash]||dir.getFilesByName(name.replace('.working.json','.attempt.json')).hasNext()) return false;
+        nwrPrivate_(dir);
+        if(!nwrRequest_(file,id,name)) throw Error('Request changed');
+        mark('attempt');attempted=true;
+        // The durable claim survives a moved or deleted result. Never remove it
+        // on a timeout or provider error, and never send if it cannot be saved.
+        nwiSet_(claim,file.getId());
+        if(nwiProp_(claim)!==file.getId()) throw Error('Could not verify attempt');
+        return true;
+      });
+    }
+  } catch(e) {out={error:attempted?'Submission uncertain. Check ElevenLabs usage. No automatic retry.':'Could not verify the recording or read its drafts. Check the original folder.'};}
+  nwrPrivate_(dir);
+  if(!nwrRequest_(file,id,name)) throw Error('Request changed');
+  var content=JSON.stringify(out);
+  if(content.length>3000000&&nwiBytes_(content)>10000000){
+    out={error:'Result too large to save. Review the original recording.'};
+    content=JSON.stringify(out);
+  }
+  file.setContent(content);
+  if(!out.error) mark('ready');
+  else if(!attempted) mark('failed');
+}
+// Run once from the editor. No model calls, transcription or replay.
+function setupVoiceRecovery() {
+  var dirs=DriveApp.getRootFolder().getFoldersByName('NW Voice Recovery');
+  if(!dirs.hasNext()) throw Error('Create NW Voice Recovery in My Drive first.');
+  var dir=dirs.next();
+  if(dirs.hasNext()) throw Error('Multiple recovery folders. Check My Drive.');
+  nwrPrivate_(dir);
+  var prior=nwiProp_('NW_RECOVERY_FOLDER_ID');
+  if(prior && prior!==dir.getId()) throw Error('An existing recovery folder is already linked.');
+  var marker=dir.getFilesByName('nw1.connection.json'), value=JSON.stringify({
+    version:1,scribe:!!nwiProp_('ELEVENLABS_API_KEY'),
+    rootId:nwiProp_('RECLY_ROOT_FOLDER_ID'),logId:nwiProp_('NW_LOG_SHEET_ID')
+  });
+  if(marker.hasNext()) {
+    var m=marker.next();
+    if(marker.hasNext()) throw Error('Multiple setup markers.');
+    nwrPrivate_(m);
+    m.setContent(value);
+  } else dir.createFile('nw1.connection.json',value,'application/json');
+  nwiSet_('NW_RECOVERY_FOLDER_ID',dir.getId());
+  Logger.log('Private recovery folder connected. ElevenLabs key present: '+!!nwiProp_('ELEVENLABS_API_KEY'));
+}

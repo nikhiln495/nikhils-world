@@ -38,6 +38,7 @@ function backfillVoiceMemos() {
   var cur;
   try {
     NWI_DEADLINE = Date.now() + NWI_RUN_BUDGET_MS;
+    nwiRecMode_();
     nwiBackfillStart_();
     nwiBackfillStep_();
     cur = nwiJson_('BACKFILL_CURSOR', null);
@@ -166,7 +167,9 @@ function nwiBackfillStep_() {
   Object.keys(q).forEach(function (k) { queued[k] = 1; ((q[k] && q[k].ids) || []).forEach(function (id) { queued[id] = 1; }); });
   var sortOn = nwiSortCfg_('SORT_ENABLED') !== 'false';
   var settle = Number(nwiSortCfg_('SORT_SETTLE_MINUTES')) * 60000, now = Date.now();
-  var room = NWI_BACKFILL_QUEUE_MAX - Object.keys(q).length, qSize = nwiBytes_(JSON.stringify(q));
+  // Membership still includes all recordings. Long-lived holds must not use the eight active backfill slots.
+  var active = nwiRecMode_() ? nwiRecActive_(q) : q;
+  var room = NWI_BACKFILL_QUEUE_MAX - Object.keys(active).length, qSize = nwiBytes_(JSON.stringify(active));
   var take = [], i = cur.n, already = 0;
   for (; i < list.length && take.length < NWI_BACKFILL_QUEUE_MAX; i++) {
     var r = list[i];
