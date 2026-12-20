@@ -127,6 +127,14 @@ as Nikhil's own Google account.
    `NODE_PATH=$(npm root -g) node scripts/harness.js`
    It runs the storage-layer check, the page-load check (no console errors), every screen scenario, the
    storage, backup and offline tests, and checks that `index.html` has no direct `api.anthropic.com` calls.
+7. **`bash scripts/check.sh` runs the fast checks** (no browser, about 10 seconds): the two `index.html` checks
+   above, a scan for keys and tokens, the storage-layer check and the NW Inbox tests. In a cloud session it also
+   runs by itself each time you try to finish (the Stop hook in `.claude/settings.json`). If it fails, fix the
+   cause rather than the check; if a check looks wrong or you can't reach something, stop and say what's blocking
+   you. The browser tests stay in the full harness, which CI runs on every pull request.
+8. `.claude/settings.json` blocks merging pull requests, pushing to `main`, deploying, throwing away work
+   (`reset --hard`, `clean`, `stash drop`) and editing the checks themselves (`scripts/check.sh`, `.claude/`,
+   `.github/workflows/`). A merge to `main` deploys to the live app, so merges are Nikhil's.
 
 ## Screens
 

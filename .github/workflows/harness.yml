@@ -29,5 +29,8 @@ jobs:
           npm install -g playwright
           npx -y playwright install --with-deps chromium
 
+      - name: Run the fast checks (the same ones the cloud-session Stop hook runs)
+        run: bash scripts/check.sh
+
       - name: Run the harness
         run: NODE_PATH=$(npm root -g) node scripts/harness.js
