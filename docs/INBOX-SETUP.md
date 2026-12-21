@@ -958,6 +958,16 @@ rows may use half of the run; each source step (Brain Dump, app entries, voice m
 use half of the time left when it starts while steps come after it, and the time the later steps leave goes back to the source steps
 that stopped at their share, in order. Each step that takes a second or more prints its time in the execution log.
 
+**Replies and requests to an AI (Dec 22, 2026).** In the Claude app he quotes a line of Claude's answer and replies to it; the Brain
+Dump keeps it as `Re the quote "<Claude's words>": <his reply>` (several in one paragraph at times). The quoted words are context, never
+his: an item made from them alone is logged as "not his words" and nothing is filed. An item from his reply is filed on what the quoted
+words name (a done mark or an update on that task or step, a win, joy, worry and so on) and keeps them: in the Ledger comment, in the app
+entry (`what` ends ` — re: "…"`, and `consolidator.replyTo`) and in the log's Went_To. The prompt lists, for each reply, the open
+Ledger rows its quoted words may name. A done, update or outcome that quotes only the quoted words, with a reply after them, is read as
+the reply. A request he makes to an AI is a task for that AI: steps under the open task it serves (else a new task) with `AI_Queue` set
+to that AI, the only rows where `AI_Queue` is ever written. A request in his own chat lines is filed only when he asks for it later or
+asks another AI.
+
 **Predictions keep evolving.** An outcome for a prediction that already has one is a later update (`updates` on the entry, see
 `docs/DATA-FORMAT.md`): what happened since, his fear now, each consequence with how bad it was, and his explicit corrections. Every
 source that can find outcomes can add updates (the voice route too, for predictions that already have their first outcome). The
