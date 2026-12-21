@@ -363,6 +363,16 @@ What to look for if it goes wrong:
 - "the Done column holds formulas" (or Completed_At, Comments): the script never writes a formula column, so it cannot mark rows done.
 - A work item you wanted in Nikhil's World: work items are kept out of Firestore on purpose (it is publicly readable).
 
+### Keeping Drive mirrors out of the consolidator
+
+The consolidator skips the two existing mirror folders so it won't process copies of its own records.
+It compares the SHA-256 hash of each parent folder ID with two stored hashes. No setup is needed for those folders.
+
+For additional mirrors, open **NW Inbox → Project Settings → Script Properties** in Apps Script.
+Set `CONSOLIDATE_MIRROR_FOLDER_IDS` to the extra folder IDs separated by commas and save.
+Use the ID after `/folders/` in each Drive URL. Keep the values out of GitHub. The next scan uses the list.
+Clearing the property removes only the extra exclusions. NW Read Bridge has separate Script Properties.
+
 ### Nov 30, 2026: review fixes
 
 - **Corrections** are kept in pieces (the last 50), so many corrections no longer stop every run. A row is marked before it is learned,

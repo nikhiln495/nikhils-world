@@ -936,6 +936,30 @@ t('W3. a joy, a wrong and a rep are filed the way Sort.gs files them, with sourc
 });
 
 // ───────────────────────── Drive source ─────────────────────────
+t('R0. Drive excludes existing mirrors and privately configured folders, including nested files', () => {
+  const env = cEnv();
+  const hashes = env.ctx.NWC_MIRROR_FOLDER_HASHES;
+  ok(new Set(hashes).size === 2 && hashes.every(h => /^[a-f0-9]{64}$/.test(h)), 'both built-in mirror exclusions use full hashes');
+  env.ctx.NWC_MIRROR_FOLDER_HASHES = ['mirror1', 'mirror2'].map(id => env.ctx.nwiSortHash_(id));
+  const files = {};
+  for (const id of ['mirror1', 'mirror2', 'extra1', 'extra2', 'ordinary']) {
+    env.drive.folders[id] = { id, name: 'Same name', parent: 'root' };
+    env.drive.folders[id + '_sub'] = { id: id + '_sub', name: 'Subfolder', parent: id };
+    const doc = env.newDoc('Renamed document', ['TEST'], { updated: new Date('2026-11-24T10:00:00Z') });
+    env.drive.files[doc.id].parent = id + '_sub';
+    files[id] = doc.id;
+  }
+  const visible = () => {
+    const list = env.ctx.nwcDriveList_('2026-11-20T00:00:00Z', true);
+    return Object.keys(files).filter(id => list.some(file => file.id === files[id])).join(',');
+  };
+  ok(visible() === 'extra1,extra2,ordinary', 'the two existing mirrors stay excluded with no property');
+  env.props.CONSOLIDATE_MIRROR_FOLDER_IDS = ' extra1, ,extra2, ';
+  ok(visible() === 'ordinary', 'private IDs extend the exclusions and unrelated folders with the same name remain visible');
+  env.props.CONSOLIDATE_MIRROR_FOLDER_IDS = '  ';
+  ok(visible() === 'extra1,extra2,ordinary', 'clearing the property keeps the built-in exclusions');
+});
+
 t('R1. Drive: the first run takes a baseline and files nothing; after that only new paragraphs are read; this project\'s own files are skipped', () => {
   const env = cEnv();
   const doc = env.newDoc('Meeting notes', ['Old paragraph one about gutters.', 'Old paragraph two about taxes.'], { updated: new Date('2026-11-20T10:00:00Z'), owner: 'me@x.com' });

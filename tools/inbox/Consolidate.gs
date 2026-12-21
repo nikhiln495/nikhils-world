@@ -742,6 +742,9 @@ function nwcDecide_(u, it, mode) {
   if (mode === 'corrected') live = nwcIsLive_();
   if (NWC.cur) NWC.cur.kind = kind;
   if (mode !== 'corrected') {
+    if (u.srcKey === 'braindump' && (u.mixedChat || /^paste:.*words:[^)]*\b(?:Claude|ChatGPT|Assistant)\b/i.test(u.pointer || u.text) ||
+        (mode === 'replay' && !u.speakerChecked && !nwcOldEvidence_(u, it))))
+      return { status: 'check', went: '', note: 'verify the speaker in the original conversation before filing' };
     if (u.inject) return { status: 'check', went: '', note: 'text tried to give instructions; nothing written' };
     var bar = kind === 'done' ? 0.85 : kind === 'outcome' || kind === 'rep' ? 0.8 : 0.7; // Dec 12: a rep below 0.8 is a check row
     if (it.confidence < bar) return { status: 'check', went: '', note: 'confidence ' + it.confidence + ' is below the bar of ' + bar };
@@ -750,7 +753,7 @@ function nwcDecide_(u, it, mode) {
     // owns; and only with the whole quote, word for word, in the source (Nov 30, 2026).
     if (kind === 'done' || kind === 'task_update') {
       if (!u.own) return { status: 'check', went: '', note: 'from someone else (' + (u.srcKey === 'drive' ? 'a file he does not own' : 'mail he did not send') + '): a change to a Ledger task waits for him' };
-      if (nwcNorm_(u.text).indexOf(nwcNorm_(it.quote)) < 0) return { status: 'check', went: '', note: 'the quote is not word for word in the source' };
+      if (!nwiSortWords_(it.quote) || (' ' + nwiSortWords_(u.text) + ' ').indexOf(' ' + nwiSortWords_(it.quote) + ' ') < 0) return { status: 'check', went: '', note: 'the quote is not word for word in the source' };
     }
   }
   if (kind === 'event') return { status: 'check', went: '', note: 'event, nothing created: ' + (it.when || 'date and time not stated') + ' — ' + it.summary };
@@ -1130,7 +1133,7 @@ function nwcCapture_(mk, caps) {
 // ── One source unit: rules before the model, the model, then each item ──
 // u: { label, from_label, srcKey, link, desc, text, when, idBase, from?, domain?, folder?, head, work, openLines, paras? }
 function nwcUnitPlan_(v) {
-  return { label: v.label, from_label: v.from_label, srcKey: v.srcKey, link: v.link, idBase: v.idBase, from: v.from || '', domain: v.domain || '', folder: v.folder || '', folderId: v.folderId || '',
+  return { speakerChecked: !!v.paras, mixedChat: !!v.mixedChat, label: v.label, from_label: v.from_label, srcKey: v.srcKey, link: v.link, idBase: v.idBase, from: v.from || '', domain: v.domain || '', folder: v.folder || '', folderId: v.folderId || '',
     work: !!v.work, own: !!v.own, srcId: v.srcId || '', when: v.when.toISOString(), text: nwcClip_(v.text, 600) };
 }
 function nwcUnitFromPlan_(p) {
@@ -1164,6 +1167,7 @@ function nwcHandleUnit_(u) {
   var hit = nwcRuleHit_(u);
   if (hit) { nwcLogRow_(u, null, { kind: 'no_action', quote: u.subject || nwcClip_(u.text, 100), status: 'ignored', went: nwcRuleWhy_(hit), plan: { rule: hit.text }, id: u.idBase + ':ignored' }); return true; }
   u.inject = NWC_INJECT_RE.test(u.text);
+  if (NWC.timing) console.log('Batch at ' + (Date.now()-NWC.timing) + ' ms');
   var raw;
   try { raw = nwcCall_([{ text: nwcPrompt_(u) }], NWC_RULES, NWC_SCHEMA); }
   catch (e) {
@@ -1214,9 +1218,12 @@ function nwcPasteText_(day, stamp) {
   } catch (e) { doc = null; }
   if (!doc) return '';
   var re = new RegExp('(^|[^0-9])' + stamp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), inDay = false, grab = false, out = [];
-  doc.getBody().getParagraphs().forEach(function (p) {
-    var tx = p.getText();
-    if (nwiIsH1_(p)) { inDay = nwiHeadingDateKey_(tx) === day; grab = false; return; }
+  // Keep this private document snapshot in memory for this run only.
+  var cache = NWC.pasteCache || (NWC.pasteCache = Object.create(null)), id = doc.getId();
+  if (!cache[id]) cache[id] = doc.getBody().getParagraphs().map(function (p) { return [p.getText(), nwiIsH1_(p)]; });
+  cache[id].forEach(function (row) {
+    var tx = row[0];
+    if (row[1]) { inDay = nwiHeadingDateKey_(tx) === day; grab = false; return; }
     if (!inDay) return;
     if (/^paste \(from /i.test(tx.trim())) { grab = re.test(tx); return; }
     if (grab) out.push(tx);
@@ -1238,55 +1245,100 @@ function nwcRunBrainDump_() {
     });
   });
 }
-// ── A "… from Claude Duet (nightly, verbatim)" section (Nov 30, 2026) ──
-// It holds a whole conversation. Only the "<time> Nikhil: …" lines are his words; the "<time> Claude: …" lines and the summary lines
-// under them are Claude's, and are never read (never sent to the model, never offered as open task lines), so they cannot become his
-// tasks, wins or predictions. The section runs from its heading to the next heading, or to a line the app or a script stamped
-// ("(from Nikhil's World, 1:18 PM)", "(voice, …)", "(consolidator, …)").
-var NWC_DUET_HEAD = /from Claude Duet \(nightly, verbatim\)\s*[.:]?\s*$/i;
-var NWC_DUET_LINE = /^\s*\[?(\d{1,2}):(\d{2})(?::\d{2})?\s*([AaPp]\.?[Mm]\.?)?\]?\s*[-–—]?\s*(Nikhil|Claude)\s*:\s*/;
-function nwcIsHeading_(p) { try { var h = p.getHeading(); return !!h && h !== DocumentApp.ParagraphHeading.NORMAL; } catch (e) { return false; } }
-// His lines of one Duet paragraph: { text, hh, mm } (the last line's time), or null when it holds none of his lines.
-function nwcDuetHis_(text, duet) {
-  var his = [], at = null;
-  String(text || '').split(/[\n\u000b\r]+/).forEach(function (l) {
-    var m = NWC_DUET_LINE.exec(l);
-    if (!m) return;                                   // a line with no "<time> Name:" (a summary line, a note): never his
-    duet.claude = m[4].toLowerCase() === 'claude';
-    if (duet.claude) return;
-    var w = l.slice(m[0].length).trim();
-    if (!w) return;
-    his.push(w);
-    var hh = Number(m[1]) % 12, ap = (m[3] || '').toLowerCase();
-    at = { hh: ap ? hh + (ap.charAt(0) === 'p' ? 12 : 0) : Number(m[1]), mm: Number(m[2]) };
+// A whole imported chat can be formatted as headings. Use source markers and explicit speakers.
+var NWC_DUET_HEAD = /from Claude Duet \(nightly, verbatim\)\s*[.:]?\s*$|^Chat with Claude(?:,| in .+verbatim)|^paste \(from (?:ChatGPT|Claude)[,)]|^CHATGPT CONVERSATION [—-]|^CONTINUATION [—-].+recovered transcript/i;
+var NWC_SPEAKER = /^\s*(?:\[?(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap]\.?m\.?)?\]?\s*[-–—,]?\s*)?(Nikhil|Claude|ChatGPT|Assistant|User|Me)(?:,\s*\d{1,2}:\d{2} [AP]M)?(?:\s*\(.*?\))?\s*(?::\s*|\s*·\s*progress\s*$|$)/i;
+function nwcChatDate_(t) {
+  var m = /^[a-z]+, ([a-z]{3,9}) (\d{1,2}), (\d{4})/i.exec(t);
+  return m && nwiHeadingDateKey_('Sun, ' + m[1][0].toUpperCase() + m[1].slice(1,3).toLowerCase() + ' ' + m[2] + ', ' + m[3]);
+}
+function nwcBdScan_(paras, emit) {
+  var day = null, chat = null;
+  paras.forEach(function (p) {
+    var raw = p.getText(), t = raw.trim();
+    if (!t) return;
+    var date = nwiHeadingDateKey_(t);
+    if (date && nwiIsH1_(p)) { day = date; chat = null; return; }
+    if (NWC_DUET_HEAD.test(t)) { chat = { day: nwcChatDate_(t) || day }; return; }
+    if (chat && /^END OF (?:RECOVERED CONVERSATION|CONTINUATION(?: \d+)?)$/i.test(t)) { chat = null; return; }
+    if (chat && /^(?:Automatic draft —|(?:\(continued\) )?voice memo, )|\((from Nikhil's World|voice|consolidator), \d{1,2}:\d{2} [AP]M[^)]*\)\s*$/i.test(t)) chat = null;
+    if (chat && /^[A-Z]+, [A-Z]{3,9} \d{1,2}, \d{4}/.test(t)) { chat.day = nwcChatDate_(t) || chat.day; chat.body = false; return; }
+    // The old paragraph ID stays stable when a conversation has a more precise date.
+    var fingerprint = function () { return nwcHash_((day || '') + '|' + raw); };
+    if (!chat && (NWC_PASTE_RE.test(t) || !t.split(/[\n\r\v]+/).some(function (l) { return NWC_SPEAKER.test(l); }))) { emit(raw, fingerprint(), day, raw, null); return; }
+    var turn = chat || {}, his = [], at = null;
+    t.split(/[\n\r\v]+/).forEach(function (line) {
+      if (/^# Selected text:/i.test(line)) { turn.selection = true; return; }
+      if (/^## My request:/i.test(line)) { turn.selection = false; return; }
+      var m = NWC_SPEAKER.exec(line);
+      if (m) {
+        turn.body = false;
+        turn.selection = false;
+        if (!/^(Nikhil|User|Me)$/i.test(m[4]) || /\(pasted .+both voices/i.test(m[0])) return;
+        var words = line.slice(m[0].length).trim();
+        turn.body = !words;
+        if (!words) return;
+        his.push(words);
+        var hh = Number(m[1]), ap = m[3];
+        if (m[1]) at = { hh: ap ? hh % 12 + (/p/i.test(ap) ? 12 : 0) : hh, mm: Number(m[2]) };
+      } else if (turn.selection) return;
+      else if (turn.body && !/^\s*(?:summary|challenges|wins|process tweak|fears|conversation \(verbatim\))\s*:/i.test(line)) {
+        his.push(line.trim());
+      } else turn.body = false;
+    });
+    if (his.length) emit(raw, fingerprint(), turn.day || day, his.join('\n'), at || {hh:12,mm:0});
   });
-  return his.length ? { text: his.join('\n'), at: at } : null;
+}
+// Check older plans against their source before automatic replay. Explicit user corrections are separate.
+function nwcOldEvidence_(u, it) {
+  var id = (u.srcId || '').slice(3), h = (u.idBase || '').split(':')[1];
+  if (!id || !h) return false;
+  var cache = NWC.bdEvidence || (NWC.bdEvidence = Object.create(null));
+  if (!cache[id]) {
+    var evidence = Object.create(null);
+    nwcBdScan_(DocumentApp.openById(id).getBody().getParagraphs(), function (raw, key, day, text, at) {
+      evidence[key] = at ? text : true;
+    });
+    cache[id] = evidence;
+  }
+  var match = cache[id][h.split('#')[0]];
+  return match === true || (!!match && nwiSortQuoted_(it.quote, match));
+}
+// Store additional pages under separate State keys. Keep the original first page readable.
+function nwcBdHistory_(id) {
+  var list = nwcStateRead_(id).list, page = 1;
+  while (list.length === page * NWC_STATE_KEEP) {
+    var more = nwcStateRead_('bd-page:' + id + ':' + page++);
+    if (!more.exists || !more.list.length) break;
+    list = list.concat(more.list);
+  }
+  return list;
+}
+function nwcBdSave_(id, name, seen) {
+  var n = NWC_STATE_KEEP;
+  for (var i = Math.floor((seen.saved || 0) / n); i * n < seen.list.length; i++) {
+    nwcStateWrite_(i ? 'bd-page:' + id + ':' + i : id, name, seen.list.slice(i * n, (i+1) * n));
+  }
+  seen.saved = seen.list.length;
 }
 function nwcBdDoc_(doc) {
-  var id = doc.getId(), paras = doc.getBody().getParagraphs(), st = nwcStateRead_(id), seen = nwcSeen_(st.list);
+  var id = doc.getId(), paras = doc.getBody().getParagraphs(), seen = nwcSeen_(nwcBdHistory_(id)); seen.saved = seen.list.length;
   NWC.bdSeen = NWC.bdSeen || {}; NWC.bdSeen[id] = seen;
-  var fromKey = nwcDay_(nwcFromStart_()), day = null, fresh = [], openLines = [], link = 'https://docs.google.com/document/d/' + id + '/edit', duet = null;
+  var fromKey = nwcDay_(nwcFromStart_()), day = null, fresh = [], openLines = [], link = 'https://docs.google.com/document/d/' + id + '/edit';
   // Dec 2: lines the NW Inbox wrote for an entry it already filed (BdSend.gs, marked "nw-cap:<id>") are never read back.
   var ours = {};
   try { (doc.getNamedRanges() || []).forEach(function (n) { if (/^nw-cap:/.test(n.getName())) { var el = n.getRange().getRangeElements()[0].getElement(); ours[(el.asParagraph ? el.asParagraph() : el).getText()] = 1; } }); } catch (e) { /* no named ranges */ }
-  paras.forEach(function (p) {
-    var text = p.getText(), t = text.trim();
-    if (nwiIsH1_(p) && nwiHeadingDateKey_(text)) { day = nwiHeadingDateKey_(text); duet = null; return; }
-    if (!t) return;
-    var h = nwcHash_((day || '') + '|' + text), finished = /\bDONE\s*$/i.test(t);
-    if (ours[text]) { if (!seen.map[h]) seen.add(h); return; }
-    if (NWC_DUET_HEAD.test(t)) { duet = { claude: false }; if (!seen.map[h]) seen.add(h); return; }
-    if (duet && (nwcIsHeading_(p) || /\((from Nikhil's World|voice|consolidator), \d{1,2}:\d{2} [AP]M[^)]*\)\s*$/i.test(t))) duet = null;
-    if (duet) {
-      var his = nwcDuetHis_(text, duet);
-      if (seen.map[h]) return;
-      if (!his) { seen.add(h); return; }              // Claude's words only: marked read, never sent
-      fresh.push({ h: h, text: his.text, day: day, duetAt: his.at });
+  nwcBdScan_(paras, function (raw, h, day, text, at) {
+    if (ours[raw]) { seen.add(h); return; }
+    if (at) {
+      if (!seen.map[h]) fresh.push({ h: h, text: text, day: day, duetAt: at });
       return;
     }
+    var t = text.trim(), finished = /\bDONE\s*$/i.test(t);
     if (/^task:/i.test(t) && !finished && day && day >= fromKey && openLines.length < 40) openLines.push({ id: h, day: day, text: text, docId: id });
     if (!seen.map[h]) fresh.push({ h: h, text: text, day: day });
   });
+  if (NWC.timing) console.log('Scanned ' + paras.length + ' paragraphs, ' + fresh.length + ' unseen, ' + (Date.now()-NWC.timing) + ' ms');
   fresh.reverse(); // oldest first, so a stop part way leaves the newest for the next run
   var batch = [], chars = 0;
   var flush = function () {
@@ -1295,7 +1347,7 @@ function nwcBdDoc_(doc) {
     var u = nwcBdUnit_(group, openLines, link);
     if (!nwcHandleUnit_(u)) return false;
     group.forEach(function (p) { seen.add(p.h); });
-    nwcFlush_(); nwcStateWrite_(id, doc.getName(), seen.list); seen.dirty = false;
+    nwcFlush_(); nwcBdSave_(id, doc.getName(), seen); seen.dirty = false;
     return true;
   };
   for (var i = 0; i < fresh.length; i++) {
@@ -1311,26 +1363,43 @@ function nwcBdDoc_(doc) {
     if (pm || t.length > NWC_PIECE) { // a pointer (the full text is in the Pastes doc and is the evidence), or a long paragraph: read in pieces
       if (!flush()) break;
       var full = pm ? nwcPasteText_(p.day, pm[3]) : '', pieces = pm ? (full ? nwcPieces_(full, NWC_PIECE) : ['']) : nwcPieces_(t, NWC_PIECE), stopped = false;
-      for (var k = 0; k < pieces.length && !stopped; k++) {
+      if (pm && !full) {
+        var missingId = 'bd:' + p.h + ':awaiting-text';
+        if (!NWC.ids[missingId]) nwcLogRow_(lite, null, {kind: 'no_action', quote: '', status: 'check', went: 'Full paste unavailable. Retrying without filing the preview.', id: missingId});
+        continue;
+      }
+      // Advance only after the log is durable. A changed source restarts at piece zero.
+      var key = 'bd-pieces:' + id + ':' + p.h, start = 0, sig = '';
+      if (pieces.length > 1) {
+        sig = nwcHash_(NWC_PIECE + '|' + t + '|' + full, 32);
+        var pos = nwcStateRead_(key).list;
+        if (pos[0] === sig && /^\d+$/.test(pos[1]) && Number(pos[1]) < pieces.length) start = Number(pos[1]);
+        if (NWC.timing) console.log('Resuming at piece ' + (start + 1) + ' of ' + pieces.length);
+      }
+      for (var k = start; k < pieces.length && !stopped; k++) {
         if (NWC.stop || nwcOut_()) { stopped = true; break; }
         var u = nwcBdUnit_([{ h: pieces.length > 1 ? p.h + '#' + k : p.h, text: pm ? t : pieces[k], day: p.day, duetAt: p.duetAt, work: nwcWorkText_(t + '\n' + full) }], openLines, link);
         if (pm) {
           u.pointer = t;
+          u.mixedChat = /(?:^|[\n\r\v])\s*(?:\d{1,2}:\d{2} [AP]M[, ]+)?(?:Claude|ChatGPT|Assistant)(?:\s*[:(·]|\s*$)/im.test(full);
           u.text = pieces[k] ? t + '\n\n' + pieces[k] : t;
           u.desc = 'a conversation or text he pasted into his Brain Dump' + (full ? (pieces.length > 1 ? ' (part ' + (k + 1) + ' of ' + pieces.length + ')' : '') : ' (its full text could not be found in the Pastes doc, so only the pointer line is known)');
         }
         if (!nwcHandleUnit_(u)) stopped = true;
-        else nwcFlush_();
+        else {
+          nwcFlush_();
+          if (k + 1 < pieces.length) nwcStateWrite_(key, 'Brain Dump part progress', [sig, String(k + 1)]);
+        }
       }
       if (stopped) break;
-      seen.add(p.h); nwcFlush_(); nwcStateWrite_(id, doc.getName(), seen.list); seen.dirty = false;
+      seen.add(p.h); nwcFlush_(); nwcBdSave_(id, doc.getName(), seen); seen.dirty = false;
       continue;
     }
     if (batch.length >= 8 || chars + t.length > 5000) { if (!flush()) break; }
     batch.push(p); chars += t.length;
   }
   if (!NWC.stop && !nwcOut_()) flush();
-  if (seen.dirty) { nwcFlush_(); nwcStateWrite_(id, doc.getName(), seen.list); seen.dirty = false; }
+  if (seen.dirty) { nwcFlush_(); nwcBdSave_(id, doc.getName(), seen); seen.dirty = false; }
 }
 function nwcBdUnit_(group, openLines, link) {
   var last = group[group.length - 1], whens = group.map(function (p) {
@@ -1345,6 +1414,7 @@ function nwcBdUnit_(group, openLines, link) {
     var q = nwcNorm_(it.quote), idx = 0;
     group.forEach(function (p, i) { if (!idx && q && nwcNorm_(p.text).indexOf(q) >= 0) idx = i + 1; });
     var p = group[idx ? idx - 1 : 0], v = Object.create(u);
+    Object.defineProperty(v, 'writes', { get: function () { return u.writes; }, set: function (n) { u.writes = n; } });
     v.when = whens[idx ? idx - 1 : 0]; v.idBase = 'bd:' + p.h; v.work = !!p.work || nwcWorkText_(p.text); v.text = u.text;
     return v;
   };
@@ -1449,7 +1519,13 @@ function nwcRunGmail_() {
 // project writes (transcript docs, the Brain Dumps, the Ledger, the log sheets, "Nikhil's World Backups", Fireflies, the Voice Inbox)
 // are skipped, and so are audio, images and video (voice memos have their own pipeline). A Google Sheet is logged as "sheet changed".
 var NWC_MIME_DOC = 'application/vnd.google-apps.document', NWC_MIME_SHEET = 'application/vnd.google-apps.spreadsheet';
-var NWC_SKIP_NAME = /^(NW Inbox|NW Consolidator|Brain Dump|Nikhil's World|⚡ Universal Spark Ledger|Fireflies Transcript)/i;
+// Keep excluding both existing mirror folders even if the private property is empty.
+// Their full SHA-256 hashes let us match Drive parents without publishing folder IDs.
+var NWC_MIRROR_FOLDER_HASHES = [
+  '0d7d68e3cb9df206ece2fdf62eecf2b0606294d92fd321c9a3818bc504d0b83e',
+  'fe916868905610feab193ef33efa8875f7f321928480127f53a946e8db02210b'
+];
+var NWC_SKIP_NAME = /^(NW Live Mirror INDEX\.txt$|NW Chunk [a-zA-Z0-9_-]{43}\.txt$|NW Record — |NW Bridge — Test$|NW Inbox|NW Consolidator|Brain Dump|Nikhil's World|⚡ Universal Spark Ledger|Fireflies Transcript)/i;
 var NWC_SKIP_FOLDERS = ["nikhil's world backups", 'fireflies meetings', "nikhil's world voice inbox"];
 function nwcOwnIds_() {
   var o = {}; o[nwcLedgerId_()] = 1; if (nwcLogId_()) o[nwcLogId_()] = 1;
@@ -1464,11 +1540,14 @@ function nwcFolders_(f) {
   while (it && it.hasNext() && n++ < 8) { var p = it.next(); out.push({ id: p.getId(), name: p.getName() }); it = p.getParents ? p.getParents() : null; }
   return out;
 }
-function nwcDriveSkip_(f, own) {
+function nwcDriveSkip_(f, own, extraMirrors) {
   var name = f.getName();
   if (own[f.getId()] || NWC_SKIP_NAME.test(name)) return 'this project\'s own file';
   var folders = nwcFolders_(f), voice = nwiProp_('VOICE_INBOX_FOLDER_ID'), ff = nwiProp_('FIREFLIES_FOLDER_ID');
-  if (folders.some(function (x) { return NWC_SKIP_FOLDERS.indexOf(String(x.name).toLowerCase()) >= 0 || x.id === voice || x.id === ff; })) return 'a folder this project writes';
+  if (folders.some(function (x) {
+    return NWC_SKIP_FOLDERS.indexOf(String(x.name).toLowerCase()) >= 0 || x.id === voice || x.id === ff ||
+      extraMirrors.indexOf(x.id) >= 0 || NWC_MIRROR_FOLDER_HASHES.indexOf(nwiSortHash_(x.id)) >= 0;
+  })) return 'a folder this project writes';
   return '';
 }
 // Files changed after sinceIso (and up to untilIso, when given), oldest first: [{ f, id, name, mime, updated, folder, folderId }].
@@ -1477,13 +1556,15 @@ function nwcDriveSkip_(f, own) {
 var NWC_DRIVE_LIST = 600;
 function nwcDriveList_(sinceIso, withSheets, untilIso) {
   var q = "modifiedDate > '" + sinceIso + "'" + (untilIso ? " and modifiedDate <= '" + untilIso + "'" : '') + " and trashed = false and ('me' in owners or sharedWithMe = true) and (mimeType = '" + NWC_MIME_DOC + "' or mimeType = 'text/plain' or mimeType = 'application/pdf'" + (withSheets ? " or mimeType = '" + NWC_MIME_SHEET + "'" : '') + ')';
+  var extraMirrors = (nwiProp_('CONSOLIDATE_MIRROR_FOLDER_IDS') || '').split(',').map(function (id) { return id.trim(); }).filter(Boolean);
   var it = DriveApp.searchFiles(q), own = nwcOwnIds_(), out = [], n = 0;
   out.truncated = false; out.outOfTime = false;
   while (it.hasNext()) {
-    if (n++ >= NWC_DRIVE_LIST) { out.truncated = true; break; }
     if (nwcOut_()) { out.truncated = true; out.outOfTime = true; break; }
     var f = it.next();
-    if (nwcDriveSkip_(f, own)) continue;
+    if (nwcDriveSkip_(f, own, extraMirrors)) continue;
+    // Count eligible inputs only. A mirror refresh can write hundreds of excluded files.
+    if (n++ >= NWC_DRIVE_LIST) { out.truncated = true; break; }
     var fo = nwcFolders_(f)[0] || { id: '', name: '' };
     out.push({ f: f, id: f.getId(), name: f.getName(), mime: f.getMimeType(), updated: f.getLastUpdated(), folder: fo.name, folderId: fo.id });
   }
@@ -2097,7 +2178,7 @@ function nwcRun_(fromTrigger) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) return;
   var t0 = Date.now(), note = '';
-  NWC = nwcFresh_();
+  NWC = nwcFresh_(); NWC.timing = t0;
   try {
     if (fromTrigger && !nwcBudgetOk_()) { nwcInboxLog_('', 'skipped: daily time budget (' + nwcCfg_('CONSOLIDATE_BUDGET_MINUTES') + ' minutes used today, voice runs included)'); return; }
     if (!nwcLogId_()) { nwiLog_('consolidator', '', '', '', 'not set up: run setupConsolidator() first'); return; }
@@ -2107,6 +2188,7 @@ function nwcRun_(fromTrigger) {
     nwcJournalRecover_(); // Dec 13: a Ledger write whose log status was not saved is recorded first
     nwcApplyCorrections_();
     if (nwcIsLive_()) nwcReplay_();
+    console.log('Ready to scan at ' + (Date.now()-t0) + ' ms');
     var steps = [['Brain Dump', nwcRunBrainDump_], ['Gmail', nwcRunGmail_], ['Drive', nwcRunDrive_]];
     steps.forEach(function (s) {
       if (NWC.stop || nwcOut_()) return;
