@@ -231,10 +231,10 @@ Notes are listed by `at`.
 
 Both docs are `{ "date", "entries": [ … ] }`. Every save is one Firestore transaction: read the cloud doc,
 join this device's entries into it, write it back only if the doc is still the version that was read (if
-another device wrote in between, Firestore runs it again). Merge: entries are joined by `id`; none is
-dropped; per id the larger `u` (ms; else `at`) wins, and on a tie this device's copy wins. A doc that is
-split, has sealed parts or would pass 900,000 bytes is merged by reading it first and writing it with the
-usual splitting. Offline, the save waits on the device and goes through the same merge when it uploads.
+another device wrote in between, Firestore runs it again). The app joins entries by `id` and preserves
+each one. Predictions merge field changes as described below. For other entries the larger `u` (ms, else
+`at`) wins, and on a tie this device's copy wins. A split practice log uses the same transaction for its
+manifest and pieces. Offline, the save waits on the device and goes through the same merge when it uploads.
 
 - `id` — on every entry. Claude answers: `a_<time><random>`. Reps: `e_<time><random>`. An entry saved before
   ids gets `h_<hash of its text>` (the same on every device) the first time it is saved.
@@ -281,6 +281,26 @@ Practice log entries may also carry (all optional, copied as given):
   when the result is `didn't` or `partly`. Optional; every other prediction field keeps its meaning. `before` and `after` (0 to 10)
   can be changed from the Predictions screen and from History (an edit keeps the old value in `edits`; clearing a rating sets it
   to null).
+- Prediction entries use the same `practiceId: "prediction-log"` and store the original wording in `prediction` and
+  `outcome`. Existing guided `stepNotes` remain readable. `result` is `came true`, `partly` or `didn't`. The outcome's
+  ISO timestamp is `outcomeAt` and its independent Brain Dump capture ID is `outcomeBd`. The original win, chat or
+  note remains a separate source. A reference such as `predictionSourceId` or `outcomeSourceId` identifies the source
+  item for replay. Voice sources also carry `voice.file` or `outcomeVoice.file`. Marked app captures keep their
+  original `consolidator.captureId` and a `revision` fingerprint. Keep these references across edits.
+- An optional `est` map holds only unconfirmed guesses, for example `{"before":true,"tags":true,"after":true}`.
+  Treat each flag independently. Never present a flagged value as a personal rating. An outcome time inferred from
+  the reply timestamp also carries a flag. Factual links and verbatim wording have no flag. An absent map is valid.
+- A prediction edit keeps `{at, field, from, to}`. Reviews also keep `wasGuess: true` and `confirmed`. Confirming keeps
+  the same value and clears that one flag. Undo restores it and marks the review `undone`. A conflicting offline edit
+  is retained with `conflict: true` and excluded from calibration. Deliberate clears have a history entry, so a later
+  scan leaves them empty. Missing fields with no evidence, such as a future outcome, stay open.
+- Prediction saves merge changes by field against the current document inside a transaction. A pending note append
+  carries `append`, and a rebased change can retain `baseFrom`. A typed rating displaces a concurrent estimate, whose
+  value stays in history. The day and any changed linked capture list each get a verified pre-write snapshot. On the
+  app side this uses IndexedDB database `nw-prediction-backups`, store `kv`, key `__nw_prediction_backup:<id>:<hash>`.
+  Each snapshot contains `id`, `fields` and, for a split document, `assembled`. The localStorage fallback uses the same
+  key. These are device-local, separate from normal exports. The Inbox keeps the prior Firestore REST document in
+  owner-only Drive storage. Both writers verify the saved version after writing.
 - `sleepAt` — on a `waking-ladder` entry with no `level` and `source: "app-waking-sleep"`: the time he went back to sleep.
 - `rejuvenate` entries (Nov 25, `source: "app-rejuvenate"`, no `level`): `note` is `off the bed` or `stayed where I was`,
   then what he did, `; `-separated (`mindful orientation`, `learn: <title Claude gave>`). Since Nov 30, 2026 the screen shows that note as

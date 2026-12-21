@@ -44,6 +44,12 @@ check "NW Inbox scripts (voice memos, Fireflies)" node scripts/inbox-test.js all
 check "NW Inbox consolidator" node scripts/consolidate-test.js all
 check "NW Inbox Brain Dump lines and deletes" node scripts/bd-send-test.js all
 
+check "prediction guesses, evidence and calibration" node scripts/pred-logic-test.js
+check "predictions and outcomes in Brain Dump and chats" node scripts/pred-detection-test.js
+check "predictions in app entries" node scripts/pred-app-source-test.js
+check "prediction backups and conditional saves" node scripts/pred-storage-test.js
+check "prediction replay, existing entries and voice" node scripts/pred-integration-test.js
+
 echo
 if [ ${#failed[@]} -gt 0 ]; then
   echo "Failed:"

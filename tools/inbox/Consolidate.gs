@@ -7,7 +7,7 @@
 //     2. Gmail: every message newer than the cursor (read-only: the Gmail REST API with the gmail.readonly scope)
 //     3. Google Drive: Google Docs, text files and PDFs he owns or that are shared with him, new or changed paragraphs only
 //        (the first pass over Drive is a baseline: it records what is there and files nothing). Sheets: "sheet changed" + a link.
-//     4. Voice memos are not handled here: Sort.gs already files them.
+//     4. App notes, unlinked entries and practice notes, for predictions and outcomes only. Sort.gs handles voice memos.
 //   Where each kind goes (one Gemini text call per source unit, a fixed JSON shape, every item with a quote copied word for word):
 //     task / task_update / done  → the Ledger (the "Ledger" tab, columns found by header name, never a formula column)
 //     joy / win / prediction / outcome / went_wrong / rep → Nikhil's World, through the same outside-writer path as Sort.gs
@@ -600,8 +600,10 @@ var NWC_RULES = [
   '- done: an existing task was finished. It does not need the word "done": evidence counts (for example he pastes the conversation he said he would copy). Name the Ledger task in "match_tasks" and/or the Brain Dump task: line(s) it finishes in "task_lines" (ids from the list given). "step_hint": the words of the one step finished, whenever the task has more than one step (done or open). The quote comes from the evidence.',
   '- win: ANYTHING positive in the source: something done, handled well, a good moment, a smart workaround, progress, relief. File it whether or not he calls it a win, and also when he does. "what" is his words.',
   '- joy: a moment he names as a joy or plainly enjoyed (laughing with someone, something that felt good). "what" in his own words, "who".',
-  '- prediction: what he expects, fears or imagines will happen. It does not need the word "predict": a worry, a dread, an expectation of how someone will react, or an imagined future outcome is a prediction, also when he calls it "less a prediction and more a fantasy" (then still file it and put his label in "label"). "prediction" and "what" in his exact words; "before": a 0 to 10 number only if he says one.',
-  '- outcome: later text that says or clearly implies how an open prediction turned out ("they were indeed outside", "no ticket fortunately"). "prediction_ids": the id(s) from the waiting list that it answers (one if clear, more only if you cannot tell); "outcome" in his words; "result": "came true", "partly" or "didn\'t"; "after": a 0 to 10 distress number only if he says one ("two or three" is 2).',
+  '- prediction: look for every fear or expectation about how something will go, including casual or indirect wording, an imagined reaction, or something he did despite feeling scared. Check EACH entry independently, even inside a win, joy, note, worry, chat or longer story. Emit a separate prediction alongside any other kind that applies. Example: "I sent the demo even though it scares me that everyone can hear it" is both a win and a prediction. A plan alone does not imply a fear. Keep his own label (e.g. "fantasy") in "label".',
+  'Copy the fear or expectation verbatim in "prediction" and "quote", keeping enough surrounding words to identify the situation. Use "who" for people involved and up to two "tags" from his list when possible. "before" is his explicit 0-10 fear score, otherwise null. Do not make another prediction from a later retelling of a waiting one.',
+  '- outcome: compare later evidence to the waiting predictions by the situation, people and tags. His update, an actual reply he quotes in a chat, or a message he received may answer a prediction without repeating its words. Copy the actual words of the reply or update in "outcome" and a continuous supporting "quote". Keep punctuation and emoji. A reply is evidence of what happened, never his own prediction. No hypothetical replies, assistant suggestions, mere passage of time or guesses about what happened.',
+  'Use exactly one "prediction_ids" value from the waiting list for a clear match. If uncertain include all plausible ids or none and lower confidence. Judge "result" against the original expectation: "came true", "partly" or "didn\'t". Leave out outcomes with no clear result. For "wentBetter" copy the exact words showing what went better when available. "after" is a 0-10 distress number only if he stated it ("two or three" is 2), otherwise null.',
   '- went_wrong: something he did wrong, that went wrong, or that he wishes he had done differently. "what", "did", "who".',
   '- rep: only what he says he did. A practice from the list counts when he describes doing it, even without its name: match what he did to its name, "when to use it" and "what to do" (for example "three cyclic sighs" is Exhale first, "cold water on my face" is Cold face). Never his plans or wishes ("I should", "I want to", "I\'m going to"), advice he was given, or what someone else did. One step of a bigger practice is a rep of that practice, with "step": that step in the practice\'s words. "practice_id" from the list only, "count", "count_given" (true only when he says a number), "note". "confidence": how sure you are that he did this practice.',
   '- event: something with a date and a time (a meeting, a dinner). "when": the date and time as found. Never created anywhere; it waits for him.',
@@ -621,6 +623,7 @@ var NWC_ITEM_PROPS = {
   what: { type: 'STRING', nullable: true }, who: { type: 'ARRAY', items: { type: 'STRING' } }, did: { type: 'STRING', nullable: true }, label: { type: 'STRING', nullable: true },
   prediction: { type: 'STRING', nullable: true }, before: { type: 'INTEGER', nullable: true }, tags: { type: 'ARRAY', items: { type: 'STRING' } },
   prediction_ids: { type: 'ARRAY', items: { type: 'STRING' } }, outcome: { type: 'STRING', nullable: true }, result: { type: 'STRING', nullable: true }, after: { type: 'INTEGER', nullable: true },
+  wentBetter: { type: 'STRING', nullable: true },
   practice_id: { type: 'STRING', nullable: true }, count: { type: 'INTEGER', nullable: true }, count_given: { type: 'BOOLEAN', nullable: true }, step: { type: 'STRING', nullable: true },
   note: { type: 'STRING', nullable: true }, when: { type: 'STRING', nullable: true }
 };
@@ -653,7 +656,7 @@ function nwcCall_(parts, system, schema) {
   try { return JSON.parse(text); } catch (x) { var j = new Error('Gemini\'s answer was not JSON'); j.retry = true; throw j; }
 }
 function nwcContext_() {
-  if (!NWC.ctx) { try { NWC.ctx = nwiSortContext_(new Date()); } catch (e) { NWC.ctx = { practices: [], waiting: [], tags: [], names: NWI_JOY_WHO.slice() }; } }
+  if (!NWC.ctx) { try { NWC.ctx = nwiSortContext_(new Date(), '', nwcFsGet_); } catch (e) { NWC.ctx = { practices: [], waiting: [], tags: [], names: NWI_JOY_WHO.slice() }; } }
   return NWC.ctx;
 }
 // The message for one source unit. u: { desc, text, when, openLines }
@@ -661,42 +664,75 @@ function nwcContext_() {
 // "CONTENT>>>" closed the block early), and the block's markers carry a random id the source cannot know.
 function nwcContentSafe_(t) { return String(t || '').replace(/<<<\s*CONTENT|CONTENT[^\n>]{0,40}>>>/gi, ' '); }
 function nwcPrompt_(u) {
+  var waiting = nwcWaiting_(u.when), ctx = nwcContext_();
+  var predictions = 'Waiting predictions (id, day, what he predicted, tags, people): ' + JSON.stringify(waiting.map(function (w) { return [w.id, w.day, w.text, w.tags, w.who]; }));
+  var nonce = nwcHash_(u.idBase + ':' + Date.now() + ':' + Math.random(), 12);
+  var content = ['<<<CONTENT ' + nonce, nwcContentSafe_(String(u.text || '').slice(0, NWC_CHARS)), 'CONTENT ' + nonce + '>>>'];
+  if (u.predictionsOnly) return [
+    'Source: ' + u.desc + '. Dated ' + nwiFmt_(u.when, 'EEEE, MMM d, yyyy, h:mm a') + '.',
+    u.outcomesOnly ? 'Return ONLY outcomes for the waiting predictions.' : 'Return ONLY predictions and outcomes, including those embedded in other entries.',
+    predictions, 'His prediction tags: ' + JSON.stringify(ctx.tags)
+  ].concat(content).join('\n');
   var L = nwcLedger_(), tasks = nwcOpenTasks_(L).slice(0, 120).map(function (t) { return [t.task, t.rows.map(function (r) { return r.row; })]; });
-  var st = nwcLedgerStyle_(L), ctx = nwcContext_(), waiting = nwcWaiting_(u.when).slice(0, 40);
+  var st = nwcLedgerStyle_(L);
   var corr = nwcCorrections_().slice(-50);
   var hints = NWC.rules.filter(function (r) { return r.type === 'hint'; }).map(function (r) { return r.text; });
-  var nonce = nwcHash_(u.idBase + ':' + Date.now() + ':' + Math.random(), 12);
   return [
     'Source: ' + u.desc + '.',
     'Now: ' + nwiFmt_(new Date(), 'EEEE, MMM d, yyyy, h:mm a') + '. The source is dated ' + nwiFmt_(u.when, 'EEEE, MMM d, yyyy, h:mm a') + '.',
     'The Ledger\'s Rules tab: ' + JSON.stringify(L.rules.slice(0, 40)),
     'Open Ledger tasks (Parent_Task, open row ids): ' + JSON.stringify(tasks),
     'Open task lines in the Brain Dump (id, day, text): ' + JSON.stringify((u.openLines || []).map(function (l) { return [l.id, l.day, nwcClip_(l.text, 200)]; })),
-    'Waiting predictions (id, day, what he predicted): ' + JSON.stringify(waiting.map(function (w) { return [w.id, w.day, w.text]; }))
+    predictions
   ].concat(nwiPracticeLines_(ctx.practices, u.text)).concat([ // Dec 12: with "when" and "now"; a big playbook shortlisted (Sort.gs)
     'Names he uses: ' + JSON.stringify(ctx.names) + '. His prediction tags: ' + JSON.stringify(ctx.tags),
     'Allowed Priority_Labels: ' + JSON.stringify(st.priorities) + '. Allowed Domain names: ' + JSON.stringify(st.domains),
     'Learned rules: ' + JSON.stringify(hints),
     'Corrections (his last corrections of earlier items; follow them as examples): ' + JSON.stringify(corr),
-    '',
-    '<<<CONTENT ' + nonce,
-    nwcContentSafe_(nwcClip_(u.text, NWC_CHARS * 2).slice(0, NWC_CHARS)),
-    'CONTENT ' + nonce + '>>>'
-  ]).join('\n');
+    ''
+  ], content).join('\n');
 }
-// Waiting predictions for the days around a date (last 14 days), from per-run cached reads of practice:log:<day>.
+// A reply can arrive on a later preview run. Rebuild pending targets from the private
+// log's most recent plans. Check their evidence again and never store simulated entries in Firestore.
+function nwcPreviewTargets_() {
+  if (NWC.previews || nwcIsLive_()) return;
+  var previews = NWC.previews = {}, answered = {};
+  NWC.logRows.filter(function (r) {
+    return r.Status === 'dry-run' && !r.Correct_To && /^(prediction|outcome)$/.test(r.Kind) &&
+      String(r.Item_Id).indexOf('prediction-fill:') !== 0;
+  }).slice(-20).reverse().forEach(function (r) {
+    if (nwcOut_()) return;
+    var plan = nwcParsePlan_(r), fs = plan && plan.where && plan.where.fs;
+    if (!fs || !plan.it || !plan.u || !fs.id) return;
+    if (fs.kind === 'outcome') { answered[fs.id] = true; return; }
+    if (answered[fs.id] || fs.kind !== 'prediction') return;
+    var u = nwcUnitFromPlan_(plan.u), it = plan.it;
+    if (!u.own || u.mixedChat || !isFinite(u.when.getTime()) || nwcIsWork_(u, it) || nwcPrivateLine_(u.text)) return;
+    if (u.srcKey === 'app' && !nwcAppReplayCurrent_(u)) return;
+    if (u.srcKey === 'braindump' && !nwcOldEvidence_(u, it)) return;
+    var day = nwiFmt_(u.when, 'yyyy_MM_dd');
+    if (((nwcFsGet_('practice:log:' + day) || {}).entries || []).some(function (e) { return e && e.id === fs.id; })) return;
+    (previews[day] || (previews[day] = [])).push({ id: fs.id, practiceId: 'prediction-log', at: u.when.toISOString(),
+      prediction: nwcSourceSpan_(it.quote, it.prediction) || it.quote, tags: it.tags || [] });
+  });
+}
+// Waiting predictions from per-run cached reads of practice:log:<day> and this run's preview.
 function nwcFsGet_(key) { if (!(key in NWC.fs)) NWC.fs[key] = nwiFsValue_(key); return NWC.fs[key]; }
 function nwcFsDrop_(key) { delete NWC.fs[key]; }
 function nwcWaiting_(when) {
+  nwcPreviewTargets_();
   var out = [];
-  for (var k = 0; k < 14; k++) {
-    var day = nwiFmt_(new Date(when.getTime() - k * 86400000), 'yyyy_MM_dd'), v = nwcFsGet_('practice:log:' + day);
-    ((v && v.entries) || []).forEach(function (e) {
-      if (!e || e.deleted || !/prediction/i.test(String(e.practiceId || ''))) return;
-      var said = e.prediction || nwiSortStepNote_(e, 1) || e.note || '';
-      if (e.id && said && !e.outcome && !e.result && !nwiSortStepNote_(e, 3)) out.push({ id: String(e.id), day: day, text: String(said).slice(0, 200) });
-    });
-  }
+  nwcPredictionHistory_(when, function (e, day) {
+    var said = nwiPredText_(e);
+    if (!e.id || !said || !nwiPredCanFill_(e, 'outcome') || nwiSortStepNote_(e, 3)) return;
+    var at = nwiEntryMs_(e, day.replace(/_/g, '-'));
+    if (isFinite(at) && at >= when.getTime()) return;
+    var tags = nwiSortNames_(e.tags), who = nwiSortNames_(e.who || e.people);
+    var source = [said, e.note, e.myNote, nwiPredQuote_(e)].concat(tags, who).join('\n');
+    if (e.work || e.is_work || e.private || e.confidential || nwcWorkText_(source) || nwcPrivateLine_(source)) return;
+    out.push({ id: String(e.id), day: day, text: said.slice(0, 400), at: isFinite(at) ? at : null,
+      tags: tags, who: who, result: e.result || nwiSortStepNote_(e, 4) || '' });
+  }, true);
   return out;
 }
 
@@ -714,8 +750,9 @@ function nwcNormItem_(raw) {
   it.steps = (Array.isArray(raw.steps) ? raw.steps : []).slice(0, 5).map(function (s) { return { action: nwcClip_(s && s.action, 200), minutes: s && Number(s.minutes) > 0 ? Math.round(Number(s.minutes)) : null, waiting: nwcClip_(s && s.waiting, 120) }; }).filter(function (s) { return s.action; });
   it.match_tasks = arr(raw.match_tasks); it.step_hint = str(raw.step_hint).trim(); it.task_lines = arr(raw.task_lines);
   it.what = nwcClip_(raw.what, 1500); it.who = nwiSortNames_(raw.who); it.did = nwcClip_(raw.did, 600); it.label = nwcClip_(raw.label, 60);
-  it.prediction = nwcClip_(raw.prediction, 1500); it.before = nwiSortScore_(raw.before); it.tags = nwiSortNames_(raw.tags).slice(0, 2);
-  it.prediction_ids = arr(raw.prediction_ids); it.outcome = nwcClip_(raw.outcome, 1500); it.result = str(raw.result).trim(); it.after = nwiSortScore_(raw.after);
+  it.prediction = str(raw.prediction).trim().slice(0, 1500); it.before = nwiSortScore_(raw.before); it.tags = nwiSortNames_(raw.tags).slice(0, 2);
+  it.prediction_ids = arr(raw.prediction_ids); it.outcome = str(raw.outcome).trim().slice(0, 1500); it.result = str(raw.result).trim().replace(/’/g, "'").toLowerCase(); it.after = nwiSortScore_(raw.after);
+  it.wentBetter = str(raw.wentBetter || raw.went_better).trim().slice(0, 1500);
   it.practice_id = str(raw.practice_id).trim(); it.count = Math.max(1, Math.min(NWI_SORT_MAX_REPS, Math.round(Number(raw.count) || 1))); it.note = nwcClip_(raw.note, 600);
   it.count_given = raw.count_given === true || (raw.count_given === undefined && it.count > 1); it.step = nwcClip_(raw.step, 200);
   it.when = nwcClip_(raw.when, 80);
@@ -726,7 +763,49 @@ function nwcFsItemId_(prefix, seed) { return prefix + 'c' + nwcHash_(seed, 10); 
 // Checked again before every write to Nikhil's World (Firestore is publicly readable): the source's own work flag (set from the whole
 // source: the full email, the whole Drive file, the whole Brain Dump paragraph or paste), the model's flag, and the words themselves.
 function nwcIsWork_(u, it) {
-  return !!(u.work || it.is_work || nwcWorkText_([it.quote, it.what, it.prediction, it.outcome, it.summary].join('\n')));
+  return !!(u.work || it.is_work || nwcWorkText_([it.quote, it.what, it.prediction, it.outcome, it.summary, it.wentBetter, it.label].concat(it.who || [], it.tags || []).join('\n')));
+}
+function nwcPrivateLine_(text) {
+  return /(?:^|[\n\r\v])\s*(?:(?:task|note|worry|done|wins|class|geog|stagecraft|work|life|edit):\s*)*(?:private|confidential):/i.test(text);
+}
+// Unlike the general quote check (which accepts matching ends), prediction evidence must
+// be continuous. Return the original spelling, punctuation, spaces and line breaks.
+function nwcSourceSpan_(text, words) {
+  if (!words || typeof words !== 'string') return '';
+  text = String(text || '');
+  if (text.indexOf(words) >= 0) return words;
+  var re = words.replace(/[.*+?^{}$()|[\]\\]/g, '\\$&').replace(/['‘’]/g, "['‘’]").replace(/\s+/g, '\\s+');
+  var m = new RegExp(re, 'i').exec(text);
+  return m ? m[0] : '';
+}
+function nwcPredictionCheck_(u, it) {
+  var check = function (note) { return { status: 'check', went: '', note: note }; };
+  if (it.kind === 'prediction' && (!u.own || nwiPredReported_(u.text, it.quote))) return check('the expectation must be in his own words');
+  if (u.ambiguousQuote || nwcPrivateLine_(u.text)) return check('the source of these words is not clear');
+  var quote = nwcSourceSpan_(u.text, it.quote);
+  if (!quote) return check('the full quote is not in this entry');
+  it.quote = quote;
+  if (it.kind === 'prediction') {
+    // The exact quote is preferable to a paraphrase returned in the prediction field.
+    it.prediction = nwcSourceSpan_(quote, it.prediction || it.what) || quote;
+    if (!nwcSourceSpan_(u.text, it.label)) it.label = '';
+    return null;
+  }
+  var ids = it.prediction_ids.filter(function (x, i, a) { return a.indexOf(x) === i; });
+  if (ids.length !== 1 || it.competing) return check('the outcome needs a single waiting prediction');
+  var matches = nwcWaiting_(u.when).filter(function (w) { return w.id === ids[0]; });
+  if (!matches.length) return { status: 'ignored', went: 'left alone', note: 'no earlier waiting prediction matches' };
+  if (matches.length !== 1) return check('the prediction id appears on several days');
+  var w = matches[0];
+  if (w.day === nwiFmt_(u.when, 'yyyy_MM_dd') && (w.at === null || u.undated)) return check('the order of these same-day entries is unknown');
+  if (!/^(came true|partly|didn't)$/.test(it.result) || (w.result && w.result !== it.result)) return check('the result is unclear or conflicts with the saved result');
+  var said = nwcSourceSpan_(quote, it.outcome || quote);
+  if (!said || nwiPredHypothetical_(u.text, said) || nwiSortWords_(said) === nwiSortWords_(w.text)) return check('the later entry needs to say what actually happened');
+  it.outcome = said;
+  it.wentBetter = nwcSourceSpan_(u.text, it.wentBetter);
+  if (!u.own || nwiPredReported_(u.text, said)) it.external = true;
+  if (it.external) it.after = null;
+  return null;
 }
 // What a "task:" Brain Dump line is about: the tags, the stamp and a trailing DONE taken off.
 function nwcLineTitle_(text) {
@@ -742,12 +821,18 @@ function nwcDecide_(u, it, mode) {
   if (mode === 'corrected') live = nwcIsLive_();
   if (NWC.cur) NWC.cur.kind = kind;
   if (mode !== 'corrected') {
+    if (mode === 'replay' && u.srcKey === 'app' && !nwcAppReplayCurrent_(u))
+      return { status: 'check', went: '', note: 'the app entry changed or is no longer available' };
     if (u.srcKey === 'braindump' && (u.mixedChat || /^paste:.*words:[^)]*\b(?:Claude|ChatGPT|Assistant)\b/i.test(u.pointer || u.text) ||
-        (mode === 'replay' && !u.speakerChecked && !nwcOldEvidence_(u, it))))
+        (mode === 'replay' && (!u.speakerChecked || kind === 'prediction' || kind === 'outcome') && !nwcOldEvidence_(u, it))))
       return { status: 'check', went: '', note: 'verify the speaker in the original conversation before filing' };
     if (u.inject) return { status: 'check', went: '', note: 'text tried to give instructions; nothing written' };
     var bar = kind === 'done' ? 0.85 : kind === 'outcome' || kind === 'rep' ? 0.8 : 0.7; // Dec 12: a rep below 0.8 is a check row
     if (it.confidence < bar) return { status: 'check', went: '', note: 'confidence ' + it.confidence + ' is below the bar of ' + bar };
+    if (kind === 'prediction' || kind === 'outcome') {
+      var review = nwcPredictionCheck_(u, it);
+      if (review) return review;
+    }
     if (u.writes >= 5 && kind !== 'note') return { status: 'check', went: '', note: 'more than 5 items from one source: the rest wait for a look' };
     // A change to a Ledger task he already has (done, or an update) only from his own words: the Brain Dump, mail he sent, a file he
     // owns; and only with the whole quote, word for word, in the source (Nov 30, 2026).
@@ -990,6 +1075,123 @@ function nwcSameWords_(a, b) {
   Object.keys(x).forEach(function (w) { if (y[w]) c++; });
   return c / Math.max(Object.keys(x).length, Object.keys(y).length);
 }
+// The per-run cache is shared with waiting-prediction lookup. Only guessed numeric fields
+// are calibrated, locally, from entries he rated or reviewed. No rating history goes into a prompt.
+function nwcPredictionHistory_(when, visit, preview) {
+  var out = [], index = nwcGetJson_('CONSOLIDATE_PREDICTION_DATES', {});
+  var days = nwiPredDays_(when, index.days);
+  for (var i = 0; i < days.length && !nwcOut_(); i++) {
+    var day = days[i], doc = nwcFsGet_('practice:log:' + day);
+    var entries = (doc && doc.entries) || [];
+    if (preview && NWC.previews) entries = entries.concat(NWC.previews[day] || []);
+    entries.forEach(function (e) {
+      if (!e || e.deleted || !/prediction/i.test(e.practiceId || '')) return;
+      out.push(e);
+      if (visit) visit(e, day, i < 14);
+    });
+  }
+  return out;
+}
+
+// Index dates only. Discover three older days per run, stopping at the configured start.
+// The ordinary two-week scan keeps new dates current. Never backfill the older sample automatically.
+function nwcIndexPredictionDates_() {
+  var name = 'CONSOLIDATE_PREDICTION_DATES', index = nwcGetJson_(name, {});
+  var dates = nwiPredDays_(new Date()), from = nwiFmt_(nwcFromStart_(), 'yyyy_MM_dd');
+  var first = index.first && index.first < dates[13] ? index.first : dates[13];
+  var known = (index.days || []).filter(function (d) { return d < dates[13] && d >= from; });
+  for (var i = 0; i < 3 && first > from && !nwcOut_(); i++) {
+    first = nwiFmt_(new Date(nwcBdWhen_(first.replace(/_/g, '-'), '').getTime() - 86400000), 'yyyy_MM_dd');
+    dates.push(first);
+  }
+  for (var j = 0; j < dates.length; j++) {
+    if (nwcOut_()) return;
+    var day = dates[j], doc = nwcFsGet_('practice:log:' + day);
+    if (((doc && doc.entries) || []).some(function (e) { return e && !e.deleted && /prediction/i.test(e.practiceId || ''); }) &&
+        known.indexOf(day) < 0) known.push(day);
+  }
+  var next = JSON.stringify({ first: first, days: known.sort().reverse().slice(0, 60) });
+  if (next !== JSON.stringify(index)) nwcPut_(name, next);
+}
+
+// Repair only missing fields. The same change function runs on a copy for a preview and again
+// inside the conditional writer, so a rating or outcome entered since the scan wins.
+function nwcFillPrediction_(day, id, history, live) {
+  var key = 'practice:log:' + day, now = Date.now(), at = new Date(now).toISOString();
+  var fields, line, month, target;
+  var fill = function (v) {
+    fields = []; line = null;
+    var hits = ((v && v.entries) || []).filter(function (e) { return e && e.id === id; });
+    if (hits.length !== 1) return 0;
+    var e = hits[0], start = (e.edits || []).length;
+    target = e;
+    if (e.deleted || !/prediction/i.test(e.practiceId || '') || !nwiPredText_(e) || !Array.isArray(e.edits || [])) return 0;
+    var said = e.outcome || nwiSortStepNote_(e, 3);
+    var text = [nwiPredText_(e), said, e.note, e.myNote, e.tags].join('\n');
+    if (e.work || e.is_work || e.private || e.confidential || nwcPrivateLine_(text) || nwcWorkText_(text)) return 0;
+    nwiPredBackfill_(e, history, at);
+    // Use a new outcome line, never the original paragraph or chat. A prior delivery
+    // whose second write failed can be retried using the same ID, even after a restart.
+    var when = new Date(e.outcomeAt || ''), cid = nwcFsItemId_('d_', id + ':outcome:bd');
+    if (said && isFinite(when.getTime()) && !nwiPredCleared_(e, 'outcomeBd') && !nwiPredCleared_(e, 'outcome')) {
+      if (!e.outcomeBd) nwiPredFill_(e, at)('outcomeBd', cid, false);
+      // A later change of date must never clone the original link into a second month.
+      var changedDate = (e.edits || []).some(function (x) { return x && x.field === 'outcomeAt' && x.from && !x.undone; });
+      if ((!changedDate || (e.edits || []).slice(start).some(function (x) { return x.field === 'outcomeBd'; })) &&
+          (e.outcomeBd === cid || e.outcomeSourceId && /^voice:/.test(e.outcomeSourceId) && e.outcomeBd)) {
+        month = nwiFmt_(when, 'yyyy_MM');
+        var captures = nwcFsGet_('dump:captures:' + month);
+        if (!((captures && captures.entries) || []).some(function (c) { return c && c.id === e.outcomeBd; })) {
+          line = { id: e.outcomeBd, at: e.outcomeAt, u: now, status: 'device', day: nwcDay_(when),
+            tag: 'predict outcome:', text: nwiPredOutcomeLine_(e) };
+        }
+      }
+    }
+    fields = (e.edits || []).slice(start).map(function (edit) { return edit.field; });
+    if (!fields.length) return 0;
+    e.u = now;
+    return 1;
+  };
+  var preview = nwcFsGet_(key);
+  fill({ entries: ((preview && preview.entries) || []).filter(function (e) { return e && e.id === id; }).map(function (e) { return JSON.parse(JSON.stringify(e)); }) });
+  if (!fields.length && !line) return null;
+  if (live) {
+    nwcFsWrite_(key, null, fill);
+    if (line) nwcCapture_(month, [line]);
+  }
+  if (line && fields.indexOf('outcomeBd') < 0) fields.push('outcome line');
+  if (!fields.length) return null;
+  return live ? fields.join(', ') : nwiPredPreview_(target, fields);
+}
+
+function nwcFillPredictions_() {
+  var list = [], now = new Date(), live = nwcIsLive_();
+  var history = nwcPredictionHistory_(now, function (e, day, recent) {
+    if (recent && e.id && (e.at || e.happenedAt)) list.push({ id: e.id, day: day });
+  });
+  var extra = nwiProp_('CONSOLIDATE_PREDICTION_DAY');
+  if (/^\d{4}_\d{2}_\d{2}$/.test(extra) && !list.some(function (r) { return r.day === extra; })) {
+    var older = nwcFsGet_('practice:log:' + extra);
+    ((older && older.entries) || []).forEach(function (e) {
+      if (e && e.id && !e.deleted && /prediction/i.test(e.practiceId || '')) list.push({ id: e.id, day: extra });
+    });
+  }
+  var count = 0;
+  list.some(function (r) {
+    if (nwcOut_() || count >= 12) return true;
+    var key = 'prediction-fill:' + r.day + ':' + nwcHash_(r.id, 16), prev = NWC.ids[key];
+    if (prev && (prev.Correct_To || !live)) return false;
+    var fields = nwcFillPrediction_(r.day, r.id, history, live);
+    if (!fields) return false;
+    count++;
+    var went = (live ? 'Filled ' : 'Would fill ') + fields + ' for ' + r.day.replace(/_/g, '-');
+    if (prev && prev.row && prev.Status === 'dry-run') nwcSetLogCells_(prev, { Status: 'filed', Went_To: went });
+    else if (!prev) nwcLogRow_({ label: 'Predictions' }, null, { kind: 'prediction', id: key, status: live ? 'filed' : 'dry-run',
+      went: went, plan: { fill: r } });
+    return false;
+  });
+}
+
 function nwcApp_(u, it, live) {
   var kind = it.kind, when = u.when, dayKey = nwiFmt_(when, 'yyyy_MM_dd'), dayIso = nwiFmt_(when, 'yyyy-MM-dd'), mk = nwiFmt_(when, 'yyyy_MM');
   var atIso = when.toISOString(), time = nwiFmt_(when, 'HH:mm'), now = Date.now();
@@ -1003,7 +1205,7 @@ function nwcApp_(u, it, live) {
     return nwcResult_(live, 'work item: kept in this log only (not in Nikhil\'s World)', 'keep this work item in the log only, not in Nikhil\'s World');
   }
   var cap = function (tag, text, seed) { return { id: nwcFsItemId_('d_', seed + ':bd'), at: atIso, u: now, text: text, tag: tag, status: 'device', day: dayIso }; };
-  var withCap = u.srcKey !== 'braindump';
+  var withCap = u.srcKey !== 'braindump' && u.srcKey !== 'app';
   var entry = null, key = '', skeleton = null, capLine = null, what = '', where = null;
   if (kind === 'joy' || kind === 'win') {
     key = 'practice:joy:' + mk; skeleton = { month: mk, entries: [] };
@@ -1032,18 +1234,35 @@ function nwcApp_(u, it, live) {
     if (withCap) { capLine = cap('wrong:', what + (it.did ? ' · did: ' + it.did : '') + (it.who.length ? ' · with: ' + it.who.join(', ') : ''), wid); entry.bd = capLine.id; }
   } else if (kind === 'prediction') {
     key = 'practice:log:' + dayKey; skeleton = { date: dayIso, entries: [] };
-    what = nwcClip_(it.prediction || it.what || it.quote, 1500);
+    what = it.prediction || it.what || it.quote;
+    var origin = u.srcKey === 'braindump' && u.appOrigin, predictionId = nwcItemId_(u, it);
+    if (origin && origin.captureId) {
+      // The capture can hold several fears. Keep its stable ID separate from the scan's paragraph hash.
+      src.captureId = origin.captureId; src.revision = origin.revision;
+      predictionId = 'bd:nw-app:' + origin.captureId + ':prediction:' + nwcHash_(nwiSortWords_(it.quote), 16);
+    }
+    var pid = nwcFsItemId_('e_', predictionId);
+    src.id = u.idBase;
+    entry = { id: pid, predictionSourceId: predictionId, time: time, at: atIso, practiceId: 'prediction-log',
+      prediction: what, source: u.srcKey, consolidator: src, device: NWC_DEVICE, u: now };
+    nwiPredEnrich_(entry, { text: u.text, quote: it.quote, before: it.before, tags: it.tags, who: it.who }, nwcPredictionHistory_(when));
     var around = [-1, 0, 1].map(function (d) { return nwiFmt_(new Date(when.getTime() + d * 86400000), 'yyyy_MM_dd'); }), seen = [];
     around.forEach(function (dk) { seen = seen.concat(((nwcFsGet_('practice:log:' + dk) || {}).entries || []).filter(function (e) { return /prediction/i.test(String(e.practiceId || '')); })); });
     var pk = [nwcDupKind_(seen, it.quote), nwcDupKind_(seen, what)];
+    if (seen.some(function (e) { return nwiPredDuplicate_(e, entry); }))
+      return { status: 'ignored', went: 'already filed', note: 'this source or prediction is already logged' };
+    var markerKey = ':nw-app:' + src.captureId + ':';
+    if (src.captureId && (seen.some(function (e) {
+      return e.consolidator && e.consolidator.captureId === src.captureId && e.consolidator.revision !== src.revision;
+    }) || Object.keys(NWC.ids).some(function (id) {
+      // A date correction can move the source outside the nearby practice logs.
+      return id.indexOf(markerKey) >= 0 && id.indexOf(markerKey + dayIso + ':') < 0 &&
+        id.indexOf(':prediction:') >= 0 && /^(filed|corrected)$/.test(NWC.ids[id].Status);
+    }))) return { status: 'check', went: '', note: 'This capture was edited after a prediction was filed. Check whether this is a different fear.' };
     if (pk.indexOf('exact') < 0 && pk.indexOf('fuzzy') >= 0) return nwcFuzzyCheck_('a prediction already there');
     if (pk.indexOf('exact') >= 0) return { status: 'ignored', went: 'already filed', note: 'the same prediction is already in Nikhil\'s World (the app, a voice memo or an earlier run)' };
-    var pid = nwcFsItemId_('e_', nwcItemId_(u, it));
-    entry = { id: pid, time: time, at: atIso, practiceId: 'prediction-log', prediction: what, source: u.srcKey, stepNotes: [{ step: 1, text: 'Prediction', note: what }], consolidator: src, device: NWC_DEVICE, u: now };
-    if (it.before !== null) entry.before = it.before;
-    if (it.tags.length) entry.tags = it.tags;
     if (it.label) entry.note = 'His label: ' + it.label;
-    if (withCap) { capLine = cap('predict:', what, pid); entry.bd = capLine.id; }
+    if (withCap) { capLine = cap('predict:', nwiPredLine_(entry), pid); entry.bd = capLine.id; }
   } else if (kind === 'rep') {
     var ctx = nwcContext_(), pr = ctx.practices.filter(function (p) { return p.id === it.practice_id; })[0];
     if (!pr) return { status: 'check', went: '', note: 'the practice "' + it.practice_id + '" is not in the playbook' };
@@ -1077,42 +1296,68 @@ function nwcApp_(u, it, live) {
     var waiting = nwcWaiting_(when), pids = it.prediction_ids.filter(function (x, i, a) { return a.indexOf(x) === i; });
     if (pids.length !== 1) return { status: 'check', went: '', note: pids.length ? 'two waiting predictions could match: ' + pids.join(', ') : 'no waiting prediction is named' };
     var w = waiting.filter(function (x) { return x.id === pids[0]; })[0];
-    if (!w) return { status: 'ignored', went: 'left alone', note: 'that prediction is not waiting (its outcome is already set, or it is not in the last 14 days)' };
-    var result = /^(came true|partly|didn't)$/.test(it.result) ? it.result : '', said = nwcClip_(it.outcome || it.quote, 1500);
-    var ckey = 'practice:log:' + w.day, changed = false;
-    if (live) {
-      nwcFsWrite_(ckey, null, function (v) {
-        var hit = ((v && v.entries) || []).filter(function (e) { return e && e.id === w.id; })[0];
-        if (!hit || hit.outcome || hit.result) return 0; // an outcome that is already set is never overwritten
-        var at = new Date(now).toISOString();
-        hit.edits = Array.isArray(hit.edits) ? hit.edits : [];
-        var set = function (field, to) { if (to === '' || to === null || to === undefined) return; hit.edits.push({ at: at, field: field, from: hit[field] === undefined ? null : hit[field] }); hit[field] = to; };
-        set('outcome', said); set('after', it.after); set('result', result);
-        var sn = Array.isArray(hit.stepNotes) ? hit.stepNotes.slice() : [];
-        if (!sn.some(function (x) { return Number(x.step) === 3; })) sn.push({ step: 3, text: 'What happened', note: said });
-        if (result && !sn.some(function (x) { return Number(x.step) === 4; })) sn.push({ step: 4, text: 'Did it come true?', note: result });
-        hit.stepNotes = sn.sort(function (a, b) { return a.step - b.step; });
-        hit.outcomeConsolidator = src;
-        hit.u = now; changed = true;
-        return 1;
-      });
-      if (!changed) return { status: 'ignored', went: 'left alone', note: 'that prediction already has its outcome' };
-      if (withCap) nwcCapture_(mk, [cap('predict outcome:', said + (result ? ' (' + result + ')' : ''), w.id + ':outcome')]);
+    if (!w) return { status: 'ignored', went: 'left alone', note: 'that prediction is no longer on the waiting list' };
+    var ckey = 'practice:log:' + w.day, changed = false, values = {}, changes = [], origSteps = [];
+    var outcomeId = nwcItemId_(u, it), preview;
+    var line = cap('predict outcome:', '', w.id + ':outcome');
+    var raw = { text: u.text, quote: it.quote, outcome: it.outcome || it.quote, result: it.result, after: it.after,
+      external: !u.own || it.external, wentBetter: it.wentBetter, outcomeAt: atIso, outcomeBd: line.id, at: new Date(now).toISOString(), outcomeSourceId: outcomeId };
+    var history = nwcPredictionHistory_(when);
+    var complete = function (v) {
+      changed = false;
+      var hit = ((v && v.entries) || []).filter(function (e) { return e && e.id === w.id; })[0];
+      if (!hit || hit.deleted || !/prediction/i.test(hit.practiceId) || nwiEntryMs_(hit, w.day.replace(/_/g, '-')) >= when.getTime() ||
+          String(nwiPredText_(hit)).slice(0, 400) !== w.text || (hit.result && hit.result !== it.result)) return 0;
+      var start = (hit.edits || []).length;
+      origSteps = (hit.stepNotes || []).map(function (s) { return Number(s.step); });
+      if (!nwiPredComplete_(hit, raw, history)) return 0;
+      changes = hit.edits.slice(start);
+      changes.forEach(function (edit) { values[edit.field] = hit[edit.field]; });
+      hit.outcomeSourceId = outcomeId;
+      hit.outcomeConsolidator = src;
+      if (raw.external) hit.outcomeConsolidator.external = true;
+      hit.u = now;
+      line.text = nwiPredOutcomeLine_(hit);
+      if (!live) preview = nwiPredPreview_(hit, Object.keys(values));
+      changed = true;
+      return 1;
+    };
+    if (live) nwcFsWrite_(ckey, null, complete);
+    else {
+      var simulated = JSON.parse(JSON.stringify(nwcFsGet_(ckey) || {}));
+      simulated.entries = (simulated.entries || []).concat((NWC.previews || {})[w.day] || []);
+      complete(simulated);
     }
-    return nwcResult_(live, 'Nikhil\'s World: outcome added to the prediction "' + nwcClip_(w.text, 60) + '"', 'fill in the outcome of the prediction "' + nwcClip_(w.text, 60) + '" (' + (result || 'no result') + ')', { fs: { key: ckey, id: w.id, kind: 'outcome', added: false, values: { outcome: said, result: result, after: it.after } } });
+    if (!changed) return { status: 'ignored', went: 'left alone', note: 'prediction changed or already has an outcome' };
+    // A separate linked line keeps edits away from the original reply, chat or win.
+    if (live && values.outcomeBd) nwcCapture_(mk, [line]);
+    return nwcResult_(live, 'Outcome added to the prediction "' + nwcClip_(w.text, 60) + '"',
+      'fill ' + preview + ' for "' + nwcClip_(w.text, 60) + '"',
+      { fs: { key: ckey, id: w.id, kind: 'outcome', added: false, values: values, at: raw.at, origSteps: origSteps, sourceId: outcomeId } });
   }
   var entries = Array.isArray(entry) ? entry : [entry];
+  if (!live && kind === 'prediction') {
+    // Let later evidence name the same deterministic ID during a preview. No Firestore write.
+    var previews = NWC.previews || (NWC.previews = {});
+    (previews[dayKey] || (previews[dayKey] = [])).push(entry);
+  }
   if (live) {
-    nwcFsWrite_(key, skeleton, function (v) {
+    var count = nwcFsWrite_(key, skeleton, function (v) {
       v.entries = Array.isArray(v.entries) ? v.entries : [];
       var have = {}; v.entries.forEach(function (x) { if (x && x.id) have[x.id] = 1; });
+      // The app may have saved the same prediction while this run was extracting it.
+      if (kind === 'prediction' && v.entries.some(function (e) { return nwiPredDuplicate_(e, entry); })) {
+        capLine = null;
+        return 0;
+      }
       var n = 0; entries.forEach(function (x) { if (!have[x.id]) { v.entries.push(x); n++; } });
       return n;
     });
+    if (kind === 'prediction' && !count) return { status: 'ignored', went: 'already filed', note: 'a matching prediction was saved during extraction' };
     if (capLine) nwcCapture_(mk, [capLine]);
   }
   return nwcResult_(live, 'Nikhil\'s World: ' + (kind === 'win' ? 'a win (joy with win: true)' : kind === 'went_wrong' ? 'Went wrong' : kind === 'rep' ? 'practice rep ' + what : kind) + ' ' + nwcClip_(what, 60),
-    'file a ' + (kind === 'win' ? 'win' : kind) + ' in Nikhil\'s World: ' + nwcClip_(what, 60), { fs: { key: key, id: entries[0].id, ids: entries.map(function (x) { return x.id; }), kind: kind, added: true } });
+    'file a ' + (kind === 'win' ? 'win' : kind) + ' in Nikhil\'s World: ' + (kind === 'prediction' ? nwiPredPreview_(entry, ['prediction', 'before', 'tags']) : nwcClip_(what, 60)), { fs: { key: key, id: entries[0].id, ids: entries.map(function (x) { return x.id; }), kind: kind, added: true } });
 }
 // Writes through the outside-writer path of Sort.gs (plain docs only, merged by id, never over 900,000 bytes, read again when
 // the doc changed while writing). A doc the writer cannot take is a permanent problem (check); anything else is tried again next run.
@@ -1134,7 +1379,7 @@ function nwcCapture_(mk, caps) {
 // u: { label, from_label, srcKey, link, desc, text, when, idBase, from?, domain?, folder?, head, work, openLines, paras? }
 function nwcUnitPlan_(v) {
   return { speakerChecked: !!v.paras, mixedChat: !!v.mixedChat, label: v.label, from_label: v.from_label, srcKey: v.srcKey, link: v.link, idBase: v.idBase, from: v.from || '', domain: v.domain || '', folder: v.folder || '', folderId: v.folderId || '',
-    work: !!v.work, own: !!v.own, srcId: v.srcId || '', when: v.when.toISOString(), text: nwcClip_(v.text, 600) };
+    work: !!v.work, own: !!v.own, srcId: v.srcId || '', appOrigin: v.appOrigin, when: v.when.toISOString(), text: nwcClip_(v.text, 600) };
 }
 function nwcUnitFromPlan_(p) {
   var u = {}; Object.keys(p).forEach(function (k) { u[k] = p[k]; });
@@ -1144,6 +1389,11 @@ function nwcUnitFromPlan_(p) {
 // Settles one item and puts its row in the log. mode: run | replay | corrected.
 function nwcSettleOne_(v, it, id, mode) {
   var res, plan = { it: it, u: nwcUnitPlan_(v), where: null };
+  // Keep the exact evidence even when it appeared beyond the short preview. Revalidate on replay.
+  if ((it.kind === 'prediction' || it.kind === 'outcome') && it.quote && nwcSourceSpan_(v.text, it.quote)) {
+    plan.u.text = nwcSourceSpan_(v.text, it.quote);
+    plan.u.undated = !!v.undated;
+  }
   // Dec 14, 2026: a Ledger write for this item that is not settled (its journal entry could not be resolved) blocks it: it waits as a check row.
   if (NWC.blocked[id]) {
     plan.uncertain = true;
@@ -1176,18 +1426,36 @@ function nwcHandleUnit_(u) {
     throw e;
   }
   var items = (Array.isArray(raw && raw.items) ? raw.items : []).slice(0, 12).map(nwcNormItem_).filter(function (it) { return it.kind; });
+  if (u.predictionsOnly || u.outcomesOnly) items = items.filter(function (it) {
+    return it.kind === 'outcome' || (!u.outcomesOnly && it.kind === 'prediction');
+  });
+  // Reject competing targets before the first one can claim this quote's source ID.
+  var claims = Object.create(null);
+  items.forEach(function (it) {
+    if (it.kind !== 'outcome') return;
+    var q = nwiSortWords_(it.outcome || it.quote), earlier = claims[q];
+    if (earlier && (earlier.competing || earlier.prediction_ids.join() !== it.prediction_ids.join())) {
+      earlier.competing = it.competing = true;
+    }
+    claims[q] = it;
+  });
+  var addedPredictions = [];
   if (!items.length && u.logEmpty && !NWC.ids[u.idBase + ':none']) nwcLogRow_(u, null, { kind: 'no_action', quote: u.subject || '', status: 'ignored', went: 'no action', id: u.idBase + ':none' });
   items.forEach(function (it) {
     var v = u.view ? u.view(it) : u;
-    if (it.kind !== 'no_action' && !nwiSortQuoted_(it.quote, u.text)) { // the quote must be the source's own words
+    var shortEvidence = /^(prediction|outcome)$/.test(it.kind) && nwiSortWords_(it.quote).split(' ').length >= 2 && nwcSourceSpan_(u.text, it.quote);
+    if (it.kind !== 'no_action' && !shortEvidence && !nwiSortQuoted_(it.quote, u.text)) { // the quote must be the source's own words
       var qid = nwcItemId_(v, it);
       if (!NWC.ids[qid]) nwcLogRow_(v, it, { status: 'ignored', went: 'dropped', note: 'quote not found in the source text; nothing filed', id: qid });
       return;
     }
     var id = nwcItemId_(v, it);
     if (NWC.ids[id]) return;
-    nwcSettleOne_(v, it, id, 'run');
+    var result = nwcSettleOne_(v, it, id, 'run');
+    if (it.kind === 'prediction' && (result.status === 'filed' || result.status === 'dry-run') && result.where && result.where.fs) addedPredictions.push(v);
   });
+  // A batch may contain the question and its later answer. The first prompt could not see a new ID.
+  if (u.paras && !u.outcomesOnly && addedPredictions.length) return nwcRevisitOutcomeBatch_(u, addedPredictions);
   return true;
 }
 
@@ -1202,7 +1470,7 @@ function nwcBdWhen_(day, text) { // the day heading and the stamp at the end of 
   if (m) { hh = Number(m[1]) % 12 + (/PM/i.test(m[3]) ? 12 : 0); mm = Number(m[2]); }
   try { return Utilities.parseDate(day + ' ' + ('0' + hh).slice(-2) + ':' + ('0' + mm).slice(-2) + ':00', nwiTz_(), 'yyyy-MM-dd HH:mm:ss'); } catch (e) { return new Date(); }
 }
-var NWC_PASTE_RE = /^paste:\s*(\d[\d,]*) lines?,\s*([\d,]+) characters?,\s*starts '[\s\S]*'.*\(from Nikhil's World, (\d{1,2}:\d{2} [AP]M)[^)]*\)\s*$/i;
+var NWC_PASTE_RE = /^(?:(?:note|life|work|class|geog|stagecraft):\s*)*paste:\s*(\d[\d,]*) lines?,\s*([\d,]+) characters?,\s*starts '[\s\S]*'.*\(from Nikhil's World, (\d{1,2}:\d{2} [AP]M)[^)]*\)\s*$/i;
 function nwcDocByName_(name) {
   var me = Session.getEffectiveUser().getEmail(), it = DriveApp.getFilesByName(name);
   while (it.hasNext()) { var f = it.next(); if (f.getMimeType() === 'application/vnd.google-apps.document' && (!f.getOwner() || f.getOwner().getEmail() === me)) return DocumentApp.openById(f.getId()); }
@@ -1217,7 +1485,7 @@ function nwcPasteText_(day, stamp) {
     if (!doc && pinned) { var pd = DocumentApp.openById(pinned); if (/^Brain Dump Pastes/.test(pd.getName())) doc = pd; }
   } catch (e) { doc = null; }
   if (!doc) return '';
-  var re = new RegExp('(^|[^0-9])' + stamp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), inDay = false, grab = false, out = [];
+  var re = new RegExp('(^|[^0-9])' + stamp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), inDay = false, grab = false, matches = 0, out = [];
   // Keep this private document snapshot in memory for this run only.
   var cache = NWC.pasteCache || (NWC.pasteCache = Object.create(null)), id = doc.getId();
   if (!cache[id]) cache[id] = doc.getBody().getParagraphs().map(function (p) { return [p.getText(), nwiIsH1_(p)]; });
@@ -1225,13 +1493,15 @@ function nwcPasteText_(day, stamp) {
     var tx = row[0];
     if (row[1]) { inDay = nwiHeadingDateKey_(tx) === day; grab = false; return; }
     if (!inDay) return;
-    if (/^paste \(from /i.test(tx.trim())) { grab = re.test(tx); return; }
+    if (/^(?:\w+:\s*)*paste \(from /i.test(tx.trim())) { grab = re.test(tx); if (grab) matches++; return; }
     if (grab) out.push(tx);
   });
-  return out.join('\n').trim();
+  // The pointer's minute alone cannot identify one of two simultaneous captures.
+  return matches === 1 ? out.join('\n').trim() : '';
 }
 function nwcRunBrainDump_() {
-  var done = {};
+  var done = {}, selected = nwiProp_('CONSOLIDATE_PREDICTION_DAY');
+  if (selected) NWC.checkedToday = {};
   [new Date(), new Date(Date.now() - 5 * 86400000)].forEach(function (d) {
     var m = nwiFmt_(d, 'MMM yyyy');
     if (done[m] || NWC.stop || nwcOut_()) return;
@@ -1244,10 +1514,51 @@ function nwcRunBrainDump_() {
       nwcBdDoc_(DocumentApp.openById(p.file.getId()));
     });
   });
+  // A day he selects explicitly may already be marked read or be in an older month.
+  // Never rewind the normal cursor or re-run task/win extraction for those paragraphs.
+  if (!/^\d{4}_\d{2}_\d{2}$/.test(selected) || NWC.stop || nwcOut_()) return;
+  var day = selected.replace(/_/g, '-'), date = nwcBdWhen_(day, '');
+  if (nwcDay_(date) !== day || day > nwcDay_(new Date())) return;
+  var scan = { day: day, budget: 8 };
+  nwiBrainDumpParts_(date).some(function (p) {
+    if (NWC.stop || nwcOut_() || !scan.budget) return true;
+    nwcBdDoc_(DocumentApp.openById(p.file.getId()), scan);
+    return false;
+  });
 }
 // A whole imported chat can be formatted as headings. Use source markers and explicit speakers.
 var NWC_DUET_HEAD = /from Claude Duet \(nightly, verbatim\)\s*[.:]?\s*$|^Chat with Claude(?:,| in .+verbatim)|^paste \(from (?:ChatGPT|Claude)[,)]|^CHATGPT CONVERSATION [—-]|^CONTINUATION [—-].+recovered transcript/i;
-var NWC_SPEAKER = /^\s*(?:\[?(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap]\.?m\.?)?\]?\s*[-–—,]?\s*)?(Nikhil|Claude|ChatGPT|Assistant|User|Me)(?:,\s*\d{1,2}:\d{2} [AP]M)?(?:\s*\(.*?\))?\s*(?::\s*|\s*·\s*progress\s*$|$)/i;
+var NWC_SPEAKER = /^\s*(?:\[?(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap]\.?m\.?)?\]?\s*[-–—,]?\s*)?(?:\*\*)?(Nikhil|Claude|ChatGPT|Codex|Gemini|Assistant|User|Me|You said)(?: said)?(?:,\s*(\d{1,2}):(\d{2}) ([AP]M))?(?:\s*\(.*?\))?\s*(?::(?:\*\*)?\s*|\s*·\s*progress\s*$|$)/i;
+var NWC_OWN_SPEAKER = /^(Nikhil|User|Me|You said)$/i;
+var NWC_BD_STAMP = /\(from Nikhil's World, \d{1,2}:\d{2} [AP]M(?:, ([^)]*))?\)/i;
+// A pasted chat may contain a reply he received. Keep a quote inside his turn, but
+// never use an assistant turn, a generated summary or his selected text as evidence.
+function nwcChatWords_(lines, turn) {
+  var his = [];
+  lines.forEach(function (line) {
+    if (/^\s*# Selected text:/i.test(line)) { turn.selection = true; return; }
+    if (/^\s*## My request:/i.test(line)) { turn.selection = false; return; }
+    if (turn.selection) return;
+    var m = NWC_SPEAKER.exec(line);
+    if (m) {
+      turn.body = false;
+      turn.selection = false;
+      if (!NWC_OWN_SPEAKER.test(m[4]) || /\(pasted .+both voices/i.test(m[0])) return;
+      var hh = m[1] || m[5], ap = m[3] || m[7];
+      turn.at = hh ? { hh: ap ? Number(hh) % 12 + (/p/i.test(ap) ? 12 : 0) : Number(hh), mm: Number(m[2] || m[6]) } : null;
+      line = line.slice(m[0].length).trim();
+      turn.body = true;
+    }
+    if (!turn.body || !line.trim()) return;
+    if (!m && (/^\s*(?:summary|challenges|wins|process tweak|fears|conversation \(verbatim\))\s*:/i.test(line) ||
+        /^\s*(?:\d{1,2}:\d{2}\s*(?:[AP]M)?\s+)?[A-Z][\w'-]*(?: [A-Za-z][\w'-]*){0,2}:\s/.test(line))) {
+      turn.body = false;
+      return;
+    }
+    his.push(line.trim());
+  });
+  return his.join('\n');
+}
 function nwcChatDate_(t) {
   var m = /^[a-z]+, ([a-z]{3,9}) (\d{1,2}), (\d{4})/i.exec(t);
   return m && nwiHeadingDateKey_('Sun, ' + m[1][0].toUpperCase() + m[1].slice(1,3).toLowerCase() + ' ' + m[2] + ', ' + m[3]);
@@ -1259,35 +1570,62 @@ function nwcBdScan_(paras, emit) {
     if (!t) return;
     var date = nwiHeadingDateKey_(t);
     if (date && nwiIsH1_(p)) { day = date; chat = null; return; }
-    if (NWC_DUET_HEAD.test(t)) { chat = { day: nwcChatDate_(t) || day }; return; }
+    if (NWC_DUET_HEAD.test(t)) {
+      chat = { day: nwcChatDate_(t) || day };
+      if (!/[\n\r\v]/.test(t)) return;
+    }
     if (chat && /^END OF (?:RECOVERED CONVERSATION|CONTINUATION(?: \d+)?)$/i.test(t)) { chat = null; return; }
-    if (chat && /^(?:Automatic draft —|(?:\(continued\) )?voice memo, )|\((from Nikhil's World|voice|consolidator), \d{1,2}:\d{2} [AP]M[^)]*\)\s*$/i.test(t)) chat = null;
+    if (chat && (/^(?:Automatic draft —|(?:\(continued\) )?voice memo, )|\((voice|consolidator), \d{1,2}:\d{2} [AP]M[^)]*\)\s*$/i.test(t) || NWC_BD_STAMP.test(t))) chat = null;
     if (chat && /^[A-Z]+, [A-Z]{3,9} \d{1,2}, \d{4}/.test(t)) { chat.day = nwcChatDate_(t) || chat.day; chat.body = false; return; }
     // The old paragraph ID stays stable when a conversation has a more precise date.
     var fingerprint = function () { return nwcHash_((day || '') + '|' + raw); };
-    if (!chat && (NWC_PASTE_RE.test(t) || !t.split(/[\n\r\v]+/).some(function (l) { return NWC_SPEAKER.test(l); }))) { emit(raw, fingerprint(), day, raw, null); return; }
-    var turn = chat || {}, his = [], at = null;
-    t.split(/[\n\r\v]+/).forEach(function (line) {
-      if (/^# Selected text:/i.test(line)) { turn.selection = true; return; }
-      if (/^## My request:/i.test(line)) { turn.selection = false; return; }
-      var m = NWC_SPEAKER.exec(line);
-      if (m) {
-        turn.body = false;
-        turn.selection = false;
-        if (!/^(Nikhil|User|Me)$/i.test(m[4]) || /\(pasted .+both voices/i.test(m[0])) return;
-        var words = line.slice(m[0].length).trim();
-        turn.body = !words;
-        if (!words) return;
-        his.push(words);
-        var hh = Number(m[1]), ap = m[3];
-        if (m[1]) at = { hh: ap ? hh % 12 + (/p/i.test(ap) ? 12 : 0) : hh, mm: Number(m[2]) };
-      } else if (turn.selection) return;
-      else if (turn.body && !/^\s*(?:summary|challenges|wins|process tweak|fears|conversation \(verbatim\))\s*:/i.test(line)) {
-        his.push(line.trim());
-      } else turn.body = false;
-    });
-    if (his.length) emit(raw, fingerprint(), turn.day || day, his.join('\n'), at || {hh:12,mm:0});
+    var stamp = NWC_BD_STAMP.exec(t), pointer = NWC_PASTE_RE.test(t);
+    if (stamp && /^(?:edit:\s*)?predict(?: outcome)?:/i.test(t)) return; // the app already filed it
+    var lines = t.replace(/^(?:(?:note|life|work|worry|wins):\s*)+/i, '').split(/[\n\r\v]+/);
+    if (!chat && (pointer || !lines.some(function (l) { return NWC_SPEAKER.test(l); }))) {
+      // A single person other than Nikhil, or a draft, isn't his own account.
+      if (stamp && stamp[1] && !/^words: Nikhil$/i.test(stamp[1]) && !pointer) return;
+      emit(raw, fingerprint(), day, raw, null, p);
+      return;
+    }
+    var turn = chat || {}, his = nwcChatWords_(lines, turn);
+    if (his && !nwcPrivateLine_(t) && !nwcPrivateLine_(his)) emit(raw, fingerprint(), turn.day || day, his, turn.at || (stamp ? null : {hh:12,mm:0, undated:true}), p);
   });
+}
+function nwcPasteEvidence_(pointer, full) {
+  if (!full || nwcPrivateLine_(full)) return '';
+  var lines = full.split(/[\n\r\v]+/), stamp = NWC_BD_STAMP.exec(pointer);
+  if (lines.some(function (line) { return NWC_SPEAKER.test(line) || NWC_DUET_HEAD.test(line); })) {
+    var own = nwcChatWords_(lines, {});
+    return nwcPrivateLine_(own) ? '' : own;
+  }
+  return stamp && stamp[1] && !/^words: Nikhil$/i.test(stamp[1]) ? '' : full;
+}
+// A capture can span several paragraphs. Only its last paragraph carries the time and speaker.
+// A named range may point at a text run, so resolve the parent paragraph before matching by position.
+function nwcBdMarkers_(doc) {
+  var body = doc.getBody(), byIndex = Object.create(null), marked = Object.create(null);
+  (doc.getNamedRanges() || []).forEach(function (range) {
+    var m = /^nw-(app|cap):([a-zA-Z0-9_-]+)$/.exec(range.getName());
+    if (!m) return;
+    var marker = { ours: m[1] === 'cap' }, text = [];
+    range.getRange().getRangeElements().forEach(function (part) {
+      var p = part.getElement();
+      if (!p.getHeading && p.getParent) p = p.getParent();
+      if (!p || !p.getHeading) return;
+      var i = body.getChildIndex(p);
+      if (byIndex[i] === marker) return;
+      var raw = p.getText();
+      marked[raw] = true; text.push(raw);
+      byIndex[i] = byIndex[i] ? { blocked: true } : marker;
+    });
+    if (marker.ours || !text.length) return;
+    marker.origin = { captureId: m[2], revision: nwcHash_(text.join('\n'), 16) };
+    var stamp = NWC_BD_STAMP.exec(text[text.length - 1]);
+    marker.stamp = stamp && stamp[0];
+    marker.blocked = stamp && stamp[1] && !/^words: Nikhil$/i.test(stamp[1]) && !NWC_PASTE_RE.test(text[text.length - 1]);
+  });
+  return function (p, raw) { return marked[raw] && byIndex[body.getChildIndex(p)] || {}; };
 }
 // Check older plans against their source before automatic replay. Explicit user corrections are separate.
 function nwcOldEvidence_(u, it) {
@@ -1295,14 +1633,20 @@ function nwcOldEvidence_(u, it) {
   if (!id || !h) return false;
   var cache = NWC.bdEvidence || (NWC.bdEvidence = Object.create(null));
   if (!cache[id]) {
-    var evidence = Object.create(null);
-    nwcBdScan_(DocumentApp.openById(id).getBody().getParagraphs(), function (raw, key, day, text, at) {
-      evidence[key] = at ? text : true;
+    var evidence = Object.create(null), doc = DocumentApp.openById(id), markerFor = nwcBdMarkers_(doc);
+    nwcBdScan_(doc.getBody().getParagraphs(), function (raw, key, day, text, at, p) {
+      var mark = markerFor(p, raw);
+      if (!mark.ours && !mark.blocked && !nwcPrivateLine_(text)) evidence[key] = { text: text, day: day, origin: mark.origin };
     });
     cache[id] = evidence;
   }
   var match = cache[id][h.split('#')[0]];
-  return match === true || (!!match && nwiSortQuoted_(it.quote, match));
+  if (!match) return false;
+  if (u.appOrigin && (!match.origin || u.appOrigin.captureId !== match.origin.captureId || u.appOrigin.revision !== match.origin.revision)) return false;
+  var pointer = NWC_PASTE_RE.exec(match.text.trim());
+  var body = pointer ? nwcPasteEvidence_(match.text, nwcPasteText_(match.day, pointer[3])) : match.text;
+  if (it.kind === 'prediction' || it.kind === 'outcome') return !nwcWorkText_(body) && !!nwcSourceSpan_(body, it.quote);
+  return nwiSortQuoted_(it.quote, body);
 }
 // Store additional pages under separate State keys. Keep the original first page readable.
 function nwcBdHistory_(id) {
@@ -1321,104 +1665,153 @@ function nwcBdSave_(id, name, seen) {
   }
   seen.saved = seen.list.length;
 }
-function nwcBdDoc_(doc) {
-  var id = doc.getId(), paras = doc.getBody().getParagraphs(), seen = nwcSeen_(nwcBdHistory_(id)); seen.saved = seen.list.length;
-  NWC.bdSeen = NWC.bdSeen || {}; NWC.bdSeen[id] = seen;
+function nwcBdDoc_(doc, scan) {
+  var id = doc.getId(), paras = doc.getBody().getParagraphs();
+  var state = scan ? 'pred-day:' + scan.day + ':' + id : id;
+  var seen = nwcSeen_(nwcBdHistory_(state)); seen.saved = seen.list.length;
+  NWC.bdSeen = NWC.bdSeen || {};
+  if (!scan) NWC.bdSeen[id] = seen;
   var fromKey = nwcDay_(nwcFromStart_()), day = null, fresh = [], openLines = [], link = 'https://docs.google.com/document/d/' + id + '/edit';
   // Dec 2: lines the NW Inbox wrote for an entry it already filed (BdSend.gs, marked "nw-cap:<id>") are never read back.
-  var ours = {};
-  try { (doc.getNamedRanges() || []).forEach(function (n) { if (/^nw-cap:/.test(n.getName())) { var el = n.getRange().getRangeElements()[0].getElement(); ours[(el.asParagraph ? el.asParagraph() : el).getText()] = 1; } }); } catch (e) { /* no named ranges */ }
-  nwcBdScan_(paras, function (raw, h, day, text, at) {
-    if (ours[raw]) { seen.add(h); return; }
-    if (at) {
-      if (!seen.map[h]) fresh.push({ h: h, text: text, day: day, duetAt: at });
+  var markerFor = nwcBdMarkers_(doc);
+  nwcBdScan_(paras, function (raw, h, day, text, at, para) {
+    if (scan && (day !== scan.day || nwcWorkText_(raw) || nwcPrivateLine_(raw) || nwcPrivateLine_(text))) return;
+    if (scan && NWC.checkedToday && NWC.checkedToday[id + ':' + h]) { seen.add(h); return; }
+    var mark = markerFor(para, raw);
+    if (mark.ours || mark.blocked) { seen.add(h); return; }
+    if (at || raw !== text) {
+      if (!seen.map[h]) fresh.push({ h: h, text: text, day: day, duetAt: at, work: nwcWorkText_(raw), origin: mark.origin, stamp: mark.stamp });
       return;
     }
     var t = text.trim(), finished = /\bDONE\s*$/i.test(t);
-    if (/^task:/i.test(t) && !finished && day && day >= fromKey && openLines.length < 40) openLines.push({ id: h, day: day, text: text, docId: id });
-    if (!seen.map[h]) fresh.push({ h: h, text: text, day: day });
+    if (/^task:/i.test(t) && !finished && !nwcPrivateLine_(t) && day && day >= fromKey && openLines.length < 40) openLines.push({ id: h, day: day, text: text, docId: id });
+    if (!seen.map[h]) fresh.push({ h: h, text: text, day: day, origin: mark.origin, stamp: mark.stamp });
   });
   if (NWC.timing) console.log('Scanned ' + paras.length + ' paragraphs, ' + fresh.length + ' unseen, ' + (Date.now()-NWC.timing) + ' ms');
   fresh.reverse(); // oldest first, so a stop part way leaves the newest for the next run
   var batch = [], chars = 0;
+  var handle = function (u) {
+    if (scan) {
+      if (!scan.budget) return false;
+      scan.budget--;
+      u.predictionsOnly = true;
+      u.predictionScan = scan;
+    }
+    return nwcHandleUnit_(u);
+  };
   var flush = function () {
     if (!batch.length) return true;
     var group = batch; batch = []; chars = 0;
     var u = nwcBdUnit_(group, openLines, link);
-    if (!nwcHandleUnit_(u)) return false;
-    group.forEach(function (p) { seen.add(p.h); });
-    nwcFlush_(); nwcBdSave_(id, doc.getName(), seen); seen.dirty = false;
+    if (!handle(u)) return false;
+    group.forEach(function (p) {
+      seen.add(p.h);
+      if (!scan && NWC.checkedToday) NWC.checkedToday[id + ':' + p.h] = true;
+    });
+    nwcFlush_(); nwcBdSave_(state, doc.getName(), seen); seen.dirty = false;
     return true;
   };
   for (var i = 0; i < fresh.length; i++) {
     if (NWC.stop || nwcOut_()) { break; }
     var p = fresh[i], t = p.text.trim();
-    var skip = !p.day || p.day < fromKey || (!p.duetAt && (/\((voice|consolidator), \d{1,2}:\d{2} [AP]M\)\s*$/i.test(t) || /\bDONE\s*$/i.test(t)));
+    var skip = !p.day || (!scan && p.day < fromKey) || (!p.duetAt && (/\((voice|consolidator), \d{1,2}:\d{2} [AP]M\)\s*$/i.test(t) || /\bDONE\s*$/i.test(t)));
     if (skip) { seen.add(p.h); continue; }
-    if (/^(private|confidential):/i.test(t)) { seen.add(p.h); if (!NWC.ids['bd:' + p.h + ':private']) nwcLogRow_({ label: 'Brain Dump', link: link }, null, { kind: 'no_action', quote: '', status: 'ignored', went: 'ignored: private line', id: 'bd:' + p.h + ':private' }); continue; }
+    if (nwcPrivateLine_(t)) { seen.add(p.h); if (!NWC.ids['bd:' + p.h + ':private']) nwcLogRow_({ label: 'Brain Dump', link: link }, null, { kind: 'no_action', quote: '', status: 'ignored', went: 'ignored: private line', id: 'bd:' + p.h + ':private' }); continue; }
     var lite = { head: t, from: '', domain: '', folder: '', label: 'Brain Dump', link: link, idBase: 'bd:' + p.h, text: t };
     var hit = nwcRuleHit_(lite);
     if (hit) { seen.add(p.h); if (!NWC.ids['bd:' + p.h + ':ignored']) nwcLogRow_(lite, null, { kind: 'no_action', quote: nwcClip_(t, 100), status: 'ignored', went: nwcRuleWhy_(hit), plan: { rule: hit.text }, id: 'bd:' + p.h + ':ignored' }); continue; }
     var pm = NWC_PASTE_RE.exec(t);
     if (pm || t.length > NWC_PIECE) { // a pointer (the full text is in the Pastes doc and is the evidence), or a long paragraph: read in pieces
       if (!flush()) break;
-      var full = pm ? nwcPasteText_(p.day, pm[3]) : '', pieces = pm ? (full ? nwcPieces_(full, NWC_PIECE) : ['']) : nwcPieces_(t, NWC_PIECE), stopped = false;
+      var full = pm ? nwcPasteText_(p.day, pm[3]) : '', stopped = false;
       if (pm && !full) {
         var missingId = 'bd:' + p.h + ':awaiting-text';
         if (!NWC.ids[missingId]) nwcLogRow_(lite, null, {kind: 'no_action', quote: '', status: 'check', went: 'Full paste unavailable. Retrying without filing the preview.', id: missingId});
         continue;
       }
+      var body = pm ? nwcPasteEvidence_(t, full) : t;
+      if (!body || (scan && nwcWorkText_(full))) { seen.add(p.h); continue; }
+      var pieces = nwcPieces_(body, NWC_PIECE);
       // Advance only after the log is durable. A changed source restarts at piece zero.
-      var key = 'bd-pieces:' + id + ':' + p.h, start = 0, sig = '';
+      var key = 'bd-pieces:' + state + ':' + p.h, start = 0, sig = '';
       if (pieces.length > 1) {
-        sig = nwcHash_(NWC_PIECE + '|' + t + '|' + full, 32);
+        sig = nwcHash_(NWC_PIECE + '|' + t + '|' + body, 32);
         var pos = nwcStateRead_(key).list;
         if (pos[0] === sig && /^\d+$/.test(pos[1]) && Number(pos[1]) < pieces.length) start = Number(pos[1]);
         if (NWC.timing) console.log('Resuming at piece ' + (start + 1) + ' of ' + pieces.length);
       }
       for (var k = start; k < pieces.length && !stopped; k++) {
         if (NWC.stop || nwcOut_()) { stopped = true; break; }
-        var u = nwcBdUnit_([{ h: pieces.length > 1 ? p.h + '#' + k : p.h, text: pm ? t : pieces[k], day: p.day, duetAt: p.duetAt, work: nwcWorkText_(t + '\n' + full) }], openLines, link);
+        var u = nwcBdUnit_([{ h: pieces.length > 1 ? p.h + '#' + k : p.h, text: pieces[k], day: p.day, stamp: p.stamp || t, origin: p.origin, duetAt: p.duetAt, work: p.work || nwcWorkText_(t + '\n' + full) }], openLines, link);
         if (pm) {
-          u.pointer = t;
-          u.mixedChat = /(?:^|[\n\r\v])\s*(?:\d{1,2}:\d{2} [AP]M[, ]+)?(?:Claude|ChatGPT|Assistant)(?:\s*[:(·]|\s*$)/im.test(full);
-          u.text = pieces[k] ? t + '\n\n' + pieces[k] : t;
-          u.desc = 'a conversation or text he pasted into his Brain Dump' + (full ? (pieces.length > 1 ? ' (part ' + (k + 1) + ' of ' + pieces.length + ')' : '') : ' (its full text could not be found in the Pastes doc, so only the pointer line is known)');
+          // The pointer can start with a different speaker. Only the filtered body is evidence.
+          u.desc = 'a conversation or text he pasted into his Brain Dump' + (pieces.length > 1 ? ' (part ' + (k + 1) + ' of ' + pieces.length + ')' : '');
         }
-        if (!nwcHandleUnit_(u)) stopped = true;
+        if (!handle(u)) stopped = true;
         else {
           nwcFlush_();
           if (k + 1 < pieces.length) nwcStateWrite_(key, 'Brain Dump part progress', [sig, String(k + 1)]);
         }
       }
       if (stopped) break;
-      seen.add(p.h); nwcFlush_(); nwcBdSave_(id, doc.getName(), seen); seen.dirty = false;
+      if (!scan && NWC.checkedToday) NWC.checkedToday[id + ':' + p.h] = true;
+      seen.add(p.h); nwcFlush_(); nwcBdSave_(state, doc.getName(), seen); seen.dirty = false;
       continue;
     }
     if (batch.length >= 8 || chars + t.length > 5000) { if (!flush()) break; }
     batch.push(p); chars += t.length;
   }
   if (!NWC.stop && !nwcOut_()) flush();
-  if (seen.dirty) { nwcFlush_(); nwcBdSave_(id, doc.getName(), seen); seen.dirty = false; }
+  if (seen.dirty) { nwcFlush_(); nwcBdSave_(state, doc.getName(), seen); seen.dirty = false; }
 }
 function nwcBdUnit_(group, openLines, link) {
   var last = group[group.length - 1], whens = group.map(function (p) {
     if (p.duetAt) { try { return Utilities.parseDate(p.day + ' ' + ('0' + p.duetAt.hh).slice(-2) + ':' + ('0' + p.duetAt.mm).slice(-2) + ':00', nwiTz_(), 'yyyy-MM-dd HH:mm:ss'); } catch (e) { /* the day's noon */ } }
-    return nwcBdWhen_(p.day, p.text);
+    return nwcBdWhen_(p.day, p.stamp || p.text);
   });
   var duetOnly = group.every(function (p) { return p.duetAt; });
   var u = { label: 'Brain Dump', from_label: 'Brain Dump', srcKey: 'braindump', link: link, desc: duetOnly ? 'his own lines from a conversation with an assistant in his Brain Dump (' + group[0].day + '; Claude\'s lines are left out)' : 'lines he typed into his Brain Dump (' + group[0].day + ')',
-    text: group.map(function (p) { return p.text; }).join('\n\n'), when: whens[whens.length - 1], idBase: 'bd:' + last.h, head: '', work: false, own: true, srcId: 'bd:' + ((/\/document\/d\/([^/]+)/.exec(link) || [])[1] || ''), openLines: openLines, paras: group, logEmpty: false };
+    text: group.map(function (p) { return p.text; }).join('\n\n'), when: new Date(Math.max.apply(null, whens)), idBase: 'bd:' + last.h, head: '', work: false, own: true, srcId: 'bd:' + ((/\/document\/d\/([^/]+)/.exec(link) || [])[1] || ''), openLines: openLines, paras: group, logEmpty: false };
   // An item is placed with the paragraph that holds its quote: that gives its date, its id and its work check.
   u.view = function (it) {
-    var q = nwcNorm_(it.quote), idx = 0;
-    group.forEach(function (p, i) { if (!idx && q && nwcNorm_(p.text).indexOf(q) >= 0) idx = i + 1; });
+    var q = nwcNorm_(it.quote), idx = 0, count = 0, prediction = it.kind === 'prediction' || it.kind === 'outcome';
+    group.forEach(function (p, i) {
+      if (prediction ? nwcSourceSpan_(p.text, it.quote) : q && nwcNorm_(p.text).indexOf(q) >= 0) {
+        if (!idx) idx = i + 1;
+        count++;
+      }
+    });
     var p = group[idx ? idx - 1 : 0], v = Object.create(u);
     Object.defineProperty(v, 'writes', { get: function () { return u.writes; }, set: function (n) { u.writes = n; } });
-    v.when = whens[idx ? idx - 1 : 0]; v.idBase = 'bd:' + p.h; v.work = !!p.work || nwcWorkText_(p.text); v.text = u.text;
+    v.when = whens[idx ? idx - 1 : 0]; v.idBase = 'bd:' + p.h; v.work = !!p.work || nwcWorkText_(p.text); v.text = prediction ? p.text : u.text;
+    v.ambiguousQuote = count !== 1;
+    if (prediction && p.origin) v.appOrigin = p.origin;
+    if (it.kind === 'prediction' && p.origin) v.idBase += ':nw-app:' + p.origin.captureId + ':' + p.day;
+    v.undated = p.duetAt ? !!p.duetAt.undated : !NWC_BD_STAMP.test(p.stamp || p.text);
     return v;
   };
+  u.times = whens;
   return u;
+}
+// The first prompt for a batch cannot name predictions the same call just discovered.
+// Offer later paragraphs once more with the new waiting list and only ask for outcomes.
+function nwcRevisitOutcomeBatch_(u, addedPredictions) {
+  if (!u.paras || !u.times || u.outcomesOnly || !addedPredictions.length) return true;
+  var later = u.paras.filter(function (p, i) {
+    return addedPredictions.some(function (v) {
+      return u.times[i] > v.when && 'bd:' + p.h !== v.idBase &&
+        (nwcDay_(v.when) !== p.day || (!v.undated && (p.duetAt ? !p.duetAt.undated : NWC_BD_STAMP.test(p.stamp || p.text))));
+    });
+  });
+  if (!later.length) return true;
+  if (u.predictionScan) {
+    if (!u.predictionScan.budget) return false;
+    u.predictionScan.budget--;
+  }
+  var next = nwcBdUnit_(later, [], u.link);
+  next.predictionsOnly = true;
+  next.outcomesOnly = true;
+  return nwcHandleUnit_(next);
 }
 
 // ── Source 2: Gmail (read only: the Gmail REST API with the gmail.readonly scope) ──
@@ -1526,7 +1919,7 @@ var NWC_MIRROR_FOLDER_HASHES = [
   'fe916868905610feab193ef33efa8875f7f321928480127f53a946e8db02210b'
 ];
 var NWC_SKIP_NAME = /^(NW Live Mirror INDEX\.txt$|NW Chunk [a-zA-Z0-9_-]{43}\.txt$|NW Record — |NW Bridge — Test$|NW Inbox|NW Consolidator|Brain Dump|Nikhil's World|⚡ Universal Spark Ledger|Fireflies Transcript)/i;
-var NWC_SKIP_FOLDERS = ["nikhil's world backups", 'fireflies meetings', "nikhil's world voice inbox"];
+var NWC_SKIP_FOLDERS = ['nw inbox prediction backups', "nikhil's world backups", 'fireflies meetings', "nikhil's world voice inbox"];
 function nwcOwnIds_() {
   var o = {}; o[nwcLedgerId_()] = 1; if (nwcLogId_()) o[nwcLogId_()] = 1;
   ['TRANSCRIPTS_DOC_ID', 'ROLLING_DOC_ID', 'NW_LOG_SHEET_ID'].forEach(function (k) { var v = nwiProp_(k); if (v) o[v] = 1; });
@@ -1540,6 +1933,106 @@ function nwcFolders_(f) {
   while (it && it.hasNext() && n++ < 8) { var p = it.next(); out.push({ id: p.getId(), name: p.getName() }); it = p.getParents ? p.getParents() : null; }
   return out;
 }
+// ── App predictions: fill gaps in the Brain Dump, never file the entry itself again ──
+function nwcAppPredictionText_(kind, e) {
+  if (!e || !e.id || e.deleted || e.seeded || e.voice || e.consolidator || e.work || e.isWork || e.is_work || e.private || e.confidential ||
+      (e.source && !/^app(?:-waking|-waking-sleep|-stuck|-cascade|-rejuvenate)?$/.test(e.source)) ||
+      (e.words && !/^(mine|Nikhil)$/i.test(e.words)) || /prediction/i.test(e.practiceId || '')) return '';
+  var fields = [];
+  if (kind === 'notes') fields.push(e.text);
+  if (kind === 'joy') {
+    // The joy / win line includes what happened, but leaves out his note.
+    if (!e.bd) fields.push(e.what);
+    fields.push(e.myNote);
+  }
+  if (kind === 'wrong') {
+    if (!e.bd) fields.push(e.what, e.did, e.part, e.myNote);
+    fields.push(e.myTry); // His own attempt. Never include Compare's answers.
+  }
+  if (kind === 'log') {
+    if (!e.bd) {
+      fields.push(e.myNote, e.situation);
+      // What now? stores the suggested step in note. Other guided flows can store an entire answer there.
+      if ((!e.source || e.source === 'app') && e.practiceId !== 'what-now' && !/^Asked Claude:/i.test(e.note || '')) fields.push(e.note);
+    }
+    if (Array.isArray(e.stepNotes)) e.stepNotes.forEach(function (step) { if (step) fields.push(step.note); });
+  }
+  // Check the whole entry before selecting any lines, even if some are covered by the Brain Dump.
+  var context = [e.tag, e.tags, e.what, e.did, e.part, e.who, e.note, e.myNote, e.situation, e.ref && e.ref.what].concat(fields).join('\n');
+  if (nwcWorkText_(context) || nwcPrivateLine_(context) || /\b(?:work|private|confidential)\s*:/i.test(context)) return '';
+  if (/(?:^|[\s,])(?:work|private|confidential)(?:$|[\s,])/i.test([e.tag, e.tags].join(' '))) return '';
+  return fields.map(function (field) {
+    if (typeof field !== 'string' || !field.trim()) return '';
+    var lines = field.split(/[\n\r\v]+/);
+    if (lines.some(function (line) { return NWC_SPEAKER.test(line) || NWC_DUET_HEAD.test(line); })) {
+      field = nwcChatWords_(lines, {});
+    }
+    return /\b(?:assistant|ChatGPT|Claude|Codex|Gemini|AI(?: draft)?)\s*:/i.test(field) ? '' : field;
+  }).filter(Boolean).join('\n').trim();
+}
+
+// Keep the source id stable across edits. Recheck the full eligible text and date before filing a dry-run plan.
+function nwcAppEntryId_(key, e) { return 'app:' + nwcHash_(key + '|' + e.id, 16); }
+function nwcAppReplayCurrent_(u) {
+  var origin = u.appOrigin, key = origin && origin.key;
+  if (!/^(?:(?:notes|practice:log):\d{4}_\d\d_\d\d|practice:(?:joy|wrong):\d{4}_\d\d)$/.test(key)) return false;
+  var kind = key.split(':').slice(-2)[0], period = key.split(':').pop().replace(/_/g, '-');
+  var doc = nwcFsGet_(key), list = doc && (kind === 'notes' ? doc.notes : doc.entries);
+  if (!Array.isArray(list)) return false;
+  var matches = list.filter(function (e) { return e && e.id && nwcAppEntryId_(key, e) === u.idBase; });
+  if (matches.length !== 1 || nwiEntryMs_(matches[0], period) !== u.when.getTime()) return false;
+  var text = nwcAppPredictionText_(kind, matches[0]);
+  return !!text && nwcHash_(text, 16) === origin.hash && text.indexOf(u.text) >= 0;
+}
+
+function nwcAppPredictions_() {
+  // Seven local dates, at most 14 daily and four monthly docs. Use noon for date arithmetic across daylight saving.
+  var now = new Date(), noon = nwcBdWhen_(nwcDay_(now), ''), days = [], months = {}, entries = [];
+  var start = nwcDay_(nwcFromStart_());
+  for (var i = 6; i >= 0; i--) {
+    var day = nwcDay_(new Date(noon.getTime() - i * 86400000));
+    if (day >= start) { days.push(day); months[day.slice(0, 7)] = true; }
+  }
+  function collect(kind, period) {
+    if (nwcOut_() || NWC.stop) return;
+    var key = (kind === 'notes' ? 'notes:' : 'practice:' + kind + ':') + period.replace(/-/g, '_');
+    var doc = nwcFsGet_(key), list = doc && (kind === 'notes' ? doc.notes : doc.entries);
+    if (!Array.isArray(list)) return;
+    list.forEach(function (e) {
+      if (!e || e.deleted || nwcOut_()) return;
+      var when = new Date(nwiEntryMs_(e, period));
+      if (!isFinite(when.getTime()) || days.indexOf(nwcDay_(when)) < 0) return;
+      var text = nwcAppPredictionText_(kind, e);
+      if (text) entries.push({ when: when, text: text, key: key, id: nwcAppEntryId_(key, e) });
+    });
+  }
+  days.forEach(function (d) { collect('notes', d); collect('log', d); });
+  Object.keys(months).forEach(function (m) { collect('joy', m); collect('wrong', m); });
+  if (!entries.length || nwcOut_() || NWC.stop) return;
+  entries.sort(function (a, b) { return a.when - b.when; });
+  var stateKey = 'app:predictions', seen = nwcSeen_(nwcStateRead_(stateKey).list), calls = 0;
+  // One entry per request keeps quotes, dates and outcome matches tied to the right source. Resume after a cap or retry.
+  scan: for (var j = 0; j < entries.length; j++) {
+    var entry = entries[j], parts = nwcPieces_(entry.text, NWC_PIECE);
+    for (var k = 0; k < parts.length; k++) {
+      if (calls >= 8 || nwcOut_() || NWC.stop) break scan;
+      var h = nwcHash_(entry.id + '|' + parts[k], 12);
+      if (seen.map[h]) continue;
+      var u = { label: "Nikhil's World", from_label: "Nikhil's World", srcKey: 'app', srcId: entry.id, idBase: entry.id,
+        appOrigin: { key: entry.key, hash: nwcHash_(entry.text, 16) },
+        desc: "his own entry in Nikhil's World. Extract only predictions and outcomes, even when mixed with a win or other text",
+        when: entry.when, text: parts[k], link: '', head: '', work: false, own: true, openLines: [], predictionsOnly: true };
+      if (!nwcHandleUnit_(u)) break scan;
+      calls++;
+      seen.add(h);
+    }
+  }
+  if (seen.dirty) {
+    nwcFlush_(); // The log (including dry-run plans) must be durable before advancing the cursor.
+    nwcStateWrite_(stateKey, "Nikhil's World entries", seen.list.slice(-3000)); // 12-character hashes, one Sheets cell
+  }
+}
+// ── End app predictions ──
 function nwcDriveSkip_(f, own, extraMirrors) {
   var name = f.getName();
   if (own[f.getId()] || NWC_SKIP_NAME.test(name)) return 'this project\'s own file';
@@ -2089,15 +2582,27 @@ function nwcCorrectFiled_(plan, value, row, takeBack) {
       hits.forEach(function (hit) {
         hit.edits = Array.isArray(hit.edits) ? hit.edits : [];
         if (undo && w.fs.added === false && w.fs.values) { // an outcome on his prediction: back to how it was
-          var last = function (f) { var e = hit.edits.filter(function (x) { return x && x.field === f; }).pop(); return e ? e.from : null; };
-          ['outcome', 'result', 'after'].forEach(function (f) {
-            var mine = w.fs.values[f];
-            if (mine === '' || mine === null || mine === undefined || hit[f] !== mine) return;
-            var from = last(f); hit.edits.push({ at: at, field: f, from: hit[f] });
-            if (from === null || from === undefined) delete hit[f]; else hit[f] = from;
+          var reverted = {};
+          var fields = w.fs.at ? Object.keys(w.fs.values) : ['outcome', 'result', 'after'];
+          fields.forEach(function (f) {
+            var mine = w.fs.values[f], last = hit.edits.filter(function (x) { return x && x.field === f; }).pop();
+            if (mine === '' || mine == null || JSON.stringify(hit[f]) !== JSON.stringify(mine) ||
+                (w.fs.at && (!last || last.at !== w.fs.at || last.wasGuess))) return;
+            var from = last ? last.from : null;
+            hit.edits.push({ at: at, field: f, from: hit[f] });
+            if (from == null) delete hit[f]; else hit[f] = from;
+            if (hit.est) delete hit.est[f];
+            reverted[f] = true;
           });
-          if (Array.isArray(hit.stepNotes)) hit.stepNotes = hit.stepNotes.filter(function (sn) { return !((Number(sn.step) === 3 && sn.note === w.fs.values.outcome) || (Number(sn.step) === 4 && sn.note === w.fs.values.result)); });
-          delete hit.outcomeConsolidator; what = 'its outcome taken back';
+          if (Array.isArray(hit.stepNotes)) hit.stepNotes = hit.stepNotes.filter(function (sn) {
+            var num = Number(sn.step);
+            if ((w.fs.origSteps || []).indexOf(num) >= 0) return true;
+            return !((num === 3 && reverted.outcome && sn.note === w.fs.values.outcome) || (num === 4 && reverted.result && sn.note === w.fs.values.result));
+          });
+          if (reverted.outcome && (!w.fs.sourceId || hit.outcomeSourceId === w.fs.sourceId)) {
+            delete hit.outcomeConsolidator; delete hit.outcomeSourceId;
+          }
+          what = 'its unchanged outcome fields taken back';
         } else if (undo && w.fs.added === false && w.fs.win) { // the win mark on his joy
           if (hit.win === true) { hit.edits.push({ at: at, field: 'win', from: true }); delete hit.win; }
           what = 'the win mark taken back';
@@ -2119,6 +2624,7 @@ function nwcCorrectFiled_(plan, value, row, takeBack) {
 function nwcReplay_() {
   NWC.logRows.filter(function (r) { return r.Status === 'dry-run' && !r.Correct_To; }).forEach(function (r) {
     if (nwcOut_() || NWC.stop) return;
+    if (String(r.Item_Id).indexOf('prediction-fill:') === 0) return; // recalculated from current fields in nwcFillPredictions_
     if (NWC.blocked[r.Item_Id]) { NWC.notes.push('replay: log row ' + r.row + ' waits: a Ledger write for this item is not settled yet'); return; }
     var plan = nwcParsePlan_(r);
     if (!plan) { NWC.notes.push('replay: the plan of log row ' + r.row + ' could not be read (tried again next run)'); return; }
@@ -2189,7 +2695,8 @@ function nwcRun_(fromTrigger) {
     nwcApplyCorrections_();
     if (nwcIsLive_()) nwcReplay_();
     console.log('Ready to scan at ' + (Date.now()-t0) + ' ms');
-    var steps = [['Brain Dump', nwcRunBrainDump_], ['Gmail', nwcRunGmail_], ['Drive', nwcRunDrive_]];
+    var steps = [['Prediction dates', nwcIndexPredictionDates_], ['Brain Dump', nwcRunBrainDump_], ['App entries', nwcAppPredictions_], ['Gmail', nwcRunGmail_],
+      ['Drive', nwcRunDrive_], ['Prediction review', nwcFillPredictions_]];
     steps.forEach(function (s) {
       if (NWC.stop || nwcOut_()) return;
       try { s[1](); } catch (e) { if (e.retry || e.cap) NWC.notes.push(e.message); else NWC.notes.push(s[0] + ': ' + e.message); }
@@ -2228,7 +2735,7 @@ function checkConsolidator() {
     if (!doc) throw new Error('no doc named "' + nwiBdBase_(new Date()) + '"');
     return 'found "' + doc.getName() + '" (' + doc.getBody().getParagraphs().length + ' paragraphs); the first run reads from ' + nwcCfg_('CONSOLIDATE_FROM');
   });
-  tryIt('Brain Dump Pastes', function () { var d = nwcDocByName_('Brain Dump Pastes ' + nwiFmt_(new Date(), 'MMM yyyy')); return d ? 'found' : 'not found (pastes are then read from the pointer line only)'; });
+  tryIt('Brain Dump Pastes', function () { var d = nwcDocByName_('Brain Dump Pastes ' + nwiFmt_(new Date(), 'MMM yyyy')); return d ? 'found' : 'not found (the full text will be retried)'; });
   tryIt('Drive', function () { var f = nwcDriveList_(new Date(Date.now() - 86400000).toISOString(), true); return 'reachable; ' + f.length + ' Docs, text files, PDFs or Sheets changed in the last day' + (f.length ? ', first: "' + f[0].name + '"' : ''); });
   tryIt('Nikhil\'s World (Firestore)', function () { var c = nwiSortContext_(new Date()); return 'reachable; ' + c.practices.length + ' practices, ' + c.waiting.length + ' predictions waiting'; });
   out.push('Log sheet: ' + (nwcLogId_() ? 'set (' + nwcLogId_() + ')' : 'not made yet: run setupConsolidator()'));

@@ -46,11 +46,19 @@ function makeEnv(opts = {}) {
   const tz = () => props.TIME_ZONE || 'America/Anchorage';
 
   const mkIter = (arr) => { let i = 0; return { hasNext: () => i < arr.length, next: () => arr[i++] }; };
+  const access = rec => ({
+    getOwner: () => ({ getEmail: () => rec.owner || 'me@x.com' }),
+    getSharingAccess: () => rec.shared ? 'ANYONE_WITH_LINK' : 'PRIVATE',
+    getEditors: () => rec.editors || [], getViewers: () => rec.viewers || [],
+  });
   function folderObj(rec) {
     return {
+      ...access(rec),
       getId: () => rec.id, getName: () => rec.name, isTrashed: () => false,
       getParents: () => mkIter(rec.parent && drive.folders[rec.parent] ? [folderObj(drive.folders[rec.parent])] : []),
       getFiles: () => mkIter(Object.values(drive.files).filter(f => f.parent === rec.id).map(fileObj)),
+      getFilesByName: nm => mkIter(Object.values(drive.files).filter(f => f.parent === rec.id && f.name === nm).map(fileObj)),
+      createFile: (name, text, mime) => fileObj(addFile({ parent: rec.id, name, text, mime, size: Buffer.byteLength(text) })),
       getFolders: () => mkIter(Object.values(drive.folders).filter(f => f.parent === rec.id).map(folderObj)),
       getFoldersByName: (nm) => mkIter(Object.values(drive.folders).filter(f => f.parent === rec.id && f.name === nm).map(folderObj)),
       createFolder: (nm) => { const r = { id: 'fo' + n++, name: nm, parent: rec.id }; drive.folders[r.id] = r; return folderObj(r); },
@@ -62,7 +70,7 @@ function makeEnv(opts = {}) {
       getLastUpdated: () => rec.updated || new Date('2026-11-03T20:00:00Z'), getDescription: () => rec.desc || '',
       getDateCreated: () => rec.created || rec.updated || new Date('2026-11-03T20:00:00Z'), isTrashed: () => false,
       setDescription: (d) => { rec.desc = d; }, moveTo: (fo) => { rec.parent = fo.getId(); },
-      getOwner: () => ({ getEmail: () => rec.owner || 'me@x.com' }),
+      ...access(rec),
       getParents: () => mkIter(rec.parent && drive.folders[rec.parent] ? [folderObj(drive.folders[rec.parent])] : []),
       getBlob: () => ({ getBytes: () => Array.from(Buffer.alloc(rec.size || 0)), getDataAsString: () => String(rec.text || '') }),
       getUrl: () => 'https://drive.google.com/file/d/' + rec.id + '/view',
@@ -71,6 +79,7 @@ function makeEnv(opts = {}) {
   }
   const addFile = (rec) => { rec.id = rec.id || 'fi' + n++; rec.parent = rec.parent || 'root'; drive.files[rec.id] = rec; return rec; };
   const DriveApp = {
+    Access: { PRIVATE: 'PRIVATE' },
     getFolderById: (id) => folderObj(drive.folders[id]),
     getFoldersByName: (nm) => mkIter(Object.values(drive.folders).filter(f => f.name === nm && f.id !== 'root').map(folderObj)),
     createFolder: (nm) => { const r = { id: 'fo' + n++, name: nm, parent: 'root' }; drive.folders[r.id] = r; return folderObj(r); },
@@ -466,18 +475,18 @@ function partSort() {
     ok(joy.voice.file && joy.voice.quote.includes('Porky, Sophie'), '...and says which memo and words it came from');
     const log = env.fsVal('practice_log_2026_11_26').entries;
     const pred = log.find(e => e.practiceId === 'prediction-log');
-    ok(pred && pred.prediction === SKI_ANSWER.predictions[0].prediction && pred.before === undefined && JSON.stringify(pred.tags) === '["car"]' && pred.stepNotes[0].note === pred.prediction && pred.time === '15:45', 'Predictions: a prediction-log entry for Thursday with its step 1 note, tags, and no 0-10 he did not say');
+    ok(pred && pred.prediction === SKI_ANSWER.predictions[0].prediction && pred.before >= 0 && pred.before <= 10 && pred.est.before && JSON.stringify(pred.tags) === '["car"]' && pred.stepNotes[0].note === pred.prediction && pred.time === '15:45', 'Predictions: a prediction-log entry for Thursday with its step 1 note, tags, and an explicitly flagged before estimate');
     const reps = log.filter(e => e.practiceId === 'pause-contain-return');
     ok(reps.length === 2 && reps[0].id !== reps[1].id && reps[0].note === 'a few times in the shower', 'reps: two Pause, Contain, Return entries; a practice not in the playbook is not logged');
     const wrong = env.fsVal('practice_wrong_2026_11').entries[0];
     ok(wrong && wrong.what === SKI_ANSWER.wrong[0].what && JSON.stringify(wrong.who) === '["Corky"]' && wrong.did === '' && wrong.part === '' && env.fsVal('practice_wrong_2026_11').month === '2026_11', 'Went wrong: a new month doc with the entry');
     const old = env.fsVal('practice_log_2026_11_24').entries.find(e => e.id === 'e_wait1');
-    ok(old.outcome === 'I skied and enjoyed it' && old.result === "didn't" && old.edits.length === 2 && old.stepNotes.map(s => s.step).join() === '1,3,4' && old.before === 3, 'outcome: the waiting prediction gets what happened and the result, with edits, like "Add what happened"');
+    ok(old.outcome === 'I skied and enjoyed it' && old.result === "didn't" && old.edits.some(x => x.field === 'outcome') && old.edits.some(x => x.field === 'result') && old.est.after && old.outcomeBd && old.outcomeAt && old.stepNotes.map(s => s.step).join() === '1,3,4' && old.before === 3, 'outcome: the waiting prediction gets what happened and the result, with edits, like "Add what happened"');
     const caps = env.fsVal('dump_captures_2026_11').entries.filter(c => c.id !== 'd_old');
     eq(caps.map(c => c.tag), ['joy:', 'wrong:', 'predict:', 'predict outcome:'], 'Brain Dump lines: one capture each for the joy, Went wrong, prediction and outcome');
     // Dec 2 (his Dec 1 feedback): the NW Inbox writes these lines into the Brain Dump itself (BdSend.gs); until then they waited for a device.
     ok(caps.every(c => c.status === 'sent' && c.dev === 'NW Inbox' && Array.isArray(c.sentParas) && c.day === '2026-11-26' && c.at === '2026-11-27T00:45:00.000Z'), '...written into the Brain Dump by the NW Inbox itself, for Thursday (no device needed)');
-    eq(caps.map(c => c.text), ['making the garlic bread and just laughing together, Corky, Sophie and I in the kitchen · with Corky, Sophie', 'I left the bathroom window open and Corky yelled at me about it · with: Corky', SKI_ANSWER.predictions[0].prediction, "I skied and enjoyed it (didn't)"], "...in the app's own line shapes");
+    eq(caps.map(c => c.text), ['making the garlic bread and just laughing together, Corky, Sophie and I in the kitchen · with Corky, Sophie', 'I left the bathroom window open and Corky yelled at me about it · with: Corky', SKI_ANSWER.predictions[0].prediction, "I skied and enjoyed it (didn't) · result guessed"], "...in the app's own line shapes");
     ok(joy.bd === caps[0].id && pred.bd === caps[2].id && wrong.bd === caps[1].id, 'each entry points to its line (bd), as in the app');
     eq(sortedLines(env), ["(sorted into Nikhil's World: Joys 1 · Predictions 1 · Prediction outcomes 1 · Went wrong 1 · Pause, Contain, Return (for a cascade) ×2; left out 1 (its words were not in the memo))"], 'one line under the memo says what was filed and what was left out (a joy whose words are not in the memo)');
     const auto = env.auto(), at = auto.findIndex(x => /^\(sorted into/.test(x));
@@ -1891,14 +1900,14 @@ function partDec12Lines() {
     env.sortAnswer = {
       joys: [],
       predictions: [{ prediction: 'the car will not start tomorrow', before: 7, tags: [], quote: 'I think the car will not start tomorrow, like a seven' }],
-      outcomes: [{ prediction_id: 'e_wait1', outcome: 'I made the sun window', result: "didn't", after: 3, consequence: 'I had to rush lunch', consequence_bad: 4, quote: 'I did make the sun window for skiing, after was a three' }],
+      outcomes: [{ prediction_id: 'e_wait1', outcome: 'I did make the sun window for skiing', result: "didn't", after: 3, consequence: 'I had to rush lunch', consequence_bad: 4, quote: 'I did make the sun window for skiing, after was a three, I had to rush lunch, how bad four' }],
       wrong: [{ what: 'I left the bathroom window open', did: 'closed it', who: ['Corky'], part: 'not checking before I left', quote: 'I left the bathroom window open and Corky yelled, the part was not checking' }],
       reps: [],
     };
-    env.addAudio('20261126 154500-AB12.m4a', 'I think the car will not start tomorrow, like a seven. I did make the sun window for skiing, after was a three, I had to rush lunch. I left the bathroom window open and Corky yelled, the part was not checking before I left.', 60);
+    env.addAudio('20261126 154500-AB12.m4a', 'I think the car will not start tomorrow, like a seven. I did make the sun window for skiing, after was a three, I had to rush lunch, how bad four. I left the bathroom window open and Corky yelled, the part was not checking before I left.', 60);
     env.twoRuns();
     eq(caps(env).sort(), [
-      "predict outcome: I made the sun window (didn't) · after: 3/10 · because of it: I had to rush lunch (how bad 4/10)",
+      "predict outcome: I did make the sun window for skiing (didn't) · result guessed · after: 3/10 · because of it: I had to rush lunch (how bad 4/10)",
       'predict: the car will not start tomorrow · how sure or bad: 7/10',
       'wrong: I left the bathroom window open · did: closed it · with: Corky · which part: not checking before I left',
     ], 'predict "how sure or bad", outcome "after" and "because of it … (how bad)", wrong "which part"');
@@ -1914,14 +1923,14 @@ function partDec12Lines() {
     env.sortAnswer = {
       joys: [],
       predictions: [{ prediction: 'the car will not start tomorrow', before: null, tags: [], quote: 'I think the car will not start tomorrow' }],
-      outcomes: [{ prediction_id: 'e_wait1', outcome: 'I made the sun window', result: '', after: null, consequence: '', consequence_bad: 5, quote: 'I did make the sun window for skiing' }],
+      outcomes: [{ prediction_id: 'e_wait1', outcome: 'I did make the sun window for skiing', result: '', after: null, consequence: '', consequence_bad: 5, quote: 'I did make the sun window for skiing, how bad five' }],
       wrong: [{ what: 'I left the bathroom window open', did: '', who: [], part: '', quote: 'I left the bathroom window open and Corky yelled' }],
       reps: [],
     };
-    env.addAudio('20261126 154500-AB12.m4a', 'I think the car will not start tomorrow. I did make the sun window for skiing. I left the bathroom window open and Corky yelled.', 60);
+    env.addAudio('20261126 154500-AB12.m4a', 'I think the car will not start tomorrow. I did make the sun window for skiing, how bad five. I left the bathroom window open and Corky yelled.', 60);
     env.twoRuns();
     eq(caps(env).sort(), [
-      'predict outcome: I made the sun window · because of it: (how bad 5/10)',
+      'predict outcome: I did make the sun window for skiing (partly) · result guessed · because of it: (how bad 5/10)',
       'predict: the car will not start tomorrow',
       'wrong: I left the bathroom window open',
     ], 'a part not given is left out, with its separator (how bad alone when only it was given)');

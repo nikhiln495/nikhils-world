@@ -477,7 +477,7 @@ t('DR1 (Dec 12). Proof: a dry run writes nothing outside its own log sheet, for 
   env.fsPut('practice_log_2026_11_28', { date: '2026-11-28', entries: [{ id: 'e_ticket', time: '09:00', practiceId: 'prediction-log', prediction: 'I will probably get a parking ticket' }] });
   env.setBd([{ h: TODAY }, "no ticket fortunately, all fine (from Nikhil's World, 12:00 PM)", "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)", "the dentist says to book the dentist for after the 15th (from Nikhil's World, 12:06 PM)"]);
   env.addMail({ id: 'k1', from: 'Nikhil <me@x.com>', subject: 'Sunday', body: 'We laughed so hard in the kitchen making garlic bread. I left the stove on though and Sam yelled. I did the Pause, Contain, Return twice at the store.' });
-  env.addMail({ id: 'k2', body: 'Please call the plumber about the sink. Dinner at the lodge on Dec 3 at 6:30 PM. The trail map is at the club site. I am afraid the car will not start tomorrow. We won the trivia night, it went great.' });
+  env.addMail({ id: 'k2', from: 'Nikhil <me@x.com>', body: 'Please call the plumber about the sink. Dinner at the lodge on Dec 3 at 6:30 PM. The trail map is at the club site. I am afraid the car will not start tomorrow. We won the trivia night, it went great.' });
   env.addFile({ id: 'dk1', name: 'Notes', mime: DOC, updated: new Date(Date.parse(NOW) - 300000), parent: 'root' });
   env.docs.dk1 = { id: 'dk1', name: 'Notes', children: [{ text: 'Remember to renew the parking permit.', heading: 'NORMAL', attrs: {} }] };
   env.docs.dk1.children.forEach(c => { c.doc = env.docs.dk1; });

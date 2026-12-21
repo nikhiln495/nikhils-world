@@ -73,6 +73,12 @@ const steps = [
   ['Predictions: went better, editable ratings, Brain Dump lines', ['pred-dump-test.js']],
   ['Dec 12 build: shorter edits, one task per paste, Wins tab, done marks, waking entries', ['dec12-test.js', 'all']],
   ['Dec 18 build: app entries sent by the NW Inbox, no line twice, the newest Brain Dump part', ['dec18-test.js', 'all']],
+  ['prediction guesses, evidence and calibration', ['pred-logic-test.js']],
+  ['predictions and outcomes in Brain Dump and chats', ['pred-detection-test.js']],
+  ['predictions in app entries', ['pred-app-source-test.js']],
+  ['prediction backups and conditional saves', ['pred-storage-test.js']],
+  ['prediction replay, existing entries and voice', ['pred-integration-test.js']],
+  ['prediction audit and corrections', ['pred-audit-test.js']],
 ];
 const results = [];
 const html = fs.readFileSync(path.join(dir, '..', 'index.html'), 'utf8');

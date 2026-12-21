@@ -105,8 +105,8 @@ without me having to go in and do it all over again manually." And Nov 27: "it j
   only: the finished transcript, never the audio, so it does not count against the transcription minutes. A few thousand
   tokens per memo.
 - **What it files, like the app:** joys → `practice:joy:<YYYY_MM>`; predictions → `practice:log:<day>` (`prediction-log`,
-  step 1 note, tags, a 0-10 only if he said one); what happened to a prediction still waiting (last 14 days) → that entry's
-  `outcome`, `result`, `after`, with `edits`; Went wrong → `practice:wrong:<YYYY_MM>`; practice reps he says he did →
+  step 1 note, tags, a 0–10 score marked when guessed). What happened to a prediction still waiting → that entry's
+  `outcome`, `result`, `after`, `wentBetter`, `outcomeAt`, `outcomeBd` and `edits`. Went wrong → `practice:wrong:<YYYY_MM>`; practice reps he says he did →
   `practice:log:<day>`, one entry per rep (a range like "two or three" logs the smaller number). Each joy, prediction, outcome
   and Went wrong entry gets its Brain Dump line through `dump:captures` (status `device`, no `dev`), so the next device that
   opens the app writes it under the memo's day, exactly as for something typed in the app. Tasks, questions and other notes
@@ -221,8 +221,8 @@ What to look for if it goes wrong:
 ## Nov 29, 2026: the Consolidator (Consolidate.gs)
 
 One more file in the same NW Inbox project. Once an hour it looks at what is new in your Google account, pulls out tasks, updates, wins,
-predictions and so on, and puts each where it belongs, so nothing is missed and you stop relaying things by hand. The voice memo
-pipeline is not changed: voice memos are still filed by `Sort.gs`.
+predictions and so on, and puts each where it belongs, so nothing is missed and you stop relaying things by hand. Voice memos still go through `Sort.gs`.
+See [Self-completing predictions](#self-completing-predictions) for the shared behavior and upgrade steps.
 
 **It starts in dry run.** `CONSOLIDATE_DRY_RUN` is `true` until you set it to `false`. In a dry run the only thing it writes is its
 own log sheet: each row says what it *would* have done and where. Nothing goes to the Ledger, the Brain Dump or Nikhil's World.
@@ -305,6 +305,7 @@ or a Drive folder and point the same way, it adds a row to Learned_Rules, and th
 |---|---|---|
 | `CONSOLIDATE_ENABLED` | `true` | `false` makes the hourly run do nothing |
 | `CONSOLIDATE_DRY_RUN` | `true` | `false` lets it write. Set it after you have read the first log |
+| `CONSOLIDATE_PREDICTION_DAY` | unset | optional local date `YYYY_MM_DD` for a prediction-only recheck of older evidence |
 | `CONSOLIDATE_FROM` | `2026-11-16` | first day read from the Brain Dump and Gmail. Drive starts from its baseline |
 | `CONSOLIDATE_MODEL` | `SORT_MODEL` (the model `Sort.gs` uses) | the Gemini model |
 | `CONSOLIDATE_DAILY_MAX` | `300` | model calls a day |
@@ -716,3 +717,65 @@ wait one minute and run step 2 again (2 minutes).
 
 To turn the new parts off: Script Property `BD_NEW_DOCS` = `false`. To stop the NW Inbox sending any Brain Dump lines:
 `BD_SEND_ENABLED` = `false` (the app sends them, as before).
+
+## Self-completing predictions
+
+A win can also contain a fear. A later entry can answer it even if the reply never repeats the prediction.
+The existing hourly consolidator and voice timer share the same prediction helpers. There is no new service, trigger or sign-in.
+
+### What gets recorded
+
+- New Brain Dump paragraphs, including typed app captures, are checked even inside other kinds of entries. Imported chats
+  contribute the user's turns, including replies quoted there. Assistant turns, generated summaries, private and confidential
+  entries, and the system's own prediction lines stay out. Work items stay out of the app.
+- The consolidator also checks the last seven local days of personal app notes, unlinked joys, wins, Went wrong and practice
+  notes. It sends only eligible text to the existing extraction service, up to eight additional requests per run. Gmail and
+  Drive follow their existing filters. Only an owned source can supply a prediction. A message received can supply its outcome.
+- Each prediction keeps the matching wording. The same app capture or voice recording may contain multiple predictions.
+  A changed capture that might repeat a previous prediction goes to the check list. One earlier open prediction must be
+  identifiable for an outcome. A conflicting result, an ambiguous target or a hypothetical reply stays open for review.
+- Before and after scores use explicit ratings where available. Otherwise wording, related tags, people, previous personal
+  scores and corrections inform a guess. Rating history stays local to the script. The lookback includes the most recent
+  14 days and up to 24 earlier dates known to contain predictions. Each run discovers up to three older days back to
+  `CONSOLIDATE_FROM`. Only dates go in `CONSOLIDATE_PREDICTION_DATES`. Scores are read again from the original entries.
+- Each run can fill gaps in up to 12 existing entries from the last 14 days or a selected day. It respects zero, confirmed
+  values, deliberate clears, earlier notes and old guided steps. A new outcome uses a separate linked capture. An edit
+  never needs to replace the original conversation or win. Without evidence the prediction stays open.
+- Open **Practice → Predictions → Review guesses** to confirm or edit each field. Today shows new and completed counts.
+  **How close were the guesses?** shows the mean absolute gap and the direction of the error, overall and by review month.
+  Confirmations count as zero, and cleared, undone or conflicting reviews do not count.
+
+### Updating an existing NW Inbox project
+
+These are time estimates for a project already running the consolidator. The GitHub deployment updates the app only.
+Install after the app can display guessed fields. Use the signed-in project owner and keep the live version if it has
+newer changes. Compare the relevant differences first.
+
+1. **Save the existing source and settings privately (2–4 minutes).** Check the current triggers and pending dry-run
+   rows. In Project Settings → Script Properties set `CONSOLIDATE_DRY_RUN` to `true`. Record its previous value.
+2. **Update the two scripts (4–8 minutes).** Apply changes in `tools/inbox/Sort.gs` first and then `tools/inbox/Consolidate.gs`.
+   Keep later live changes, the existing manifest, triggers and properties. Save and reopen both files. No setup routine
+   or web-app redeployment is needed. The existing Drive and account email scopes allow owner-only backups.
+3. **Check access (1–2 minutes).** Run `checkConsolidator` and confirm the log says dry run. Run `checkVoiceSorting`.
+   Do not copy private file IDs or the execution log into a public issue.
+4. **Preview (2–5 minutes).** Run `consolidateNow` once. Review `prediction`, `outcome` and `check` rows in the private
+   NW Consolidator log. Dry runs only update the consolidator's log and state. A mixed voice memo with a prediction
+   stays queued with a preview in the voice log until live filing resumes. Transcription continues independently.
+   For a previously scanned day, set `CONSOLIDATE_PREDICTION_DAY` to its local date as `YYYY_MM_DD`. The additional
+   pass only considers predictions and outcomes in that day's Brain Dump parts, in up to eight batches per run.
+   Use the date of the source, then the later reply date if needed. Remove the property after the preview is complete.
+   If the selected day is older than 14 days, keep the property through the first live run to fill that day's existing entries.
+5. **Activate and verify (2–5 minutes).** Check the full queue before setting `CONSOLIDATE_DRY_RUN` to `false`.
+   This enables all pending consolidator work, including unrelated items. Run `consolidateNow` or let the hourly trigger
+   run. After the first change to an existing prediction document, verify the private Drive backup and inspect the
+   entry in the app. A second run with unchanged sources should make no additional predictions or outcome lines.
+
+The script creates **NW Inbox prediction backups** in My Drive and saves its ID in `PREDICTION_BACKUP_FOLDER_ID`.
+Each existing document that changes a prediction or linked line is copied and read back before a version-checked write.
+A shared folder, unreadable backup or unsupported document stops that write. The script reads the saved document back.
+A new document is created only if absent. Keep the folder private and watch its storage usage. The app makes separate
+on-device backups for its own prediction edits, described in [DATA-FORMAT.md](DATA-FORMAT.md).
+
+To pause, return to dry run. To revert the code, restore the previous pair of scripts together. Keep the log, backups,
+and entries. Restore individual values through the app using the saved history. Never replace a whole practice day
+with an older copy over subsequent edits.

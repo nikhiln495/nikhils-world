@@ -36,7 +36,13 @@ function env() {
     hashOf: value => require('crypto').createHash('sha256').update(value).digest('hex'),
     ready: async () => {}, sanitiseKey: k => k.replace(/[:/\.#$\[\]]/g, '_'),
     serial: async (_id, fn) => fn(), isOffline: () => state.offline, inQueue: () => state.queued,
-    ref: docId => docId, timed: async promise => promise,
+    ref: docId => ({ id: docId, get: async options => {
+      assert.equal(options.source, 'server');
+      assert.equal(state.txActive, false);
+      calls.push({ kind: 'verify', id: docId });
+      const fields = docs.get(docId);
+      return { exists: fields !== undefined, data: () => clone(fields) };
+    } }), timed: async promise => promise,
     del: docId => {
       assert.equal(state.txActive, false, 'old pieces may only be removed after commit');
       assert(!((docs.get(id).split || {}).pieces || []).includes(docId), 'a current piece must never be removed');
@@ -52,13 +58,13 @@ function env() {
         state.attempts++;
         const reads = new Map(), writes = [];
         const tx = {
-          get: async docId => {
+          get: async ({ id: docId }) => {
             assert.equal(writes.length, 0, 'every transaction read must precede every write');
             calls.push({ kind: 'get', id: docId }); reads.set(docId, versions.get(docId) || 0);
             const value = docs.get(docId);
             return { exists: value !== undefined, data: () => clone(value) };
           },
-          set: (docId, fields) => { calls.push({ kind: 'set', id: docId }); writes.push({ id: docId, fields: clone(fields) }); },
+          set: ({ id: docId }, fields) => { calls.push({ kind: 'set', id: docId }); writes.push({ id: docId, fields: clone(fields) }); },
         };
         await callback(tx);
         if (state.afterAttempt) await state.afterAttempt({ attempt, reads, writes });
@@ -287,7 +293,8 @@ test('ordinary capture save failures propagate for offline queueing without unsa
   assert.equal(bad.calls.filter(c => c.kind === 'set').length, 0); assert.equal(bad.cache.size, 0);
 });
 
-(async () => {
+if (require.main !== module) module.exports = { env };
+else (async () => {
   let passed = 0, failed = 0;
   for (const t of tests) {
     try { await t.run(); passed++; console.log('  ✓ ' + t.name); }
