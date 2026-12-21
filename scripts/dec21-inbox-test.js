@@ -185,6 +185,44 @@ test('a row whose Brain Dump doc is not read yet waits for the next part when th
   assert.equal(new Set(env.tab('Replay_Preview').map(r => r['Log row'])).size, 2);
 });
 
+test('what the replay rows need from a Brain Dump doc is kept between runs, and read again once the doc changes (the Nov doc took 4 min)', () => {
+  const env = cEnv({ dry: true }).setup();
+  const a = item({ kind: 'win', confidence: 0.9, quote: 'I finally fixed the bike chain myself', what: 'I finally fixed the bike chain myself' });
+  const b = item({ kind: 'win', confidence: 0.9, quote: 'I cooked dinner for the whole family tonight', what: 'I cooked dinner for the whole family tonight' });
+  sayAll(env, [a, b]);
+  env.setBd([{ h: DAY }, "TEST I finally fixed the bike chain myself (from Nikhil's World, 9:00 AM)",
+    "TEST I cooked dinner for the whole family tonight (from Nikhil's World, 9:30 AM)"]);
+  env.go();
+  const store = {}, puts = [];
+  env.ctx.CacheService = { getScriptCache: () => ({
+    get: (k) => (k in store ? store[k] : null),
+    getAll: (ks) => { const o = {}; ks.forEach(k => { if (k in store) o[k] = store[k]; }); return o; },
+    putAll: (o, s) => { puts.push(s); Object.assign(store, o); } }) };
+  let updated = 1000, opened = 0;
+  const getFile = env.ctx.DriveApp.getFileById, open = env.ctx.DocumentApp.openById;
+  env.ctx.DriveApp.getFileById = (id) => { try { const f = getFile(id); if (f) return Object.assign({}, f, { getLastUpdated: () => new Date(updated) }); } catch (e) {} return { getLastUpdated: () => new Date(updated) }; };
+  env.ctx.DocumentApp.openById = function (id) { opened++; return open.apply(this, arguments); };
+  const first = env.run('previewReplay');
+  assert.ok(/all parts|2 dry-run/.test(String(first)), first);
+  const firstOpens = opened;
+  assert.ok(firstOpens >= 1, 'the first run reads the doc');
+  assert.ok(puts.length >= 1 && puts.every(s => s > 0 && s <= 21600), 'the kept copy expires within the cache limit');
+  assert.ok(Object.values(store).every(v => String(v).length <= 24000), 'each cached piece is under the size limit');
+  const kept = Object.keys(store).filter(k => /^nwc-ev:[^:]+:\d+$/.test(k)).map(k => store[k]).join('');
+  assert.ok(kept.includes('bike chain'), 'the kept copy holds the lines the rows rest on');
+  opened = 0;
+  const second = env.run('previewReplay');
+  assert.equal(opened, 0, 'a later run decides from the kept copy without reading the doc → ' + second);
+  assert.equal(env.tab('Replay_Preview').filter(r => r['Would be'] === 'would file').length, 2, 'both rows still decided the same way');
+  updated = 2000; opened = 0;
+  env.run('previewReplay');
+  assert.ok(opened >= 1, 'an edit to the doc means it is read again');
+  for (const k of Object.keys(store)) if (/^nwc-ev:[^:]+$/.test(k)) store[k] = JSON.stringify({ stamp: '2000', n: 9 });
+  opened = 0;
+  env.run('previewReplay');
+  assert.ok(opened >= 1, 'a kept copy with a missing piece is not used');
+});
+
 test('a row that waits for its Brain Dump doc does not stop the rows after it whose doc is read (the backlog switches docs)', () => {
   const env = cEnv({ dry: true }).setup();
   const a = item({ kind: 'win', confidence: 0.9, quote: 'I finally fixed the bike chain myself', what: 'I finally fixed the bike chain myself' });

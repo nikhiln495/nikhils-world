@@ -3519,19 +3519,58 @@ function nwcBdMarkers_(doc, lines, days) {
     return named || receipts[i] || unmarked;
   };
 }
+// Dec 21, 2026: reading the Nov Brain Dump for nwcOldEvidence_ took about 4 minutes in the live script, and every part of the preview
+// (and every live replay run) read it again, so a part decided 1 or 2 rows. What the replay rows need from a doc (NWC.bdNeed: the line
+// hashes of the dry-run rows waiting, set by nwcReplay_) is now kept in the script cache for NWC_EVIDENCE_KEEP_S, under the doc's
+// Drive last-updated time: an edit to the doc, a line not in the kept copy, or an unreadable cache means the doc is read again.
+var NWC_EVIDENCE_KEEP_S = 3 * 3600, NWC_EVIDENCE_CHUNK = 24000;
+function nwcEvidenceStamp_(id) {
+  try { return String(DriveApp.getFileById(id).getLastUpdated().getTime()); } catch (e) { return ''; }
+}
+function nwcEvidenceKeep_(id, evidence) {
+  if (!NWC.bdNeed) return;
+  try {
+    var stamp = nwcEvidenceStamp_(id); if (!stamp) return;
+    var ev = {}; Object.keys(NWC.bdNeed).forEach(function (k) { if (evidence[k]) ev[k] = evidence[k]; });
+    var json = JSON.stringify({ need: NWC.bdNeed, ev: ev }), parts = {}, n = 0;
+    for (var i = 0; i < json.length; i += NWC_EVIDENCE_CHUNK) parts['nwc-ev:' + id + ':' + n++] = json.slice(i, i + NWC_EVIDENCE_CHUNK);
+    parts['nwc-ev:' + id] = JSON.stringify({ stamp: stamp, n: n });
+    CacheService.getScriptCache().putAll(parts, NWC_EVIDENCE_KEEP_S);
+  } catch (e) { NWC.notes.push('evidence of ' + id + ' not kept: ' + e.message); }
+}
+// Fills NWC.bdEvidence[id] from the kept copy when it is current and covers every line waiting; returns whether it did.
+function nwcEvidenceLoad_(id) {
+  var cache = NWC.bdEvidence || (NWC.bdEvidence = Object.create(null));
+  if (cache[id]) return true;
+  if (!NWC.bdNeed) return false;
+  try {
+    var c = CacheService.getScriptCache(), head = JSON.parse(c.get('nwc-ev:' + id) || 'null');
+    if (!head || !head.n || head.stamp !== nwcEvidenceStamp_(id)) return false;
+    var keys = []; for (var i = 0; i < head.n; i++) keys.push('nwc-ev:' + id + ':' + i);
+    var got = c.getAll(keys), json = '';
+    for (var j = 0; j < keys.length; j++) { if (got[keys[j]] == null) return false; json += got[keys[j]]; }
+    var kept = JSON.parse(json);
+    if (Object.keys(NWC.bdNeed).some(function (k) { return !kept.need[k]; })) return false;
+    cache[id] = { ev: kept.ev, partial: kept.need };
+    return true;
+  } catch (e) { return false; }
+}
 // Check older plans against their source before automatic replay. Explicit user corrections are separate.
 function nwcOldEvidence_(u, it) {
   var id = (u.srcId || '').slice(3), h = (u.idBase || '').split(':')[1];
   if (!id || !h) return false;
-  var cache = NWC.bdEvidence || (NWC.bdEvidence = Object.create(null));
+  var cache = NWC.bdEvidence || (NWC.bdEvidence = Object.create(null)), key = h.split('#')[0];
+  if (cache[id] && cache[id].partial && !cache[id].partial[key]) cache[id] = null; // the kept copy does not cover this line
+  if (!cache[id]) nwcEvidenceLoad_(id);
   if (!cache[id]) {
     var evidence = Object.create(null), doc = DocumentApp.openById(id);
     nwcBdScan_(doc, doc.getBody().getParagraphs(), function (raw, key, day, text, at, mark) {
       if (!mark.ours && !mark.blocked && !nwcPrivateLine_(text)) evidence[key] = { text: text, day: day, origin: mark.origin, work: mark.work, duetAt: at, stamp: mark.stamp, h: key };
     });
-    cache[id] = evidence;
+    cache[id] = { ev: evidence };
+    nwcEvidenceKeep_(id, evidence);
   }
-  var match = cache[id][h.split('#')[0]];
+  var match = cache[id].ev[key];
   if (!match) return false;
   if (u.appOrigin && (!match.origin || u.appOrigin.captureId !== match.origin.captureId || u.appOrigin.revision !== match.origin.revision)) return false;
   var pointer = NWC_PASTE_RE.exec(match.text.trim());
@@ -5083,6 +5122,8 @@ function nwcReplay_(opts) {
   var seen = opts.seen || {}, used = 0, waiting = 0, after = Number(opts.after) || 0, skip = {};
   (opts.skip || []).forEach(function (n) { skip[n] = 1; });
   NWC.replayLast = after; NWC.replaySeen = seen; NWC.replayLeft = 0; NWC.replaySkip = [];
+  NWC.bdNeed = Object.create(null); // the Brain Dump lines the waiting rows rest on (nwcEvidenceKeep_)
+  NWC.logRows.forEach(function (r) { var m = r.Status === 'dry-run' && /^bd:([^:#]+)/.exec(String(r.Item_Id)); if (m) NWC.bdNeed[m[1]] = 1; });
   var note = function (r, status, went) { if (preview) out.push([r.row, r.Item_Id, r.Kind, status, String(went || '').slice(0, 400), nwcClip_(r.Quote, 120)]); };
   NWC.logRows.filter(function (r) { return r.Status === 'dry-run' && !r.Correct_To && (r.row > after || skip[r.row]); }).forEach(function (r) {
     if (nwcOut_() || NWC.stop) { NWC.replayLeft++; if (r.row <= NWC.replayLast) NWC.replaySkip.push(r.row); return; }
@@ -5113,7 +5154,7 @@ function nwcReplay_(opts) {
       res = { status: 'check', went: '', note: 'these words read as someone talking to you (a pasted reply?); Correct_To "my words" files them as yours' };
     else {
       var docId = u.srcKey === 'braindump' && !u.otherChat ? String(u.srcId || '').slice(3) : '';
-      if (docId && !(NWC.bdEvidence && NWC.bdEvidence[docId]) && NWC_DEADLINE && Date.now() > NWC_DEADLINE - NWC_SCAN_ROOM_MS) {
+      if (docId && !nwcEvidenceLoad_(docId) && NWC_DEADLINE && Date.now() > NWC_DEADLINE - NWC_SCAN_ROOM_MS) {
         // No time to read its doc: this row waits for the next part (or run), and the rows after it go on (Dec 21, 2026: stopping
         // every row behind it left about 20 rows a part, because the backlog switches between Brain Dump docs).
         used--; NWC.replayLeft++; NWC.replaySkip.push(r.row); return;
