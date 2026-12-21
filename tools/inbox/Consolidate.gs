@@ -3117,6 +3117,7 @@ function nwcRecall_(u, items) {
 // 'Re the quote "<Claude's words>": <his reply>', several in one paragraph at times. The quoted words are context, never his own: an
 // item made from them alone is not filed. An item from his reply keeps the quoted words (replyTo) wherever it goes: the Ledger comment,
 // the app entry's words and its consolidator note, and the log.
+var NWC_RUN_ADDRESSED_CHECK = true; // false only in tests that make dry-run rows the way runs before Dec 22, 2026 did
 var NWC_REPLY_RE = /Re the quote\s+["“]([\s\S]*?)["”]\s*:\s*/gi;
 function nwcReplies_(text) {
   var t = String(text || ''), out = [], m;
@@ -3245,7 +3246,7 @@ function nwcHandleUnit_(u) {
     }
     // Dec 22, 2026: the check the replay makes (nwcAddressedToHim_) also holds for a typed Brain Dump line read now: about 240 older
     // typed lines are answers he pasted from Claude ("your sleep is the problem…"). His own turns in a chat and his replies are his.
-    if (v.srcKey === 'braindump' && !v.otherChat && !v.chatTurn && !it.replyTo && nwcAddressedToHim_(it)) {
+    if (NWC_RUN_ADDRESSED_CHECK && v.srcKey === 'braindump' && !v.otherChat && !v.chatTurn && !it.replyTo && nwcAddressedToHim_(it)) {
       var aid = nwcItemId_(v, it);
       if (!NWC.ids[aid]) nwcLogRow_(v, it, { status: 'check', went: '', note: 'these words read as someone talking to you (a pasted reply?); Correct_To "my words" files them as yours', id: aid, plan: { it: it, u: nwcUnitPlan_(v), where: null } });
       return;

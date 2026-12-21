@@ -95,6 +95,7 @@ test('a worry: line typed in the Doc becomes one worry the app can mark addresse
 
 test('previewReplay writes only its tab; duplicates and an assistant offer are flagged; live replay goes in batches', () => {
   const env = cEnv({ dry: true }).setup();
+  env.ctx.NWC_RUN_ADDRESSED_CHECK = false; // dry-run rows as runs before Dec 22, 2026 made them (a run now checks the offer at once)
   const win = item({ kind: 'win', confidence: 0.9, quote: 'I finally fixed the bike chain myself', what: 'I finally fixed the bike chain myself' });
   const offer = item({ kind: 'task', confidence: 0.9, quote: "share the receipt and I'll figure out the refund and draft whatever you need", title: 'Share the receipt', steps: [{ action: 'Share the receipt' }] });
   sayAll(env, [win, offer]);
@@ -129,6 +130,7 @@ test('previewReplay writes only its tab; duplicates and an assistant offer are f
 
 test('previewReplay of a long backlog goes in parts: the next run continues, adds to the tab and still names a copy', () => {
   const env = cEnv({ dry: true }).setup();
+  env.ctx.NWC_RUN_ADDRESSED_CHECK = false; // dry-run rows as runs before Dec 22, 2026 made them
   const win = item({ kind: 'win', confidence: 0.9, quote: 'I finally fixed the bike chain myself', what: 'I finally fixed the bike chain myself' });
   const offer = item({ kind: 'task', confidence: 0.9, quote: "share the receipt and I'll figure out the refund and draft whatever you need", title: 'Share the receipt', steps: [{ action: 'Share the receipt' }] });
   sayAll(env, [win, offer]);
