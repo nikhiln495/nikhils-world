@@ -7,7 +7,7 @@
 // Each joy, prediction, outcome and Went wrong entry also gets its Brain Dump line the way the app makes one: a capture in
 // dump:captures:<YYYY_MM> with status "device" and no dev, so the next device that opens the app writes it into the Brain
 // Dump under the memo's day (docs/DATA-FORMAT.md, "Brain Dump captures"). The memo itself is already in the Brain Dump.
-// Tasks, questions and other notes are not filed here: they are in the Brain Dump with the memo, where the Ledger sorter reads.
+// The hourly consolidator reads additional categories from the verified recording, never its Brain Dump pointer.
 //
 // Who reads the memo: Gemini on Vertex AI (text only, the finished transcript; no audio, so it does not count against the
 // transcription minutes). Every item must quote the memo's own words; an item whose words are not in the memo is left out.
@@ -666,6 +666,11 @@ function nwiSortOne_(key, it, manual, strict) {
   var out = asked.out;
   // A late part: only the items whose words are in the late part (the rest were filed, or left out, when the recording was sorted).
   if (late.length) out = nwiSortOnlyFrom_(out, nwiSortText_(lateBlocks), nwiSortText_(earlyBlocks), text);
+  // Stage before filing so a failed queue save keeps the original sort pending. During the
+  // Apps Script paste sequence the old consolidator has no voice step and must not opt in.
+  if (typeof NWC_VOICE_FACETS !== 'undefined' && NWC_VOICE_FACETS && !it.ready && !missing &&
+      nwiProp_('CONSOLIDATE_LOG_SHEET_ID') && nwiProp_('CONSOLIDATE_ENABLED') !== 'false')
+    nwiVoiceStage_(key, it, found, !!input);
   var filed = nwiSortFile_(out, text, when, ctx, key, it.ids[0]);
   if (filed.preview) return { wait: true, waitWhy: filed.preview };
   var line = nwiSortSummary_(filed);
@@ -674,6 +679,158 @@ function nwiSortOne_(key, it, manual, strict) {
   var u = asked.usage || {};
   if (!/^\(sorted into Nikhil's World: nothing to file\)$/.test(line)) nwiLog_(key, '', u.promptTokenCount || '', u.candidatesTokenCount || '', 'sort: ' + line);
   return { done: true, found: got };
+}
+
+// ── Additional voice categories. The sorter and consolidator run under the same script lock. ──
+var NWI_VOICE_EXTRA = ['task', 'task_update', 'done', 'worry', 'challenge', 'win', 'event', 'reminder', 'note'];
+function nwiVoiceAllows_(u, kind) {
+  return !!u.voiceOrigin && NWI_VOICE_EXTRA.indexOf(kind) >= 0;
+}
+function nwiVoiceEvidence_(u, it) {
+  var compact = function (s) { return String(s || '').replace(/\s+/g, ' ').trim(); };
+  var q = compact(it.quote);
+  if (!q) return false;
+  var span = new RegExp('(?:^|[^\\p{L}\\p{N}])' + q.replace(/[.*+?^{}$()|[\]\\]/g, '\\$&') + '(?![\\p{L}\\p{N}])', 'u');
+  return span.test(compact(u.text)) && !span.test(compact(u.voiceEarlier));
+}
+function nwiVoiceSource_(o) { return 'voice:' + nwiSortHash_(o.ids[0]).slice(0, 24); }
+
+// Inspect every part before removing other speakers. A personal tag in one section never
+// overrides a work/private route in another. In a conversation only explicit Nikhil turns count.
+function nwiVoiceBody_(o, found) {
+  var parts = [], labelled = false, original = [];
+  var speaker = function (s) {
+    var m = /^(?:\[[^\]]*\]\s*)*([\p{L}][\p{L}.'’-]*(?: [\p{L}\d.'’-]+){0,2}):\s*/u.exec(s);
+    return m && NWI_TAGS.concat(['worry', 'win', 'challenge', 'reminder', 'event']).indexOf(m[1].toLowerCase()) < 0 ? m : null;
+  };
+  for (var i = 0; i < o.ids.length; i++) {
+    var block = found[o.ids[i]], spoken = nwiRecWords_(block);
+    if (!spoken || nwiFailedSections_(block.text)) return null;
+    var header = block.text.split(/[\n\r\u000b]/)[0], num = /\bpart (\d+)(?: of (\d+))?/.exec(header);
+    if ((!i && !/^\(voice memo, /.test(header)) || (num && (+num[1] !== i + 1 || +num[2] > o.ids.length))) return null;
+    var sections = block.text.replace(/\u000b/g, '\n').match(/^\[Section \d+\/\d+/gm) || [];
+    if (sections.some(function (s, j) { return s !== '[Section ' + (j + 1) + '/' + sections.length; })) return null;
+    var lines = nwiBackfillLines_(block.text);
+    if (nwcWorkText_(lines.join('\n')) || lines.some(function (line) {
+      var m = speaker(line), words = (m ? line.slice(m[0].length) : line)
+        .replace(/^(?:(?:task|note|life|worry|done|wins|joy|challenge|reminder|event)\s*:\s*)+/i, '');
+      return /^(?:private|work|confidential)\b/i.test(nwiOpeningWords_([line])) ||
+        /^(?:private|work|confidential)\b/i.test(nwiOpeningWords_([words])) ||
+        /^(?:private|work|confidential)\s*:/i.test(line);
+    })) return null;
+    if (lines.some(speaker)) labelled = true;
+    original.push(block.text);
+    parts.push(spoken.split('\n'));
+  }
+  var body = [], earlier = [];
+  parts.forEach(function (lines, i) {
+    lines.forEach(function (line) {
+      var m = speaker(line);
+      if (labelled && (!m || !/^Nikhil$/i.test(m[1]))) return;
+      if (m) line = line.slice(m[0].length);
+      if (!line || /\bSpeaker (?:unknown|unsure|\d+):/i.test(line) || /[.!?]\s+[A-Z][a-z]+: /.test(line)) return;
+      body.push(line);
+      if (i < o.covered) earlier.push(line);
+    });
+  });
+  var text = body.join('\n');
+  if (!text || NWC_INJECT_RE.test(text)) return null;
+  return { text: text, earlier: earlier.join('\n'),
+    hash: nwiSortHash_(JSON.stringify([o.group, o.ids, o.late, o.at, o.recly, original])) };
+}
+function nwiVoiceStage_(key, it, found, recly) {
+  if (it.conflict || nwiSortPartial_(key, it) || nwiSortInFlight_(key, it)) return;
+  if (!it.single && it.ids.some(function (id, i) { return !it.nums || it.nums[id] !== i + 1; })) return;
+  var o = { group: nwiSortHash_(key), ids: it.ids.slice(), late: (it.late || []).slice(),
+    recly: recly, at: new Date(it.at).toISOString() };
+  var body = nwiVoiceBody_(o, found);
+  if (!body) return;
+  o.hash = body.hash;
+  var jobs = nwiBigJson_('VOICE_FACETS', []);
+  if (jobs.some(function (j) { return j.hash === o.hash; })) return;
+  // A continuation can arrive before the hourly scan. Keep a single complete snapshot.
+  // The private receipt below distinguishes parts already read from parts still owed.
+  if (o.late.length) jobs = jobs.filter(function (j) {
+    return j.group !== o.group || !j.ids.every(function (id, i) { return id === o.ids[i]; });
+  });
+  jobs.push(o);
+  nwiSetBigJson_('VOICE_FACETS', jobs);
+}
+// Recover the group name from Drive only when needed. Never copy recording names or
+// transcript text into the queue. Recheck identity, eligibility, all sections and the exact draft.
+function nwiVoiceRead_(o) {
+  var key = o.ids[0], ids = o.ids.slice(), it = { ids: ids, nums: {} };
+  if (o.group !== nwiSortHash_(key)) {
+    var p = nwiPartOf_(nwiSortFileName_(key));
+    if (!p || p.n !== 1 || nwiSortHash_(p.base) !== o.group) return null;
+    key = p.base;
+  }
+  ids.forEach(function (id, i) { it.nums[id] = i + 1; });
+  if ((o.recly || (nwiRecKey_(key) && nwiRecMode_())) && nwiRecManifest_(key, it) !== '') return null;
+  var rec = nwiBigJson_('VOICE_PARTS', {})[key], pending = nwiSortQueueRead_()[key];
+  if ((rec && (rec.id !== ids[0] || /^(private|work|unknown)$/.test(rec.tag))) ||
+      (pending && pending.conflict) || nwiSortPartial_(key, it) || nwiSortInFlight_(key, it)) return null;
+  var body = nwiVoiceBody_(o, nwiFindMemoBlocks_(ids, true));
+  if (!body || body.hash !== o.hash) return null;
+  // A prediction preview holds the original sort, including any joys in that memo.
+  // Let it land before adding labels, regardless of which timer resumes first.
+  body.waitForSort = !!pending && nwcIsLive_();
+  // Prefer complete paragraphs or sentences, then words. Never truncate at the model cap.
+  var rest = body.text;
+  body.pieces = [];
+  while (rest.length > NWC_CHARS) {
+    var head = rest.slice(0, NWC_CHARS), cut = Math.max(head.lastIndexOf('\n'), head.lastIndexOf('. ') + 1);
+    if (cut < NWC_CHARS / 2) cut = head.lastIndexOf(' ');
+    if (cut <= 0) cut = NWC_CHARS;
+    body.pieces.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) body.pieces.push(rest);
+  return body;
+}
+function nwiVoiceReplayCurrent_(u) {
+  var o = u.voiceOrigin;
+  if (!o || !u.own || u.srcKey !== 'voice' || !Array.isArray(o.ids) || !o.ids.length ||
+      u.idBase !== nwiVoiceSource_(o) || u.srcId !== u.idBase || Date.parse(o.at) !== +u.when) return false;
+  var body = nwiVoiceRead_(o);
+  if (!body || !body.pieces[o.piece]) return false;
+  if (body.waitForSort) throw new Error('Waiting for the original voice filing');
+  u.text = body.pieces[o.piece];
+  u.currentAgendaText = u.head = body.text;
+  u.voiceEarlier = body.earlier;
+  return !nwcRuleHit_(u);
+}
+// A private State receipt per recording records the next piece, only after its plans are
+// durable. Dry runs write the log only. The next live run retires completed queue pointers.
+function nwiConsolidateVoice_() {
+  var jobs = nwiBigJson_('VOICE_FACETS', []);
+  if (!jobs.length) return;
+  var from = NWC.appCategoriesFrom || Date.parse(nwcStateRead_('app:categories-from').list[0]);
+  if (!isFinite(from)) return;
+  var done = {}, held = 0;
+  for (var i = 0; i < jobs.length && !NWC.stop && !nwcOut_(); i++) {
+    var o = jobs[i], when = new Date(o.at), id = nwiVoiceSource_(o);
+    if (+when <= from) { done[o.hash] = true; continue; }
+    if (!isFinite(+when) || +when > Date.now()) continue;
+    var state = nwcStateRead_(id).list, next = state[0] === o.hash ? state[1] : '';
+    if (next === 'done') { done[o.hash] = true; continue; }
+    o.covered = Number(state[2] || 0);
+    var body = nwiVoiceRead_(o);
+    if (!body || body.waitForSort) { held++; continue; }
+    for (var j = Number(next || 0); j < body.pieces.length && !NWC.stop && !nwcOut_(); j++) {
+      var u = { label: 'Voice memo', from_label: 'Voice memo', srcKey: 'voice', own: true, srcId: id, idBase: id,
+        link: '', when: when, text: body.pieces[j], head: body.text, work: false, openLines: [], logEmpty: false,
+        voiceOrigin: Object.assign({ piece: j }, o), voiceEarlier: body.earlier, currentAgendaText: body.text,
+        desc: 'his own words in a voice memo. Return only these additional categories: ' + NWI_VOICE_EXTRA.join(', ') };
+      if (!nwcHandleUnit_(u)) return;
+      nwcFlush_();
+      var last = j + 1 === body.pieces.length;
+      nwcStateWrite_(id, 'Voice memo', [o.hash, last ? 'done' : String(j + 1), last ? o.ids.length : o.covered]);
+      if (last) done[o.hash] = true;
+    }
+  }
+  if (held) NWC.notes.push(held + ' voice memo(s) waiting for verified complete transcripts');
+  if (nwcIsLive_() && Object.keys(done).length) nwiSetBigJson_('VOICE_FACETS', jobs.filter(function (o) { return !done[o.hash]; }));
 }
 // The answer's items that quote the late part's words. Dec 13, 2026 (Codex review of PR 47): also an item whose quote starts in the
 // part before and ends in the late part (it is in the whole text, and not all of it is in the parts sorted before); until then it
@@ -784,6 +941,7 @@ var NWI_SORT_RULES = [
   'If several people speak, file only what Nikhil says about himself, and only when it is plainly him: the memo starts with a tag word he says, someone names him, or he speaks to the memo or to Claude ("add this", "log this", "the joys I have to add are"). Never file another person\'s story, joke or feelings as his. When you are not sure who said it, leave it out.',
   '',
   'File only these kinds. Everything else (tasks, plans, questions, ideas, other notes) stays out: the whole memo is already in his Brain Dump.',
+  'Check all five kinds independently. The same words can belong to multiple kinds, even in a win, struggle, reminder or request. A separate pass handles other categories.',
   '- joys: moments he names as joys or plainly enjoyed (laughing with someone, something that felt good). "what" in his own words.',
   'A win, a task, a joy or a mixed account can also express a prediction. Extract each fear or expectation separately even when implicit or already acted on. Preserve the exact words, including an embedded fear of how someone might respond.',
   'Only attach an outcome when a later statement supplies specific evidence for one unambiguous waiting prediction. A reply he quotes counts as evidence. Copy that text verbatim. Include wentBetter only if his words say what went better. Leave a hypothetical or ambiguous outcome open.',
@@ -1550,25 +1708,22 @@ function nwiFsValue_(key) {
 }
 // An error that trying again will not fix (the doc is not plain, or too big).
 function nwiFsStop_(msg) { var e = new Error(msg); e.permanent = true; return e; }
-// Detect changes to the prediction records or their linked Brain Dump lines only.
-// An unrelated note or task in the same day/month does not create a backup.
-function nwiFsPredictions_(key, value) {
-  if (!/^(practice:log:|dump:captures:)/.test(key)) return '';
-  if (!value || !Array.isArray(value.entries)) throw nwiFsStop_(key + ' has no readable entries');
-  return JSON.stringify(value.entries.filter(function (e) {
-    return e && (/prediction/i.test(e.practiceId || '') || /^predict( outcome)?:$/.test(e.tag || ''));
-  }));
+// An append callback must never start over with an empty list because an existing list is unreadable.
+function nwiFsCheckList_(key, value) {
+  var field = /^notes:/.test(key) ? 'notes' : 'entries';
+  if (!value || !Array.isArray(value[field])) throw nwiFsStop_(key + ' has no readable ' + field);
 }
 // Save the exact Firestore document, including its updateTime, outside publicly readable
 // appdata. Never use a folder someone else could have created with the same name.
-function nwiFsBackupPrediction_(id, doc) {
+function nwiFsBackup_(id, doc) {
+  // Keep the original folder and property for existing backups and the consolidator's Drive exclusions.
   var property = 'PREDICTION_BACKUP_FOLDER_ID', folderId = nwiProp_(property);
   var folder = folderId ? DriveApp.getFolderById(folderId) : DriveApp.createFolder('NW Inbox prediction backups');
   var me = Session.getEffectiveUser().getEmail();
   function checkPrivate(item) {
     var owner = item.getOwner();
     if (!me || !owner || owner.getEmail() !== me || item.isTrashed() || item.getSharingAccess() !== DriveApp.Access.PRIVATE ||
-        item.getEditors().length || item.getViewers().length) throw new Error('Prediction backups must be private and owner-only');
+        item.getEditors().length || item.getViewers().length) throw new Error('Inbox backups must be private and owner-only');
   }
   checkPrivate(folder);
   if (!folderId) nwiSet_(property, folder.getId());
@@ -1583,13 +1738,14 @@ function nwiFsBackupPrediction_(id, doc) {
   var matches = folder.getFilesByName(name);
   var file = matches.hasNext() ? matches.next() : folder.createFile(name, data, 'application/json');
   checkPrivate(file);
-  if (file.getBlob().getDataAsString('UTF-8') !== data) throw new Error('The prediction backup could not be verified');
+  if (file.getBlob().getDataAsString('UTF-8') !== data) throw new Error('The Inbox backup could not be verified');
 }
 // Read, change, write back only if the doc is still the version read (else read again, up to 3 tries). `change(value)`
 // returns how many items it changed; 0 writes nothing. Only plain docs are written: a doc with parts, split pieces or
 // deleted markers is written only by the app (docs/DATA-FORMAT.md). `skeleton` null: a missing doc is left alone.
 function nwiFsUpdate_(key, skeleton, change) {
   var id = nwiFsId_(key);
+  if (/__part_|__split_|__conflict_/.test(id)) throw nwiFsStop_(key + ' is not a plain doc; nothing written');
   for (var tries = 0; tries < 3; tries++) {
     var d = nwiFsGet_(id), value, pre;
     if (!d) {
@@ -1603,15 +1759,17 @@ function nwiFsUpdate_(key, skeleton, change) {
       try { value = JSON.parse(fields.value.stringValue); } catch (e) { throw nwiFsStop_(key + ' could not be read; nothing written'); }
       pre = 'currentDocument.updateTime=' + encodeURIComponent(d.updateTime);
     }
-    var predictions = nwiFsPredictions_(key, value);
+    nwiFsCheckList_(key, value);
     var n = change(value);
     if (!n) return 0;
+    nwiFsCheckList_(key, value);
     var text = JSON.stringify(value);
     if (Utilities.newBlob(text).getBytes().length > 900000) throw nwiFsStop_(key + ' would pass 900,000 bytes; add these in the app');
-    var verify = predictions !== nwiFsPredictions_(key, value);
-    if (verify && d) {
+    // Every Inbox caller uses this path, including voice, corrections, linked lines and delivery receipts.
+    // A conflicting save starts over and backs up the newly read version before the next conditional PATCH.
+    if (d) {
       if (!d.updateTime) throw nwiFsStop_(key + ' has no updateTime');
-      nwiFsBackupPrediction_(id, d);
+      nwiFsBackup_(id, d);
     }
     var url = nwiFsUrl_(id) + '?updateMask.fieldPaths=key&updateMask.fieldPaths=value&updateMask.fieldPaths=updatedAt&' + pre;
     var r = UrlFetchApp.fetch(url, {
@@ -1620,11 +1778,9 @@ function nwiFsUpdate_(key, skeleton, change) {
     });
     var code = r.getResponseCode();
     if (code < 300) {
-      if (verify) {
-        var back = nwiFsGet_(id), stored = back && back.fields;
-        if (!stored || !stored.key || stored.key.stringValue !== key || !stored.value || stored.value.stringValue !== text)
-          throw new Error('Prediction save could not be verified for ' + key + '. Check again before retrying.');
-      }
+      var back = nwiFsGet_(id), stored = back && back.fields;
+      if (!stored || !stored.key || stored.key.stringValue !== key || !stored.value || stored.value.stringValue !== text)
+        throw new Error('Inbox save could not be verified for ' + key + '. Check again before retrying.');
       return n;
     }
     if ((code === 400 || code === 409 || code === 412) && /FAILED_PRECONDITION|ALREADY_EXISTS|NOT_FOUND/.test(r.getContentText())) continue;

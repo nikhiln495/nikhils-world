@@ -425,7 +425,7 @@ t('D7. done: only with exactly one open row, confidence 0.85, and never into a f
   ok(e2.ledgerObjs().find(r => r.Parent_Task === 'Book the dentist').Done === false && e2.rows()[0].Status === 'check' && /formula/i.test(e2.rows()[0].Went_To), 'a formula in Completed_At: check, nothing written');
 });
 
-t('D8. an event is never put in a calendar: check list with the date and time found', () => {
+t('D8. with Calendar disabled an event waits in the check list with the date and time found', () => {
   const env = cEnv().setup();
   env.addMail({ id: 'ev1', body: 'Dinner at the lodge on Dec 3 at 6:30 PM.' });
   env.say(/lodge/, [item({ kind: 'event', quote: 'Dinner at the lodge on Dec 3 at 6:30 PM', summary: 'Dinner at the lodge', when: '2026-12-03 18:30' })]);
@@ -454,7 +454,7 @@ t('M1. dry run writes only the log; turning it off files what was planned', () =
   env.setBd([{ h: TODAY }, 'a voice line (voice, 9:00 AM)']);
   env.addMail({ id: 'dr1', body: 'Please call the plumber about the sink.' });
   env.addMail({ id: 'dr2', subject: 'Trail', body: 'The trail map is at the club site.', internalDate: Date.parse(NOW) - 500000 });
-  env.addMail({ id: 'dr3', body: 'We had so much fun at the lodge, it went great.', internalDate: Date.parse(NOW) - 400000 });
+  env.addMail({ id: 'dr3', from: 'me@x.com', body: 'We had so much fun at the lodge, it went great.', internalDate: Date.parse(NOW) - 400000 });
   env.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]);
   env.say(/trail map/, [item({ kind: 'note', quote: 'The trail map is at the club site', summary: 'Trail map' })]);
   env.say(/lodge/, [item({ kind: 'win', confidence: 0.8, quote: 'We had so much fun at the lodge, it went great', summary: 'fun at the lodge' })]);
@@ -515,7 +515,7 @@ t('DR1 (Dec 12). Proof: a dry run writes nothing outside its own log sheet, for 
   ok(snap() === before, 'Nikhil\'s World (Firestore), the Ledger, every other sheet, every Doc (the Brain Dump too), Drive, the Script Properties, the NW Inbox log and the triggers are exactly as before');
   ok(JSON.stringify(env.gs[env.logId()].tabs) !== logBefore, '...and its own log sheet was written');
   const rows = env.rows(), kinds = new Set(rows.filter(r => r.Status === 'dry-run').map(r => r.Kind));
-  ok(['task', 'done', 'outcome', 'joy', 'went_wrong', 'rep', 'note', 'task_update', 'prediction', 'win'].every(k => kinds.has(k)) && rows.some(r => r.Kind === 'event' && r.Status === 'check'), 'the run did plan every kind (an event is always a check row: none is created) → ' + [...kinds].join(', ') + ' / ' + rows.filter(r => r.Status !== 'dry-run').map(r => r.Kind + ':' + r.Status + ':' + r.Went_To).join(' | '));
+  ok(['task', 'done', 'outcome', 'joy', 'went_wrong', 'rep', 'note', 'task_update', 'prediction', 'win'].every(k => kinds.has(k)) && rows.some(r => r.Kind === 'event' && r.Status === 'check'), 'the run did plan every kind (an event waits with Calendar disabled) → ' + [...kinds].join(', ') + ' / ' + rows.filter(r => r.Status !== 'dry-run').map(r => r.Kind + ':' + r.Status + ':' + r.Went_To).join(' | '));
   // The payload asked about: a dry-run row whose Plan says added: true is the plan of what WOULD be added, not a record of a write.
   const planOf = (r) => JSON.parse(env.gs[env.logId()].tabs.Log[r._row - 1][LOG_HEAD.indexOf('Plan')] || '{}');
   const taskRow = rows.find(r => r.Status === 'dry-run' && r.Kind === 'task' && /plumber/.test(r.Quote)), joyRow = rows.find(r => r.Status === 'dry-run' && r.Kind === 'joy');
@@ -1059,7 +1059,7 @@ t('L2. a correction on a check row files it as corrected; one on a voice-style a
   env.go();
   ok(env.ledgerObjs().some(r => r.Parent_Task === 'Check the gutters') && env.rows()[0].Status === 'corrected', 'Correct_To "task": filed as corrected');
   const e2 = cEnv().setup();
-  e2.addMail({ id: 'cc2', body: 'I am so happy we went skiing and laughing the whole time.' });
+  e2.addMail({ id: 'cc2', from: 'me@x.com', body: 'I am so happy we went skiing and laughing the whole time.' });
   e2.say(/skiing/, [item({ kind: 'joy', quote: 'we went skiing and laughing the whole time', summary: 'j', what: 'skiing and laughing the whole time', who: [] })]);
   e2.go();
   const joyId = e2.fsVal('practice_joy_2026_11').entries.find(j => j.device === 'NW Consolidator').id;

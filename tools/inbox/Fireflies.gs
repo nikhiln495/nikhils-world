@@ -164,4 +164,6 @@ function nwiFfSaveDoc_(folder, t, saved) {
   nwiGetList_('FF_SCANNED').forEach(function (id) { scanned[id] = true; });
   scanned[doc.getId()] = true;
   nwiPersistSaved_(saved, scanned);
+  var queue = typeof nwcFirefliesSaved_ === 'function' && nwcFirefliesSaved_;
+  if (queue) queue(file, t, built.lines);
 }

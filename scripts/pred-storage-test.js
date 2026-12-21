@@ -92,8 +92,8 @@ test('Inbox refuses shared, unverified, or unavailable backups without a patch',
   const e = sortEnv();
   e.fsPut(id, entries(prediction));
   const doc = { name: id, ...e.fs[id] };
-  e.ctx.nwiFsBackupPrediction_(id, doc);
-  e.ctx.nwiFsBackupPrediction_(id, { ...e.fs[id], name: id });
+  e.ctx.nwiFsBackup_(id, doc);
+  e.ctx.nwiFsBackup_(id, { ...e.fs[id], name: id });
   assert.equal(backups(e).length, 1);
   const folder = e.drive.folders[e.props.PREDICTION_BACKUP_FOLDER_ID];
   folder.editors = ['someone'];
@@ -116,15 +116,104 @@ test('Inbox verifies a new prediction document and flags a mismatched read-back'
   assert.deepEqual(backups(e), []);
 });
 
-test('Inbox skips replays and unrelated changes and backs up linked prediction lines', () => {
+test('Inbox skips replays but backs up other reps on the same day and linked prediction lines', () => {
   const e = sortEnv();
   e.fsPut(id, entries(prediction));
   assert.equal(e.ctx.nwiFsUpdate_(key, null, () => 0), 0);
-  assert.equal(e.ctx.nwiFsUpdate_(key, null, v => { v.entries[0].note += ' more'; return 1; }), 1);
   assert.deepEqual(backups(e), []);
+  assert.equal(e.fsWrites.length, 0);
+  assert.equal(e.ctx.nwiFsUpdate_(key, null, v => { v.entries[0].note += ' more'; return 1; }), 1);
+  assert.deepEqual(e.fsVal(id).entries[1], prediction);
   e.fsPut('dump_captures_2026_12', { entries: [sibling] });
   e.ctx.nwiFsUpdate_('dump:captures:2026_12', null, v => v.entries.push({ id: 'b1', tag: 'predict outcome:', text: 'All fine.' }));
+  assert.deepEqual(backups(e).map(f => JSON.parse(f.text).name), [id, 'dump_captures_2026_12']);
+});
+
+// Check the bytes available at the moment of each PATCH, including non-prediction callers.
+function requireBackup(e) {
+  e.fsFail = (docId, call) => {
+    const previous = e.fs[docId];
+    assert.equal(new URL(call.url).searchParams.get('currentDocument.updateTime'), previous.updateTime);
+    const snapshot = backups(e).map(f => JSON.parse(f.text)).find(d => d.name === docId && d.updateTime === previous.updateTime);
+    assert.deepEqual(snapshot, { name: docId, ...previous });
+    return false;
+  };
+}
+function assertReadbacks(e, ids) {
+  assert.deepEqual(e.fsWrites.map(w => w.id), ids);
+  const calls = e.log.fetches.filter(c => FS_RE.test(c.url));
+  calls.forEach((c, i) => {
+    if (c.method !== 'patch') return;
+    assert.equal(calls[i + 1]?.method, 'get');
+    assert.equal(calls[i + 1].url, c.url.split('?')[0]);
+  });
+}
+
+test('A consolidator preview writes nothing, then a win and its capture are independently protected', () => {
+  const e = sortEnv();
+  e.ctx.NWC = { fs: {} };
+  const source = { idBase: 'test-note', srcKey: 'drive', own: true, text: 'I finished a drawing today!', from_label: 'Note', when: new Date('2026-11-26T20:00:00Z') };
+  const item = { kind: 'win', quote: 'I finished a drawing today!', who: [] };
+  requireBackup(e);
+  e.ctx.nwcApp_(source, item, false);
+  assert.equal(e.fsWrites.length, 0);
+  assert.equal(e.props.PREDICTION_BACKUP_FOLDER_ID, undefined);
+  e.ctx.nwcApp_(source, item, true);
+  e.ctx.nwcApp_(source, item, true);
+  assertReadbacks(e, ['practice_joy_2026_11', 'dump_captures_2026_11']);
+  assert.equal(backups(e).length, 2);
+  assert.equal(e.fsVal('practice_joy_2026_11').entries.at(-1).win, true);
+});
+
+test('Voice backs up joys, Went wrong, practice reps and captures without a prediction or duplicate backups on replay', () => {
+  const e = sortEnv({ props: { CONSOLIDATE_DRY_RUN: 'false' } });
+  e.fsPut('practice_log_2026_11_26', { entries: [sibling] });
+  e.fsPut('practice_wrong_2026_11', { entries: [{ id: 'old', what: 'Earlier' }] });
+  requireBackup(e);
+  const joy = 'I drew a tiny bird', wrong = 'I forgot to charge my phone', rep = 'I did the cascade exercise twice';
+  const answer = { joys: [{ what: joy, quote: joy }], wrong: [{ what: wrong, quote: wrong }],
+    reps: [{ practice_id: 'pause-contain-return', quote: rep, count: 2 }] };
+  const context = { practices: [{ id: 'pause-contain-return', name: 'Pause' }], waiting: [] };
+  const file = () => e.ctx.nwiSortFile_(answer, [joy, wrong, rep].join('. '), new Date('2026-11-26T20:00:00Z'), context, 'memo', 'voice-1');
+  file();
+  file();
+  assertReadbacks(e, ['practice_joy_2026_11', 'practice_wrong_2026_11', 'practice_log_2026_11_26', 'dump_captures_2026_11']);
+  assert.equal(backups(e).length, 4);
+  assert.deepEqual(e.fsVal('practice_log_2026_11_26').entries[0], sibling);
+});
+
+test('A task capture fails closed on a shared folder, and an incorrect read-back cannot report success', () => {
+  const e = sortEnv();
+  const target = 'dump:captures:2026_11';
+  const append = () => e.ctx.nwiFsUpdate_(target, null, doc => doc.entries.push({ id: 'task-1', tag: 'task:', text: 'Return library books' }));
+  const folder = e.DriveApp.createFolder('Private backups').getId();
+  e.props.PREDICTION_BACKUP_FOLDER_ID = folder;
+  e.drive.folders[folder].shared = true;
+  assert.throws(append, /private/);
+  assert.equal(e.fsWrites.length, 0);
+  assert.equal(backups(e).length, 0);
+  e.drive.folders[folder].shared = false;
+  const route = e.route;
+  e.route = c => c.method === 'get' && FS_RE.test(c.url) && e.fsWrites.length
+    ? { code: 200, body: { fields: { key: { stringValue: target }, value: { stringValue: '{}' } } } } : route(c);
+  assert.throws(append, /verified/);
   assert.equal(backups(e).length, 1);
+});
+
+test('Unsupported documents and malformed lists stay untouched, while notes use the same write protection', () => {
+  const e = sortEnv();
+  e.fsPut('practice_wrong_2026_11', { entries: 'legacy data' });
+  const reset = v => { v.entries = []; return 1; };
+  assert.throws(() => e.ctx.nwiFsUpdate_('practice:wrong:2026_11', null, reset), /no readable entries/);
+  assert.throws(() => e.ctx.nwiFsUpdate_('practice:wrong:2026_11__part_1', { entries: [] }, reset), /not a plain doc/);
+  assert.equal(e.fsWrites.length, 0);
+  e.fsPut('notes_2026_11_26', { notes: [{ id: 'n', text: 'Keep this' }] });
+  requireBackup(e);
+  e.ctx.deleteNwEntry('notes:2026_11_26', 'n');
+  e.ctx.restoreNwEntry('notes:2026_11_26', 'n');
+  assertReadbacks(e, ['notes_2026_11_26', 'notes_2026_11_26']);
+  assert.equal(backups(e).length, 2);
+  assert.equal(e.fsVal('notes_2026_11_26').notes[0].text, 'Keep this');
 });
 
 test('An app review survives a transaction retry alongside a new outcome and every snapshot is verified first', async () => {
