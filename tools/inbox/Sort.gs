@@ -654,6 +654,22 @@ function nwiSortOne_(key, it, manual, strict) {
     skip = nwiIsWorkMemo_(opening) ? 'work' : nwiSpokenTag_(opening) === 'private' ? 'private' : '';
   }
   if (skip) { note('(not sorted into Nikhil\'s World: ' + skip + ' memo)'); nwiLog_(key, '', '', '', 'sort: not sorted (' + skip + ' memo)'); return { done: true, found: got }; }
+  // Stage before filing so a failed queue save keeps the original sort pending. During
+  // paste, don't enable the separated review channel before its consumer is installed.
+  if (typeof NWC_VOICE_FACETS !== 'undefined' && NWC_VOICE_FACETS && !it.ready && !missing &&
+      nwiProp_('CONSOLIDATE_LOG_SHEET_ID') && nwiProp_('CONSOLIDATE_ENABLED') !== 'false') {
+    var review = nwiVoiceReviewEnabled_();
+    var eligible = nwiVoiceStage_(key, it, found, !!input, review);
+    // The original five kinds also require attributable speech. Never send a second
+    // speaker's words as sole-speaker dictation, even if there are no other turns.
+    if (review && eligible !== undefined) {
+      text = eligible && eligible.text;
+      if (!text) {
+        note('(not sorted into Nikhil\'s World: no eligible personal speech)');
+        return { done: true, found: got };
+      }
+    }
+  }
   var when = new Date(it.at);
   var ctx = nwiSortContext_(when, text);
   // The first answer is saved (SORT_PLAN_<hash>) before anything is filed, and a retry files from it: asking again could give the
@@ -666,11 +682,6 @@ function nwiSortOne_(key, it, manual, strict) {
   var out = asked.out;
   // A late part: only the items whose words are in the late part (the rest were filed, or left out, when the recording was sorted).
   if (late.length) out = nwiSortOnlyFrom_(out, nwiSortText_(lateBlocks), nwiSortText_(earlyBlocks), text);
-  // Stage before filing so a failed queue save keeps the original sort pending. During the
-  // Apps Script paste sequence the old consolidator has no voice step and must not opt in.
-  if (typeof NWC_VOICE_FACETS !== 'undefined' && NWC_VOICE_FACETS && !it.ready && !missing &&
-      nwiProp_('CONSOLIDATE_LOG_SHEET_ID') && nwiProp_('CONSOLIDATE_ENABLED') !== 'false')
-    nwiVoiceStage_(key, it, found, !!input);
   var filed = nwiSortFile_(out, text, when, ctx, key, it.ids[0]);
   if (filed.preview) return { wait: true, waitWhy: filed.preview };
   var line = nwiSortSummary_(filed);
@@ -682,25 +693,49 @@ function nwiSortOne_(key, it, manual, strict) {
 }
 
 // ── Additional voice categories. The sorter and consolidator run under the same script lock. ──
-var NWI_VOICE_EXTRA = ['task', 'task_update', 'done', 'worry', 'challenge', 'win', 'event', 'reminder', 'note'];
+var NWI_VOICE_EXTRA = ['task', 'task_update', 'done', 'worry', 'challenge', 'win', 'event', 'reminder', 'note', 'calendar_correction', 'follow_up'];
+var NWI_VOICE_CHECK = NWI_VOICE_EXTRA.filter(function (k) { return k !== 'calendar_correction' && k !== 'follow_up'; })
+  .concat(['joy', 'prediction', 'outcome', 'went_wrong', 'rep']);
+function nwiVoiceReviewEnabled_() {
+  // The new consolidator is installed last. A partial paste must keep the old route.
+  var enabled = typeof nwcSuggestions_ === 'function' && nwcSuggestions_;
+  return !!(typeof NWC_VOICE_REVIEW !== 'undefined' && NWC_VOICE_REVIEW && enabled && enabled());
+}
 function nwiVoiceAllows_(u, kind) {
-  return !!u.voiceOrigin && NWI_VOICE_EXTRA.indexOf(kind) >= 0;
+  if (!u.voiceOrigin) return false;
+  if (u.reviewOnly) return !u.own && !!u.speaker && NWI_VOICE_CHECK.indexOf(kind) >= 0;
+  return !!u.own && !u.speaker && NWI_VOICE_EXTRA.indexOf(kind) >= 0;
 }
 function nwiVoiceEvidence_(u, it) {
   var compact = function (s) { return String(s || '').replace(/\s+/g, ' ').trim(); };
   var q = compact(it.quote);
   if (!q) return false;
   var span = new RegExp('(?:^|[^\\p{L}\\p{N}])' + q.replace(/[.*+?^{}$()|[\]\\]/g, '\\$&') + '(?![\\p{L}\\p{N}])', 'u');
-  return span.test(compact(u.text)) && !span.test(compact(u.voiceEarlier));
+  var excerpts = u.reviewOnly ? u.text.split('\n') : [u.text];
+  return excerpts.some(function (line) { return span.test(compact(line)); }) && !span.test(compact(u.voiceEarlier));
 }
 function nwiVoiceSource_(o) { return 'voice:' + nwiSortHash_(o.ids[0]).slice(0, 24); }
+function nwiVoiceUnitId_(id, speaker) { return speaker ? id + ':speaker:' + nwiSortHash_(speaker).slice(0, 16) : id; }
+// An explicit address stands on its own. A generic "you" needs a two-person
+// conversation with Nikhil present. Someone else's own plans stay out.
+function nwiVoiceAddressed_(line, pair) {
+  if (/^(?:(?:hey|hi|thanks|thank you|okay|ok|listen)[, ]+)?nikhil(?:[,!?:]|\s+(?:you|your|please|can|could|would|remember|let['’]s)\b)|,\s*nikhil(?:[.!?]|$)/i.test(line))
+    return !/^nikhil,?\s+(?:he|she|they|said|says|told|asked|will(?! you)|is|was)\b/i.test(line);
+  return pair && /\b(?:you|your|yours)\b/i.test(line) &&
+    /\b(?:thanks?|thank you|proud|congrats|congratulations|great|well done|did it|made it|managed|appreciate|need|remember|can|could|would|should|will|please|appointment|meeting|booked|deadline|tomorrow|tonight|schedule|invited|join|remind|worried|afraid)\b/i.test(line);
+}
+function nwiVoicePersonal_(line) {
+  return /\b(?:remind me|what if|i['’]ll|i['’]m going to|my (?:appointment|meeting|flight)|i (?:need|have|want|plan) to)\b/i.test(line) ||
+    (/\b(?:i|my|me|we|our)\b/i.test(line) &&
+     /\b(?:will|must|should|promised|booked|agreed|scheduled|finished|managed|did|finally|proud|enjoyed|loved|happy|forgot|tried|struggl\w*|worri\w*|worry|scared|afraid|fear|anxious|nervous|expect|might|hope)\b/i.test(line));
+}
 
-// Inspect every part before removing other speakers. A personal tag in one section never
-// overrides a work/private route in another. In a conversation only explicit Nikhil turns count.
+// Check the entire recording before splitting speakers. Preserve the normal solo
+// dictation route. In a conversation, only explicit Nikhil turns count as his.
 function nwiVoiceBody_(o, found) {
-  var parts = [], labelled = false, original = [];
+  var parts = [], labels = [], original = [];
   var speaker = function (s) {
-    var m = /^(?:\[[^\]]*\]\s*)*([\p{L}][\p{L}.'’-]*(?: [\p{L}\d.'’-]+){0,2}):\s*/u.exec(s);
+    var m = /^(?:\[[^\]]*\]\s*)*([\p{L}][\p{L}\p{M}.'’-]*(?: [\p{L}\p{M}\d.'’-]+){0,3}):\s*/u.exec(s);
     return m && NWI_TAGS.concat(['worry', 'win', 'challenge', 'reminder', 'event']).indexOf(m[1].toLowerCase()) < 0 ? m : null;
   };
   for (var i = 0; i < o.ids.length; i++) {
@@ -714,40 +749,63 @@ function nwiVoiceBody_(o, found) {
     if (nwcWorkText_(lines.join('\n')) || lines.some(function (line) {
       var m = speaker(line), words = (m ? line.slice(m[0].length) : line)
         .replace(/^(?:(?:task|note|life|worry|done|wins|joy|challenge|reminder|event)\s*:\s*)+/i, '');
-      return /^(?:private|work|confidential)\b/i.test(nwiOpeningWords_([line])) ||
-        /^(?:private|work|confidential)\b/i.test(nwiOpeningWords_([words])) ||
-        /^(?:private|work|confidential)\s*:/i.test(line);
+      return /^(?:private|work|confidential|restricted)\b/i.test(nwiOpeningWords_([line])) ||
+        /^(?:private|work|confidential|restricted)\b/i.test(nwiOpeningWords_([words])) ||
+        /^(?:private|work|confidential|restricted)\s*:/i.test(line);
     })) return null;
-    if (lines.some(speaker)) labelled = true;
+    lines.forEach(function (line) {
+      var m = speaker(line);
+      if (m && labels.indexOf(m[1]) < 0) labels.push(m[1]);
+    });
     original.push(block.text);
     parts.push(spoken.split('\n'));
   }
-  var body = [], earlier = [];
+  var own = { speaker: '', words: [], earlier: [] }, groups = [own];
+  var known = labels.some(function (label) { return /^nikhil$/i.test(label); });
+  var solo = o.review && labels.length === 1 && /^speaker 1$/i.test(labels[0]);
   parts.forEach(function (lines, i) {
     lines.forEach(function (line) {
-      var m = speaker(line);
-      if (labelled && (!m || !/^Nikhil$/i.test(m[1]))) return;
+      var m = speaker(line), label = m ? m[1] : 'Unlabeled';
       if (m) line = line.slice(m[0].length);
       if (!line || /\bSpeaker (?:unknown|unsure|\d+):/i.test(line) || /[.!?]\s+[A-Z][a-z]+: /.test(line)) return;
-      body.push(line);
-      if (i < o.covered) earlier.push(line);
+      var named = /^nikhil$/i.test(label), pair = known && labels.length === 2;
+      var sentences = line.replace(/([.!?;])\s+/g, '$1\n').split('\n');
+      if (named || ((!labels.length || solo) && !(o.review && sentences.some(function (s) { return nwiVoiceAddressed_(s, false); })))) {
+        own.words.push(line);
+        if (i < o.covered) own.earlier.push(line);
+        return;
+      }
+      if (!o.review) return;
+      var ambiguous = !m || /^speaker (?:unknown|unsure)$/i.test(label) || (!known && /^speaker \d+$/i.test(label));
+      // A direct request does not license copying the speaker's unrelated sentences.
+      sentences.forEach(function (s) {
+        if (s.length > 600 || /(?:off the record|do not share|don['’]t share|never share|keep this private)/i.test(s)) return;
+        if (!nwiVoiceAddressed_(s, pair) && !(ambiguous && nwiVoicePersonal_(s))) return;
+        var group = groups.find(function (g) { return g.speaker === label; });
+        if (!group) { group = { speaker: label, uncertain: ambiguous, words: [], earlier: [] }; groups.push(group); }
+        group.words.push(s);
+        if (i < o.covered) group.earlier.push(s);
+      });
     });
   });
-  var text = body.join('\n');
-  if (!text || NWC_INJECT_RE.test(text)) return null;
-  return { text: text, earlier: earlier.join('\n'),
+  groups.forEach(function (g) {
+    g.text = g.words.join('\n');
+    g.earlier = g.earlier.join('\n');
+  });
+  if (!groups.some(function (g) { return g.text; }) || groups.some(function (g) { return NWC_INJECT_RE.test(g.text); })) return null;
+  return { text: own.text, groups: groups,
     hash: nwiSortHash_(JSON.stringify([o.group, o.ids, o.late, o.at, o.recly, original])) };
 }
-function nwiVoiceStage_(key, it, found, recly) {
+function nwiVoiceStage_(key, it, found, recly, review) {
   if (it.conflict || nwiSortPartial_(key, it) || nwiSortInFlight_(key, it)) return;
   if (!it.single && it.ids.some(function (id, i) { return !it.nums || it.nums[id] !== i + 1; })) return;
   var o = { group: nwiSortHash_(key), ids: it.ids.slice(), late: (it.late || []).slice(),
-    recly: recly, at: new Date(it.at).toISOString() };
+    recly: recly, review: !!review, at: new Date(it.at).toISOString() };
   var body = nwiVoiceBody_(o, found);
-  if (!body) return;
+  if (!body) return null;
   o.hash = body.hash;
   var jobs = nwiBigJson_('VOICE_FACETS', []);
-  if (jobs.some(function (j) { return j.hash === o.hash; })) return;
+  if (jobs.some(function (j) { return j.hash === o.hash; })) return body;
   // A continuation can arrive before the hourly scan. Keep a single complete snapshot.
   // The private receipt below distinguishes parts already read from parts still owed.
   if (o.late.length) jobs = jobs.filter(function (j) {
@@ -755,10 +813,12 @@ function nwiVoiceStage_(key, it, found, recly) {
   });
   jobs.push(o);
   nwiSetBigJson_('VOICE_FACETS', jobs);
+  return body;
 }
 // Recover the group name from Drive only when needed. Never copy recording names or
 // transcript text into the queue. Recheck identity, eligibility, all sections and the exact draft.
 function nwiVoiceRead_(o) {
+  if (o.review && !nwiVoiceReviewEnabled_()) return null;
   var key = o.ids[0], ids = o.ids.slice(), it = { ids: ids, nums: {} };
   if (o.group !== nwiSortHash_(key)) {
     var p = nwiPartOf_(nwiSortFileName_(key));
@@ -775,29 +835,39 @@ function nwiVoiceRead_(o) {
   // A prediction preview holds the original sort, including any joys in that memo.
   // Let it land before adding labels, regardless of which timer resumes first.
   body.waitForSort = !!pending && nwcIsLive_();
-  // Prefer complete paragraphs or sentences, then words. Never truncate at the model cap.
-  var rest = body.text;
   body.pieces = [];
+  body.groups.forEach(function (g) {
+    nwiVoicePieces_(g.text).forEach(function (text) { body.pieces.push({ text: text, group: g }); });
+  });
+  return body;
+}
+// Prefer complete paragraphs or sentences, then words. Never truncate at the model cap.
+function nwiVoicePieces_(rest) {
+  var pieces = [];
   while (rest.length > NWC_CHARS) {
     var head = rest.slice(0, NWC_CHARS), cut = Math.max(head.lastIndexOf('\n'), head.lastIndexOf('. ') + 1);
     if (cut < NWC_CHARS / 2) cut = head.lastIndexOf(' ');
     if (cut <= 0) cut = NWC_CHARS;
-    body.pieces.push(rest.slice(0, cut).trim());
+    pieces.push(rest.slice(0, cut).trim());
     rest = rest.slice(cut).trim();
   }
-  if (rest) body.pieces.push(rest);
-  return body;
+  if (rest) pieces.push(rest);
+  return pieces;
 }
 function nwiVoiceReplayCurrent_(u) {
   var o = u.voiceOrigin;
-  if (!o || !u.own || u.srcKey !== 'voice' || !Array.isArray(o.ids) || !o.ids.length ||
-      u.idBase !== nwiVoiceSource_(o) || u.srcId !== u.idBase || Date.parse(o.at) !== +u.when) return false;
+  if (!o || u.srcKey !== 'voice' || !Array.isArray(o.ids) || !o.ids.length ||
+      u.srcId !== nwiVoiceSource_(o) || Date.parse(o.at) !== +u.when) return false;
   var body = nwiVoiceRead_(o);
   if (!body || !body.pieces[o.piece]) return false;
+  var piece = body.pieces[o.piece], g = piece.group;
+  if (u.idBase !== nwiVoiceUnitId_(u.srcId, g.speaker) || g.speaker !== (u.speaker || '') ||
+      !!u.reviewOnly !== !!g.speaker || u.own !== !g.speaker) return false;
   if (body.waitForSort) throw new Error('Waiting for the original voice filing');
-  u.text = body.pieces[o.piece];
-  u.currentAgendaText = u.head = body.text;
-  u.voiceEarlier = body.earlier;
+  u.text = piece.text;
+  u.speakerUncertain = !!g.uncertain;
+  u.currentAgendaText = u.head = g.text;
+  u.voiceEarlier = g.earlier;
   return !nwcRuleHit_(u);
 }
 // A private State receipt per recording records the next piece, only after its plans are
@@ -818,10 +888,13 @@ function nwiConsolidateVoice_() {
     var body = nwiVoiceRead_(o);
     if (!body || body.waitForSort) { held++; continue; }
     for (var j = Number(next || 0); j < body.pieces.length && !NWC.stop && !nwcOut_(); j++) {
-      var u = { label: 'Voice memo', from_label: 'Voice memo', srcKey: 'voice', own: true, srcId: id, idBase: id,
-        link: '', when: when, text: body.pieces[j], head: body.text, work: false, openLines: [], logEmpty: false,
-        voiceOrigin: Object.assign({ piece: j }, o), voiceEarlier: body.earlier, currentAgendaText: body.text,
-        desc: 'his own words in a voice memo. Return only these additional categories: ' + NWI_VOICE_EXTRA.join(', ') };
+      var piece = body.pieces[j], g = piece.group;
+      var u = { label: 'Voice memo', from_label: 'Voice memo', srcKey: 'voice', own: !g.speaker, srcId: id,
+        idBase: nwiVoiceUnitId_(id, g.speaker), reviewOnly: !!g.speaker, speaker: g.speaker, speakerUncertain: !!g.uncertain,
+        link: '', when: when, text: piece.text, head: g.text, work: false, openLines: [], logEmpty: false,
+        voiceOrigin: Object.assign({ piece: j }, o), voiceEarlier: g.earlier, currentAgendaText: g.text,
+        desc: g.speaker ? 'voice memo, speaker ' + g.speaker + '. Suggest categories for review only. These words may be addressed to Nikhil or have an uncertain speaker. Do not attribute them to him.' :
+          'his own words in a voice memo. Return only these additional categories: ' + NWI_VOICE_EXTRA.join(', ') };
       if (!nwcHandleUnit_(u)) return;
       nwcFlush_();
       var last = j + 1 === body.pieces.length;
@@ -907,22 +980,26 @@ function nwiSortContext_(when, text, readDay) {
     var day = dates[k];
     var v = (readDay || nwiFsValue_)('practice:log:' + day);
     ((v && v.entries) || []).forEach(function (e) {
-      if (!e || e.deleted || !/prediction/i.test(String(e.practiceId || ''))) return;
+      if (!e || e.deleted || nwiPredProvisional_(e) || !/prediction/i.test(String(e.practiceId || ''))) return;
       var said = e.prediction || nwiSortStepNote_(e, 1) || e.note || '';
       var at = nwiEntryMs_(e, day.replace(/_/g, '-'));
       if (e.work || e.is_work || e.confidential || e.private || /(?:^|\n)\s*(?:work|confidential|private):/i.test(said)) return;
       history.push(e);
-      nwiSortNames_(e.tags).forEach(function (t) { if (tags.indexOf(t) < 0) tags.push(t); });
+      var verifiedTags = e.est && e.est.tags ? [] : nwiSortNames_(e.tags);
+      verifiedTags.forEach(function (t) { if (tags.indexOf(t) < 0) tags.push(t); });
       if (e.id && said && !e.outcome && !nwiSortStepNote_(e, 3) && !nwiPredCleared_(e, 'outcome') &&
           (isFinite(at) ? at < when.getTime() : k > 0)) waiting.push({ id: String(e.id), day: day, text: String(said).slice(0, 400),
-        tags: e.tags || [], result: e.result || nwiSortStepNote_(e, 4) || '' });
+        tags: verifiedTags, result: e.result || nwiSortStepNote_(e, 4) || '' });
     });
   }
   var names = NWI_JOY_WHO.slice();
   [0, 1].forEach(function (m) {
     var mk = nwiFmt_(new Date(when.getTime() - m * 31 * 86400000), 'yyyy_MM');
     var v = nwiFsValue_('practice:joy:' + mk);
-    ((v && v.entries) || []).forEach(function (j) { ((j && j.who) || []).forEach(function (n) { if (n && names.indexOf(n) < 0) names.push(n); }); });
+    ((v && v.entries) || []).forEach(function (j) {
+      if (!j || j.deleted || nwiPredProvisional_(j) || (j.est && j.est.who)) return;
+      (j.who || []).forEach(function (n) { if (n && names.indexOf(n) < 0) names.push(n); });
+    });
   });
   // Prior ratings and edits are used locally. Only open predictions are shown to the extraction model.
   return { practices: practices, waiting: waiting, history: history, tags: tags.slice(0, 40), names: names.slice(0, 60) };
@@ -1087,6 +1164,11 @@ function nwiSortQuoted_(quote, text) {
   return hi >= 0 && t.indexOf(tail, hi) >= 0 && t.indexOf(tail, hi) - hi < q.length * 2;
 }
 // ── Prediction log: shared by voice and the consolidator. No reads or writes outside the entry. ──
+// Only a confirmed personal entry can teach the score model or receive an automatic outcome.
+function nwiPredProvisional_(e) {
+  var attribution = e && e.consolidator && e.consolidator.attribution;
+  return !!(e && !e.confirmedMine && (e.suggested || (attribution && attribution !== 'mine')));
+}
 function nwiPredText_(e) {
   return String(e.prediction || nwiSortStepNote_(e, 1) || e.note || '');
 }
@@ -1184,14 +1266,15 @@ function nwiPredEstimate_(entry, field, proposed, history) {
     else if (/\b(scared|scary|afraid|anxious|nervous|worr\w+|fear\w*)\b/i.test(text)) prior = 7;
   }
   var context = function (e) {
-    var tags = nwiSortNames_(e.tags).map(nwiSortWords_).filter(function (t) { return t !== 'expectation'; });
-    var people = nwiSortNames_(e.who || e.people).map(nwiSortWords_);
-    var terms = nwiPredTerms_(nwiPredText_(e) + ' ' + people.join(' '));
+    var estimates = e === entry ? {} : e.est || {};
+    var tags = nwiSortNames_(estimates.tags ? [] : e.tags).map(nwiSortWords_).filter(function (t) { return t !== 'expectation'; });
+    var people = nwiSortNames_(estimates.who || estimates.people ? [] : e.who || e.people).map(nwiSortWords_);
+    var terms = nwiPredTerms_((estimates.prediction ? '' : nwiPredText_(e)) + ' ' + people.join(' '));
     return { tags: tags, people: people, terms: terms };
   };
   var target = context(entry), weighted = 0, mass = 0, bias = 0, corrections = 0, total = 0, count = 0;
   (history || []).forEach(function (e) {
-    if (!e || e === entry || e.deleted || (entry.id && entry.id === e.id) ||
+    if (!e || e === entry || e.deleted || nwiPredProvisional_(e) || (entry.id && entry.id === e.id) ||
         (e.practiceId && !/prediction/i.test(e.practiceId)) || (e.est && e.est[field])) return;
     var actual = nwiPredScoreValue_(e[field]);
     if (actual === null) return;
@@ -1328,7 +1411,7 @@ function nwiPredDetails_(entry, raw, history, set) {
 }
 // Historical entries may hold only guided step notes. Read them in place, without rewriting the steps.
 function nwiPredBackfill_(entry, history, editAt) {
-  if (!entry || entry.deleted || !/prediction/i.test(entry.practiceId || '') || !Array.isArray(entry.edits || []) ||
+  if (!entry || entry.deleted || nwiPredProvisional_(entry) || !/prediction/i.test(entry.practiceId || '') || !Array.isArray(entry.edits || []) ||
       !nwiPredText_(entry) || nwiPredCleared_(entry, 'prediction')) return false;
   var n = (entry.edits || []).length;
   var set = nwiPredFill_(entry, editAt || new Date().toISOString());
@@ -1348,7 +1431,7 @@ function nwiPredBackfill_(entry, history, editAt) {
 }
 // The caller has selected one open prediction. Recheck the latest record before attaching evidence.
 function nwiPredComplete_(entry, raw, history) {
-  if (!entry || entry.deleted || entry.outcome || nwiSortStepNote_(entry, 3) ||
+  if (!entry || entry.deleted || nwiPredProvisional_(entry) || entry.outcome || nwiSortStepNote_(entry, 3) ||
       !Array.isArray(entry.edits || []) || (entry.outcomeSourceId && entry.outcomeSourceId !== raw.outcomeSourceId)) return false;
   var said = nwiPredWords_(raw.outcome, raw);
   if (!said || !nwiPredCanFill_(entry, 'outcome')) return false;
@@ -1556,13 +1639,15 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
   var memoMs = when.getTime();
   var addLog = function (v) {
     v.entries = Array.isArray(v.entries) ? v.entries : [];
-    var have = {}; v.entries.forEach(function (x) { if (x && x.id) have[x.id] = 1; });
+    var have = Object.create(null); v.entries.forEach(function (x) { if (x && x.id) have[x.id] = x; });
     var n = 0;
     preds.forEach(function (x) {
       x.dup = false;
-      if (have[x.e.id]) return;
-      var prior = v.entries.filter(function (e) { return e && !e.deleted && /prediction/i.test(String(e.practiceId || '')); });
-      if (nwiSeenBefore_(prior.filter(sameRec), x.quote) || prior.some(function (e) {
+      if (have[x.e.id]) { x.dup = !!have[x.e.id].deleted; return; }
+      // A retry can shorten the quote, changing the generated ID. Keep the tombstone
+      // effective for this same recording without blocking a future independent memo.
+      var prior = v.entries.filter(function (e) { return e && /prediction/i.test(String(e.practiceId || '')); });
+      if (nwiSeenBefore_(prior.filter(sameRec), x.quote, true) || prior.some(function (e) {
         return (!e.voice || sameRec(e)) && nwiPredDuplicate_(e, x.e);
       })) { x.dup = true; return; }
       v.entries.push(x.e); n++;
@@ -1627,12 +1712,12 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
 // the second joy was lost; and the old 5-word floor let "lunch at the park" through as a new joy.
 function nwiEntryTexts_(e) { return [e.prediction, e.what, e.voice && e.voice.quote, e.consolidator && e.consolidator.quote, nwiSortStepNote_(e, 1)].filter(Boolean); }
 function nwiEntryQuotes_(e) { return [e.prediction, e.voice && e.voice.quote, e.consolidator && e.consolidator.quote].filter(Boolean); }
-function nwiSeenBefore_(entries, quote) {
+function nwiSeenBefore_(entries, quote, includeDeleted) {
   var q = nwiSortWords_(quote), qn = q ? q.split(' ').length : 0;
   if (!q) return false;
   var inside = function (small, big) { return (' ' + big + ' ').indexOf(' ' + small + ' ') >= 0; };
   return (entries || []).some(function (e) {
-    if (!e || e.deleted) return false;
+    if (!e || (e.deleted && !includeDeleted)) return false;
     if (nwiEntryTexts_(e).some(function (t) { var n = nwiSortWords_(t); return n && (n === q || (qn >= 3 && inside(q, n))); })) return true;
     return nwiEntryQuotes_(e).some(function (t) { var n = nwiSortWords_(t); return n && n.split(' ').length >= 5 && inside(n, q); });
   });

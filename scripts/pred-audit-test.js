@@ -111,6 +111,82 @@ async function main() {
     assert.deepEqual(entries.find(x => x.id === 'mine'), log.entries[1]);
     ok(errors.length === 0, 'other entries unchanged and no console errors ' + errors.join(' '));
   } finally { await browser.close(); }
+  await attribution();
   console.log('\n' + passes + ' passed, 0 failed');
+}
+async function attribution() {
+  const oldKey = 'practice:log:2026_12_10', oldId = 'practice_log_2026_12_10';
+  const guess = { ...log.entries[0], suggested: true, consolidator: { attribution: 'uncertain', captureId: 'original', quote: 'TEST private evidence' },
+    happenedAt: log.entries[0].at, bd: 'original', outcomeBd: 'copy', edits: [{ ...earlier, from: 10, to: 0 }] };
+  const pointers = { month: '2026_12', entries: ['happenedAt', 'outcomeAt'].map(field => ({
+    id: oldKey + '#guess#' + field, key: oldKey, entryId: 'guess', field, day: log.date, u: 1,
+  })) };
+  const others = ['to_me', 'other'].map((attribution, i) => ({
+    id: 'other' + i, practiceId: 'prediction-log', time: '08:10', at: '2026-12-11T17:10:00Z', prediction: 'TEST attribution ' + i,
+    consolidator: { attribution }, u: 1,
+  }));
+  const entries = [guess, ...others, log.entries[1]].map(e => ({ ...e, at: e.at.replace(log.date, '2026-12-10') }));
+  const captures = { month: '2026_12', entries: ['original', 'copy'].map((id, i) => ({
+    id, text: 'TEST original ' + i, tag: i ? 'predict outcome:' : 'wins:', at: guess.at, day: log.date,
+    dev: 'Other Phone abcd', status: 'device', u: 1,
+  })) };
+  const fixture = { ...seed, [id]: { ...seed[id], value: JSON.stringify({ ...log, entries: [] }) },
+    [oldId]: { key: oldKey, value: JSON.stringify({ date: '2026-12-10', entries }), updatedAt: new Date(1000) },
+    practice_moved_2026_12: { key: 'practice:moved:2026_12', value: JSON.stringify(pointers), updatedAt: new Date(1000) },
+    dump_captures_2026_12: { key: 'dump:captures:2026_12', value: JSON.stringify(captures), updatedAt: new Date(1000) } };
+  const { browser, page, errors } = await openPage({ now: '2026-12-11T12:00:00', fakeFirestore: fixture });
+  try {
+    await btn(page, 'Practice').click();
+    await page.getByRole('tab', { name: 'Predictions', exact: true }).click();
+    const audit = page.locator('[data-pr-pred-audit]'), cards = page.locator('[data-pr-pred]');
+    const card = cards.filter({ hasText: 'message might' });
+    const current = () => page.evaluate(id => JSON.parse(window.__fakeDocs.get(id).value).entries.find(e => e.id === 'guess'), oldId);
+    const bar = page.locator('[data-nw-savedbar]');
+    const undo = async () => {
+      await page.waitForTimeout(700);
+      await btn(bar, 'Undo').click();
+    };
+    await btn(audit, 'Review guesses (3)').waitFor();
+    ok((await page.locator('[data-pr-pred-record]').innerText()).includes('All time (1 logged)') &&
+      await btn(page.locator('[data-pr-pred-waiting]'), 'Delete').count() === 1, 'only personal predictions count and waiting cards have Delete');
+    await btn(audit, 'Review guesses (3)').click();
+    const labels = await cards.locator('[data-nw-moment-attribution]').allInnerTexts();
+    ok(labels.length === 3 && ['Said to me', 'Someone else', 'Who said this?'].every(x => labels.includes(x)),
+      'the review queue includes attribution decisions even without estimated scores');
+    await audit.locator('summary').click();
+    ok((await audit.innerText()).includes('1 reviewed · average gap 2.0') && !await btn(card, 'Confirm before').count() &&
+      !(await card.innerText()).includes('private evidence'), 'unconfirmed ownership excludes scores and hides private evidence');
+    await btn(card, 'Mine').click();
+    await btn(card, 'Confirm before').waitFor();
+    let e = await current();
+    ok(e.confirmedMine && e.suggested === false && e.est.before && e.consolidator.attribution === 'uncertain' &&
+      e.edits.some(x => x.field === 'confirmedMine' && x.to), 'Mine preserves attribution and marks ownership separately from scores');
+    await undo();
+    await btn(card, 'Mine').waitFor();
+    e = await current();
+    ok(!e.confirmedMine && e.suggested && e.est.before, 'Undo of Mine restores the suggestion');
+    await btn(card, 'Someone else').click();
+    await card.waitFor({ state: 'hidden' });
+    e = await current();
+    ok(e.deleted && e.deletedReason === 'other' && e.deletedAt && e.prediction === guess.prediction && e.outcome === word && e.edits.length > 1,
+      'Someone else records why the prediction was hidden while retaining its history and original words');
+    await undo();
+    await card.waitFor();
+    e = await current();
+    ok(!e.deleted && !e.deletedReason && e.restoredAt && e.suggested, 'Undo of Someone else restores the suggestion');
+    await btn(card, 'Delete').click();
+    await btn(card, 'Tap again to delete').click();
+    await card.waitFor({ state: 'hidden' });
+    ok((await current()).deleted, 'Delete works on the review card');
+    await page.getByRole('tab', { name: 'History' }).click();
+    await btn(page, 'Deleted from this day (1)').click();
+    await btn(page.locator('[data-pr-hist-deleted]'), 'Restore').click();
+    await page.locator('[data-pr-hist-deleted]').waitFor({ state: 'hidden' });
+    const stored = await page.evaluate(id => [id, 'dump_captures_2026_12', 'practice_moved_2026_12'].map(k => JSON.parse(window.__fakeDocs.get(k).value)), oldId);
+    assert.deepEqual(stored[1], captures);
+    assert.deepEqual(stored[2], pointers);
+    for (const other of entries.slice(1)) assert.deepEqual(stored[0].entries.find(x => x.id === other.id), other);
+    ok(!(await current()).deleted && errors.length === 0, 'History restores a moved prediction and all linked captures, pointers and sibling records stay unchanged');
+  } finally { await browser.close(); }
 }
 main().catch(e => { console.error(e); process.exitCode = 1; });

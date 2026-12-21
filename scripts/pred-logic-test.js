@@ -82,6 +82,25 @@ test('shared tags and people count more than unrelated observations, with no lea
   assert.equal(proposed([{ ...peer, est: { before: true } }, { ...peer, deleted: true }, { ...peer, before: null }]), proposed([]));
   assert.ok(proposed([{ ...peer, before: 0 }]) < proposed([]));
 });
+test('unconfirmed entries cannot train scores, receive outcomes or collect guessed fields', () => {
+  for (const evidence of [{ suggested: true }, { consolidator: { attribution: 'uncertain' } },
+    { consolidator: { attribution: 'for me' } }]) {
+    const e = pred({ ...evidence, before: 10, tags: ['friends'], edits: [{ field: 'before', from: 0, to: 10, wasGuess: true }] });
+    const saved = clone(e);
+    assert.equal(proposed([e]), proposed([]));
+    assert.equal(complete(e, result(), []), false);
+    assert.equal(backfill(e, [], later), false);
+    assert.deepEqual(e, saved);
+    e.confirmedMine = true;
+    assert.ok(proposed([e]) > proposed([]));
+    assert.ok(complete(e, result(), []));
+  }
+});
+test('an unconfirmed tag cannot increase similarity to another entry', () => {
+  const e = pred({ prediction: 'The battery will die', before: 10, tags: ['friends'] });
+  assert.equal(proposed([{ ...e, est: { tags: true } }]), proposed([{ ...e, tags: [] }]));
+  assert.ok(proposed([e]) > proposed([{ ...e, tags: [] }]));
+});
 test('signed corrections adjust later guesses, without double-counting undone, conflicted or cleared reviews', () => {
   const train = (fields) => proposed([pred({ before: 5, tags: ['friends'], edits: [
     { field: 'before', from: 0, to: 5, wasGuess: true, ...fields }] })]);

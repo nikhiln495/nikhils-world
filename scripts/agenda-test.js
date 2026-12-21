@@ -99,7 +99,7 @@ function mockAgenda(env) {
     const perform = () => {
       if (url.pathname === path && call.method === 'post') {
         if (events.has(call.body.id)) return { code: 409, body: {} };
-        events.set(call.body.id, { ...call.body, status: 'confirmed' });
+        events.set(call.body.id, { status: 'confirmed', ...call.body });
         return { code: 200, body: { id: call.body.id } };
       }
       if (url.pathname === path && call.method === 'get') {
@@ -401,6 +401,310 @@ test('an explicit reminder wins over a conflicting event interpretation in eithe
     assert.equal(env.calPosts.length,1);
     assert.deepEqual(env.calPosts[0].body.reminders.overrides,[{method:'popup',minutes:0}]);
   }
+});
+
+// Exercise the existing Calendar fake and the private Log and State tabs, never a real Calendar.
+function feedbackEntry() {
+  const e = setupCalendar();
+  e.setBd([head, meet]);
+  e.say(/guitar lesson/, [planEvent()]);
+  e.go();
+  const row = e.rows().find(r => r.Kind === 'event');
+  assert.equal(row.Status, 'filed');
+  const plan = JSON.parse(row.Plan), a = plan.where.agenda;
+  const reset = () => {
+    e.ctx.NWC = e.ctx.nwcFresh_();
+    e.ctx.nwcLoadLog_();
+  };
+  const scan = () => { reset(); e.ctx.nwcAgendaFeedback_(); };
+  const removed = () => e.tab('State').filter(r => r.Key.startsWith('agenda:removed:'));
+  const retry = () => e.ctx.nwcAgendaSave_(plan.u, plan.it, { start: new Date(a.start), end: new Date(a.end) }, true);
+  return { e, plan, a, reset, scan, removed, retry };
+}
+
+test('Calendar deletion, 410 and 404 are remembered privately without inferring ownership or touching an unrelated entry', () => {
+  for (const status of ['cancelled', 'gone', 'missing']) {
+    const { e, a, reset, scan, removed, retry } = feedbackEntry();
+    const prior = JSON.stringify([e.rows(), e.fs, e.ledgerWrites()]);
+    e.props.CONSOLIDATE_DRY_RUN = 'true';
+    if (status === 'cancelled') e.calEvents.set(a.id, { id: a.id, status });
+    if (status === 'missing') e.calEvents.delete(a.id);
+    if (status === 'gone') e.calRoute = () => ({ code: 410, body: {} });
+    const writes = e.sheetWrites.length, calls = e.calCalls.length;
+    scan(); scan();
+    assert.equal(removed().length, 1);
+    assert.equal(e.calCalls.length, calls + 1);
+    assert(e.sheetWrites.slice(writes).every(w => w.id === e.logId() && w.tab === 'State'));
+    assert.equal(JSON.stringify([e.rows(), e.fs, e.ledgerWrites()]), prior);
+    const hints = e.ctx.nwcAgendaHints_().join(' ');
+    assert.match(hints, /reason unknown/);
+    assert.doesNotMatch(hints, /not mine|someone else|guitar|tomorrow|https:|[a-f0-9]{20}/i);
+    e.props.CONSOLIDATE_DRY_RUN = 'false';
+    e.calRoute = null; e.calEvents.clear();
+    reset();
+    assert(e.ctx.nwcAgendaSuppressed_({ ...a, source: 'f'.repeat(32) }));
+    assert(e.ctx.nwcAgendaSuppressed_({ ...a, id: 'ag' + '3'.repeat(32) }));
+    assert(!e.ctx.nwcAgendaSuppressed_({ ...a, id: 'ag' + '3'.repeat(32), source: 'f'.repeat(32) }));
+    assert.notEqual(retry().status, 'filed');
+    assert.equal(e.calPosts.length, 1);
+  }
+});
+
+test('A verified receipt also stops a missing event from being re-added before the next scheduled scan', () => {
+  const { e, a, reset, removed, retry } = feedbackEntry();
+  e.calEvents.delete(a.id);
+  reset();
+  assert.notEqual(retry().status, 'filed');
+  assert.equal(e.calPosts.length, 1);
+  assert.equal(removed().length, 1);
+});
+
+test('Untouched or edited Calendar entries, incomplete plans and temporary read failures cannot teach a deletion', () => {
+  const { e, a, reset, scan, removed } = feedbackEntry();
+  const existing = e.calEvents.get(a.id);
+  scan();
+  existing.summary = 'Other description';
+  existing.start.dateTime = '2026-12-07T00:00:00Z';
+  scan();
+  e.calRoute = () => ({ code: 503, body: { error: { message: 'do not copy sensitive details' } } });
+  scan();
+  assert.equal(removed().length, 0);
+  assert(!JSON.stringify(e.ctx.NWC.notes).includes('sensitive details'));
+  e.calRoute = null;
+  e.calEvents.clear();
+  reset();
+  const row = e.ctx.NWC.logRows.find(r => r.Kind === 'event');
+  const n = e.calCalls.length;
+  e.ctx.NWC.logRows = ['dry-run', 'ignored', 'check', 'stale', 'pending'].map(Status => ({ ...row, Status }));
+  e.ctx.NWC.logRows.push({ ...row, Plan: '{invalid' }, { ...row, Item_Id: 'wrong-source' }, { ...row, Went_To: 'Already on Calendar' });
+  e.ctx.nwcAgendaFeedback_();
+  assert.equal(e.calCalls.length, n);
+  assert.equal(removed().length, 0);
+  scan();
+  assert.equal(removed().length, 1);
+  assert.equal(e.calPosts.length, 1);
+});
+
+test('Only an explicit correction can supply the reason. Hints use fixed words and never repeat free text or create broad rules', () => {
+  const { e, a, reset, removed } = feedbackEntry();
+  e.ctx.nwcAgendaRemember_(a, 'not mine', 'Private guitar lesson with Pat');
+  e.ctx.nwcAgendaRemember_(a, 'missing');
+  reset();
+  const hints = e.ctx.nwcAgendaHints_().join(' ');
+  assert.match(hints, /lesson event \(not mine\)/);
+  assert.doesNotMatch(hints, /guitar|Pat|Private/);
+  assert.equal(removed().length, 1);
+  const b = { ...a, kind: 'reminder', id: 'ag' + 'c'.repeat(32), source: 'd'.repeat(32) };
+  assert(!e.ctx.nwcAgendaSuppressed_(b));
+  e.ctx.nwcAgendaRemember_(b, 'Do not leak this sentence', 'Private address');
+  assert(e.ctx.nwcAgendaSuppressed_(b));
+  assert.doesNotMatch(JSON.stringify([removed(), e.ctx.nwcAgendaHints_()]), /leak|Private address/);
+  assert.equal(e.tab('Learned_Rules').filter(r => JSON.stringify(r).includes('guitar')).length, 0);
+});
+
+test('The Calendar feedback scan is bounded and revisits older filed rows without changing the events', () => {
+  const { e, plan, reset } = feedbackEntry();
+  reset();
+  const row = e.ctx.NWC.logRows.find(r => r.Kind === 'event');
+  const rows = Array.from({ length: 10 }, (_, i) => {
+    const p = structuredClone(plan);
+    p.u.idBase += '-' + i;
+    p.it.title += ' ' + i;
+    const a = p.where.agenda;
+    p.where.agenda = e.ctx.nwcAgendaPlan_(p.u, p.it, { start: new Date(a.start), end: new Date(a.end) });
+    const id = p.where.agenda.id;
+    e.calEvents.set(id, { id, status: 'confirmed' });
+    return { ...row, row: i + 2, Plan: JSON.stringify(p), Item_Id: e.ctx.nwcItemId_(p.u, p.it) };
+  });
+  const run = () => { reset(); e.ctx.NWC.logRows = rows; e.ctx.nwcAgendaFeedback_(); };
+  const before = e.calCalls.length;
+  run();
+  assert.equal(e.calCalls.length - before, 8);
+  run();
+  const calls = e.calCalls.slice(before);
+  assert.equal(new Set(calls.map(c => c.url)).size, 10);
+  assert(calls.every(c => c.method === 'get'));
+  e.props.CONSOLIDATE_CALENDAR = 'false';
+  run();
+  assert.equal(e.calCalls.length, before + calls.length);
+});
+
+// Make a real filed plan in the mock, including the version observed on the
+// independent GET. Spy on the conditional DELETE and the snapshot saved first.
+function correctionEntry() {
+  const e = setupCalendar(), etag = '"version-1"';
+  e.calRoute = (call, url, perform) => {
+    const res = perform();
+    if (call.method === 'post') Object.assign(e.calEvents.get(call.body.id),
+      { etag, creator:{self:true}, organizer:{self:true}, status:call.body.status || 'confirmed' });
+    return res;
+  };
+  e.setBd([head, meet]); e.say(/guitar lesson/, [planEvent()]); e.go();
+  const plan = JSON.parse(e.rows().find(r => r.Kind === 'event').Plan), a = plan.where.agenda;
+  const ev = e.calEvents.get(a.id), snapshot = () => e.tab('State').filter(r => r.Key.startsWith('agenda:snapshot:'));
+  const removed = () => e.tab('State').filter(r => r.Key.startsWith('agenda:removed:'));
+  const deletes = () => e.calCalls.filter(c => c.method === 'delete');
+  const reset = () => { e.ctx.NWC = e.ctx.nwcFresh_(); e.ctx.nwcLoadLog_(); };
+  reset();
+  e.calRoute = (call, url, perform) => {
+    if (call.method !== 'delete') return perform();
+    const current = e.calEvents.get(a.id);
+    if (!url.pathname.endsWith('/' + a.id) || !current || call.headers['If-Match'] !== current.etag) return { code:412, body:{} };
+    if (url.searchParams.get('sendUpdates') !== 'none' || JSON.stringify(current) !== snapshot()[0]?.Hashes) return { code:400, body:{} };
+    e.calEvents.delete(a.id);
+    return { code:204, body:{} };
+  };
+  const quote = 'The guitar lesson was not mine';
+  const source = { ...plan.u, when:new Date('2026-11-29T22:20:00Z'), text:quote, idBase:'bd:changed' };
+  const verbal = (u = source, it = { kind:'calendar_correction', quote }, live = true) => e.ctx.nwcAgendaCorrection_(u, it, live);
+  const retract = (reason = 'cancelled', live = true) => e.ctx.nwcAgendaRetract_(plan, reason, live);
+  return { e, plan, a, ev, quote, source, verbal, retract, snapshot, removed, deletes, reset };
+}
+test('A complete correction missing from extraction links by exact title, never by a supplied ID. Preview is read-only', () => {
+  const { e, a, ev, source, verbal, snapshot, removed, deletes } = correctionEntry();
+  const copy = JSON.stringify(ev);
+  const cues = e.ctx.nwcAgendaCorrectionCues_(source, []);
+  assert.equal(cues.length,1);
+  assert.equal(cues[0].kind,'calendar_correction');
+  assert.equal(e.ctx.nwcAgendaCorrectionCues_(source, cues).length,0);
+  e.props.CONSOLIDATE_DRY_RUN='true';
+  const preview = verbal(source, cues[0]);
+  assert.equal(preview.status,'dry-run');
+  assert.equal(snapshot().length + deletes().length + removed().length,0);
+  e.props.CONSOLIDATE_DRY_RUN='false';
+  e.ctx.NWC.replayPlan = { where:{agendaCorrection:{ ...preview.where.agendaCorrection, source:'unrelated' }} };
+  assert.equal(verbal().status,'check');
+  e.ctx.NWC.replayPlan = { where:preview.where };
+  e.calEvents.set('unrelated',{id:'unrelated'});
+  const live = verbal(source, { ...cues[0], title:'unrelated', id:'unrelated' });
+  assert.equal(live.status,'filed',live.note);
+  assert.equal(snapshot()[0].Hashes,copy);
+  assert.equal(deletes().length,1);
+  assert.equal(deletes()[0].headers['If-Match'],ev.etag);
+  assert.equal(e.calCalls.at(-1).method,'get');
+  assert(e.calEvents.has('unrelated') && !e.calEvents.has(a.id));
+  assert.equal(removed()[0].Hashes,'not mine,lesson');
+  assert.equal(verbal().status,'filed');
+  assert.equal(deletes().length,1);
+  assert.equal(snapshot().length,1);
+});
+test('Verbal retraction rejects quotations, work, third parties, hypotheticals, ambiguous titles and stale sources', () => {
+  const { e, source, verbal, deletes, snapshot } = correctionEntry();
+  for (const text of ['Pat said: ' + source.text, source.text + '?', 'Maybe ' + source.text, 'I cancelled my lesson',
+    'I did not cancel my guitar lesson','I cancelled my guitar lesson. Actually, I rebooked it.','I cancelled my other guitar lesson']) {
+    assert.equal(verbal({ ...source,text },{ kind:'calendar_correction',quote:text }).status,'check',text);
+  }
+  for (const patch of [{own:false},{work:true},{reviewOnly:true},{ambiguousQuote:true},{mixedChat:true},{pasted:true},
+    {srcKey:'email'},{when:new Date('2026-11-25')},{currentAgendaText:'Pat said: ' + source.text}])
+    assert.equal(verbal({ ...source,...patch }).status,'check', JSON.stringify(patch));
+  e.ctx.NWC.logRows.push({ ...e.ctx.NWC.logRows[0] });
+  assert.equal(verbal().status,'check');
+  assert.equal(deletes().length + snapshot().length,0);
+});
+test('Removed Calendar entries learn explicit reasons. No deletion is retried after a lost reply', () => {
+  for (const reason of ['cancelled','someone else','not mine']) {
+    const { e, a, source, verbal, retract, removed, deletes, snapshot } = correctionEntry();
+    if (reason === 'cancelled') {
+      const run = e.calRoute;
+      e.calRoute = (call, url, perform) => {
+        const res = run(call,url,perform);
+        if (call.method === 'delete') throw new Error('reply lost');
+        return res;
+      };
+      const u = { ...source, text:'I cancelled my guitar lesson.' };
+      assert.equal(verbal(u,e.ctx.nwcAgendaCorrectionCues_(u,[])[0]).status,'filed');
+    } else {
+      e.calEvents.delete(a.id);
+      e.ctx.nwcAgendaFeedback_();
+    }
+    assert.equal(retract(reason).status,'filed');
+    assert.equal(removed()[0].Hashes,(reason === 'cancelled' ? 'owner cancelled' : 'not mine') + ',lesson');
+    assert.equal(deletes().length,reason === 'cancelled' ? 1 : 0);
+    assert.equal(snapshot().length,deletes().length);
+  }
+});
+test('A changed, external, shared, unlinked or already reviewed Calendar entry stays intact', () => {
+  const { e, a, ev, plan, retract, snapshot, deletes } = correctionEntry();
+  const original = structuredClone(ev);
+  for (const patch of [{etag:'"new"'},{attendees:[{self:true}]},{description:'private text'},{location:'venue'},
+    {conferenceData:{}},{attendeesOmitted:true},{attachments:[{}]},{start:{dateTime:a.end}},{extendedProperties:{}},
+    {organizer:{self:false}},{recurringEventId:'parent'},{reminders:{useDefault:true}},{status:'tentative'}]) {
+    e.calEvents.set(a.id,{ ...original, ...patch });
+    assert.equal(retract().status,'check',JSON.stringify(patch));
+  }
+  e.calEvents.set(a.id,original);
+  for (const reason of ['ignore','maybe','wrong task']) assert.equal(retract(reason).status,'check');
+  const file = e.drive.files[e.logId()];
+  file.editors = ['someone'];
+  assert.equal(retract().status,'check');
+  file.editors = [];
+  plan.where.agenda.id = 'ag' + 'b'.repeat(32);
+  assert.equal(retract().status,'check');
+  assert.equal(deletes().length + snapshot().length,0);
+});
+test('A failed snapshot, changed correction, etag race or unverified DELETE never marks an entry removed', () => {
+  for (const fault of ['snapshot','late','race','still there']) {
+    const { e, a, retract, removed, deletes } = correctionEntry();
+    if (fault === 'snapshot') e.ctx.nwcStateText_ = () => {};
+    if (fault === 'late') e.ctx.NWC.beforeWrite = () => { throw e.ctx.nwcChangedError_(); };
+    if (fault === 'race' || fault === 'still there')
+      e.calRoute = (call,url,perform) => call.method === 'delete' ? { code:fault === 'race' ? 412 : 204, body:{} } : perform();
+    if (fault === 'late') assert.throws(() => retract(), err => err.correctChanged);
+    else assert.equal(retract().status,'check',fault);
+    assert.equal(removed().length,0);
+    assert.equal(deletes().length,fault === 'race' || fault === 'still there' ? 1 : 0);
+    assert(e.calEvents.has(a.id));
+  }
+});
+test('An app stamp is metadata. A named owner still needs the exact title and the name never enters learned hints', () => {
+  const { e, source, verbal, removed, deletes } = correctionEntry();
+  const say = text => {
+    const u = { ...source, text:text + " (from Nikhil's World, 1:20 PM)" };
+    const [it] = e.ctx.nwcAgendaCorrectionCues_(u,[]);
+    assert.equal(it.quote,text);
+    return verbal(u,it);
+  };
+  assert.equal(say('That was Sam’s appointment').status,'check');
+  assert.equal(say('That drum lesson was Sam’s').status,'check');
+  assert.equal(deletes().length,0);
+  assert.equal(say('That guitar lesson was Sam’s').status,'filed');
+  assert.equal(removed()[0].Hashes,'not mine,lesson');
+  assert.doesNotMatch(JSON.stringify(e.ctx.nwcAgendaHints_()),/Sam|guitar/);
+});
+
+test('a likely event in a question is private, tentative and free, with literal time and title', () => {
+  for (const src of ['bd','inbox','fallback']) {
+    const e = setupCalendar(true,{CONSOLIDATE_SUGGESTIONS:'true'}), q = 'Maybe coffee tomorrow at 4 PM?';
+    if (src==='inbox') e.addMail({from:'studio@club.example',body:q, headers:{
+      To:'me@x.com','Authentication-Results':'mx.google.com; dmarc=pass header.from=club.example'}});
+    else e.setBd([head,q]);
+    if (src!=='fallback') e.say(/coffee/,[item({kind:'event',quote:q,title:'coffee',when:tomorrow,confidence:0.51})]);
+    e.go();
+    assert.equal(e.rows().find(r=>r.Kind==='event')?.Status,'dry-run',JSON.stringify(e.rows().map(r=>r.Went_To)));
+    assert.equal(e.calPosts.length,0);
+    e.props.CONSOLIDATE_DRY_RUN='false';
+    e.go(); e.go();
+    assert.equal(e.calPosts.length,1,src+' '+JSON.stringify(e.rows().map(r=>r.Went_To)));
+    const b = e.calPosts[0].body;
+    assert.equal(b.summary,'coffee');
+    assert.equal(b.status,'tentative');
+    assert.equal(b.transparency,'transparent');
+    assert.equal(b.visibility,'private');
+    assert(!b.attendees);
+    assert.equal(e.rows().find(r=>r.Kind==='event').Status,'filed');
+  }
+});
+test('someone else in Correct_To retracts the exact owned entry, even after a dry run, without learning an ignore rule', () => {
+  const { e } = correctionEntry();
+  e.props.CONSOLIDATE_SUGGESTIONS = 'true';
+  const rows = e.gs[e.logId()].tabs.Log;
+  rows[1][rows[0].indexOf('Correct_To')] = 'someone else';
+  e.props.CONSOLIDATE_DRY_RUN = 'true'; e.go();
+  assert.equal(e.calEvents.size,1);
+  e.props.CONSOLIDATE_DRY_RUN = 'false'; e.go(); e.go();
+  assert.equal(e.rows()[0].Status,'corrected',e.rows()[0].Went_To);
+  assert.ok(Array.from(e.calEvents.values()).every(v=>v.status==='cancelled'));
+  assert.equal(e.tab('Learned_Rules').length,1);
 });
 
 console.log('\n' + passed + ' passed, 0 failed');

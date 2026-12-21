@@ -795,6 +795,40 @@ const checks = {
     await finish(ctx, '3g');
   },
 
+  async '3h attribution on Wins, Joys and History'() {
+    console.log('\n[3h. The same moment shows who spoke without revealing private evidence]');
+    const seed = seedWins();
+    const examples = [
+      ['to_me', 'Said to me'], ['other', 'Someone else'], ['uncertain', 'Who said this?'], ['mine', ''],
+    ];
+    const entries = examples.map(([attribution], i) => ({
+      id: 'attribution_' + i, what: 'TEST moment ' + i, at: '2026-12-12T18:0' + i + ':00Z',
+      source: 'email', facets: ['joy', 'win'], win: true,
+      consolidator: { attribution, sender: 'TEST hidden sender', quote: 'TEST hidden quote' },
+    }));
+    seed.practice_joy_2026_12.value = JSON.stringify({ ...JOY12, entries: [...JOY12.entries, ...entries] });
+    const ctx = await openWins({ seed });
+    const { page } = ctx;
+    const check = async (selector, screen) => {
+      const cards = page.locator(selector);
+      await cards.filter({ hasText: entries[0].what }).waitFor();
+      const badges = await Promise.all(entries.map(async e =>
+        (await cards.filter({ hasText: e.what }).locator('[data-nw-moment-attribution]').allInnerTexts()).join('|')));
+      ok(badges.every((text, i) => text === examples[i][1]), screen + ' distinguishes incoming, other and uncertain words and leaves personal entries unmarked');
+      ok(await cards.locator('[data-nw-moment-attribution]').count() === 3 && !/TEST hidden/.test((await cards.allInnerTexts()).join(' ')),
+        screen + ' shows no sender or evidence quote and leaves older entries unmarked');
+    };
+    await check('[data-nw-win]', 'Wins');
+    await btn(page, 'Practice').click();
+    await page.getByRole('tab', { name: 'Joys' }).click();
+    await check('[data-pr-joy]', 'Joys');
+    await page.getByRole('tab', { name: 'History' }).click();
+    await check('[data-pr-hist-item]', 'History');
+    const stored = await cloud(page, 'practice_joy_2026_12');
+    ok(entries.every(e => JSON.stringify(stored.entries.find(x => x.id === e.id)) === JSON.stringify(e)), 'viewing attribution leaves the original data unchanged');
+    await finish(ctx, '3h');
+  },
+
   async '3c win quick-add'() {
     console.log('\n[3c. Win quick-add: one-tap kind, saved as a joy-doc entry, Brain Dump line "wins: <what> (<kind>)", Saved bar with Undo]');
     const fake = fakeWith([{ text: 'Saturday, Dec 12, 2026', style: 'HEADING_1' }]);

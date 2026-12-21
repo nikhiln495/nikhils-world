@@ -11,8 +11,8 @@ const rows = e => e.rows().filter(r => r.Source === 'Voice memo');
 const prompts = e => e.gemCalls.map(c => c.body.contents[0].parts[0].text)
   .filter(t => t.includes('<<<CONTENT')).map(t => t.split('<<<CONTENT')[1]);
 const draft = e => e.docs[AUTO_DOC].children.find(p => p.text.includes('Source audio:'));
-function setup(dry = false) {
-  const e = cEnv({ dry }).setup();
+function setup(dry = false, suggestions = false) {
+  const e = cEnv({ dry, props: { CONSOLIDATE_SUGGESTIONS: String(suggestions) } }).setup();
   e.go(); // the first run establishes the same activation date as app categories
   e.advance(3 * 60000);
   return e;
@@ -62,6 +62,128 @@ test('only the explicit Nikhil turns reach the extra pass, excluding other peopl
   assert.ok(!prompts(e).some(t => /cancel the appointment|these details|Unspoken/.test(t)));
   assert.deepEqual(rows(e).filter(r => r.Status === 'filed').map(r => r.Quote), [quote]);
 });
+test('a separate channel for direct remarks and uncertain commitments preserves speaker names and ignores unrelated sentences', () => {
+  const e = setup(false, true), units = [];
+  const addressed = 'Nikhil, can you pick up the books tomorrow?',
+    unsure = 'I need to book a ride to the station.';
+  record(e, ['Nikhil: ' + quote, 'Mia Díaz: ' + addressed + ' My dog has fleas.',
+    'Speaker unsure: ' + unsure, 'Jo: I need to pack my suitcase.', 'Sam: Nikhil said I should listen.'].join('\n'));
+  assert.doesNotMatch(e.props.VOICE_FACETS, /Mia|suitcase|station|books|plumber/);
+  const audioPrompt = e.gemCalls.find(c => c.body.contents[0].parts[0].text.includes('Transcript:'));
+  assert.ok(audioPrompt);
+  const speech = audioPrompt.body.contents[0].parts[0].text.split('Transcript:\n')[1];
+  assert.equal(speech, quote);
+  e.ctx.nwcHandleUnit_ = u => { if (u.srcKey === 'voice') units.push(u); return true; };
+  e.go();
+  assert.deepEqual(units.map(u => [u.own, u.reviewOnly, u.speaker, u.text]), [
+    [true, false, '', quote], [false, true, 'Mia Díaz', addressed], [false, true, 'Speaker unsure', unsure]
+  ]);
+  assert.equal(new Set(units.map(u => u.idBase)).size, 3);
+  assert.equal(new Set(units.map(u => u.srcId)).size, 1);
+  assert.ok(e.ctx.nwiVoiceAllows_(units[0], 'calendar_correction'));
+  assert.ok(e.ctx.nwiVoiceAllows_(units[0], 'follow_up'));
+  assert.deepEqual(units.map(u => u.speakerUncertain), [false, false, true]);
+  assert.ok(!e.ctx.nwiVoiceAllows_(units[0], 'prediction'));
+  for (const review of units.slice(1)) {
+    assert.ok(e.ctx.nwiVoiceAllows_(review, 'prediction'));
+    assert.ok(!e.ctx.nwiVoiceAllows_(review, 'calendar_correction'));
+    assert.ok(!e.ctx.nwiVoiceAllows_(review, 'follow_up'));
+    assert.ok(!e.ctx.nwiVoiceEvidence_(review, { quote }));
+    const saved = e.ctx.nwcUnitFromPlan_(e.ctx.nwcUnitPlan_(review));
+    assert.ok(e.ctx.nwiVoiceReplayCurrent_(saved));
+    assert.equal(saved.currentAgendaText, review.text);
+    assert.ok(!e.ctx.nwiVoiceReplayCurrent_({ ...saved, speaker: 'Someone else' }));
+    assert.ok(!e.ctx.nwiVoiceReplayCurrent_({ ...saved, own: true, reviewOnly: false }));
+  }
+  draft(e).text = draft(e).text.replace('Mia Díaz:', 'Alex:');
+  assert.equal(e.ctx.nwiVoiceReplayCurrent_(units[1]), false);
+});
+test('an addressed request stays attributed to its speaker and requires intact evidence on live replay', () => {
+  const request = 'Nikhil, can you call the plumber to fix the sink tomorrow?';
+  for (const changed of [false, true]) {
+    const e = setup(true, true);
+    record(e, 'Mia: ' + request);
+    e.say(/plumber/, [taskItem({ quote: request })]);
+    e.go();
+    const tasks = () => rows(e).filter(r => r.Kind === 'task');
+    assert.equal(tasks().length, 1);
+    assert.ok(rows(e).filter(r => r.Kind !== 'task').every(r => r.Status === 'check'));
+    const row = tasks()[0], plan = JSON.parse(row.Plan);
+    assert.equal(row.Status, 'dry-run');
+    assert.equal(e.ledgerWrites().length, 0);
+    assert.equal(plan.u.speaker, 'Mia');
+    assert.ok(plan.u.reviewOnly && !plan.u.own);
+    assert.ok(plan.it.suggested && plan.it.attribution === 'to_me');
+    if (changed) draft(e).text = draft(e).text.replace('Mia:', 'Rae:');
+    e.props.CONSOLIDATE_DRY_RUN = 'false';
+    e.go();
+    assert.equal(rows(e).find(r => r.Kind === 'task').Status, changed ? 'check' : 'filed');
+    assert.equal(e.ledgerWrites().length > 0, !changed);
+  }
+});
+test('solo dictation can still file once, while an explicitly unsure voice stays separate', () => {
+  for (const [label, own] of [['Speaker 1', true], ['Speaker unsure', false], ['Speaker unknown', false]]) {
+    const e = setup(false, true), units = [];
+    record(e, label + ': ' + quote);
+    e.ctx.nwcHandleUnit_ = u => { if (u.srcKey === 'voice') units.push(u); return true; };
+    e.go();
+    assert.equal(units.length, 1, label);
+    assert.equal(units[0].own, own, label);
+    assert.equal(units[0].reviewOnly, !own);
+    assert.equal(units[0].text, quote);
+    assert.equal(units[0].speaker, own ? '' : label);
+  }
+});
+test('review is opt-in and never accepts restricted, work, private or irrelevant remarks', () => {
+  const addressed = 'Mia: Nikhil, can you return the books?';
+  for (const [suggestions, text] of [
+    [false, addressed], [true, addressed + '\nNikhil: Work: keep out.'],
+    [true, 'Restricted: do not circulate.\n' + addressed], [true, 'Private: keep out.\n' + addressed],
+    [true, 'Mia: I need to book a taxi.'], [true, 'Speaker unsure: It is sunny today.']
+  ]) {
+    const e = setup(false, suggestions);
+    record(e, text);
+    assert.equal(jobs(e).length, 0, text);
+  }
+});
+test('only personal history contributes names, tags, scores and open predictions to the sorter', () => {
+  const e = setup(), at = '2026-11-29T20:00:00.000Z', when = new Date('2026-11-29T22:31:00.000Z');
+  const provisional = { practiceId: 'prediction-log', at, id: 'pending', prediction: 'I may lose my keys',
+    suggested: true, tags: ['tentative-tag'], before: 9 };
+  const entries = [provisional, { ...provisional, suggested: false, id: 'someone', consolidator: { attribution: 'someone else' } },
+    { ...provisional, id: 'confirmed', confirmedMine: true, tags: ['confirmed-tag'] },
+    { ...provisional, id: 'rated', suggested: false, est: { tags: true }, tags: ['guessed-tag'] }];
+  e.fsPut('practice_log_2026_11_29', { entries });
+  e.fsPut('practice_joy_2026_11', { entries: [{ who: ['New-person'], suggested: true }, { who: ['Old-person'] }] });
+  const ctx = e.ctx.nwiSortContext_(when, quote);
+  assert.ok(ctx.names.includes('Old-person') && !ctx.names.includes('New-person'));
+  assert.ok(ctx.tags.includes('confirmed-tag') && !ctx.tags.includes('guessed-tag') && !ctx.tags.includes('tentative-tag'));
+  for (const list of [ctx.waiting, ctx.history]) {
+    assert.ok(list.some(x => x.id === 'confirmed'));
+    assert.ok(list.every(x => !['pending', 'someone'].includes(x.id)));
+  }
+  assert.equal(ctx.waiting.find(x => x.id === 'rated').tags.length, 0);
+});
+test('same-file prediction retries respect deletions even with a shortened quote, including the Brain Dump line', () => {
+  const e = setup(), at = new Date('2026-11-29T22:31:00.000Z');
+  const short = 'I worry I might lose my keys', full = short + ' when I go hiking tomorrow.';
+  const file = (phrase, id) => e.ctx.nwiSortFile_({ predictions: [{ quote: phrase, prediction: phrase }] },
+    full, at, { waiting: [], practices: [], history: [] }, id, id);
+  file(full, 'same');
+  const key = 'practice_log_2026_11_29', captures = 'dump_captures_2026_11', log = e.fsVal(key);
+  assert.equal(log.entries.length, 1);
+  log.entries[0].deleted = true;
+  e.fsPut(key, log);
+  e.fsPut(captures, { entries: [] });
+  for (const text of [full, short]) {
+    file(text, 'same');
+    assert.deepEqual(e.fsVal(key), log);
+    assert.equal(e.fsVal(captures).entries.length, 0);
+  }
+  file(full, 'new');
+  assert.equal(e.fsVal(key).entries.length, 2);
+  assert.equal(e.fsVal(captures).entries.length, 1);
+});
 test('disabled or incomplete installs, work, private, unknown speakers and partial transcripts stay out', () => {
   for (const [text, configure] of [
     [quote, e => { e.ctx.NWC_VOICE_FACETS = undefined; }],
@@ -105,7 +227,7 @@ test('a dry run logs the action once, keeps queue properties untouched and reche
     if (changed) draft(e).text = draft(e).text.replace(quote, 'Private: ' + quote);
     e.props.CONSOLIDATE_DRY_RUN = 'false';
     e.go();
-    assert.equal(rows(e)[0].Status, changed ? 'check' : 'filed');
+    assert.equal(rows(e).find(r => r.Kind === 'task').Status, changed ? 'check' : 'filed');
     assert.equal(e.ledgerWrites().length > 0, !changed);
     assert.equal(jobs(e).length, 0);
   }

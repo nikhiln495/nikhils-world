@@ -12,7 +12,7 @@ let failures = 0, passes = 0;
 const ok = (cond, label) => { if (cond) { passes++; console.log('  ✓', label); } else { failures++; console.log('  ✗', label); } };
 const eq = (a, b, label) => { const same = JSON.stringify(a) === JSON.stringify(b); ok(same, label); if (!same) console.log('    got     ', JSON.stringify(a), '\n    expected', JSON.stringify(b)); };
 
-const LEDGER_ID = '14Tp5_D6i4jfaSq05nIzpq8NFPR6QtBLt0AbX3XkUNao';
+const LEDGER_ID = 'synthetic-ledger-for-inbox-tests';
 const NOW = '2026-11-29T22:30:00Z'; // Sun Nov 29, 1:30 PM in Anchorage
 const TODAY = 'Sunday, Nov 29, 2026';
 const INBOX_BUCKET = '0. 📥 INBOX', DROPPED_BUCKET = '9. 🗑 DROPPED', SPARK = '1. 🎯 TODAY SPARK (Max 3)', WEEK = '2. 🔥 THIS WEEK';
@@ -145,7 +145,7 @@ function installGmail(env) {
 
 // ── one test world: the sort environment (Docs, Drive, Firestore, Gemini) plus Sheets and Gmail ──
 function cEnv(opts = {}) {
-  const env = sortEnv({ now: opts.now || NOW, props: Object.assign({ CONSOLIDATE_ENABLED: 'true' }, opts.props || {}) });
+  const env = sortEnv({ now: opts.now || NOW, props: Object.assign({ CONSOLIDATE_ENABLED: 'true', CONSOLIDATE_LEDGER_ID: LEDGER_ID }, opts.props || {}) });
   const prev = env.route, sheets = installSheets(env), gmail = installGmail(env);
   env.route = (c) => sheets(c) || gmail(c) || prev(c);
   env.makeLedger(opts.rows, opts.head);
@@ -222,10 +222,13 @@ t('S1. setupConsolidator makes the private log sheet, the hourly trigger and the
   eq([env.props.CONSOLIDATE_DRY_RUN, env.props.CONSOLIDATE_FROM, env.props.CONSOLIDATE_DAILY_MAX], ['true', '2026-11-16', '300'], 'defaults set: dry run true, from 2026-11-16, 300 calls a day');
 });
 
-t('S2. Gmail is read-only: scope in appsscript.json, only GET calls, no send, label, archive or delete', () => {
+t('S2. Inbox scan uses only GET calls. Compose scope for opt-in follow-up drafts. No sending, labelling or deletion.', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'tools', 'inbox', 'appsscript.json'), 'utf8'));
   ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/gmail.readonly'), 'gmail.readonly is in the scopes');
-  ok(!manifest.oauthScopes.some(s => /mail\.google\.com|gmail\.(modify|send|compose|labels|insert|settings)/.test(s)), 'no wider Gmail scope');
+  {
+    const mail = manifest.oauthScopes.filter(s => /mail\.google\.com|gmail\./.test(s)).sort();
+    ok(JSON.stringify(mail) === JSON.stringify(['https://www.googleapis.com/auth/gmail.compose', 'https://www.googleapis.com/auth/gmail.readonly']), 'exact Gmail scopes for reading and composing drafts');
+  }
   const env = cEnv().setup();
   env.addMail({ id: 'm1', body: 'Can you call the plumber tomorrow?' });
   env.say(/plumber/, [taskItem({ quote: 'call the plumber tomorrow' })]);

@@ -3,8 +3,8 @@
 //
 //   Sources (each has a cursor, so a run reads only what is new since the last run):
 //     1. the Brain Dump (this month's "Brain Dump <Mon yyyy>" doc, and its parts "… part 2", "… part 3" since Dec 18, 2026): paragraphs added or changed since the last run; in a section headed
-//        "… from Claude Duet (nightly, verbatim)" only his "<time> Nikhil: …" lines (Claude's lines and summaries are never read)
-//     2. Gmail: every message newer than the cursor (read-only: the Gmail REST API with the gmail.readonly scope)
+//        "… from Claude Duet (nightly, verbatim)" his words and, with suggestions enabled, attributed peer turns. Exclude assistant text and summaries.
+//     2. Gmail: every message newer than the cursor (Gmail REST API)
 //     3. Google Drive: Google Docs, text files and PDFs he owns or that are shared with him, new or changed paragraphs only
 //        (the first pass over Drive is a baseline: it records what is there and files nothing). Sheets: "sheet changed" + a link.
 //     4. Personal app entries including notes, practice logs, joys and manually recorded forecasts.
@@ -19,24 +19,27 @@
 //   Rows with Status "check" are the check list. He can correct any row (Correct_To); the next run applies it and learns from it.
 //   Dec 14, 2026: a plan that names a Ledger row without a stable key (task, step and action, each non-empty), or a plan made again from such
 //   a plan, is never filed and never replanned: its log row is a "check" row for good. A "stale" row (Dec 13) stays as it is.
-//   Nothing is ever deleted, and no email is sent, labelled, archived or deleted (Gmail is read with gmail.readonly only).
+//   Gmail writes are limited to creating unsent drafts when enabled. No sends, replies, labels or deletions.
+//   Explicit corrections can retract a verified, unchanged private Calendar entry created by this script.
 //
 // Script Properties (all optional; defaults in NWC_DEFAULTS): CONSOLIDATE_ENABLED, CONSOLIDATE_DRY_RUN (true until he reads the first
 // log), CONSOLIDATE_FROM, CONSOLIDATE_MODEL, CONSOLIDATE_DAILY_MAX, CONSOLIDATE_BUDGET_MINUTES, CONSOLIDATE_WORK_DOMAINS,
-// CONSOLIDATE_LEDGER_ID, CONSOLIDATE_PASTES_DOC_ID, CONSOLIDATE_CALENDAR, CONSOLIDATE_CALENDAR_SENDERS,
+// CONSOLIDATE_LEDGER_ID, CONSOLIDATE_PASTES_DOC_ID, CONSOLIDATE_CALENDAR, CONSOLIDATE_CALENDAR_SENDERS, CONSOLIDATE_SUGGESTIONS, CONSOLIDATE_DRAFTS,
 // CONSOLIDATE_SHEET_INPUTS, CONSOLIDATE_FIREFLIES_SPEAKER. Kept by the script: NWC_JOURNAL, CONSOLIDATE_LOG_SHEET_ID, CONSOLIDATE_CUR_GMAIL,
 // CONSOLIDATE_CUR_DRIVE, CONSOLIDATE_DRIVE_BASELINE, CONSOLIDATE_BASE_CUR, CONSOLIDATE_USED, CONSOLIDATE_CALLS, CONSOLIDATE_CORRECTIONS_LIST (in pieces).
 // Run by hand in the editor: checkConsolidator(), setupConsolidator(), consolidateNow(). The hourly trigger runs runConsolidator().
 
 var NWC_DEFAULTS = {
-  CONSOLIDATE_ENABLED: 'true', CONSOLIDATE_CALENDAR: 'false', CONSOLIDATE_DRY_RUN: 'true', CONSOLIDATE_FROM: '2026-11-16', CONSOLIDATE_DAILY_MAX: '300',
+  CONSOLIDATE_ENABLED: 'true', CONSOLIDATE_CALENDAR: 'false', CONSOLIDATE_SUGGESTIONS: 'false', CONSOLIDATE_DRAFTS: 'false', CONSOLIDATE_DRY_RUN: 'true', CONSOLIDATE_FROM: '2026-11-16', CONSOLIDATE_DAILY_MAX: '300',
   CONSOLIDATE_BUDGET_MINUTES: '45', CONSOLIDATE_WORK_DOMAINS: 'alaska.edu'
 };
-var NWC_LEDGER_ID = '14Tp5_D6i4jfaSq05nIzpq8NFPR6QtBLt0AbX3XkUNao';
+// Verify the original Ledger without including its link in public code.
+var NWC_LEDGER_HASH = 'e6ec0176113b37ff9409ec10cdc79f9a1e5ba88ea6bc09411bf1eda8db14ddcf';
 var NWC_LOG_TITLE = 'NW Consolidator log';
 var NWC_LOG_HEAD = ['Time', 'Source', 'Source_Link', 'Kind', 'Quote', 'Went_To', 'Confidence', 'Status', 'Correct_To', 'Note', 'Item_Id', 'Plan'];
-var NWC_KINDS = ['task', 'task_update', 'done', 'joy', 'win', 'challenge', 'worry', 'prediction', 'outcome', 'went_wrong', 'rep', 'event', 'reminder', 'note', 'no_action'];
-var NWC_CORRECT_TO = ['ignore'].concat(NWC_KINDS.slice(0, -1), ['not mine', 'wrong task']);
+var NWC_KINDS = ['task', 'task_update', 'done', 'joy', 'win', 'challenge', 'worry', 'prediction', 'outcome', 'went_wrong', 'rep', 'event', 'reminder', 'follow_up', 'calendar_correction', 'note', 'no_action'];
+var NWC_CORRECT_TO = ['ignore'].concat(NWC_KINDS.slice(0, -1), ['not mine', 'someone else', 'cancelled', 'said to me', 'my words', 'wrong task']);
+var NWC_VOICE_REVIEW = true;
 var NWC_VOICE_FACETS = true; // also checked by the voice sorter during a staged install
 var NWC_RUN_MS = 270000;          // stop starting new work after 4.5 of the 6 minutes
 var NWC_CHARS = 6000;             // the most text sent to the model for one item
@@ -66,7 +69,20 @@ function nwcCfg_(name) {
   if (name === 'CONSOLIDATE_MODEL') return nwiSortCfg_('SORT_MODEL');
   return NWC_DEFAULTS[name] || '';
 }
-function nwcLedgerId_() { return nwiProp_('CONSOLIDATE_LEDGER_ID') || NWC_LEDGER_ID; }
+function nwcLedgerId_() {
+  var selected = String(nwiProp_('CONSOLIDATE_LEDGER_ID') || '').trim();
+  if (selected) return selected;
+  if (NWC && NWC.originalLedger) return NWC.originalLedger;
+  var files = DriveApp.getFilesByName('⚡ Universal Spark Ledger');
+  while (files.hasNext()) {
+    var f = files.next(), id = f.getId();
+    if (nwiSortHash_(id) === NWC_LEDGER_HASH && !f.isTrashed() && f.getMimeType() === NWC_MIME_SHEET) {
+      if (NWC) NWC.originalLedger = id;
+      return id;
+    }
+  }
+  throw new Error('Set CONSOLIDATE_LEDGER_ID in Script Properties using the existing Ledger spreadsheet.');
+}
 // What the script keeps between runs (cursors, counts, time used, the Drive baseline, the corrections list). Live, it is in Script
 // Properties. In the dry run it is in the consolidator log's own State tab (rows "prop:<name>"), written after the log rows (Nov 30,
 // 2026: a dry run changed Script Properties and wrote to the NW Inbox log). When the dry run is switched off, a value that is only in
@@ -145,8 +161,18 @@ function nwcSim_(a, b) {
 // ── REST helpers (Sheets, Gmail): the script's own OAuth token, as his own account ──
 function nwcFetch_(url, opts) {
   opts = opts || {};
+  // Google bundles send access with gmail.compose. Limit our use to reads and
+  // an exact drafts.create request. Never redirect a write to another endpoint.
+  if (/^https:\/\/(?:gmail\.googleapis\.com\/|www\.googleapis\.com\/gmail\/)/i.test(url)) {
+    var verb = String(opts.method || 'get').toLowerCase();
+    var read = verb === 'get' && opts.payload == null;
+    var draft = verb === 'post' && url === NWC_FOLLOW_MAIL + 'drafts' && opts.contentType === 'application/json' &&
+      nwcIsLive_() && nwcSuggestions_() && nwcCfg_('CONSOLIDATE_DRAFTS') === 'true';
+    if ((!read && !draft) || Object.keys(opts.headers || {}).length) throw new Error('Gmail action blocked');
+    opts.followRedirects = false;
+  }
   opts.muteHttpExceptions = true;
-  opts.headers = { Authorization: 'Bearer ' + nwiToken_() };
+  opts.headers = Object.assign({}, opts.headers || {}, { Authorization: 'Bearer ' + nwiToken_() });
   var r = UrlFetchApp.fetch(url, opts), code = r.getResponseCode(), text = r.getContentText();
   if (code >= 300) {
     var msg = text; try { msg = (JSON.parse(text).error || {}).message || text; } catch (e) { /* not JSON */ }
@@ -242,6 +268,10 @@ function nwcRuleWhy_(r) { return r.type === 'topic' && r.value === 'union' ? 'ig
 function nwcLogRow_(u, it, o) {
   // What the script has to say (where it went, or why it waits) is in Went_To. The Note column is his, and is left empty.
   var went = o.went || '';
+  if (it && it.attribution) {
+    var who = u.speaker ? ' (' + nwcClip_(u.speaker,64) + ')' : '';
+    went = (went ? went + ' · ' : '') + (it.suggested ? 'Suggested · ' : '') + nwcAttributionLabel_(it.attribution) + who;
+  }
   if (o.note) went = went ? went + ' — ' + o.note : (o.status === 'check' ? 'check: ' : '') + o.note;
   var plan = o.plan ? nwcPlanCell_(o.id, o.plan) : '';
   var row = [nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm:ss'), u.label, u.link || '', o.kind || (it && it.kind) || '', nwcClip_((it && it.quote) || o.quote || '', 300), went,
@@ -615,6 +645,8 @@ var NWC_RULES = [
   'Use exactly one "prediction_ids" value from the waiting list for a clear match. If uncertain include all plausible ids or none and lower confidence. Judge "result" against the original expectation: "came true", "partly" or "didn\'t". Leave out outcomes with no clear result. For "wentBetter" copy the exact words showing what went better when available. "after" is a 0-10 distress number only if he stated it ("two or three" is 2), otherwise null.',
   '- went_wrong: something he did wrong, that went wrong, or that he wishes he had done differently. "what", "did", "who".',
   '- rep: only what he says he did. A practice from the list counts when he describes doing it, even without its name: match what he did to its name, "when to use it" and "what to do" (for example "three cyclic sighs" is Exhale first, "cold water on my face" is Cold face). Never his plans or wishes ("I should", "I want to", "I\'m going to"), advice he was given, or what someone else did. One step of a bigger practice is a rep of that practice, with "step": that step in the practice\'s words. "practice_id" from the list only, "count", "count_given" (true only when he says a number), "note". "confidence": how sure you are that he did this practice.',
+  '- follow_up: check back for a reply, deliverable or action on a future date or after a delay. Include the condition, who should act, time and contact in the original quote. Never supply an email address or invent contact details. Keep the follow-up separate from earlier assignments to others.',
+  '- calendar_correction: only a direct, standalone correction in his own words about a specific earlier Calendar entry. Never a cancellation reported by someone else.',
   '- event: a definite commitment or confirmed appointment for him, with a date and time. A deadline alone is a task, not an event. No offers, cancellations, optional invitations, guesses or messages addressed to someone else. A confirmed booking sent to him may qualify.',
   '- reminder: his explicit request to remind him at a concrete time. Also return a task when there is a to-do. For an alert before a specific event, return ONE event with remind_minutes equal to the exact stated lead in minutes. Otherwise omit remind_minutes.',
   'For event and reminder copy one continuous quote with the whole commitment, time, and any alert request. Copy the short title literally from that quote, and copy the complete date and time phrase into "when" verbatim, including ranges, duration and zones. No inferred dates, times or intent. Include uncertain timing for review at low confidence.',
@@ -626,6 +658,8 @@ var NWC_RULES = [
   'Use the Ledger\'s Rules, the open Ledger tasks, the Brain Dump task lines, the waiting predictions, the practices and the learned rules and corrections given below.'
 ].join('\n');
 var NWC_ITEM_PROPS = {
+  speaker_role: { type:'STRING', enum:['mine','to_me','other','uncertain'], nullable:true },
+  about: { type:'STRING', enum:['me','shared','other','uncertain'], nullable:true },
   kind: { type: 'STRING', enum: NWC_KINDS }, confidence: { type: 'NUMBER' }, quote: { type: 'STRING' }, summary: { type: 'STRING' }, is_work: { type: 'BOOLEAN' },
   title: { type: 'STRING', nullable: true },
   steps: { type: 'ARRAY', items: { type: 'OBJECT', properties: { action: { type: 'STRING' }, minutes: { type: 'INTEGER', nullable: true }, waiting: { type: 'STRING', nullable: true } }, required: ['action'] } },
@@ -690,6 +724,7 @@ function nwcPrompt_(u) {
   var hints = NWC.rules.filter(function (r) { return r.type === 'hint'; }).map(function (r) { return r.text; });
   return [
     'Source: ' + u.desc + '.' + (u.srcKey === 'app' ? ' Return only these additional categories: ' + u.appOrigin.categories.join(', ') + '.' : ''),
+    nwcSuggestions_() ? 'High recall. Include plausible or uncertain items even in other people’s words. Report speaker_role (mine, to_me, other, uncertain) separately from about (me, shared, other, uncertain). Do not mistake the person being addressed for the speaker. Keep each assignment clause separate. Given "Mary has to contact Josh. Two weeks later I have to send the report", only the second task belongs to the writer. Mentioning another person does not disqualify a task, success or prediction. Include likely invitations, possible events, and implicit reminders with literal title and time when available. Mark ambiguity with a lower confidence. Never invent dates, commitments, ratings or actions.' : '',
     'Now: ' + nwiFmt_(new Date(), 'EEEE, MMM d, yyyy, h:mm a') + '. The source is dated ' + nwiFmt_(u.when, 'EEEE, MMM d, yyyy, h:mm a') + '.',
     'The Ledger\'s Rules tab: ' + JSON.stringify(L.rules.slice(0, 40)),
     'Open Ledger tasks (Parent_Task, open row ids): ' + JSON.stringify(tasks),
@@ -698,7 +733,7 @@ function nwcPrompt_(u) {
   ].concat(nwiPracticeLines_(ctx.practices, u.text)).concat([ // Dec 12: with "when" and "now"; a big playbook shortlisted (Sort.gs)
     'Names he uses: ' + JSON.stringify(ctx.names) + '. His prediction tags: ' + JSON.stringify(ctx.tags),
     'Allowed Priority_Labels: ' + JSON.stringify(st.priorities) + '. Allowed Domain names: ' + JSON.stringify(st.domains),
-    'Learned rules: ' + JSON.stringify(hints),
+    'Learned rules: ' + JSON.stringify(hints.concat(nwcSuggestions_() ? nwcAgendaHints_().concat(Object.keys(NWC.attributionHints || {})) : [])),
     'Corrections (his last corrections of earlier items; follow them as examples): ' + JSON.stringify(corr),
     ''
   ], content).join('\n');
@@ -714,14 +749,14 @@ function nwcPreviewTargets_() {
   }).slice(-20).reverse().forEach(function (r) {
     if (nwcOut_()) return;
     var plan = nwcParsePlan_(r), fs = plan && plan.where && plan.where.fs;
-    if (!fs || !plan.it || !plan.u || !fs.id) return;
+    if (!fs || !plan.it || !plan.u || !fs.id || plan.it.suggested) return;
     if (fs.kind === 'outcome') { answered[fs.id] = true; return; }
     if (answered[fs.id] || fs.kind !== 'prediction') return;
     var u = nwcUnitFromPlan_(plan.u), it = plan.it;
     if (!u.own || u.mixedChat || !isFinite(u.when.getTime()) || nwcIsWork_(u, it) || nwcPrivateLine_(u.text)) return;
     if (!nwcSupplementCurrent_(u, it)) return;
     if (u.srcKey === 'app' && !nwcAppReplayCurrent_(u, it.kind)) return;
-    if (u.srcKey === 'braindump' && !nwcOldEvidence_(u, it)) return;
+    if (u.srcKey === 'braindump' && !u.otherChat && !nwcOldEvidence_(u, it)) return;
     var day = nwiFmt_(u.when, 'yyyy_MM_dd');
     if (((nwcFsGet_('practice:log:' + day) || {}).entries || []).some(function (e) { return e && e.id === fs.id; })) return;
     (previews[day] || (previews[day] = [])).push({ id: fs.id, practiceId: 'prediction-log', at: u.when.toISOString(),
@@ -755,6 +790,8 @@ function nwcNormItem_(raw) {
   var kind = str(raw.kind).toLowerCase().replace(/[^a-z_]/g, '');
   if (kind === 'wrong') kind = 'went_wrong';
   if (kind === 'struggle') kind = 'challenge';
+  it.speakerRole = /^(mine|to_me|other|uncertain)$/.test(raw.speaker_role) ? raw.speaker_role : '';
+  it.about = /^(me|shared|other|uncertain)$/.test(raw.about) ? raw.about : '';
   it.kind = NWC_KINDS.indexOf(kind) >= 0 ? kind : '';
   it.confidence = Number(raw.confidence); if (!isFinite(it.confidence)) it.confidence = 0;
   it.quote = str(raw.quote).trim(); it.summary = nwcClip_(raw.summary, 300); it.is_work = raw.is_work === true;
@@ -792,9 +829,81 @@ function nwcSourceSpan_(text, words) {
   var m = new RegExp(re, 'i').exec(text);
   return m ? m[0] : '';
 }
+// Suggested filings are additive. An uncertain assignment never completes a task,
+// changes a prediction, or establishes a personal score. The speaker and the
+// person affected are independent. Private names belong only in the source/log.
+function nwcSuggestions_() { return nwcCfg_('CONSOLIDATE_SUGGESTIONS') === 'true'; }
+function nwcAttributionLabel_(a) {
+  return ({mine:'your words', to_me:'said to you', other:'someone else', uncertain:'speaker uncertain'})[a] || 'speaker uncertain';
+}
+function nwcClearOwner_(u, it, q) {
+  // Keep the clause addressed to him when someone else's assignment shares its quote.
+  var assign = /^(?:then\s+)?(?:he|she|they|someone else|my (?:sister|brother|friend|mother|father)|(?!(?:I|we|you|Nikhil|us|my|our|your|the|that|this|it|there|who|what|everyone|somebody|someone)\b)[\p{L}.'’-]+(?: [A-Z][\p{L}.'’-]+)?)\s+(?:has to|needs? to|must|owes?|is responsible for|is assigned|will (?:get back|submit|return|send|write|do|turn in|call|email|report|finish|pay)|is going to)\b/iu;
+  var personal = /\b(?:Nikhil|you(?:r)?|I|we|our|my)\s+(?:have to|need to|will|must|should|want to|can|please|to|follow up|send|call|submit|turn in)\b|\b(?:I|we|you)['’]ll\b|\b(?:remind me|please (?:send|call|follow|return|submit|turn in)|can you|could you)\b/i;
+  var text = u.text || '', at = text.indexOf(q);
+  var whole = (at < 1 ? '' : text.slice(Math.max(0,at-200),at).split(/[.!?;\n]/).pop()) + q;
+  var named = /^(?:(?:Hi|Hello|Hey|Dear)\s+)?(\p{Lu}\p{Ll}{1,40}),\s*(?:can|could|would|will) you\b/u.exec(whole.trim());
+  if (named && !/^(Nikhil|Hi|Hey|Hello|Please|Also|Today|Tomorrow|So|Actually|Now|Well|Thanks|Yes|Okay|Ok)$/i.test(named[1])) return 'other';
+  if (it.kind === 'task' && /,\s*who (?:has to|needs to|will|must)\b/i.test(whole) &&
+      !/\b(?:I|we)\s+(?:have to|need to|must|will)\b/i.test(q)) return 'other';
+  var before = at < 1 ? '' : text.slice(Math.max(0, at-180), at).split(/[.!?;\n]|,\s*|\b(?:and|but|then)\b/i).pop();
+  var line = (before + q).replace(/^\s*(?:(?:task|note|life|event|reminder|work):\s*)+/i,'').trim();
+  var sections = line.split(/[.!?;\n]|\s+(?:and|but|then)\s+|,\s+/i);
+  var other = sections.some(function (p) { return assign.test(p.trim()) || /^who (?:has to|needs to|will|must)\b/i.test(p.trim()); });
+  if (other && /^(task|follow_up)$/.test(it.kind)) {
+    var mine = sections.filter(function (p) { return !assign.test(p.trim()) && personal.test(p); });
+    if (mine.length === 1 && q.indexOf(mine[0].trim()) >= 0) {
+      it.quote = mine[0].trim(); it.title = it.quote; it.steps = []; it.match_tasks = []; it.deadline = ''; it.deadline_quote = '';
+      it.suggested = true;
+      return 'me';
+    }
+    if (!mine.length && !/\b(?:remind|ask|call|tell|email|message|help|follow up with|check (?:in )?with)\b/i.test(before)) return 'other';
+  }
+  if (it.kind === 'task' && !u.own && !u.speakerUncertain && /^I (?:have to|need to|will|must|am going to)\b/i.test(line) && !/\b(?:you|Nikhil|we)\b/i.test(line)) return 'other';
+  if (/^(event|reminder|joy|win|challenge|worry|prediction|went_wrong)$/.test(it.kind) &&
+      /^(?:he|she|they|my (?:sister|brother|friend|mother|father)|(?!(?:My|I|We|You|Nikhil|The|Our|Your|This|Today|Tomorrow|Meet|Remind|Call|Ask|Text|Check)\b)[A-Z][a-z]+)\s+(?:has (?:an?|the|to)|is going to|needs to|won |loved |is (?:afraid|scared|worried)|expects )/.test(line) &&
+      !/\b(?:with me|together|Nikhil|we|you|your|remind me|I|us)\b/i.test(line)) return 'other';
+  if (!u.own && !u.speakerUncertain && !u.otherChat && /^I(?:['’]m| (?:am|was|loved|won|expect|enjoyed|fear|worry|booked|have))\b/i.test(line) &&
+      !/\b(?:you|your|we|our|Nikhil|together)\b/i.test(line)) return 'other';
+  return '';
+}
+function nwcAttribution_(u, it) {
+  if (!nwcSuggestions_() || u.predictionsOnly || u.outcomesOnly || it.kind === 'no_action') return;
+  var q = nwcSourceSpan_(u.text, it.quote);
+  if (!q) return;
+  var reported = nwiPredReported_(u.text,q) || /\b(?:told me|texted me|said to me|wrote back)\b/i.test(q);
+  var a = !u.own ? (u.srcKey === 'email' || /\b(you|your|Nikhil)\b/i.test(q) ? 'to_me' : 'uncertain') :
+    reported ? 'to_me' : it.speakerRole || 'mine';
+  it.attribution = a;
+  var forced = nwcClearOwner_(u, it, q);
+  if (forced) it.about = forced;
+  if (u.own && /\b(?:I|we) (?:have to|need to|will|must|should)\b/i.test(q) && forced !== 'other') it.about='me';
+  if (it.about === 'other' && (forced || it.confidence >= 0.97 && !/\b(I|my|we|us|you|your|our|me|Nikhil)\b/i.test(q))) {
+    it.otherOnly = true;
+    return;
+  }
+  if (!it.about) it.about = u.own && !reported ? 'me' : 'uncertain';
+  var timed = /^(event|reminder)$/.test(it.kind);
+  var possible = /^(task|win|joy|challenge|prediction|worry|went_wrong|event|reminder)$/.test(it.kind);
+  if (!possible || u.work || it.is_work || it.confidence > 1 || it.confidence < 0) return;
+  if (it.recall || u.reviewOnly || it.confidence < (timed ? 0.9 : 0.7) || it.about === 'uncertain' ||
+      it.about === 'other' || (a !== 'mine' && !(timed && u.agendaMail === 'booking')) ||
+      timed && (/\b(?:maybe|might|possibly|could|tentative|invited|join us|if)\b|\?/i.test(u.text) || reported)) it.suggested = true;
+  if (it.suggested && a !== 'mine') it.who = [];
+}
+function nwcSuggestionGuard_(u,it) {
+  if (!nwcSuggestions_()) return 'Suggested filing is switched off';
+  if (!it.quote || !nwcSourceSpan_(u.text, it.quote) || u.inject || NWC_INJECT_RE.test(u.text) ||
+      u.ambiguousQuote || u.mixedChat || nwcPrivateLine_(u.text) || nwcIsWork_(u, it)) return 'Check the source and privacy';
+  if (/\b(?:password|passcode|security code|verification code|one.time code|private|confidential)\b|(?:https?:\/\/|[\w.+-]+@[\w.-]+\.\w+)|\d(?:[ -]?\d){9}/i.test(it.quote))
+    return 'Sensitive suggestion kept in the private log';
+  if (u.srcKey === 'drive' && !u.own) return 'Shared file needs review';
+  return '';
+}
+
 function nwcPredictionCheck_(u, it) {
   var check = function (note) { return { status: 'check', went: '', note: note }; };
-  if (it.kind === 'prediction' && (!u.own || nwiPredReported_(u.text, it.quote))) return check('the expectation must be in his own words');
+  if (it.kind === 'prediction' && !it.suggested && (!u.own || nwiPredReported_(u.text, it.quote))) return check('the expectation must be in his own words');
   if (u.ambiguousQuote || nwcPrivateLine_(u.text)) return check('the source of these words is not clear');
   var quote = nwcSourceSpan_(u.text, it.quote);
   if (!quote) return check('the full quote is not in this entry');
@@ -830,6 +939,7 @@ function nwcLineTitle_(text) {
 // Decide and apply one item. Returns { status: filed|check|ignored|dry-run, went, note, where }.
 // mode 'run': a fresh item; 'replay': a dry-run plan now that the dry run is off; 'corrected': Nikhil named its kind (his word is the bar).
 function nwcSupplementCurrent_(u, it) {
+  if (u.otherChat) return nwcOtherChatCurrent_(u, it);
   if (u.srcKey === 'voice') return nwiVoiceReplayCurrent_(u) && nwiVoiceAllows_(u, it.kind) && nwiVoiceEvidence_(u, it);
   if (u.srcKey === 'sheet') return nwcSheetCurrent_(u);
   if (u.srcKey === 'fireflies') return nwcFirefliesCurrent_(u);
@@ -845,12 +955,22 @@ function nwcDecide_(u, it, mode) {
   if (mode !== 'corrected') {
     if (mode === 'replay' && u.srcKey === 'app' && !nwcAppReplayCurrent_(u, kind))
       return { status: 'check', went: '', note: 'the app entry changed or is no longer available' };
-    if (u.srcKey === 'braindump' && (u.mixedChat || /^paste:.*words:[^)]*\b(?:Claude|ChatGPT|Assistant)\b/i.test(u.pointer || u.text) ||
-        (mode === 'replay' && (!u.speakerChecked || /^(prediction|outcome|worry|event|reminder|joy|win|challenge)$/.test(kind)) && !nwcOldEvidence_(u, it))))
+    if (u.srcKey === 'braindump' && !u.otherChat && (u.mixedChat || /^paste:.*words:[^)]*\b(?:Claude|ChatGPT|Assistant)\b/i.test(u.pointer || u.text) ||
+        (mode === 'replay' && (!u.speakerChecked || /^(prediction|outcome|worry|event|reminder|joy|win|challenge|calendar_correction|follow_up)$/.test(kind)) && !nwcOldEvidence_(u, it))))
       return { status: 'check', went: '', note: 'verify the speaker in the original conversation before filing' };
     if (u.inject) return { status: 'check', went: '', note: 'text tried to give instructions; nothing written' };
     var bar = kind === 'done' ? 0.85 : kind === 'outcome' || kind === 'rep' ? 0.8 : 0.7; // Dec 12: a rep below 0.8 is a check row
-    if (it.confidence < bar) return { status: 'check', went: '', note: 'confidence ' + it.confidence + ' is below the bar of ' + bar };
+    if (it.otherOnly) return { status:'ignored', went:'Someone else only. Kept in the log.', note:'Use Correct_To if this also involves you' };
+    if (kind === 'calendar_correction') {
+      if (!nwcSuggestions_() || mode === 'replay' && !nwcAgendaCurrent_(u,it))
+        return nwcAgendaIssue_('Recheck the original correction');
+      return nwcAgendaCorrection_(u,it,live);
+    }
+    if (kind === 'follow_up') return nwcFollowupPlan_(u,it,live,mode);
+    if (u.reviewOnly && !it.suggested && it.kind !== 'outcome') return { status:'check', went:'', note:'Check whose words and action these are' };
+    var issue = it.suggested && nwcSuggestionGuard_(u,it);
+    if (issue) return { status:'check', went:'', note:issue };
+    if (!it.suggested && it.confidence < bar) return { status: 'check', went: '', note: 'confidence ' + it.confidence + ' is below the bar of ' + bar };
     if (kind === 'prediction' || kind === 'outcome') {
       var review = nwcPredictionCheck_(u, it);
       if (review) return review;
@@ -866,6 +986,7 @@ function nwcDecide_(u, it, mode) {
       if (!nwiSortWords_(it.quote) || (' ' + nwiSortWords_(u.text) + ' ').indexOf(' ' + nwiSortWords_(it.quote) + ' ') < 0) return { status: 'check', went: '', note: 'the quote is not word for word in the source' };
     }
   }
+  if (/^(follow_up|calendar_correction)$/.test(kind)) return nwcAgendaIssue_('Use a new entry for a changed request.');
   if (kind === 'event' || kind === 'reminder') return nwcAgenda_(u, it, live, mode);
   if (kind === 'worry') return nwcWorry_(u, it, live, mode);
   var res;
@@ -904,13 +1025,15 @@ function nwcAgendaMail_(msg, sender, me) {
   var trusted = nwcCfg_('CONSOLIDATE_CALENDAR_SENDERS').toLowerCase().split(',').some(function (s) { return s.trim() === sender; });
   var auth = nwcHeader_(msg, 'Authentication-Results').toLowerCase();
   var domain = /\bdmarc=pass\b[^;]*?\bheader\.from=([a-z0-9.-]+)/.exec(auth);
-  return trusted && /^\s*mx\.google\.com\s*;/.test(auth) && domain && domain[1] === sender.split('@')[1] ? 'booking' : '';
+  if (!/^\s*mx\.google\.com\s*;/.test(auth) || !domain || domain[1] !== sender.split('@')[1]) return '';
+  return trusted ? 'booking' : nwcSuggestions_() ? 'direct' : '';
 }
 function nwcAgendaProof_(u) {
   return nwcHash_(JSON.stringify([u.srcId, u.when.toISOString(), u.text, u.agendaMail || '']), 32);
 }
 function nwcAgendaCurrent_(u, it) {
-  if (!u.agendaProof || !NWC.replayPlan || !(NWC.replayPlan.where || {}).agenda) return false;
+  var where = NWC.replayPlan && NWC.replayPlan.where;
+  if (!u.agendaProof || !where || !(where.agenda || where.agendaCorrection || where.followup)) return false;
   // Brain Dump and app plans are re-read by the shared replay guards. For Gmail
   // re-fetch the immutable message and re-check labels and trust. For Drive the
   // source revision must still belong to the account and have the same timestamp.
@@ -918,7 +1041,7 @@ function nwcAgendaCurrent_(u, it) {
     var msg = nwcFetch_('https://gmail.googleapis.com/gmail/v1/users/me/messages/' + encodeURIComponent(u.srcId.slice(6)) + '?format=full');
     var from = nwcHeader_(msg, 'From'), sender = nwcSender_(from);
     u.agendaMail = nwcAgendaMail_(msg, sender, String(Session.getEffectiveUser().getEmail() || '').toLowerCase());
-    if (Number(msg.internalDate) !== +u.when || sender !== u.from || nwcHeader_(msg, 'List-Unsubscribe')) return false;
+    if ((u.threadId && msg.threadId !== u.threadId) || Number(msg.internalDate) !== +u.when || sender !== u.from || nwcHeader_(msg, 'List-Unsubscribe')) return false;
     var mail = nwcMailParts_(msg, from, nwcHeader_(msg, 'Subject'), u.domain), part = u.mailPart;
     if (mail.blocked || mail.work || mail.inject || (part ? !Number.isInteger(part.index) ||
         part.index < 0 || part.index >= mail.parts.length || part.sig !== mail.sig : mail.parts.length > 1)) return false;
@@ -953,6 +1076,14 @@ function nwcAgendaAuthor_(u) {
     return true;
   } catch (_) { return false; }
 }
+function nwcAgendaLiteral_(it) {
+  var m = /\b((?:today|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day|\d{4}-\d\d-\d\d)\s+(?:at\s+)?(?:\d{1,2}(?::\d\d)?\s*[ap]m|\d\d:\d\d|noon))\b/i.exec(it.quote);
+  if (!m) return;
+  var title = it.quote.slice(0,m.index).trim().replace(/^(?:(?:maybe|possibly|please|about|to|meet me for|let['’]s|remind me|could we|you['’]re invited to|don['’]t forget|we could|I have)\s+|(?:event|reminder):\s*)+/i,'').replace(/[,;.!?]+$/,'').trim();
+  if (!title) title = it.quote.slice(m.index + m[0].length).trim().replace(/^to /i,'').replace(/[.!?]+$/,'');
+  if (!it.when) it.when = m[0];
+  if (!it.title && title.length <= 80) it.title = title;
+}
 function nwcAgenda_(u, it, live, mode) {
   var hold = function (why) { return { status: 'check', went: '', note: why + ' — ' + (it.when || 'date and time not stated') }; };
   if (nwcCfg_('CONSOLIDATE_CALENDAR') !== 'true') return hold('Calendar is off. Nothing scheduled');
@@ -962,7 +1093,9 @@ function nwcAgenda_(u, it, live, mode) {
     catch (e) { return hold('Could not recheck the original source'); }
   }
   if (!nwcAgendaAuthor_(u)) return hold('Verify the author and source of the Calendar request');
-  if (it.confidence < 0.9 || it.confidence > 1 || NWC_INJECT_RE.test(u.currentAgendaText || '') || u.ambiguousQuote || u.inject || NWC_INJECT_RE.test(u.text) ||
+  var tentative = it.suggested === true && nwcSuggestions_();
+  if (tentative && (!it.title || !it.when)) nwcAgendaLiteral_(it);
+  if ((!tentative && it.confidence < 0.9) || it.confidence > 1 || NWC_INJECT_RE.test(u.currentAgendaText || '') || u.ambiguousQuote || u.inject || NWC_INJECT_RE.test(u.text) ||
       nwcPrivateLine_(u.text) || nwcIsWork_(u, it) || nwcPrivateLine_(it.quote) ||
       !it.title || it.quote.indexOf(it.title) < 0 || !nwcNorm_(it.title) || /(?:@|https?:|www\.|[\n\r])/i.test(it.title))
     return hold('Check the exact title, source and commitment');
@@ -972,8 +1105,8 @@ function nwcAgenda_(u, it, live, mode) {
     booking = u.agendaMail === 'booking' && it.kind === 'event' && it.remind_minutes == null &&
       /\byour\b/i.test(it.quote) && /\b(appointment|booking|reservation|visit|consultation)\b/i.test(it.quote) &&
       /\b(confirmed|booked|scheduled)\b/i.test(it.quote);
-    if (!booking && u.agendaMail !== 'sent') return hold('Check the sender or confirmation');
-  } else if (!u.own || !/^(app|braindump|drive|voice|fireflies|sheet)$/.test(u.srcKey)) return hold('Check whose schedule this is');
+    if (!booking && u.agendaMail !== 'sent' && !(tentative && /^(direct|booking)$/.test(u.agendaMail))) return hold('Check the sender or confirmation');
+  } else if ((!u.own && !(tentative && u.reviewOnly)) || !/^(app|braindump|drive|voice|fireflies|sheet)$/.test(u.srcKey)) return hold('Check whose schedule this is');
   if (u.srcKey === 'drive' || u.srcKey === 'sheet') {
     if (u.srcKey === 'drive') text = text.slice(text.indexOf('\n\n') + 2);
     if (/\b(today|tomorrow|in \d+|next|this|(?:mon|tue|wed|thu|fri|sat|sun)[a-z]*)\b/i.test(it.when))
@@ -987,22 +1120,24 @@ function nwcAgenda_(u, it, live, mode) {
   // elsewhere in the same note should not suppress a firm commitment.
   var left = text.slice(0, pos).split(/[.!?\n]/).pop(), right = text.slice(pos + it.quote.length).split(/[.!\n]/)[0];
   var sentence = (left + it.quote + right).replace(/\(from Nikhil's World, [^)]+\)/ig, '');
-  if (/\?|\b(tentative|if|might|maybe|could|would|possibly|suggested|unless|don['’]t|do not|can['’]t|cannot|won['’]t|not sure|planning to|hoping to)\b/i.test(sentence) ||
+  if (/\b(?:don['’]t|do not|never|can['’]t|cannot|won['’]t|skip this|declined)\b/i.test(sentence))
+    return hold('Negated commitment');
+  if (!tentative && (/\?|\b(tentative|if|might|maybe|could|would|possibly|suggested|unless|don['’]t|do not|can['’]t|cannot|won['’]t|not sure|planning to|hoping to)\b/i.test(sentence) ||
       nwiPredReported_(text, it.quote) || nwiPredHypothetical_(text, it.quote) ||
       /\b(?:said|texted|told|asked|wrote|emailed|replied|says|sent me|wants? me to)\b/i.test(sentence) ||
       /["“‘]\s*$/.test(left) || /^(?!(?:event|meeting|calendar|reminder|task|wins|joy|note|life|worry|Nikhil|me)\s*:)[\p{L}][\p{L}.'’ -]{0,40}:\s*/iu.test(sentence.trim()) ||
       !booking && (/\b(?:he|she|they|you|someone)\s+(?:has|have|booked|scheduled|will|can|wants?|is|are)\b/i.test(sentence) ||
         /\b(?:his|her|their|your)\s+\w+|\b(?:my|our|the)\s+\w+\s+(?:has|booked|scheduled|will)\b/i.test(sentence) ||
         /\b(?!My\b|We\b|Today\b|Tomorrow\b)[A-Z][a-z]+['’]s\b/.test(sentence) ||
-        /^(?:\w+:\s*)?(?!I\b|we\b|today\b|tomorrow\b)[a-z]+\s+(?:has|booked|scheduled|will)\b/i.test(sentence.trim())))
+        /^(?:\w+:\s*)?(?!I\b|we\b|today\b|tomorrow\b)[a-z]+\s+(?:has|booked|scheduled|will)\b/i.test(sentence.trim()))))
     return hold('Check whose commitment this is or whether it is tentative');
-  if (it.kind === 'reminder' && !/\b(?:remind me|set (?:me )?a reminder|reminder\s*:|alert me)\b/i.test(it.quote))
+  if (!tentative && it.kind === 'reminder' && !/\b(?:remind me|set (?:me )?a reminder|reminder\s*:|alert me)\b/i.test(it.quote))
     return hold('No explicit reminder request');
   if (it.kind === 'event' && it.remind_minutes == null &&
       (/\b(remind me|reminder|alert me)\b/i.test(sentence) ||
        /^[.\s,;!–—-]*(?:please )?(?:remind me|alert me|set (?:a )?reminder)\b[^.!?\n]*\b(?:before|earlier|ahead)\b/i.test(text.slice(pos + it.quote.length))))
     return hold('Check the requested reminder before adding an event without an alert');
-  if (it.kind === 'event' && !booking && !/\b(?:I(?:['’]m| have| am| booked| scheduled| will|['’]ll)|we(?:['’]re| are| have| booked| will|['’]ll)|my|confirmed|booked|appointment|meeting|meet(?:ing)?|dinner|lunch|breakfast|class|flight|concert|session|calendar|event)\b/i.test(it.quote))
+  if (!tentative && it.kind === 'event' && !booking && !/\b(?:I(?:['’]m| have| am| booked| scheduled| will|['’]ll)|we(?:['’]re| are| have| booked| will|['’]ll)|my|confirmed|booked|appointment|meeting|meet(?:ing)?|dinner|lunch|breakfast|class|flight|concert|session|calendar|event)\b/i.test(it.quote))
     return hold('Check that this is a firm commitment');
   var slot = nwcAgendaTime_(u, it, new Date());
   if (slot.error) return hold(slot.error);
@@ -1089,6 +1224,7 @@ function nwcAgendaEvidence_(u, it, when) {
   } else if (it.remind_minutes != null && it.remind_minutes !== 0) return false;
   // A shorter quote mustn't hide a zone, change, range or alternative in this same sentence.
   rest += ' ' + pre.split(/[.!?;\n]/).pop() + ' ' + post.split(/[.!?;\n]|\((?:from Nikhil's World|voice|consolidator), /)[0];
+  if (it.suggested) rest = rest.replace(/\bmaybe\b/ig, '');
   return !(/\b(?:today|tomorrow|yesterday|tonight|noon|midnight|every|each|daily|weekly|monthly|next|last|later|earlier|before|after|around|approximately|instead|or|maybe|not|don['’]?t|cancel\w*|reschedul\w*)\b/i.test(rest) ||
       /\b(?:sun|mon|tue|wed|thu|fri|sat)(?:day|sday|nesday|rsday)?\b|\b(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d/i.test(rest) ||
       /\d[:/-]\d|\d\s*(?:[ap]\.?m\.?|hours?|hrs?|minutes?|mins?|h|m)\b|\b(?:at|to|until|for|from|in)\s+\d/i.test(rest) ||
@@ -1158,12 +1294,12 @@ function nwcAgendaPlan_(u, it, slot) {
   var start = slot.start.toISOString();
   // Calendar IDs allow 0–9 and a–v. Different sources, estimates of the duration,
   // or requests for an alert on the same event must not create a second event.
-  return { id: 'ag' + nwcHash_(JSON.stringify([nwiSortWords_(it.title), start]), 32),
+  return { tentative: it.suggested ? true : undefined, id: 'ag' + nwcHash_(JSON.stringify([nwiSortWords_(it.title), start]), 32),
     source: nwcAgendaSource_(u, it), kind: it.kind, start: start, end: slot.end.toISOString(),
     remind_minutes: it.kind === 'reminder' ? 0 : it.remind_minutes == null ? null : it.remind_minutes };
 }
 function nwcAgendaRead_(id) {
-  var fields = 'id,status,summary,start(dateTime),end(dateTime),visibility,transparency,reminders,extendedProperties(private)';
+  var fields = 'id,etag,status,summary,start(dateTime),end(dateTime),visibility,transparency,reminders,extendedProperties(private)';
   try {
     var ev = nwcFetch_(NWC_AGENDA_URL + '/' + id + '?fields=' + encodeURIComponent(fields));
     if (!ev) throw new Error('Calendar returned an empty response.');
@@ -1247,6 +1383,7 @@ function nwcAgendaSave_(u, it, slot, live) {
   var ev, conflict, failure, posted = false;
   try {
     ev = nwcAgendaRead_(a.id);
+    if (nwcAgendaSuppressed_(a, ev)) return nwcAgendaIssue_('An earlier Calendar entry was removed or already filed. Nothing was added.');
     if (!ev) conflict = nwcAgendaConflict_(a, it);
   } catch (e) { return nwcAgendaFailure_(e); }
   if (conflict) return conflict;
@@ -1254,11 +1391,12 @@ function nwcAgendaSave_(u, it, slot, live) {
     if (seen[a.id]) return nwcAgendaIssue_('A Calendar write was attempted this run. Check Calendar before trying again.');
     seen[a.source] = a.id;
     seen[a.id] = true;
-    if (!live) return nwcResult_(false, '', 'add a private ' + label, { agenda: a });
+    if (!live) return nwcResult_(false, '', 'add a private ' + label, { agenda: a }, a.tentative ? 'Tentative, free time' : '');
     var body = { id: a.id, summary: it.title, visibility: 'private',
       start: { dateTime: a.start }, end: { dateTime: a.end },
-      transparency: a.kind === 'reminder' ? 'transparent' : 'opaque',
+      transparency: a.kind === 'reminder' || a.tentative ? 'transparent' : 'opaque',
       reminders: { useDefault: false }, extendedProperties: { private: { nwAgenda: a.source } } };
+    if (a.tentative) body.status = 'tentative';
     if (a.remind_minutes != null) body.reminders.overrides = [{ method: 'popup', minutes: a.remind_minutes }];
     nwcBeforeWrite_();
     try { nwcPost_(NWC_AGENDA_URL + '?sendUpdates=none&fields=id', body); posted = true; }
@@ -1282,22 +1420,778 @@ function nwcAgendaSave_(u, it, slot, live) {
   }
   var r = ev.reminders || {}, alerts = r.overrides || [];
   if (ev.visibility !== 'private' || ev.summary !== it.title || Date.parse((ev.end || {}).dateTime) !== slot.end.getTime() ||
-      (ev.transparency || 'opaque') !== (a.kind === 'reminder' ? 'transparent' : 'opaque') ||
+      (a.tentative && ev.status !== 'tentative') ||
+      (ev.transparency || 'opaque') !== (a.kind === 'reminder' || a.tentative ? 'transparent' : 'opaque') ||
       r.useDefault !== false || (a.remind_minutes == null ? alerts.length !== 0 :
         alerts.length !== 1 || alerts[0].method !== 'popup' || alerts[0].minutes !== a.remind_minutes))
     return nwcAgendaIssue_('The Calendar entry differs from the plan. Check the time, privacy and alerts in Calendar.');
-  return nwcResult_(live, 'Verified private ' + label, 'keep the existing ' + label, { agenda: a });
+  if (live) nwcAgendaFiled_(a, ev);
+  return nwcResult_(live, 'Verified private ' + label, 'keep the existing ' + label, { agenda: a }, a.tentative ? 'Tentative, free time' : '');
+}
+
+// Private State keys contain only the kind and the two digests used for Calendar identity.
+// The event ID also protects a second source for the same title/time. The source digest
+// protects against a changed extraction of the same request.
+function nwcAgendaMarker_(a, type) {
+  if (!a || !/^(event|reminder)$/.test(a.kind) || !/^ag[a-f0-9]{32}$/.test(a.id) ||
+      !/^[a-f0-9]{32}$/.test(a.source)) throw new Error('Invalid Calendar receipt.');
+  return 'agenda:' + type + ':' + a.kind + ':' + a.id + ':' + a.source;
+}
+function nwcAgendaMarkers_() {
+  if (NWC.agendaMarkers) return NWC.agendaMarkers;
+  var index = nwcStateIndex_(), marks = { filed: {}, removed: {}, recent: [] };
+  Object.keys(index).forEach(function (key) {
+    var m = /^agenda:(filed|removed):(event|reminder):(ag[a-f0-9]{32}):([a-f0-9]{32})$/.exec(key);
+    if (!m) return;
+    var a = { kind: m[2], id: m[3], source: m[4] };
+    marks[m[1]][a.id] = marks[m[1]][a.source] = a;
+    if (m[1] === 'removed') marks.recent.push(key);
+  });
+  return NWC.agendaMarkers = marks;
+}
+// Only call after the independent read has confirmed our live insert and private source marker.
+function nwcAgendaFiled_(a, ev) {
+  var key = nwcAgendaMarker_(a, 'filed');
+  if (nwcStateIndex_()[key]) return;
+  nwcStateWrite_(key, 'Verified Calendar entry', ['verified', ev && ev.etag ? nwcHash_(ev.etag, 32) : '']);
+  NWC.agendaMarkers = null;
+}
+function nwcAgendaRemember_(a, reason, title) {
+  var key = nwcAgendaMarker_(a, 'removed'), old = nwcStateRead_(key).list;
+  // A missing event says nothing about whose appointment it was. Only a correction can say that.
+  if (!/^(missing|cancelled|removed|ignore|not mine|owner cancelled|wrong time|duplicate|corrected)$/.test(reason)) reason = 'corrected';
+  if (old.length && (old[0] === reason || /^(missing|cancelled|removed)$/.test(reason))) return;
+  var category = /\b(lesson|class|meeting|reservation|appointment|flight|concert|booking)\b/i.exec(title || '');
+  nwcStateWrite_(key, 'Calendar removal', [reason, category ? category[1].toLowerCase() : old[1] || 'general']);
+  NWC.agendaMarkers = null;
+  NWC.agendaHints = null;
+}
+// A Calendar read yields null on HTTP 404 and a cancelled marker on 410. Never turn a
+// failed read, a moved appointment or someone else's entry into a removal.
+function nwcAgendaGone_(a, event) {
+  if (event === null) return 'missing';
+  var tag = event && ((event.extendedProperties || {}).private || {}).nwAgenda;
+  return event && event.status === 'cancelled' && (!event.id || event.id === a.id) &&
+    (!tag || tag === a.source) ? 'cancelled' : '';
+}
+function nwcAgendaSuppressed_(a, event) {
+  var marks = nwcAgendaMarkers_();
+  if (marks.removed[a.id] || marks.removed[a.source]) return true;
+  var prior = marks.filed[a.id] || marks.filed[a.source];
+  if (!prior) return false;
+  // The direct retry may arrive before the rotating monitor gets to this log row.
+  if (event === undefined || prior.id !== a.id) event = nwcAgendaRead_(prior.id);
+  var reason = nwcAgendaGone_(prior, event);
+  if (reason) nwcAgendaRemember_(prior, reason);
+  return !!reason || prior.id !== a.id;
+}
+// Up to eight checks per run, newest first with a rotating cursor for the last 120 filed entries.
+// Recompute both identities from the saved plan before requesting a specific Calendar event.
+function nwcAgendaFeedback_() {
+  if (nwcCfg_('CONSOLIDATE_CALENDAR') !== 'true' || nwcOut_()) return;
+  var rows = NWC.logRows.filter(function (r) {
+    if (r.Status !== 'filed' || r.Correct_To) return false;
+    if (r.Kind === 'follow_up') return /^(?:Follow-up checked · )?Verified private reminder on Calendar for /.test(r.Went_To);
+    return /^(event|reminder)$/.test(r.Kind) && String(r.Went_To).indexOf('Verified private ' + r.Kind + ' on Calendar for ') === 0;
+  }).slice(-120).reverse();
+  if (!rows.length) return;
+  var key = 'agenda:feedback-cursor', pos = 0, failed = false;
+  if (rows.length > 8) {
+    var cursor = Number(nwcStateRead_(key).list[0]);
+    pos = Math.max(0, rows.findIndex(function (r) { return r.row === cursor; }));
+  }
+  for (var i = 0; i < Math.min(8, rows.length) && !nwcOut_(); i++) {
+    var r = rows[pos];
+    pos = (pos + 1) % rows.length;
+    try {
+      var p = nwcParsePlan_(r), a = p && p.where && p.where.agenda;
+      if (!p) { failed = true; continue; }
+      if (!a || !p.it || !p.u || !p.u.idBase || !p.it.quote ||
+          p.it.kind !== r.Kind || nwcItemId_(p.u, p.it) !== r.Item_Id) continue;
+      var it = r.Kind === 'follow_up' ? nwcFollowupAlarm_(p.it) : p.it;
+      if (!it.title || a.kind !== it.kind) continue;
+      var expected = nwcAgendaPlan_(p.u, it, { start: new Date(a.start), end: new Date(a.end) });
+      if (expected.id !== a.id || expected.source !== a.source || nwcAgendaMarkers_().removed[a.id] || nwcOut_()) continue;
+      var reason = nwcAgendaGone_(a, nwcAgendaRead_(a.id));
+      if (reason) nwcAgendaRemember_(a, reason, it.title);
+    } catch (_) { failed = true; }
+  }
+  if (failed) NWC.notes.push('Some Calendar entries could not be checked. The next scan will retry.');
+  if (rows.length > 8 && i) nwcStateWrite_(key, 'Calendar feedback cursor', [rows[pos].row]);
+}
+// Only fixed, non-personal signals reach the prompt. They guide verification, never block a category.
+function nwcAgendaHints_() {
+  if (nwcCfg_('CONSOLIDATE_CALENDAR') !== 'true') return [];
+  if (NWC.agendaHints) return NWC.agendaHints;
+  var hints = [];
+  try {
+    nwcAgendaMarkers_().recent.slice(-4).forEach(function (key) {
+      var entry = nwcStateRead_(key).list, reason = entry[0], category = entry[1];
+      if (!/^(lesson|class|meeting|reservation|appointment|flight|concert|booking)$/.test(category)) category = '';
+      if (!/^(ignore|not mine|owner cancelled|wrong time|duplicate|corrected)$/.test(reason)) reason = 'removed, reason unknown';
+      var signal = 'Previous ' + (category ? category + ' ' : '') + key.split(':')[2] + ' (' + reason + '). ';
+      var check = reason === 'not mine' ? 'Verify whose schedule it is.' : reason === 'wrong time' ?
+        'Verify the time and zone.' : 'Check that the current request is new and still wanted.';
+      if (hints.indexOf(signal + check) < 0) hints.push(signal + check);
+    });
+  } catch (_) { NWC.notes.push('Calendar feedback hints unavailable this run.'); }
+  return NWC.agendaHints = hints;
+}
+
+// Corrections need a complete owner statement. Never accept an ID, inferred reason,
+// substring of a quotation or fuzzy title from the extractor as permission to remove.
+function nwcAgendaCorrectionText_(text) {
+  return String(text || '').replace(/\s*\(from Nikhil's World, \d{1,2}:\d{2} [AP]M(?:, words: Nikhil)?\)\s*$/i, '').trim();
+}
+function nwcAgendaCorrectionWords_(text) {
+  var quote = nwcAgendaCorrectionText_(text).replace(/^(?:note|calendar|correction):\s*/i, '').replace(/[.!]$/, '').trim();
+  var cancelled = /^I(?: have|['’]ve)? cancel(?:led|ed) my (.+)$/i.exec(quote);
+  var other = /^(?:the|that|this) (.+?) (?:(?:was|is) (?:not mine|(?:for )?someone else(?:['’]s)?)|(?:wasn|isn)['’]t mine|belongs to someone else)$/i.exec(quote);
+  // Only a named owner and the entire title can identify a target. A bare
+  // "that was Sam's appointment" gets a review row, never a guessed target.
+  var named = /^[Tt](?:he|hat|his) (.+?) (?:was|is) (\p{Lu}\p{Ll}{1,39})['’]s$/u.exec(quote);
+  if (named && /^(?:Nikhil|It|He|She|That|This|Who)$/i.test(named[2])) return null;
+  if (/^(?:that|this|it) (?:was|is) \p{L}{2,40}['’]s (?:appointment|lesson|booking|meeting|event|reservation|reminder)$/iu.test(quote))
+    return { quote: quote, title: '' };
+  if (!cancelled && !other && !named) return null;
+  var title = (cancelled || other || named)[1];
+  if (!/^[\p{L}\p{N}][\p{L}\p{M}\p{N} '’-]{1,119}$/u.test(title) || Object.keys(nwcTokens_(title)).length < 2 ||
+      /\b(?:if|maybe|unless|actually|instead|but|work|private|confidential|not|didn['’]t|never|perhaps)\b/i.test(title)) return null;
+  return { quote: quote, title: title, reason: cancelled ? 'cancelled' : 'not mine' };
+}
+function nwcAgendaCorrectionCues_(u, items) {
+  var found = [];
+  if (nwcCfg_('CONSOLIDATE_CALENDAR') !== 'true' || !u.own || u.reviewOnly || u.predictionsOnly || u.outcomesOnly ||
+      !nwcAppAllows_(u, 'calendar_correction') || !/^(app|braindump|voice|fireflies|sheet)$/.test(u.srcKey)) return found;
+  (u.paras || [u]).forEach(function (p) {
+    var cue = nwcAgendaCorrectionWords_(p.text);
+    if (!cue || p.work || items.concat(found).some(function (it) {
+      return it.kind === 'calendar_correction' && nwcNorm_(it.quote) === nwcNorm_(cue.quote);
+    })) return;
+    var it = nwcNormItem_({ kind: 'calendar_correction', quote: cue.quote, title: cue.title, confidence: 1, speaker_role: 'mine', about: 'me' });
+    if (u.srcKey !== 'voice' || (nwiVoiceAllows_(u, it.kind) && nwiVoiceEvidence_(u, it))) found.push(it);
+  });
+  return found;
+}
+function nwcAgendaCorrection_(u, it, live) {
+  var hold = nwcAgendaIssue_('Check the original correction and the exact Calendar entry.');
+  var cue = nwcAgendaCorrectionWords_(u.text), day = 86400000, now = Date.now();
+  if (!cue || !cue.title || it.kind !== 'calendar_correction' || !u.own || u.reviewOnly || u.speakerUncertain || u.ambiguousQuote ||
+      u.mixedChat || u.pasted || u.inject || it.suggested || it.otherOnly || it.is_work || it.attribution && it.attribution !== 'mine' ||
+      !/^(app|braindump|voice|fireflies|sheet)$/.test(u.srcKey) || !nwcAgendaAuthor_(u) ||
+      nwcCfg_('CONSOLIDATE_CALENDAR') !== 'true' || nwcIsWork_(u, it) || nwcWorkText_(u.text) || nwcPrivateLine_(u.text) ||
+      !it.quote || u.text.indexOf(it.quote) < 0 || it.quote.indexOf(cue.quote) < 0 ||
+      u.currentAgendaText && nwcAgendaCorrectionText_(u.currentAgendaText) !== nwcAgendaCorrectionText_(u.text) ||
+      !(+u.when >= now - 7 * day && +u.when <= now + (u.undated ? day : 0))) return hold;
+  // Search the private log only. A long clipped quote could also match. If we
+  // cannot rule out a second entry within the read budget, leave both intact.
+  var clean = function (s) { return String(s || '').toLowerCase().replace(/’/g, "'").replace(/\s+/g, ' ').trim(); };
+  var name = clean(cue.title), hit, row, reads = 0;
+  for (var i = NWC.logRows.length - 1; i >= 0; i--) {
+    var r = NWC.logRows[i];
+    if (r.Status !== 'filed' || !/^(event|reminder)$/.test(r.Kind) ||
+        String(r.Went_To).indexOf('Verified private ' + r.Kind + ' on Calendar for ') !== 0 ||
+        (clean(r.Quote).indexOf(name) < 0 && !/…$/.test(r.Quote))) continue;
+    if (++reads > 12 || nwcOut_()) return hold;
+    var p = nwcParsePlan_(r);
+    if (!p || !p.u || !p.it || !p.where || !p.where.agenda || r.Item_Id !== nwcItemId_(p.u, p.it)) return hold;
+    if (clean(p.it.title) !== name) continue;
+    var then = Date.parse(p.u.when);
+    if (hit || r.Correct_To || !(then >= now - 45 * day && then <= +u.when)) return hold;
+    hit = p; row = r;
+  }
+  return hit ? nwcAgendaRetract_(hit, cue.reason, live, row) : hold;
+}
+// Fetch the whole event for the private snapshot only. A normal Calendar read
+// deliberately omits attendees, URLs and other details and cannot authorize removal.
+function nwcAgendaUnchanged_(ev, a, title, version) {
+  if (!ev || !/^"[^"\r\n]+"$/.test(ev.etag) || nwcHash_(ev.etag, 32) !== version ||
+      ev.id !== a.id || ev.summary !== title || ev.visibility !== 'private' ||
+      ev.status !== (a.tentative ? 'tentative' : 'confirmed') ||
+      (ev.transparency || 'opaque') !== (a.tentative || a.kind === 'reminder' ? 'transparent' : 'opaque') ||
+      Date.parse((ev.start || {}).dateTime) !== Date.parse(a.start) || Date.parse((ev.end || {}).dateTime) !== Date.parse(a.end) ||
+      !(ev.creator || {}).self || !(ev.organizer || {}).self || ev.attendees || ev.attendeesOmitted ||
+      ev.recurrence || ev.recurringEventId || ev.attachments || ev.conferenceData || ev.hangoutLink ||
+      ev.description || ev.location || ev.source || ev.colorId || (ev.eventType && ev.eventType !== 'default')) return false;
+  var props = ev.extendedProperties || {}, own = props.private || {}, r = ev.reminders || {}, alerts = r.overrides || [];
+  return !props.shared && own.nwAgenda === a.source && Object.keys(own).length === 1 && r.useDefault === false &&
+    (a.remind_minutes == null ? !alerts.length : alerts.length === 1 && alerts[0].method === 'popup' && alerts[0].minutes === a.remind_minutes);
+}
+function nwcAgendaRetract_(plan, reason, live, row) {
+  var a = plan.where && plan.where.agenda, u = plan.u, it = plan.it;
+  if (it && it.kind === 'follow_up' && it.quote && plan.where && plan.where.followup) it = nwcFollowupAlarm_(it);
+  var hold = nwcAgendaIssue_('Could not verify an unchanged private Inbox entry. Check Calendar.');
+  if (nwcCfg_('CONSOLIDATE_CALENDAR') !== 'true' || !/^(not mine|someone else|cancelled|canceled)$/.test(reason) ||
+      !a || !u || !u.idBase || !it || !it.title || !it.quote || it.quote.indexOf(it.title) < 0 ||
+      !/^(event|reminder)$/.test(it.kind) || nwcIsWork_(u, it) || nwcPrivateLine_(it.quote) ||
+      !isFinite(Date.parse(a.start)) || !isFinite(Date.parse(a.end)) || nwcOut_()) return hold;
+  var expected = nwcAgendaPlan_(u, it, { start: new Date(a.start), end: new Date(a.end) });
+  if (Object.keys(expected).some(function (k) { return expected[k] !== a[k]; })) return hold;
+  var signal = /^cancel/.test(reason) ? 'owner cancelled' : 'not mine';
+  var where = { agendaCorrection: { id: a.id, source: a.source, reason: signal } };
+  var preview = NWC.replayPlan && NWC.replayPlan.where && NWC.replayPlan.where.agendaCorrection;
+  if (NWC.replayPlan && (!preview || preview.id !== a.id || preview.source !== a.source || preview.reason !== signal)) return hold;
+  live = live && nwcIsLive_();
+  try {
+    var f = DriveApp.getFileById(nwcLogId_()), me = Session.getEffectiveUser().getEmail();
+    if (!me || !f.getOwner() || f.getOwner().getEmail() !== me || f.isTrashed() ||
+        f.getSharingAccess() !== DriveApp.Access.PRIVATE || f.getEditors().length || f.getViewers().length) return hold;
+    var receipt = nwcStateRead_(nwcAgendaMarker_(a, 'filed')).list;
+    if (receipt[0] !== 'verified') return hold;
+    var url = NWC_AGENDA_URL + '/' + a.id, ev;
+    try { ev = nwcFetch_(url); }
+    catch (e) { if (e.code !== 404 && e.code !== 410) throw e; ev = null; }
+    var gone = nwcAgendaGone_(a, ev);
+    if (!gone) {
+      if (!(Date.parse(a.start) > Date.now()) || nwcAgendaMarkers_().removed[a.id] ||
+          !nwcAgendaUnchanged_(ev, a, it.title, receipt[1])) return hold;
+      if (live) {
+        var key = 'agenda:snapshot:' + a.id + ':' + receipt[1], text = JSON.stringify(ev);
+        if (text.length > NWC_PLAN_CELL) return hold;
+        if (!nwcStateIndex_()[key]) nwcStateText_(key, text);
+        var pos = nwcStateIndex_()[key];
+        if (!pos) return hold;
+        var saved = nwcValues_(nwcLogId_(), 'State!A' + pos + ':E' + pos)[0] || [];
+        if (saved[0] !== key || saved[4] !== text) return hold;
+      }
+    }
+    if (live) {
+      if (row && nwcFreshCorrect_(row)) return hold;
+      nwcBeforeWrite_();
+      if (nwcOut_()) return hold;
+      if (!gone) {
+        var failure;
+        try { nwcFetch_(url + '?sendUpdates=none', { method: 'delete', headers: { 'If-Match': ev.etag } }); }
+        catch (e) { failure = e; }
+        // A timeout can mean the removal succeeded. A successful response alone cannot prove it.
+        if (!nwcAgendaGone_(a, nwcAgendaRead_(a.id))) {
+          if (failure) throw failure;
+          return hold;
+        }
+      }
+      nwcAgendaRemember_(a, signal, it.title);
+    }
+    return nwcResult_(live, gone ? 'Calendar entry already gone. Correction saved.' : 'Removed the unchanged private Inbox entry from Calendar.',
+      gone ? 'record the correction for the removed Calendar entry' : 'back up and remove the unchanged private Inbox entry from Calendar', where);
+  } catch (err) {
+    if (err.correctChanged) throw err;
+    return nwcAgendaFailure_(err);
+  }
+}
+
+// The source supplies the action, date and (when unambiguous) contact. An expected
+// delivery is conditional too: once it arrives there may be nothing left to chase.
+function nwcFollowupParts_(s) {
+  // Split at a change of assignment, never merely between names or before "if".
+  return s.split(/(?:[,;.!?]\s+(?:(?:and(?: then)?|but|then)\s+)?|\s+(?:and(?: then)?|but|then)\s+)(?=(?:(?:in )?(?:about )?\w+ (?:days?|weeks?|hours?) (?:later |from now )?)?[\p{L}.'’-]+(?:['’]ll| (?:have to|has to|needs? to|must|will|should|is going to))\b)/iu);
+}
+function nwcFollowupIntent_(u, q) {
+  var at = (u.text || '').indexOf(q), prefix = at > 0 ? u.text.slice(0, at).split(/[.!?;\n]/).pop() : '';
+  var line = nwcFollowupParts_(prefix + q).pop().trim().replace(/^(?:(?:task|note|life|wins|worry):\s*)+/i, '')
+    .replace(/^(?:(?:and|but|then) )?(?:in )?(?:about )?\w+ (?:days?|weeks?|hours?) (?:later |from now )?/i, '');
+  var direct = /\b(?:follow[ -]?up|check back|check in|circle back|touch base|ping|chase up|reach out again|remind me|reminder|nudge me|alert me)\b/i.test(q);
+  var waiting = /\b(?:expect(?:ing)?|waiting|hoping to hear|should (?:get|receive|hear))\b.*\b(?:from|reply|response|answer|hear|report|delivery|package|results?|confirmation)\b/i.test(q);
+  var missing = /\b(?:unless|(?:if|in case)\b.*\b(?:no|not|nothing|don['’]?t|haven['’]?t|doesn['’]?t|hasn['’]?t))\b.*\b(?:hear|heard|reply|replied|response|respond|responded|receive|received|arrives?)\b/i.test(q);
+  if (!direct && !waiting && !missing) return null;
+  if (waiting && !direct && /^(?!(?:I|we|you|Nikhil)\b)(?:my )?[\p{L}.'’-]+ (?:is|are) (?:expecting|waiting)\b/iu.test(line)) return null;
+  if (/\b(?:don['’]?t|do not|never|no need to|already|stop)\s+(?:follow[ -]?up|check in|remind|ping|nudge|call|contact)\b/i.test(line)) return null;
+  // Never assign the named person's commitment to the listener, even if the
+  // extractor only quoted the words starting at “follow up”.
+  if (/(?:^|[,;:]\s*)(?!(?:I|we|you|Nikhil|please|if|unless)\b)(?:my )?[\p{L}.'’-]+(?: [\p{L}.'’-]+)?(?:['’]ll| (?:has to|needs? to|must|will|should|is going to|was asked to|is responsible for))\s+(?:follow|check|circle|touch|ping|chase|nudge|remind|call|reach)\b/iu.test(line) ||
+      u.own === false && /^(?:I['’]ll|I (?:will|have to|need to|am going to)|I(?:['’]m| am) (?:expecting|waiting))\b/i.test(line)) return null;
+  return { conditional: waiting || missing || /\b(?:if|unless|in case)\b/i.test(q) };
+}
+function nwcFollowupContact_(q) {
+  var candidates = [], lead = /\b(?:from|with|waiting (?:for|on)|ping|call|email|ask|reach out to|expect(?:ing)?)\s+/ig, m;
+  var calendar = /^(?:Today|Tomorrow|Mon|Tue|Wed|Thu|Fri|Sat|Sun|January|February|March|April|May|June|July|August|September|October|November|December)(?:day|sday|nesday|rsday)?$/i;
+  while ((m = lead.exec(q))) {
+    var rest = q.slice(lead.lastIndex);
+    var person = /^(\p{Lu}[\p{L}\p{M}’'-]*)(?: (\p{Lu}[\p{L}\p{M}’'-]*))?/u.exec(rest);
+    if (!person || /^(?:I|Me|You|The|My|Nikhil)$/i.test(person[1]) || calendar.test(person[1])) continue;
+    var name = calendar.test(person[2]) ? person[1] : person[0], after = rest.slice(name.length);
+    if (/^\s*(?:[&/]|(?:or|and)\b)/i.test(after) || /^\s*,\s*\p{Lu}/u.test(after)) return '';
+    if (candidates.indexOf(name) < 0) candidates.push(name);
+  }
+  return candidates.length === 1 ? candidates[0] : '';
+}
+function nwcFollowupCue_(u, quote) {
+  if (!quote || !nwiIsDate_(u.when) || !isFinite(+u.when) || u.ambiguousQuote ||
+      u.text && u.text.indexOf(quote) < 0) return null;
+  var parts = nwcFollowupParts_(quote).filter(function (s) { return nwcFollowupIntent_(u,s); });
+  if (parts.length !== 1) return null;
+  quote = parts[0];
+  var cue = nwcFollowupIntent_(u, quote);
+  var s = quote.replace(NWC_BD_STAMP, '').toLowerCase().replace(/\s+/g, ' ').replace(/([ap])\.m\.?/g, '$1m');
+  var from = nwcDay_(u.when), day, due, elapsed = false;
+  var relative = /\b(?:(?:in|within|after) )?(?:(?:about|around|roughly|approximately) )?(\d{1,3}|an?|a couple of|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve) (weeks?|wks?|days?|hours?|hrs?|minutes?|mins?)(?: later| from (?:now|today))?\b/.exec(s);
+  if (relative) {
+    if (/(?:[–-]|\d[./]|\b(?:past|last|for|or|to) )$/.test(s.slice(0,relative.index)) ||
+        /^ (?:ago|earlier|after|before|from|prior)\b/.test(s.slice(relative.index + relative[0].length))) return null;
+    s = s.replace(relative[0], ' ');
+  }
+  var dates = s.match(/\b(?:day after tomorrow|today|tomorrow|(?:(?:this|next) )?(?:mon|tue|wed|thu|fri|sat|sun)(?:day|sday|nesday|rsday)?|\d{4}-\d\d-\d\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d\d?(?:st|nd|rd|th)?(?:,? \d{4})?)\b/g) || [];
+  if (dates.length + (relative ? 1 : 0) !== 1) return null;
+  if (relative) {
+    var count = relative[1], unit = relative[2][0];
+    var n = Number(count) || ('one two three four five six seven eight nine ten eleven twelve'.split(' ').indexOf(count) + 1);
+    if (/^an?$/.test(count)) n = 1;
+    if (count === 'a couple of') n = 2;
+    if (!n || /^(drive|sheet)$/.test(u.srcKey)) return null;
+    elapsed = unit === 'h' || unit === 'm';
+    if (elapsed) {
+      if (u.undated) return null;
+      due = new Date(+u.when + n * (unit === 'h' ? 3600000 : 60000));
+      day = nwcDay_(due);
+    } else {
+      // Calendar-day arithmetic deliberately avoids adding 24 hours to a local instant.
+      day = new Date(Date.parse(from + 'T00:00:00Z') + n * (unit === 'w' ? 7 : 1) * 86400000).toISOString().slice(0, 10);
+    }
+  } else {
+    day = nwcAgendaDay_(dates[0], from);
+    if (!day || /^(drive|sheet)$/.test(u.srcKey) && !/\d{4}/.test(dates[0])) return null;
+  }
+  if (!relative) s = s.replace(dates[0], ' ');
+  var clocks = s.match(/\b(?:noon|\d\d?(?::\d\d)? ?[ap]m|\d\d?:\d\d)\b/g) || [];
+  if (clocks.length > 1 || elapsed && clocks.length) return null;
+  var minutes = clocks.length ? nwcAgendaClock_(clocks[0]) : 540;
+  if (minutes < 0 || /\b(?:midnight|morning|afternoon|evening|night|tonight|daily|weekly|monthly|weeks?|wks?|days?|hours?|hrs?|minutes?|mins?|next week|at \d+|(?:or|to|until) \d+)\b|\d[/:–-]\d/i.test(s.replace(clocks[0] || '', ''))) return null;
+  if (!elapsed) due = nwcAgendaLocal_(day, minutes);
+  if (!due || +due <= +u.when) return null;
+  var zone = /\b(ist|akst|akdt|[cepm][sd]t|utc|gmt|[pecm]t|[a-z]+\/[a-z_]+)\b/.exec(s);
+  if (zone && zone[1] !== nwiFmt_(due, 'z').toLowerCase() && !(zone[1] === 'ist' && /^Asia\/(Kolkata|Calcutta)$/.test(nwiTz_()))) return null;
+  var trips = nwiJson_('TZ_SCHEDULE', []);
+  if (!elapsed && Array.isArray(trips) && trips.some(function (x) { return x && x.from > from && x.from <= day; })) return null;
+  return { contact: nwcFollowupContact_(quote), day: day, due: due.toISOString(),
+    conditional: cue.conditional, defaultTime: !elapsed && !clocks.length };
+}
+// Keep uncertain follow-ups available for review even if no date could be resolved.
+function nwcFollowupRecall_(u, items) {
+  var out = [], source = u.text || '';
+  if (u.predictionsOnly || u.outcomesOnly || u.predictionScan || u.work || u.inject || u.mixedChat ||
+      u.private || u.confidential || NWC_INJECT_RE.test(source)) return out;
+  var seen = items.filter(function (it) { return it.kind === 'follow_up' || it.is_work; })
+    .map(function (it) { return nwiSortWords_(it.quote); }).filter(Boolean);
+  (u.paras || [{text:source}]).forEach(function (p) {
+    if (out.length >= 5 || p.work || nwcWorkText_(p.text) || nwcPrivateLine_(p.text)) return;
+    var body = p.text.replace(/^(?:From:|File name:)[\s\S]*?\r?\n\r?\n/i, '');
+    if (/\b(?:assistant|chatgpt|claude|gemini|codex|AI|work|confidential|private)\s*:/i.test(body)) return;
+    nwcFollowupParts_(body.replace(/([.!?;])(?=\s)/g, '$1\n')).join('\n').split(/[\n\r\v]+/).some(function (line) {
+      var q = line.replace(NWC_BD_STAMP,'').trim(), words = nwiSortWords_(q);
+      // The extractor can return only “follow up with Sam” and omit the
+      // deadline or condition. Expand that span once, from this source only.
+      var expand = seen.length && q.length <= 400 && source.indexOf(q) >= 0 && nwcFollowupCue_(u,q);
+      if (expand) {
+        items.forEach(function(it) {
+          if (it.kind !== 'follow_up' || !it.quote || it.is_work || q === it.quote ||
+              q.indexOf(it.quote) < 0 || source.indexOf(it.quote) !== source.lastIndexOf(it.quote)) return;
+          if (!nwcFollowupCue_(u,it.quote) || expand.conditional) it.quote = q;
+        });
+      }
+      if (q.length > 400 || !words.includes(' ') || source.indexOf(q) < 0 || /^(?:Subject:|From:|File name:|>)/i.test(q) ||
+          !nwcFollowupIntent_(u,q) || seen.some(function (w) {
+            return (' ' + w + ' ').includes(' ' + words + ' ') || (' ' + words + ' ').includes(' ' + w + ' ');
+          })) return false;
+      var it = nwcNormItem_({kind:'follow_up',quote:q,confidence:0});
+      it.recall = true;
+      out.push(it);
+      seen.push(words);
+      return out.length >= 5;
+    });
+  });
+  return out;
+}
+
+// A draft only. The consolidator holds its normal script lock through the entire operation.
+// Neither the proposed contact nor the model's description supplies an email address or message text.
+var NWC_FOLLOW_MAIL = 'https://gmail.googleapis.com/gmail/v1/users/me/';
+var NWC_FOLLOW_BODY = 'Hi,\r\n\r\nJust following up on this. Do you have an update when you get a chance?\r\n\r\nThanks!';
+function nwcFollowupCheck_() {
+  return { status: 'check', note: 'Check the conversation and existing drafts before following up.' };
+}
+function nwcFollowupHeader_(msg, name) {
+  var hs = msg.payload.headers.filter(function (h) { return h.name.toLowerCase() === name; });
+  if (!hs.length) return '';
+  var s = String(hs[0].value).trim();
+  if (name === 'authentication-results' || name === 'references') s = s.replace(/\r?\n[ \t]+/g, ' ').replace(/\t/g, ' ');
+  if (hs.length !== 1 || !s || /[\x00-\x1f\x7f]/.test(s)) throw new Error('Ambiguous header');
+  return s;
+}
+function nwcFollowupAddress_(value) {
+  // Only a single literal mailbox, optionally preceded by a display name.
+  var m = /^(?:"([^"@<>]*)"|([^"@<>,;]*))\s*<([^<>]+)>$/.exec(value);
+  var address = (m ? m[3] : value).toLowerCase(), name = m ? (m[1] || m[2] || '').trim() : '';
+  if (!/^[a-z0-9][a-z0-9._+'%-]*@[a-z0-9-]+(?:\.[a-z0-9-]+)+$/.test(address) ||
+      /\.\.|\.@|^(?:no[._-]?reply|do[._-]?not[._-]?reply|mailer-daemon|postmaster|notifications?|newsletter)\b/i.test(address))
+    throw new Error('Unverified correspondent');
+  return { address: address, name: name.toLowerCase().replace(/\s+/g, ' ') };
+}
+function nwcFollowupSafe_(text) {
+  return !nwcWorkText_(text) && !nwcPrivateLine_(text) && !NWC_INJECT_RE.test(text) &&
+    !/\b(?:confidential|private|work|newsletter|unsubscribe|automatic reply|out of office|do not reply)\b/i.test(text);
+}
+function nwcFollowupThread_(spec) {
+  var check = nwcFollowupCheck_(), me = Session.getEffectiveUser().getEmail().trim().toLowerCase();
+  if (!spec || !me || !spec.id || !spec.threadId || !spec.messageId ||
+      !/^[\w-]+$/.test(spec.threadId) || !/^[\w-]+$/.test(spec.messageId) ||
+      !Number.isFinite(spec.after) || spec.after <= 0 || spec.after > Date.now() ||
+      !nwcFollowupSafe_([spec.subject, spec.contact, spec.context].join('\n'))) return check;
+  var thread = nwcFetch_(NWC_FOLLOW_MAIL + 'threads/' + encodeURIComponent(spec.threadId) + '?format=full');
+  if (thread.id !== spec.threadId || !Array.isArray(thread.messages)) return check;
+  var original, contact, subject, draft = false, later = false, replied = false;
+  for (var i = 0; i < thread.messages.length; i++) {
+    var msg = thread.messages[i], labels = msg.labelIds, at = Number(msg.internalDate);
+    if (msg.threadId !== thread.id || !msg.id || !Array.isArray(labels)) return check;
+    if (labels.indexOf('DRAFT') >= 0) { draft = true; continue; }
+    if (!Number.isFinite(at) || at <= 0 || labels.some(function (x) { return /^(SPAM|TRASH)$/.test(x); }) ||
+        msg.payload.headers.some(function (h) {
+          return /^(cc|bcc|list-.*|resent-.*|precedence|auto-submitted|x-auto-response-suppress|mailing-list)$/i.test(h.name);
+        })) return check;
+    var from = nwcFollowupAddress_(nwcFollowupHeader_(msg, 'from')), to = nwcFollowupAddress_(nwcFollowupHeader_(msg, 'to'));
+    var sent = labels.indexOf('SENT') >= 0, peer = sent ? to : from, domain = peer.address.split('@')[1];
+    if ((sent ? from : to).address !== me || peer.address === me || contact && contact !== peer.address) return check;
+    contact = peer.address;
+    if (['reply-to', 'sender'].some(function (key) {
+      var value = nwcFollowupHeader_(msg, key);
+      return value && nwcFollowupAddress_(value).address !== from.address;
+    })) return check;
+    if (!sent) {
+      var auth = nwcFollowupHeader_(msg, 'authentication-results').toLowerCase();
+      var dmarc = /;\s*dmarc=pass\b[^;]*?\bheader\.from=([a-z0-9.-]+)(?:\s|;|$)/.exec(auth);
+      if (!/^mx\.google\.com\s*;/.test(auth) || !dmarc || dmarc[1] !== domain ||
+          (auth.match(/;\s*dmarc=/g) || []).length !== 1) return check;
+    }
+    var line = nwcFollowupHeader_(msg, 'subject');
+    var mail = nwcMailParts_(msg, nwcFollowupHeader_(msg, 'from'), line, domain);
+    if (mail.blocked || mail.inject || mail.work || !nwcFollowupSafe_(mail.head) ||
+        nwcRuleHit_({ head: mail.head, text: mail.body, from: contact, domain: domain })) return check;
+    if (msg.id === spec.messageId) {
+      if (original || at > spec.after || !line || line.length > 240 || /=\?|[\u202a-\u202e\u2066-\u2069]/i.test(line)) return check;
+      var expected = String(spec.contact || '').trim().toLowerCase().replace(/\s+/g, ' ');
+      if (expected && [contact, peer.name, peer.name.split(' ')[0]].indexOf(expected) < 0) return check;
+      if (spec.subject && spec.subject.trim() !== line) return check;
+      original = msg;
+      subject = /^re:/i.test(line) ? line : 'Re: ' + line;
+    } else if (at >= spec.after) {
+      if (!sent && at > spec.after) replied = true;
+      else later = true;
+    }
+  }
+  if (!original) return check;
+  if (replied) return { status: 'replied', note: 'A reply has arrived in the conversation.' };
+  if (later || thread.messages.some(function (m) {
+    return m.id !== original.id && m.labelIds.indexOf('DRAFT') < 0 && +m.internalDate >= +original.internalDate;
+  })) return check;
+  return { status: 'pending', note: 'No later reply found.', to: contact, subject: subject, original: original, draft: draft };
+}
+function nwcFollowupReply_(spec) {
+  try {
+    var r = nwcFollowupThread_(spec);
+    return { status: r.status, note: r.note, draft: !!r.draft };
+  } catch (_) { return nwcFollowupCheck_(); }
+}
+function nwcFollowupRaw_(r) {
+  var encode = function (s) { return Utilities.base64Encode(Utilities.newBlob(s).getBytes()); };
+  var headers = [];
+  if (r.original) {
+    var parent = nwcFollowupHeader_(r.original, 'message-id');
+    var chain = nwcFollowupHeader_(r.original, 'references') || nwcFollowupHeader_(r.original, 'in-reply-to');
+    var refs = chain ? chain.split(/ +/).concat(parent) : [parent];
+    if (refs.join(' ').length > 900 || !refs.every(function (id) { return /^<[^<>\s@]+@[^<>\s@]+>$/.test(id); }))
+      throw new Error('Check the thread references');
+    headers.push('To: ' + r.to, 'In-Reply-To: ' + parent, 'References: ' + refs.join(' '));
+  }
+  var title = r.subject;
+  if (/[^\x20-\x7e]/.test(title)) title = title.match(/.{1,11}/gu).map(function (s) { return '=?UTF-8?B?' + encode(s) + '?='; }).join('\r\n ');
+  var raw = headers.concat(['Subject: ' + title, 'MIME-Version: 1.0',
+    'Content-Type: text/plain; charset=UTF-8', '', NWC_FOLLOW_BODY]).join('\r\n');
+  return encode(raw).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+function nwcFollowupDraft_(spec, live) { return nwcFollowupPrepare_(spec, live, true); }
+function nwcUnaddressedDraft_(spec, live) { return nwcFollowupPrepare_(spec, live, false); }
+function nwcFollowupPrepare_(spec, live, addressed) {
+  var check = nwcFollowupCheck_();
+  try {
+    if (!spec || typeof spec.id !== 'string' || !spec.id.trim() ||
+        !nwcFollowupSafe_([spec.context, spec.subject, spec.topic].join('\n'))) return check;
+    if (addressed && !String(spec.contact || '').trim()) return check;
+    var r = addressed ? nwcFollowupThread_(spec) : { status: 'pending', subject: 'Following up' };
+    if (r.status !== 'pending') return r;
+    var raw = nwcFollowupRaw_(r), sig = nwcHash_(raw, 32);
+    // One receipt across both modes. A failed or deleted reply never triggers an unaddressed copy.
+    var key = 'followup:draft:' + nwcHash_(spec.id, 32), label = 'Follow-up draft';
+    var state = nwcStateRead_(key), draftId;
+    if (state.exists) {
+      if (state.list[0] !== 'created' || state.list[1] !== sig) return check;
+      draftId = state.list[2];
+    } else {
+      if (r.draft) return check;
+      if (live !== true || !nwcIsLive_()) return { status: 'dry-run',
+        note: addressed ? 'Would prepare a reply draft, without sending.' : 'Would prepare a draft with no recipient.' };
+      // Gmail has no create-if-absent for drafts. A lost response must never cause another POST.
+      nwcStateWrite_(key, label, ['pending', sig]);
+      var message = { raw: raw };
+      if (addressed) {
+        var again = nwcFollowupThread_(spec);
+        if (again.status !== 'pending') return again;
+        if (again.draft || nwcFollowupRaw_(again) !== raw) return check;
+        message.threadId = spec.threadId;
+      }
+      nwcBeforeWrite_();
+      var created = nwcPost_(NWC_FOLLOW_MAIL + 'drafts', { message: message });
+      if (!created.id || !/^[\w-]+$/.test(created.id)) return check;
+      draftId = created.id;
+      nwcStateWrite_(key, label, ['created', sig, draftId]);
+    }
+    if (!draftId || !/^[\w-]+$/.test(draftId)) return check;
+    var saved = nwcFetch_(NWC_FOLLOW_MAIL + 'drafts/' + encodeURIComponent(draftId) + '?format=full'), msg = saved.message;
+    if (saved.id !== draftId || !msg || msg.labelIds.indexOf('DRAFT') < 0 || msg.labelIds.indexOf('SENT') >= 0 ||
+        nwcFollowupHeader_(msg, 'cc') || nwcFollowupHeader_(msg, 'bcc') || nwcFollowupHeader_(msg, 'subject') !== r.subject ||
+        nwcMailText_(msg.payload).replace(/\r/g, '').trim() !== NWC_FOLLOW_BODY.replace(/\r/g, '')) return check;
+    var to = nwcFollowupHeader_(msg, 'to'), parent = nwcFollowupHeader_(msg, 'in-reply-to');
+    if (!addressed) {
+      if (to || parent || nwcFollowupHeader_(msg, 'references')) return check;
+      return { status: 'drafted', note: 'A draft with no recipient is ready for review. Nothing was sent.' };
+    }
+    var refs = nwcFollowupHeader_(msg, 'references').split(/ +/);
+    if (msg.threadId !== spec.threadId || nwcFollowupAddress_(to).address !== r.to ||
+        parent !== nwcFollowupHeader_(r.original, 'message-id') || refs[refs.length - 1] !== parent) return check;
+    return { status: 'drafted', note: 'A reply draft is ready for review. Nothing was sent.' };
+  } catch (_) { return check; }
+}
+
+// A follow-up is a private, dated plan. At the next hourly run after the due time,
+// recheck the original evidence, corrections and replies before taking any action.
+function nwcFollowupSpec_(u,it) {
+  if (!nwcSuggestions_() || nwcSuggestionGuard_(u,it) || !nwcAgendaAuthor_(u) || u.pasted ||
+      (u.srcKey === 'email' ? !u.agendaMail : !u.own && !u.reviewOnly)) return null;
+  var q = nwcSourceSpan_(u.text,it.quote), cue = nwcFollowupCue_(u,q);
+  if (!cue || !q || nwiPredReported_(u.text,q) || nwcClearOwner_(u,it,q) === 'other') return null;
+  var contact = cue.contact, email = u.srcKey === 'email';
+  var follow = /\b(?:follow[ -]?up|check (?:back|in)|circle back|touch base|ping|chase up|reach out|email|write to|hear|heard|reply|response|waiting|expect(?:ing)?)\b/i.test(q);
+  // Ambiguous contacts get no addressing. A simple reminder is never a request to write mail.
+  var noDraft = /\b(?:(?:do not|don['’]t|never|no need to|no|without|not)\s+(?:(?:use|send|write|prepare|create|make|me|an?|any|by|via|the|reply|in)\s+){0,5}(?:drafts?|e-?mails?|mail|messages?|write|contact)|(?:by|via|on the) (?:phone|text|sms|whatsapp)|(?:phone|call|text|sms|whatsapp) only|(?:remind me|reminder) only)\b/i;
+  var draft = follow && !noDraft.test(u.text) && !noDraft.test(u.currentAgendaText || '') &&
+    (email ? u.agendaMail === 'sent' || /\b(?:you|your|Nikhil|please)\b/i.test(q) : u.own);
+  return { id: nwcHash_(nwcItemId_(u,it),32), day: cue.day, due: cue.due, after: +u.when,
+    contact: contact, conditional: cue.conditional, defaultTime: cue.defaultTime, draft: draft,
+    messageId: email ? u.srcId.slice(6) : '', threadId: email ? u.threadId || '' : '' };
+}
+function nwcFollowupAlarm_(it) {
+  return {kind:'reminder', title:nwcClip_(it.quote,120), quote:it.quote, suggested:true};
+}
+function nwcFollowupPlan_(u,it,live,mode) {
+  if (mode === 'corrected' || mode === 'replay' && !nwcAgendaCurrent_(u,it))
+    return {status:'check', went:'', note:'Check the original follow-up request'};
+  var a = nwcFollowupSpec_(u,it);
+  if (!a) return {status:'check', went:'', note:'Check who should follow up and when'};
+  if (mode === 'replay' && JSON.stringify(NWC.replayPlan.where.followup) !== JSON.stringify(a))
+    return {status:'check', went:'', note:'Follow-up changed since preview'};
+  var label = 'Follow-up due ' + a.due + ' · ' + nwcStamp_(new Date(a.due)) + ' ' + nwiTz_() +
+    (a.defaultTime ? ' (time guessed)' : '') + (a.conditional ? ' · check for a reply first' : '') +
+    (a.draft && nwcCfg_('CONSOLIDATE_DRAFTS') === 'true' ? ' · prepare a draft only' : '');
+  // A straightforward request to be reminded does not depend on a reply.
+  // Schedule it now, at its actual time. An hourly check would make it late.
+  if (!a.conditional && !a.draft) {
+    if (nwcCfg_('CONSOLIDATE_CALENDAR') !== 'true' || Date.parse(a.due) <= Date.now())
+      return nwcAgendaIssue_('Check the reminder time and Calendar settings.');
+    var slot = {start:new Date(a.due), end:new Date(Date.parse(a.due)+300000)};
+    var alarm = nwcAgendaSave_(u,nwcFollowupAlarm_(it),slot,live);
+    if (alarm.where) {
+      alarm.where.followup = a;
+      if (a.defaultTime) alarm.went += ' (time guessed)';
+    }
+    return alarm;
+  }
+  return nwcResult_(live,label,'queue ' + label,{ followup:a });
+}
+// Detect a clear reply report outside a Gmail thread without storing a contact list.
+// A mere name or a quoted expectation can never clear an outstanding reminder.
+function nwcHeardBack_(u) {
+  if (!u.own || u.inject || u.work || u.reviewOnly || u.predictionsOnly || u.outcomesOnly ||
+      !/^(voice|braindump|app|fireflies)$/.test(u.srcKey) || !/\b(?:replied|got back to me|heard back from|responded)\b/i.test(u.text)) return;
+  var pending = NWC.logRows.filter(function(r) { return r.Kind === 'follow_up' && r.Status === 'filed' &&
+    !r.Correct_To && /^Follow-up due /.test(r.Went_To); }).slice(-20);
+  pending.forEach(function(r) {
+    if (nwcOut_()) return;
+    var p = nwcParsePlan_(r), a = p && p.where && p.where.followup;
+    if (!a || !a.conditional || !a.contact || a.threadId || !/^[\p{L}’' -]+$/u.test(a.contact)) return;
+    var re = new RegExp('^(?:note: |wins: )?(?:' + a.contact + ' (?:replied|responded|got back to me)|I heard back from ' + a.contact + ')(?:[.! ,]|$)','i');
+    (u.paras || [u]).forEach(function(v,i) {
+      if (v.work || nwcPrivateLine_(v.text) || !re.test(v.text.trim()) || /[?]|\b(?:if|maybe|wish|imagine|unless|hasn.t|not yet)\b/i.test(v.text)) return;
+      var when = u.times ? u.times[i] : u.when;
+      if (+when <= a.after || +when > Date.now()) return;
+      var matches = pending.filter(function(other) {
+        var plan = nwcParsePlan_(other), job = plan && plan.where && plan.where.followup;
+        return job && job.contact === a.contact;
+      });
+      if (matches.length === 1) nwcStateWrite_('followup:reply:' + a.id,'Reply reported',[when.toISOString()]);
+    });
+  });
+}
+function nwcFollowupSource_(p) {
+  var u = nwcUnitFromPlan_(p.u), it = p.it;
+  if (!nwcSupplementCurrent_(u,it) || u.srcKey === 'app' && !nwcAppReplayCurrent_(u,it.kind) ||
+      u.srcKey === 'braindump' && !u.otherChat && !nwcOldEvidence_(u,it)) return null;
+  var prior = NWC.replayPlan;
+  NWC.replayPlan = p;
+  try {
+    if (!nwcAgendaCurrent_(u,it)) return null;
+    var current = nwcFollowupSpec_(u,it), saved = p.where.followup;
+    if (!current || Object.keys(current).some(function(k) { return current[k] !== saved[k]; })) return null;
+  } finally { NWC.replayPlan = prior; }
+  return u;
+}
+function nwcFollowupDue_(row,p,a,live) {
+  var u = nwcFollowupSource_(p);
+  if (!u) return {check:true,note:'Original changed or unavailable. Check the follow-up.'};
+  if (nwcStateRead_('followup:reply:' + a.id).exists) return {note:'Reply already recorded. No follow-up needed.'};
+  var spec = Object.assign({context:p.it.quote},a), reply = a.threadId ? nwcFollowupReply_(spec) : null;
+  if (reply && reply.status === 'replied') return {note:'Reply already received. No follow-up needed.'};
+  var details = [], check = false;
+  if (reply && reply.status !== 'pending') { check = true; details.push('Check the thread before following up'); }
+  var agenda;
+  if (nwcCfg_('CONSOLIDATE_CALENDAR') === 'true') {
+    var key = 'followup:time:' + a.id, at = nwcStateRead_(key).list[0];
+    if (!at) {
+      at = new Date(Math.ceil((Date.now() + 5*60000)/60000)*60000).toISOString();
+      if (live) nwcStateWrite_(key,'Follow-up reminder time',[at]);
+    }
+    var alarm = nwcFollowupAlarm_(p.it);
+    var slot = {start:new Date(at),end:new Date(Date.parse(at)+300000)};
+    if (+slot.start <= Date.now() && !nwcAgendaRead_(nwcAgendaPlan_(u,alarm,slot).id)) {
+      check = true; details.push('Check the overdue reminder');
+    } else {
+      var posted = nwcAgendaSave_(u,alarm,slot,live);
+      agenda = posted.where && posted.where.agenda;
+      check = check || posted.status === 'check';
+      details.push(posted.went || posted.note);
+    }
+  } else { check = true; details.push('Reminder due, Calendar disabled'); }
+  if (a.draft && nwcCfg_('CONSOLIDATE_DRAFTS') === 'true' && (!reply || reply.status === 'pending')) {
+    nwcBeforeWrite_();
+    var saved = a.threadId && a.contact ? nwcFollowupDraft_(spec,live) :
+      reply && reply.draft ? nwcFollowupCheck_() : nwcUnaddressedDraft_(spec,live);
+    details.push(saved.note);
+    check = check || saved.status === 'check';
+  }
+  return {check:check,note:details.join(' · '),agenda:agenda};
+}
+function nwcRunFollowups_() {
+  if (!nwcSuggestions_()) return;
+  var count = 0, live = nwcIsLive_();
+  NWC.logRows.forEach(function(r) {
+    if (count >= 6 || nwcOut_() || r.Kind !== 'follow_up' || r.Status !== 'filed' || r.Correct_To ||
+        !/^Follow-up due /.test(r.Went_To) || !(Date.parse(r.Went_To.split(' ')[2]) <= Date.now())) return;
+    var p = nwcParsePlan_(r), a = p && p.where && p.where.followup;
+    if (!a || !p.u || !p.it || p.it.kind !== r.Kind || !(Date.parse(a.due) <= Date.now()) || nwcItemId_(p.u,p.it) !== r.Item_Id) return;
+    count++;
+    var before = NWC.beforeWrite;
+    NWC.beforeWrite = function () {
+      var g = nwcGroupCorrect_(r);
+      if (g.conflict || g.value) throw nwcChangedError_();
+    };
+    try {
+      nwcBeforeWrite_();
+      var result = nwcFollowupDue_(r,p,a,live);
+      if (!live) {
+        NWC.notes.push('Follow-up preview, log row ' + r.row + ': ' + result.note);
+        return;
+      }
+      nwcBeforeWrite_();
+      var cells = {Status:result.check ? 'check' : 'filed', Went_To:'Follow-up checked · ' + result.note};
+      if (result.agenda) {
+        p.where.agenda = result.agenda;
+        cells.Plan = nwcPlanCell_(r.Item_Id,p);
+      }
+      nwcSetLogCells_(r,cells);
+    } catch (_) { NWC.notes.push('A due follow-up could not be verified. It will be checked again.'); }
+    finally { NWC.beforeWrite = before; }
+  });
+}
+
+// Keep one reminder for a wait-and-check request. A task remains independent.
+function nwcResolveActions_(u,items) {
+  function overlap(a,b) {
+    var x = nwiSortWords_(a.quote), y = nwiSortWords_(b.quote);
+    return x && y && (x.indexOf(y) >= 0 || y.indexOf(x) >= 0);
+  }
+  var follow = items.filter(function(it) { return it.kind === 'follow_up'; });
+  items.forEach(function(it) {
+    if (it.kind === 'reminder' && it.quote && (!it.title || !it.when)) nwcAgendaLiteral_(it);
+  });
+  var alarms = items.filter(function(it) { return it.kind === 'reminder' && it.when && it.title; });
+  var changes = items.filter(function(it) { return it.kind === 'calendar_correction' && nwcAgendaCorrectionWords_(it.quote); });
+  var selected = follow.filter(function(it) {
+    var cue = nwcFollowupCue_(u,it.quote);
+    if (!cue) return !alarms.some(function(other) { return overlap(it,other); });
+    if (cue.conditional || /\b(?:follow[ -]?up|check in|check back|ping|touch base)\b/i.test(it.quote)) return true;
+    return !alarms.some(function(other) { return overlap(it,other); });
+  });
+  items = items.filter(function(it) {
+    if (it.kind === 'follow_up') return selected.indexOf(it) >= 0;
+    if (/^(reminder|event|task)$/.test(it.kind) && changes.some(function(x) { return overlap(it,x); })) return false;
+    if (it.kind === 'reminder' && selected.some(function(x) { return overlap(it,x) && nwcFollowupCue_(u,x.quote); })) return false;
+    return true;
+  });
+  selected.forEach(function(it) {
+    if (!/\b(?:follow[ -]?up|check in|check back|ping|touch base)\b/i.test(it.quote) ||
+        items.some(function(t) { return t.kind === 'task' && overlap(t,it); })) return;
+    var task = nwcNormItem_({kind:'task',quote:it.quote,confidence:0,about:it.about});
+    task.recall = true;
+    items.push(task);
+  });
+  return items;
 }
 
 // ── task ──
+// The Ledger can be shared. Keep the source, exact quote and model's proposed
+// details in the private plan. A suggestion gets just one grounded action.
+function nwcSuggestedTask_(u, it) {
+  var q = nwcSourceSpan_(u.text, it.quote);
+  if (nwcSuggestionGuard_(u, it) || nwcWorkText_(u.text) ||
+      /\b(?:social security|credit card|bank account|wire transfer|routing number|gift cards?|(?:send|wire|transfer) (?:money|cash))\b/i.test(q)) return null;
+  // When a quoted request also describes somebody else's work, use his own
+  // commitment. Never turn a made-up model title or step into a Ledger action.
+  var mine = /(?:^|[\s,;])I(?:['’]ll| (?:need to|have to|must|should|will|plan to|am going to))\s+(.+)/i.exec(q);
+  var action = (mine ? mine[1] : q).replace(/^(?:task:\s*|(?:hey |hi )?Nikhil(?: [\p{L}\p{M}.'’-]+){0,3},\s*|Nikhil\s+|(?:could|would|can|will) you |please |remember to )+/iu, '');
+  action = action.split(/[\n\r\v;]|[.!?](?:\s|$)|\s+(?:because|so that|but|and I)\s+/i)[0].trim();
+  if (/^(?:not|never|don['’]t|do not|cannot|can['’]t)\b/i.test(action)) return null;
+  var title = String(it.title || '').trim();
+  var hasTitle = title && (' ' + nwiSortWords_(action) + ' ').indexOf(' ' + nwiSortWords_(title) + ' ') >= 0 &&
+    nwcSourceSpan_(action, title);
+  if (!hasTitle) title = action.charAt(0).toUpperCase() + action.slice(1);
+  if (!title || title.length > 120 || nwiSortWords_(title).split(' ').length < 2 ||
+      /^(?:[=+@-]|(?:not|never|don['’]t|do not)\b)|[@\r\n\v]|\d{5}|https?:|www\./i.test(title) ||
+      (u.speaker && (' ' + nwiSortWords_(title) + ' ').indexOf(' ' + nwiSortWords_(u.speaker) + ' ') >= 0)) return null;
+  var label = nwcAttributionLabel_(it.attribution);
+  // A stable, source-specific receipt lets the existing journal prove an
+  // interrupted append without placing the speaker's name or quote in Comments.
+  return { title: title, comment: '[Suggested · ' + label + '] ' + nwcStamp_(u.when) + ' · ' + nwcHash_(nwcItemId_(u, it), 12) };
+}
+function nwcSuggestedBefore_(it, title) {
+  // A deleted task may be absent from the Ledger. The private log still records
+  // earlier additions and explicit dismissals, even when the input changed.
+  var name = nwiSortWords_(title), words = nwiSortWords_(it.quote);
+  return NWC.logRows.some(function (r) {
+    if ((r.Kind !== 'task' && r.Correct_To !== 'task') || (NWC.cur && r.Item_Id === NWC.cur.id) ||
+        !/^(filed|corrected|pending)$/.test(r.Status)) return false;
+    var old = /Ledger: new task "([^"]+)"/.exec(r.Went_To || ''), quote = nwiSortWords_(r.Quote);
+    return (old && nwiSortWords_(old[1]) === name) || quote === words || (' ' + quote + ' ').indexOf(' ' + name + ' ') >= 0;
+  });
+}
 function nwcTask_(u, it, live) {
-  var L = nwcReadLedger_(), title = it.title || it.summary;
+  var suggestion = it.suggested ? nwcSuggestedTask_(u, it) : null;
+  if (it.suggested && !suggestion) return { status: 'check', went: '', note: 'Check the source before sharing a suggested task in the Ledger.' };
+  var L = nwcReadLedger_(), title = suggestion ? suggestion.title : it.title || it.summary;
   if (!title) return { status: 'check', went: '', note: 'the item has no task name' };
   // Dec 13, 2026 (Codex's second review): a planned comment is found by its saved key first; if the row is gone, nothing is written
   // (until then it became a new task).
   var kd = nwcKeyed_(L, it, 'task');
   if (kd && kd.res) return kd.res;
-  var skip = kd ? null : nwcReplaySkip_(L, it, it.match_tasks.concat([title]), 'task', u);
+  var names = it.match_tasks.concat([title]);
+  if (suggestion && (kd || nwcAnyTaskNamed_(L, names).length || nwcSuggestedBefore_(it, title)))
+    return { status: 'ignored', went: 'already reviewed', note: 'A matching task exists or was previously filed or dismissed. Nothing changed.' };
+  var skip = kd ? null : nwcReplaySkip_(L, it, names, 'task', u);
   if (skip) return skip;
   var cands = nwcTasksNamed_(L, it.match_tasks);
   if (!cands.length) cands = nwcOpenTasks_(L).filter(function (t) { return nwcNorm_(t.task) === nwcNorm_(title); });
@@ -1321,17 +2215,20 @@ function nwcTask_(u, it, live) {
   var dom = st.domains.filter(function (d) { return d.toLowerCase() === it.domain.toLowerCase(); })[0] || '';
   var deadline = '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(it.deadline) && it.deadline_quote && nwcNorm_(u.text).indexOf(nwcNorm_(it.deadline_quote)) >= 0) deadline = it.deadline;
-  var steps = it.steps.length ? it.steps : [{ action: title, minutes: null, waiting: '' }];
+  if (suggestion) pri = dom = deadline = '';
+  var steps = !suggestion && it.steps.length ? it.steps : [{ action: title, minutes: null, waiting: '' }];
   var cols = { Parent_Task: 1, Step_Num: 1, Step_Action: 1 };
   var rows = steps.map(function (s, i) {
     var r = { Parent_Task: title, Step_Num: nwcStepValue_(st, i + 1), Step_Action: s.action, Hands_On_Mins: s.minutes ? (st.minsWord ? s.minutes + ' mins' : s.minutes) : '', Waiting_Time: s.waiting,
       Deadline: deadline, Domain: dom, Priority_Labels: pri, Bucket: bucket.inbox };
-    if (i === 0) { r.First_Physical_Step = s.action; r.Comments = nwcCommentLine_(u, it.quote); }
+    if (i === 0) { r.First_Physical_Step = s.action; r.Comments = suggestion ? suggestion.comment : nwcCommentLine_(u, it.quote); }
     return r;
   });
   var skipped = {};
   rows.forEach(function (r) { Object.keys(r).forEach(function (c) { if (r[c] !== '' && !nwcWritable_(L, c)) skipped[c] = 1; }); });
   if (skipped.Comments) return { status: 'check', went: '', note: 'the Comments column holds formulas or is missing, so nothing was written' };
+  if (suggestion && (skipped.Parent_Task || skipped.Step_Num || skipped.Step_Action))
+    return { status: 'check', went: '', note: 'A task identity column holds formulas or is missing.' };
   if (Object.keys(skipped).length) notes.push('not written (formulas or no such column): ' + Object.keys(skipped).join(', '));
   if (!bucket.inbox) notes.push('Bucket left blank: the Bucket list has no Inbox or Backlog value');
   var first = L.lastRow + 1, keys = rows.map(function (r) { return { task: title, step: String(r.Step_Num), action: String(r.Step_Action || '') }; });
@@ -1345,6 +2242,9 @@ function nwcTask_(u, it, live) {
     nwcJournalAdd_(jw);
     var L2;
     try { nwcBeforeWrite_(); NWC.ledger = null; L2 = nwcReadLedger_(); } catch (e) { nwcJournalDropOwn_(jw); throw e; }
+    if (suggestion && (nwcAnyTaskNamed_(L2, names).length || ['Parent_Task', 'Step_Num', 'Step_Action', 'Comments'].some(function (c) { return !nwcWritable_(L2, c); }))) {
+      nwcJournalDropOwn_(jw); NWC.ledger = null; NWC.lastMoved = 'a task or required column changed'; return nwcMovedCheck_();
+    }
     if (named(L2) !== before) { nwcJournalDropOwn_(jw); NWC.ledger = null; NWC.lastMoved = 'a task named "' + title + '" was added meanwhile'; return nwcMovedCheck_(); }
     first = L2.lastRow + 1;
     nwcAppendRows_(L2, rows);
@@ -1521,7 +2421,17 @@ function nwcPredictionHistory_(when, visit, preview) {
     var entries = (doc && doc.entries) || [];
     if (preview && NWC.previews) entries = entries.concat(NWC.previews[day] || []);
     entries.forEach(function (e) {
-      if (!e || e.deleted || !/prediction/i.test(e.practiceId || '')) return;
+      if (!e || !/prediction/i.test(e.practiceId || '')) return;
+      if (e.deleted && e.deletedReason === 'other' && e.consolidator &&
+          /^(app|voice|braindump|email|fireflies|sheet|drive)$/.test(e.source) &&
+          /^(mine|to_me|uncertain|other)$/.test(e.consolidator.attribution)) {
+        // Only fixed labels can become hints. No names, quotes or sender rules.
+        var hints = NWC.attributionHints || (NWC.attributionHints = {});
+        var signal = 'An earlier ' + e.source + ' prediction marked ' + e.consolidator.attribution +
+          ' was someone else’s. Verify whose expectation it is. Keep possible matches for review.';
+        if (Object.keys(hints).length < 6) hints[signal] = true;
+      }
+      if (e.deleted || nwiPredProvisional_(e)) return;
       out.push(e);
       if (visit) visit(e, day, i < 14);
     });
@@ -1561,7 +2471,7 @@ function nwcFillPrediction_(day, id, history, live) {
     if (hits.length !== 1) return 0;
     var e = hits[0], start = (e.edits || []).length;
     target = e;
-    if (e.deleted || !/prediction/i.test(e.practiceId || '') || !nwiPredText_(e) || !Array.isArray(e.edits || [])) return 0;
+    if (e.deleted || nwiPredProvisional_(e) || !/prediction/i.test(e.practiceId || '') || !nwiPredText_(e) || !Array.isArray(e.edits || [])) return 0;
     var said = e.outcome || nwiSortStepNote_(e, 3);
     var text = [nwiPredText_(e), said, e.note, e.myNote, e.tags].join('\n');
     if (e.work || e.is_work || e.private || e.confidential || nwcPrivateLine_(text) || nwcWorkText_(text)) return 0;
@@ -1697,7 +2607,7 @@ function nwcWorry_(u, it, live, mode) {
   if (u.taggedWorry || /^(?:\w+:\s*)*worry:/i.test(u.text.trim()))
     return { status: 'ignored', went: 'already filed', note: 'already tagged worry' };
   if (!quote || u.ambiguousQuote || nwcPrivateLine_(u.text) || nwcIsWork_(u, it) ||
-      (mode !== 'corrected' && (!u.own || nwiPredReported_(u.text, quote))))
+      (mode !== 'corrected' && !it.suggested && (!u.own || nwiPredReported_(u.text, quote))))
     return { status: 'check', went: '', note: 'check the concern and whose words these are' };
   var month = nwiFmt_(u.when, 'yyyy_MM'), day = nwcDay_(u.when);
   var key = 'dump:captures:' + month, id = nwcFsItemId_('d_', nwcItemId_(u, it));
@@ -1708,7 +2618,9 @@ function nwcWorry_(u, it, live, mode) {
     return { status: 'ignored', went: 'already filed', note: 'this worry is in Brain Dump' };
   if (live) nwcFsWrite_(key, { month: month, entries: [] }, function (v) {
     if (v.entries.some(same)) return 0;
-    v.entries.push({ id: id, at: u.when.toISOString(), u: Date.now(), text: quote, tag: 'worry:', status: 'device', day: day });
+    var concern = { id: id, at: u.when.toISOString(), u: Date.now(), text: quote, tag: 'worry:', status: 'device', day: day };
+    if (it.suggested) { concern.suggested = true; concern.attribution = it.attribution; }
+    v.entries.push(concern);
     return 1;
   });
   return nwcResult_(live, 'Brain Dump: worry', 'add a worry to Brain Dump', { worry: { key: key, id: id } });
@@ -1727,7 +2639,9 @@ function nwcApp_(u, it, live) {
     return nwcResult_(live, 'work item: kept in this log only (not in Nikhil\'s World)', 'keep this work item in the log only, not in Nikhil\'s World');
   }
   var cap = function (tag, text, seed) { return { id: nwcFsItemId_('d_', seed + ':bd'), at: atIso, u: now, text: text, tag: tag, status: 'device', day: dayIso }; };
-  var withCap = !/^(braindump|app|voice)$/.test(u.srcKey);
+  var withCap = !it.suggested && !/^(braindump|app|voice)$/.test(u.srcKey);
+  if (it.attribution && it.kind !== 'outcome') src.attribution = it.attribution;
+  if (it.suggested) src.link = '';
   var entry = null, key = '', skeleton = null, capLine = null, what = '', where = null;
   var moment = /^(joy|win|challenge)$/.test(kind);
   if (moment) {
@@ -1735,9 +2649,12 @@ function nwcApp_(u, it, live) {
     var win = kind === 'win', challenge = kind === 'challenge';
     var quote = nwcSourceSpan_(u.text, it.quote);
     if (!quote || nwcPrivateLine_(u.text)) return { status: 'check', went: '', note: 'check the original words' };
-    what = win || challenge || !u.own || it.sharedMoment ? quote : (it.what || quote);
+    what = win || challenge || it.suggested || !u.own || it.sharedMoment ? quote : (it.what || quote);
     var jid = nwcFsItemId_('joy_', win ? 'win:' + nwcNorm_(quote) : nwcItemId_(u, it));
     var existing = (nwcFsGet_(key) || {}).entries || [];
+    if (existing.some(function (e) { return e && e.deleted && (e.id === jid ||
+        nwcEntryTexts_(e).some(function (t) { return nwcNorm_(t) === nwcNorm_(quote); })); }))
+      return {status:'ignored', went:'A matching entry was deleted. Kept deleted.'};
     var originEntry = u.srcKey === 'app' && u.appOrigin && u.appOrigin.key === key && u.appOrigin.entryId;
     var captureId = u.srcKey === 'braindump' && u.appOrigin && u.appOrigin.captureId;
     var twins = existing.filter(function (e) {
@@ -1753,7 +2670,7 @@ function nwcApp_(u, it, live) {
       return { status: 'ignored', went: 'already filed', note: 'this moment already has that label' };
     // A message can report a personal success. It cannot turn a sender's own
     // feelings into his. Keep the direct quote with its source for received mail.
-    if (!u.own && !it.userConfirmed && (u.srcKey !== 'email' || !/\b(you|your|you['’]ve|Nikhil)\b/i.test(quote) ||
+    if (!u.own && !it.userConfirmed && !it.suggested && (u.srcKey !== 'email' || !/\b(you|your|you['’]ve|Nikhil)\b/i.test(quote) ||
         /\b(I|my|me|we|our)\b/i.test(quote) || (kind === 'joy' && !/\b(you|Nikhil) (?:really )?(?:loved|enjoyed|had fun|were happy|said you (?:loved|enjoyed))\b/i.test(quote))))
       return { status: 'check', went: '', note: 'check that this experience belongs to him' };
     if (twins.length) return nwcAddFacet_(u, it, key, twins[0], live);
@@ -1763,9 +2680,10 @@ function nwcApp_(u, it, live) {
     if (challenge) entry.kind = 'challenge';
     if (withCap && !challenge) { capLine = cap(win ? 'wins:' : 'joy:', win ? what : what + (it.who.length ? ' · with ' + it.who.join(', ') : ''), jid); entry.bd = capLine.id; }
   } else if (kind === 'went_wrong') {
-    if (!u.own && !it.userConfirmed) return { status: 'check', went: '', note: 'check whose experience this was' };
+    if (!u.own && !it.userConfirmed && !it.suggested) return { status: 'check', went: '', note: 'check whose experience this was' };
     key = 'practice:wrong:' + mk; skeleton = { month: mk, entries: [] };
-    what = nwcClip_(it.what || it.quote, 1500);
+    what = nwcClip_(it.suggested ? it.quote : it.what || it.quote, 1500);
+    if (it.suggested) it.did = nwcSourceSpan_(it.quote, it.did);
     var wdup = nwcDupKind_(((nwcFsGet_(key) || {}).entries) || [], it.quote);
     if (wdup === 'exact') return { status: 'ignored', went: 'already filed', note: 'Nikhil\'s World already has these words as a Went wrong entry' };
     if (wdup === 'fuzzy') return nwcFuzzyCheck_('a Went wrong entry');
@@ -1786,10 +2704,18 @@ function nwcApp_(u, it, live) {
     entry = { id: pid, predictionSourceId: predictionId, time: time, at: atIso, practiceId: 'prediction-log',
       prediction: what, source: u.srcKey, consolidator: src, device: NWC_DEVICE, u: now };
     nwiPredEnrich_(entry, { text: u.text, quote: it.quote, before: it.before, tags: it.tags, who: it.who }, nwcPredictionHistory_(when));
+    if (it.suggested) {
+      entry.suggested = true;
+      if (it.attribution !== 'mine') {
+        entry.before = nwiPredEstimate_(entry, 'before', null, nwcPredictionHistory_(when));
+        entry.est.before = true;
+      }
+    }
     var around = [-1, 0, 1].map(function (d) { return nwiFmt_(new Date(when.getTime() + d * 86400000), 'yyyy_MM_dd'); }), seen = [];
     around.forEach(function (dk) { seen = seen.concat(((nwcFsGet_('practice:log:' + dk) || {}).entries || []).filter(function (e) { return /prediction/i.test(String(e.practiceId || '')); })); });
     var pk = [nwcDupKind_(seen, it.quote), nwcDupKind_(seen, what)];
-    if (seen.some(function (e) { return nwiPredDuplicate_(e, entry); }))
+    if (seen.some(function (e) { return nwiPredDuplicate_(e, entry) || e.deleted &&
+        (e.predictionSourceId === entry.predictionSourceId || nwcNorm_(nwiPredText_(e)) === nwcNorm_(what)); }))
       return { status: 'ignored', went: 'already filed', note: 'this source or prediction is already logged' };
     // Extraction may quote only a few words from the middle of a win. If the full
     // paragraph matches a manual prediction at that time, don't file a shorter copy.
@@ -1810,7 +2736,7 @@ function nwcApp_(u, it, live) {
     }))) return { status: 'check', went: '', note: 'This capture was edited after a prediction was filed. Check whether this is a different fear.' };
     if (pk.indexOf('exact') < 0 && pk.indexOf('fuzzy') >= 0) return nwcFuzzyCheck_('a prediction already there');
     if (pk.indexOf('exact') >= 0) return { status: 'ignored', went: 'already filed', note: 'the same prediction is already in Nikhil\'s World (the app, a voice memo or an earlier run)' };
-    if (it.label) entry.note = 'His label: ' + it.label;
+    if (it.label && !it.suggested) entry.note = 'His label: ' + it.label;
     if (withCap) { capLine = cap('predict:', nwiPredLine_(entry), pid); entry.bd = capLine.id; }
   } else if (kind === 'rep') {
     var ctx = nwcContext_(), pr = ctx.practices.filter(function (p) { return p.id === it.practice_id; })[0];
@@ -1885,7 +2811,8 @@ function nwcApp_(u, it, live) {
       { fs: { key: ckey, id: w.id, kind: 'outcome', added: false, values: values, at: raw.at, origSteps: origSteps, sourceId: outcomeId } });
   }
   var entries = Array.isArray(entry) ? entry : [entry];
-  if (!live && kind === 'prediction') {
+  if (it.suggested) entries.forEach(function (e) { e.suggested = true; });
+  if (!live && kind === 'prediction' && !it.suggested) {
     // Let later evidence name the same deterministic ID during a preview. No Firestore write.
     var previews = NWC.previews || (NWC.previews = {});
     (previews[dayKey] || (previews[dayKey] = [])).push(entry);
@@ -1929,7 +2856,8 @@ function nwcCapture_(mk, caps) {
 function nwcUnitPlan_(v) {
   return { speakerChecked: !!v.paras, mixedChat: !!v.mixedChat, label: v.label, from_label: v.from_label, srcKey: v.srcKey, link: v.link, idBase: v.idBase, from: v.from || '', domain: v.domain || '', folder: v.folder || '', folderId: v.folderId || '',
     work: !!v.work, own: !!v.own, srcId: v.srcId || '', appOrigin: v.appOrigin, voiceOrigin: v.voiceOrigin,
-    sheetOrigin: v.sheetOrigin, ffOrigin: v.ffOrigin, mailPart: v.mailPart, undated: !!v.undated, when: v.when.toISOString(), text: nwcClip_(v.text, 600) };
+    speaker: v.speaker, speakerUncertain: v.speakerUncertain, otherChat: v.otherChat, reviewOnly: !!v.reviewOnly, pasted: !!v.pasted,
+    threadId: v.threadId, sheetOrigin: v.sheetOrigin, ffOrigin: v.ffOrigin, mailPart: v.mailPart, undated: !!v.undated, when: v.when.toISOString(), text: nwcClip_(v.text, 600) };
 }
 function nwcUnitFromPlan_(p) {
   var u = {}; Object.keys(p).forEach(function (k) { u[k] = p[k]; });
@@ -1940,11 +2868,11 @@ function nwcUnitFromPlan_(p) {
 function nwcSettleOne_(v, it, id, mode) {
   var res, plan = { it: it, u: nwcUnitPlan_(v), where: null };
   // Keep the exact evidence even when it appeared beyond the short preview. Revalidate on replay.
-  if ((/^(app|voice|sheet|fireflies)$/.test(v.srcKey) || /^(prediction|outcome|event|reminder|worry|joy|win|challenge)$/.test(it.kind)) && it.quote && nwcSourceSpan_(v.text, it.quote)) {
+  if ((it.suggested || v.otherChat || /^(app|voice|sheet|fireflies)$/.test(v.srcKey) || /^(prediction|outcome|event|reminder|worry|joy|win|challenge|calendar_correction|follow_up)$/.test(it.kind)) && it.quote && nwcSourceSpan_(v.text, it.quote)) {
     plan.u.text = nwcSourceSpan_(v.text, it.quote);
     plan.u.undated = !!v.undated;
     plan.u.taggedWorry = !!v.taggedWorry;
-    if (it.kind === 'event' || it.kind === 'reminder') {
+    if (/^(event|reminder|calendar_correction|follow_up)$/.test(it.kind)) {
       plan.u.agendaProof = nwcAgendaProof_(v);
       if (v.srcKey !== 'email') plan.u.agendaText = v.text;
       plan.u.agendaMail = v.agendaMail;
@@ -1968,6 +2896,68 @@ function nwcSettleOne_(v, it, id, mode) {
   return res;
 }
 // Returns false when the run must stop (the model is busy or the day's cap is reached): the unit is read again next run.
+// Fallback for an omitted label. A cue in someone else's words or an uncertain plan is useful to
+// check. Apply the normal privacy and attribution checks. Keep literal excerpts, no generated text.
+function nwcRecall_(u, items) {
+  var source = u.text || '', out = [];
+  if (!source || u.inject || u.work || u.private || u.confidential || u.mixedChat ||
+      u.predictionsOnly || u.outcomesOnly || u.predictionScan || NWC_INJECT_RE.test(source)) return out;
+  var known = items.map(function (i) {
+    return { kind: i.kind, work: i.is_work, words: nwiSortWords_(i.quote) };
+  });
+  function offer(kind, quote) {
+    var words = nwiSortWords_(quote), agenda = /^(event|reminder)$/.test(kind);
+    if (out.length >= 6 || !words.includes(' ') || source.indexOf(quote) < 0) return;
+    if (known.some(function (k) {
+      if (!k.words || !(k.work || k.kind === kind || agenda && /^(event|reminder)$/.test(k.kind))) return false;
+      return (' ' + words + ' ').includes(' ' + k.words + ' ') || (' ' + k.words + ' ').includes(' ' + words + ' ');
+    })) return;
+    var it = nwcNormItem_({ kind: kind, quote: quote, confidence: 0 });
+    it.recall = true;
+    // Only expose literal fields for a simple, explicit personal request.
+    var m = u.own && agenda && /^(?:remind me to |(?:event|reminder):\s*)([^?!,;:\n]{2,90}?) ((?:today|tomorrow) at (?:0?[1-9]|1[0-2])(?::[0-5]\d)? ?[ap]m)[.!]?$/i.exec(quote);
+    if (m) { it.title = m[1]; it.when = m[2]; }
+    out.push(it);
+    known.push({ kind: kind, words: words });
+  }
+  function sentence(q) {
+    q = q.trim();
+    if (!q || out.length >= 6 || q.length > 400) return;
+    var clock = /\b(?:\d{1,2}(?::\d\d)?\s*[ap]\.?m|\d{1,2}:\d\d|noon|midnight|in \d+ (?:min(?:ute)?s?|hours?|hrs?)|at \d\d?)\b/i.test(q);
+    var day = /\b(?:today|tomorrow|tonight|this (?:evening|weekend)|next week|(?:mon|tue|wed|thu|fri|sat|sun)(?:day|sday|nesday|rsday)?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d+|\d{1,4}[/-]\d\d?(?:[/-]\d\d?)?)\b/i.test(q);
+    var meeting = /\b(?:meet(?:ing|up)?|appointment|appt|booking|reservation|interview|session|lesson|class|flight|consultation|lunch|brunch|dinner|breakfast|coffee|concert|party|event|call|webinar|zoom)\b/i.test(q);
+    if (/\b(?:remind me|set (?:a )?reminder|reminder|alert me|don['’]?t forget)\b/i.test(q)) offer('reminder', q);
+    else if (/\b(?:rsvp|invited|invitation|join us|let['’]?s meet|meet up|save the date|(?:event|appointment|meeting)(?: with|:))/i.test(q) ||
+        meeting && (clock || day || /\?|\b(?:confirmed|scheduled|booked|moved|cancelled)\b/i.test(q)) ||
+        clock && (day || /\?|\b(?:visit|pick up|drop off|arrive|depart|starts?|begins?|see you|available|free)\b/i.test(q)))
+      offer('event', q);
+    else if ((clock || day) && /\b(?:due|deadline|by|before)\b/i.test(q) &&
+        /\b(?:pay|send|submit|bring|return|email|renew|file|finish|reply|deliver|register|pick up)\b/i.test(q)) offer('reminder', q);
+    var cue, labels = /\b(?:((?:joy|win|challenge)s?)\s*[:+]|(?:a|my|that|this|felt|found|big|small|little|huge|real|pure) (joy|win|challenge)\b)/ig;
+    while ((cue = labels.exec(q))) offer((cue[1] || cue[2]).toLowerCase().replace(/s$/, ''), q);
+  }
+  (u.paras || [{ text: source }]).some(function (p) {
+    var body = p.text || '';
+    if (p.work || nwcWorkText_(body) || nwcPrivateLine_(body) || /\b(?:work|private|confidential)\s*:/i.test(body)) return false;
+    if (/^(?:From:|File name:)/i.test(body)) body = body.replace(/^[\s\S]*?\r?\n\r?\n/, '');
+    var hidden = false;
+    body.split(/[\n\r\v]+/).some(function (line) {
+      if (out.length >= 6) return true;
+      line = line.trim();
+      var speaker = NWC_SPEAKER.exec(line);
+      if (speaker) { hidden = !NWC_OWN_SPEAKER.test(speaker[4]); line = line.slice(speaker[0].length); }
+      if (/^(?:(?:wins|life|note|task|worry):\s*)*(?:AI|System|Assistant|ChatGPT|Claude|Codex|Gemini|Summary|# Selected text):/i.test(line) ||
+          NWC_DUET_HEAD.test(line) || /\(from Nikhil's World,[^)]*\bAI draft\b/i.test(line)) hidden = true;
+      if (hidden || /^(?:from|to|cc|subject|file name|date|time|paste):|^>|^\(voice memo,/i.test(line)) return false;
+      line.replace(/\s*\((?:from Nikhil's World|voice|consolidator), [^)]+\)\s*$/i, '')
+        .replace(/([.!?;])(?=\s)/g, '$1\n').split('\n').forEach(sentence);
+      return false;
+    });
+    return out.length >= 6;
+  });
+  return out;
+}
+
 function nwcHandleUnit_(u) {
   u.writes = u.mailWrites || 0;
   var hit = nwcRuleHit_(u);
@@ -1975,14 +2965,26 @@ function nwcHandleUnit_(u) {
   u.inject = !!u.inject || NWC_INJECT_RE.test(u.text);
   if (NWC.timing) console.log('Batch at ' + (Date.now()-NWC.timing) + ' ms');
   var raw;
-  try { raw = nwcCall_([{ text: nwcPrompt_(u) }], NWC_RULES, NWC_SCHEMA); }
+  var rules = NWC_RULES;
+  if (nwcSuggestions_() && !u.predictionsOnly) rules = rules.replace('a definite commitment or confirmed appointment for him', 'a possible or definite appointment, invitation or event relevant to him')
+    .replace('No offers, cancellations, optional invitations, guesses or messages addressed to someone else.', 'Include uncertain plans and invitations, including someone else’s words to him. Exclude cancellations.')
+    .replace('his explicit request to remind him at a concrete time', 'a likely reminder or request, even in someone else’s message')
+    + '\nInclude plausible items in reported speech as separate suggestions with speaker_role and about. Keep literal evidence. Distinguish relevance to him from authorship.';
+  try { raw = nwcCall_([{ text: nwcPrompt_(u) }], rules, NWC_SCHEMA); }
   catch (e) {
     if (e.cap) { NWC.stop = true; NWC.notes.push('stopped: daily model cap reached'); return false; }
     if (e.retry) { NWC.stop = true; NWC.notes.push('stopped: ' + e.message); return false; }
     throw e;
   }
-  var items = (Array.isArray(raw && raw.items) ? raw.items : []).map(nwcNormItem_).filter(function (it) {
-    return it.kind && nwcAppAllows_(u, it.kind) &&
+  var items = (Array.isArray(raw && raw.items) ? raw.items : []).map(nwcNormItem_);
+  if (nwcSuggestions_() && !u.predictionsOnly && !u.outcomesOnly) {
+    nwcHeardBack_(u);
+    items = items.concat(nwcAgendaCorrectionCues_(u,items));
+    items = items.concat(nwcRecall_(u,items),nwcFollowupRecall_(u,items));
+    items = nwcResolveActions_(u,items);
+  }
+  items = items.filter(function (it) {
+    return it.kind && (nwcSuggestions_() || !/^(calendar_correction|follow_up)$/.test(it.kind)) && nwcAppAllows_(u, it.kind) &&
       (u.srcKey !== 'voice' || (nwiVoiceAllows_(u, it.kind) && nwiVoiceEvidence_(u, it)));
   });
   if (items.some(function (it) { return it.kind !== 'no_action'; }))
@@ -1990,6 +2992,9 @@ function nwcHandleUnit_(u) {
   if (u.predictionsOnly || u.outcomesOnly) items = items.filter(function (it) {
     return it.kind === 'outcome' || (!u.outcomesOnly && it.kind === 'prediction');
   });
+  // Splitting assignments can shorten the literal quote. Do it before deriving
+  // the item ID, so preview, filing and replay all use the same evidence.
+  items.forEach(function (it) { nwcAttribution_(u.view ? u.view(it) : u, it); });
   // Reject competing targets before the first one can claim this quote's source ID.
   var claims = Object.create(null);
   items.forEach(function (it) {
@@ -2017,7 +3022,7 @@ function nwcHandleUnit_(u) {
   if (!items.length && u.logEmpty && !NWC.ids[u.idBase + ':none']) nwcLogRow_(u, null, { kind: 'no_action', quote: u.subject || '', status: 'ignored', went: 'no action', id: u.idBase + ':none' });
   items.forEach(function (it) {
     var v = u.view ? u.view(it) : u;
-    var shortEvidence = /^(prediction|outcome|worry|event|reminder|challenge|joy|win)$/.test(it.kind) && nwiSortWords_(it.quote).split(' ').length >= 2 && nwcSourceSpan_(u.text, it.quote);
+    var shortEvidence = /^(prediction|outcome|worry|event|reminder|challenge|joy|win|calendar_correction|follow_up)$/.test(it.kind) && nwiSortWords_(it.quote).split(' ').length >= 2 && nwcSourceSpan_(u.text, it.quote);
     if (it.kind !== 'no_action' && !shortEvidence && !nwiSortQuoted_(it.quote, u.text)) { // the quote must be the source's own words
       var qid = nwcItemId_(v, it);
       if (!NWC.ids[qid]) nwcLogRow_(v, it, { status: 'ignored', went: 'dropped', note: 'quote not found in the source text; nothing filed', id: qid });
@@ -2107,6 +3112,147 @@ var NWC_OWN_SPEAKER = /^(Nikhil|User|Me|You said)$/i;
 var NWC_BD_STAMP = /\(from Nikhil's World, \d{1,2}:\d{2} [AP]M(?:, ([^)]*))?\)/i;
 // A pasted chat may contain a reply he received. Keep a quote inside his turn, but
 // never use an assistant turn, a generated summary or his selected text as evidence.
+// Explicitly attributed messages in Brain Dump. The speaker is evidence for review,
+// not the owner of a task or the author of a personal experience.
+function nwcOtherName_(s) {
+  var name = String(s || '').trim();
+  if (!/^[\p{Lu}][\p{L}.'’-]*(?: [\p{Lu}][\p{L}.'’-]*){0,3}$/u.test(name) || name.length > 64 ||
+      /\b(?:Assistant|Bot|AI|ChatGPT|GPT|Claude|Gemini|Copilot|Codex|Fireflies|Otter|Unknown|Guest|Participant|Notetaker|Anonymous)\b/i.test(name) ||
+      /^(?:Nikhil|Me|You|User|I|My|We|His|Her|They|Assistant|AI|ChatGPT|GPT|OpenAI|Claude|Gemini|Copilot|Codex|Bot|System|Developer|Tool|Voice|Speaker|Selected|Summary|Transcript|Conversation|Automatic|Draft|Subject|Date|Time|Today|Tomorrow|Yesterday|From|To|Sent|Title|Name|Tags?|Notes?|Life|Work|Tasks?|Wins?|Challenges?|Joy|Worry|Fears?|Event|Reminder|Predict(?:ion)?|Outcome|Done|Action|Steps?|Process|Question|Answer|Plan|Context|Location|Details|Meeting|Agenda|Update|Status|Reason|Result|Example|Message|Reply|Text|Link|Class|Geog|Stagecraft|Edit|Private|Confidential|Pastes?|Metadata|Source|Section|Heading|Part|Progress|Feedback|Calendar|Appointment|Deadline|Monday|Tuesday|Wednesday|Thursday|Friday|Saturday|Sunday)\b/i.test(name)) return '';
+  return name;
+}
+// Recognize "Sam:", "**Sam:**", "[9:20 AM] Sam Lee:", WhatsApp exports and "Sam, 9:20 AM:".
+function nwcOtherLabel_(line) {
+  var t = line.trim().replace(/^(?:(?:note|life|wins|worry|task|edit):\s*)+/i, '').replace(/\*\*/g, '');
+  var m = /^\[?(?:(\d{1,4}[./-]\d{1,2}[./-]\d{1,4}),?\s+)?(?:(\d{1,2}:\d\d)(?::\d\d)?\s*([ap]m)?\]?\s*[-–—,]?\s*)?([\p{L}.'’-]+(?: [\p{L}.'’-]+){0,3}?)(?: said)?(?:,?\s+(\d{1,2}:\d\d)\s*([ap]m)?)?\s*:\s*(.*)$/iu.exec(t);
+  if (!m) return null;
+  return { name: nwcOtherName_(m[4]), body: m[7], time: m[2] || m[5], ap: m[3] || m[6], dated: !!m[1] };
+}
+function nwcOtherLine_(line) {
+  var label = nwcOtherLabel_(line);
+  return !!(label && label.name);
+}
+function nwcOtherTurns_(text, author, emit) {
+  var active = author ? { name: author } : null, lines = [], selection = false, code = false, assistant = false, day;
+  function flush() {
+    if (active && active.name && lines.length) emit(active, lines.join('\n'));
+    active = null; lines = [];
+  }
+  text.split(/[\n\r\v]+/).forEach(function (line) {
+    var t = line.trim();
+    if (!t) return;
+    if (/^#+\s*Selected text:/i.test(t)) { flush(); selection = true; return; }
+    if (/^#+\s*My request:/i.test(t)) { selection = false; return; }
+    if (/^\x60\x60\x60/.test(t)) { flush(); code = !code; return; }
+    if (selection || code) return;
+    var speaker = NWC_SPEAKER.exec(t), date = nwcChatDate_(t);
+    if (date) { flush(); day = date; return; }
+    if (speaker) { flush(); assistant = !NWC_OWN_SPEAKER.test(speaker[4]); return; }
+    if (NWC_DUET_HEAD.test(t) || /^(?:#|>|(?:AI|ChatGPT|Claude|Codex|Gemini|Assistant|Automatic draft|System|Summary|Conversation \(verbatim\)|Process tweak|END OF (?:CONTINUATION|RECOVERED CONVERSATION))\b)/i.test(t)) {
+      flush(); return;
+    }
+    var label = nwcOtherLabel_(t);
+    if (assistant && !(label && label.time)) return;
+    if (label && label.name) {
+      flush(); assistant = false; active = label; active.day = day; t = label.body.trim();
+    } else if (label && !/^(?:note|wins|life|task|worry|edit):/i.test(t)) { flush(); return; }
+    else if (author) t = t.replace(/^(?:(?:note|wins|life|task|worry|edit):\s*)+/i, '');
+    if (active && t) lines.push(t);
+  });
+  flush();
+}
+// Resolve ranges and older receipts before looking at text: a guest stamp or a private
+// marker on the last paragraph applies to the whole capture. Never use a paste preview.
+function nwcOtherChatUnits_(doc, paras, emit) {
+  var id = doc.getId(), from = nwcDay_(nwcFromStart_()), day, days = [], headings = [];
+  var lines = paras.map(function (p, i) {
+    var t = p.getText(), date = nwiHeadingDateKey_(t.trim());
+    if (date && nwiIsH1_(p)) { day = date; headings[i] = true; }
+    days[i] = day;
+    return t;
+  });
+  var marker = nwcBdMarkers_(doc, lines, days), marks = paras.map(function (p, i) { return marker(p, lines[i], i); });
+  var selection = false;
+  for (var i = 0; i < lines.length && !nwcOut_() && !NWC.stop; i++) {
+    day = days[i];
+    var mark = marks[i], raw = lines[i].trim();
+    if (headings[i] || /^#+\s*My request:/i.test(raw)) selection = false;
+    if (!mark.origin && /^#+\s*Selected text:[^\n]*$/i.test(raw)) selection = true;
+    if (selection) continue;
+    if (!day || day < from || headings[i] || !raw || mark.ours || mark.work || (mark.blocked && !mark.origin)) continue;
+    var imported = NWC_DUET_HEAD.test(raw);
+    if (mark.origin || imported) {
+      var first = i;
+      while (i+1 < lines.length && !headings[i+1] && marks[i+1] === mark &&
+          (mark.origin || !NWC_DUET_HEAD.test(lines[i+1]) && !NWC_BD_STAMP.test(lines[i+1]) &&
+            !/^(?:END OF (RECOVERED CONVERSATION|CONTINUATION)|Automatic draft)|\((voice|consolidator), \d/i.test(lines[i+1]))) i++;
+      raw = lines.slice(first, i+1).join('\n').trim();
+    }
+    var stamp = NWC_BD_STAMP.exec(raw), pointer = NWC_PASTE_RE.exec(raw);
+    var name = stamp && stamp[1] && /^words: (.+)$/i.exec(stamp[1]);
+    var author = name && nwcOtherName_(name[1]);
+    if (/\((?:voice|consolidator), \d|^Automatic draft|^\s*(?:edit:\s*)?predict(?: outcome)?:/im.test(raw) ||
+        (stamp && stamp[1] && !author && !/^words: Nikhil$/i.test(stamp[1]) &&
+          !(pointer && /^words: Nikhil, AI draft$/i.test(stamp[1])))) continue;
+    var text = pointer ? nwcPasteText_(day, pointer[3]) : raw.replace(NWC_BD_STAMP, '').trim();
+    var context = raw + '\n' + text;
+    if (!text || nwcWorkText_(context) || /\b(?:work|private|confidential)\s*:/i.test(context) || NWC_INJECT_RE.test(context)) continue;
+    var origin = mark.origin && mark.origin.captureId || (pointer ? raw : (stamp && stamp[0]) || '');
+    var revision = nwcHash_(context, 32);
+    nwcOtherTurns_(text, author, function (turn, body) {
+      var sourceDay = turn.day || day, when = nwcBdWhen_(sourceDay, stamp && stamp[0] || ''), timed = false;
+      if (sourceDay < from || sourceDay > nwcDay_(new Date())) return;
+      if (turn.time && !turn.dated && !pointer && (!imported || turn.day)) {
+        var bits = turn.time.split(':'), h = +bits[0], m = +bits[1];
+        if (m < 60 && (turn.ap ? h > 0 && h <= 12 : h < 24)) {
+          if (turn.ap) h = h % 12 + (/p/i.test(turn.ap) ? 12 : 0);
+          when = Utilities.parseDate(sourceDay + ' ' + ('0'+h).slice(-2) + ':' + bits[1] + ':00', nwiTz_(), 'yyyy-MM-dd HH:mm:ss');
+          timed = true;
+        }
+      }
+      var source = nwcHash_(JSON.stringify([id, day, sourceDay, origin, turn.name, turn.time, turn.ap, body]), 24);
+      nwcPieces_(body, NWC_PIECE).forEach(function (piece, k) {
+        emit({ srcKey: 'braindump', srcId: 'bd:' + id, idBase: 'bd:received:' + source + ':' + k,
+          otherChat: { revision: revision }, reviewOnly: true, own: false, speaker: turn.name, work: false,
+          label: 'Brain Dump', from_label: 'Brain Dump', link: 'https://docs.google.com/document/d/' + id + '/edit',
+          desc: 'a message from ' + turn.name + ' in his Brain Dump. Keep the speaker distinct from the recipient',
+          when: when, undated: !!(pointer || turn.dated || (!stamp && !timed)), pasted: !!pointer,
+          currentAgendaText: body, text: piece, head: body, openLines: [] });
+      });
+    });
+  }
+}
+function nwcOtherChats_(doc, paras) {
+  if (NWC.stop || nwcOut_()) return;
+  // Baseline previously excluded turns once, without replaying old conversations on activation.
+  if (NWC.otherChatFirst === undefined) {
+    NWC.otherChatFirst = !nwcStateRead_('bd:received:start').exists;
+    if (NWC.otherChatFirst) nwcStateWrite_('bd:received:start', 'Received messages start', [nwcDay_(new Date())]);
+  }
+  var key = 'bd:received:' + doc.getId(), seen = nwcSeen_(nwcBdHistory_(key));
+  seen.saved = seen.list.length;
+  nwcOtherChatUnits_(doc, paras, function (u) {
+    var h = nwcHash_(u.idBase, 9);
+    if (seen.map[h] || NWC.stop || nwcOut_()) return;
+    if (NWC.otherChatFirst || nwcHandleUnit_(u)) seen.add(h);
+  });
+  if (seen.dirty) { nwcFlush_(); nwcBdSave_(key, 'Received messages', seen); }
+}
+function nwcOtherChatCurrent_(u, it) {
+  if (!u.otherChat || !u.reviewOnly || u.own || !u.speaker || !/^bd:[\w-]+$/.test(u.srcId)) return false;
+  var doc = DocumentApp.openById(u.srcId.slice(3)), found = null, count = 0;
+  nwcOtherChatUnits_(doc, doc.getBody().getParagraphs(), function (v) {
+    if (v.idBase !== u.idBase || v.speaker !== u.speaker || v.otherChat.revision !== u.otherChat.revision ||
+        v.undated !== !!u.undated || v.pasted !== !!u.pasted || +v.when !== +u.when ||
+        nwcRuleHit_(v) || !nwcSourceSpan_(v.text, it.quote)) return;
+    found = v; count++;
+  });
+  if (count !== 1) return false;
+  u.currentAgendaText = found.currentAgendaText;
+  u.text = found.text;
+  return true;
+}
+
 function nwcChatWords_(lines, turn) {
   var his = [], clock = null, mixed = false;
   turn.mixedTimes = false;
@@ -2125,7 +3271,7 @@ function nwcChatWords_(lines, turn) {
       turn.body = true;
     }
     if (!turn.body || !line.trim()) return;
-    if (!m && (/^\s*(?:summary|challenges|wins|process tweak|fears|conversation \(verbatim\))\s*:/i.test(line) ||
+    if (!m && ((nwcSuggestions_() && nwcOtherLine_(line)) || /^\s*(?:summary|challenges|wins|process tweak|fears|conversation \(verbatim\))\s*:/i.test(line) ||
         /^\s*(?:\d{1,2}:\d{2}\s*(?:[AP]M)?\s+)?[A-Z][\w'-]*(?: [A-Za-z][\w'-]*){0,2}:\s/.test(line))) {
       turn.body = false;
       return;
@@ -2175,6 +3321,7 @@ function nwcBdScan_(doc, paras, emit) {
     if (stamp && /^(?:edit:\s*)?predict(?: outcome)?:/i.test(t)) return; // the app already filed it
     var lines = t.replace(/^(?:(?:note|life|work|worry|wins):\s*)+/i, '').split(/[\n\r\v]+/);
     if (!chat && (pointer || !lines.some(function (l) { return NWC_SPEAKER.test(l); }))) {
+      if (nwcSuggestions_() && !pointer && lines.some(nwcOtherLine_)) return;
       // A single person other than Nikhil, or a draft, isn't his own account.
       if (stamp && stamp[1] && !/^words: Nikhil$/i.test(stamp[1]) && !pointer) return;
       emit(raw, fingerprint(), day, raw, null, mark);
@@ -2192,6 +3339,7 @@ function nwcPasteEvidence_(pointer, full) {
     var own = nwcChatWords_(lines, {});
     return nwcPrivateLine_(own) ? '' : own;
   }
+  if (nwcSuggestions_() && lines.some(nwcOtherLine_)) return '';
   return stamp && stamp[1] && !/^words: Nikhil$/i.test(stamp[1]) ? '' : full;
 }
 function nwcBdCaptureMark_(id, text) {
@@ -2281,13 +3429,13 @@ function nwcOldEvidence_(u, it) {
   var pointer = NWC_PASTE_RE.exec(match.text.trim());
   var body = pointer ? nwcPasteEvidence_(match.text, nwcPasteText_(match.day, pointer[3])) : match.text;
   if (it.kind === 'prediction' && match.origin) u.predictionContext = body;
-  if (it.kind === 'event' || it.kind === 'reminder') {
+  if (/^(event|reminder|calendar_correction|follow_up)$/.test(it.kind)) {
     var current = nwcBdUnit_([match], [], u.link).view(it);
     if (+current.when !== +u.when || current.undated !== !!u.undated) return false;
     u.currentAgendaText = body;
     u.pasted = !!pointer;
   }
-  if (/^(prediction|outcome|worry|event|reminder|challenge|joy|win)$/.test(it.kind)) return !match.work && !nwcWorkText_(body) && !!nwcSourceSpan_(body, it.quote);
+  if (/^(prediction|outcome|worry|event|reminder|challenge|joy|win|calendar_correction|follow_up)$/.test(it.kind)) return !match.work && !nwcWorkText_(body) && !!nwcSourceSpan_(body, it.quote);
   return nwiSortQuoted_(it.quote, body);
 }
 // Store additional pages under separate State keys. Keep the original first page readable.
@@ -2405,6 +3553,7 @@ function nwcBdDoc_(doc, scan) {
   }
   if (!NWC.stop && !nwcOut_()) flush();
   if (seen.dirty) { nwcFlush_(); nwcBdSave_(state, doc.getName(), seen); seen.dirty = false; }
+  if (!scan && nwcSuggestions_()) nwcOtherChats_(doc, paras);
 }
 function nwcBdUnit_(group, openLines, link) {
   var last = group[group.length - 1], whens = group.map(function (p) {
@@ -2416,7 +3565,7 @@ function nwcBdUnit_(group, openLines, link) {
     text: group.map(function (p) { return p.text; }).join('\n\n'), when: new Date(Math.max.apply(null, whens)), idBase: 'bd:' + last.h, head: '', work: false, own: true, srcId: 'bd:' + ((/\/document\/d\/([^/]+)/.exec(link) || [])[1] || ''), openLines: openLines, paras: group, logEmpty: false };
   // An item is placed with the paragraph that holds its quote: that gives its date, its id and its work check.
   u.view = function (it) {
-    var q = nwcNorm_(it.quote), idx = 0, count = 0, prediction = /^(prediction|outcome|event|reminder|worry|challenge|win|joy)$/.test(it.kind);
+    var q = nwcNorm_(it.quote), idx = 0, count = 0, prediction = /^(prediction|outcome|event|reminder|worry|challenge|win|joy|calendar_correction|follow_up)$/.test(it.kind);
     group.forEach(function (p, i) {
       if (prediction ? nwcSourceSpan_(p.text, it.quote) : q && nwcNorm_(p.text).indexOf(q) >= 0) {
         if (!idx) idx = i + 1;
@@ -2457,7 +3606,7 @@ function nwcRevisitOutcomeBatch_(u, addedPredictions) {
   return nwcHandleUnit_(next);
 }
 
-// ── Source 2: Gmail (read only: the Gmail REST API with the gmail.readonly scope) ──
+// ── Source 2: Gmail (read messages only. Follow-up drafts have a separate gate.) ──
 function nwcB64_(s) { return Utilities.newBlob(Utilities.base64DecodeWebSafe(s)).getDataAsString('UTF-8'); }
 function nwcHeader_(msg, name) {
   var h = ((msg.payload || {}).headers || []).filter(function (x) { return String(x.name).toLowerCase() === name.toLowerCase(); })[0];
@@ -2578,7 +3727,7 @@ function nwcRunGmail_() {
     var msg = nwcFetch_('https://gmail.googleapis.com/gmail/v1/users/me/messages/' + encodeURIComponent(ids[i]) + '?format=full'), at = Number(msg.internalDate);
     if (at < cur || (at === cur && tail.indexOf(msg.id) >= 0)) continue;
     var from = nwcHeader_(msg, 'From'), subject = nwcHeader_(msg, 'Subject'), sender = nwcSender_(from), domain = sender.indexOf('@') >= 0 ? sender.split('@')[1] : '';
-    var u = { label: 'email', from_label: 'email', srcKey: 'email', link: 'https://mail.google.com/mail/u/0/#all/' + (msg.threadId || msg.id), idBase: 'gmail:' + msg.id, srcId: 'gmail:' + msg.id, from: sender, domain: domain,
+    var u = { label: 'email', from_label: 'email', srcKey: 'email', link: 'https://mail.google.com/mail/u/0/#all/' + (msg.threadId || msg.id), idBase: 'gmail:' + msg.id, srcId: 'gmail:' + msg.id, threadId: msg.threadId || '', from: sender, domain: domain,
       agendaMail: nwcAgendaMail_(msg, sender, me), subject: nwcClip_(subject, 120), desc: sender === me ? 'an email he sent' : 'an email to him (the sender and subject are at the top of the content)', when: new Date(at), own: sender === me,
       openLines: [] };
     var id0 = u.idBase;
@@ -2709,7 +3858,7 @@ function nwcAppCategories_(facets, e, recorded) {
   if (!(saved > nwcAppCategoriesFrom_() && saved <= Date.now())) return categories;
   // A manual choice (including removing all three) is authoritative, even after later edits to the words.
   var labels = nwcMomentEdited_(e) ? [] : NWC_APP_LABELS;
-  return categories.concat(labels, ['went_wrong', 'rep', 'task', 'task_update', 'done', 'worry', 'event', 'reminder'])
+  return categories.concat(labels, ['went_wrong', 'rep', 'task', 'task_update', 'done', 'worry', 'event', 'reminder', 'follow_up', 'calendar_correction'])
     .filter(function (k) { return facets.indexOf(k) < 0; });
 }
 
@@ -2804,7 +3953,7 @@ function nwcAppReplayCurrent_(u, itemKind) {
   if (itemKind && (!nwcAppAllows_(u, itemKind) || parts[0].categories.indexOf(itemKind) < 0)) return false;
   var text = parts[0].text;
   if (!text || nwcHash_(text, 16) !== origin.hash || text.indexOf(u.text) < 0) return false;
-  if (itemKind === 'event' || itemKind === 'reminder') u.currentAgendaText = text;
+  if (/^(event|reminder|calendar_correction|follow_up)$/.test(itemKind)) u.currentAgendaText = text;
   return true;
 }
 
@@ -2884,7 +4033,7 @@ function nwcAppPredictions_() {
 // ── End app predictions ──
 function nwcDriveSkip_(f, own, extraMirrors) {
   var name = f.getName();
-  if (own[f.getId()] || NWC_SKIP_NAME.test(name)) return 'this project\'s own file';
+  if (own[f.getId()] || NWC_SKIP_NAME.test(name) || nwiSortHash_(f.getId()) === NWC_LEDGER_HASH) return 'this project\'s own file';
   var folders = nwcFolders_(f), voice = nwiProp_('VOICE_INBOX_FOLDER_ID'), ff = nwiProp_('FIREFLIES_FOLDER_ID');
   if (folders.some(function (x) {
     return NWC_SKIP_FOLDERS.indexOf(String(x.name).toLowerCase()) >= 0 || x.id === voice || x.id === ff ||
@@ -3042,11 +4191,16 @@ function nwcFirefliesSaved_(file, t, lines) {
   try {
     var cfg = nwcFirefliesConfig_(), when = new Date(t.dateString || t.date).getTime();
     if (!cfg || !nwcLogId_() || !t.id || !isFinite(when) || nwcFirefliesRestricted_([t.title].concat(lines).join('\n'))) return;
-    if (!t.sentences.some(function (s) { return s.speaker_name === cfg.speaker; }) ||
-        t.sentences.some(function (s) { return /[:\r\n\v]/.test(s.speaker_name || ''); }) ||
-        (t.speakers || []).filter(function (s) { return s && s.name === cfg.speaker; }).length > 1) return;
+    // He may be listening when someone confirms an appointment. In that case
+    // require his exact configured name on the roster, never a mention alone.
+    var named = (t.speakers || []).filter(function (s) { return s && s.name === cfg.speaker; }).length;
+    var spoken = t.sentences.some(function (s) { return s.speaker_name === cfg.speaker; });
+    var addressed = nwcSuggestions_() && (named === 1 || spoken);
+    if (named > 1 || (!addressed && !spoken) ||
+        t.sentences.some(function (s) { return /[:\r\n\v]/.test(s.speaker_name || ''); })) return;
     var id = file.getId(), meeting = nwcHash_(t.id, 24);
     var receipt = [cfg.scope, when, meeting, nwcHash_(JSON.stringify([id, cfg.scope, when, meeting, lines]), 32), 0];
+    if (addressed) receipt.push('addressed');
     nwcAppend_(nwcLogId_(), 'State', [['ff:doc:' + id, 'Fireflies receipt', new Date().toISOString(), receipt.length, receipt.join(',')]]);
   } catch (e) { console.log('Fireflies transcript saved. Could not queue it for consolidation.'); }
 }
@@ -3062,13 +4216,38 @@ function nwcFirefliesUnits_(cfg, since, id, receipt) {
   var lines = DocumentApp.openById(id).getBody().getParagraphs().map(function (p) { return p.getText(); }).filter(Boolean);
   if (nwcHash_(JSON.stringify([id, cfg.scope, when, meeting, lines]), 32) !== receipt[3] ||
       nwcFirefliesRestricted_(lines.join('\n'))) return [];
-  var groups = [], group;
+  var groups = [], group, addressed = [];
+  var roster = (/ Speakers: (.+) Sentences:$/.exec(lines[2]) || [])[1];
+  var names = roster ? roster.split(', ') : [];
+  var unambiguous = receipt[5] === 'addressed' && nwcSuggestions_() && names.indexOf(cfg.speaker) >= 0 &&
+    names.filter(function (s) { return /^Nikhil\b/i.test(s); }).length === 1;
+  var recipient = '(?:' + cfg.speaker.replace(/\./g, '\\.') + '|Nikhil)';
+  var direct = new RegExp('^(?:(?:hey|hi|hello|okay|ok)[, ]+)?' + recipient + '(?:\\s*[,—–:!-]\\s*|\\s+)(.+)$', 'i');
+  var ending = new RegExp('^(.+?),\\s*' + recipient + '[.!?]*$', 'i');
+  function collectAddressed(name, words, at) {
+    if (!unambiguous || names.indexOf(name) < 0 || names.indexOf(name) !== names.lastIndexOf(name) ||
+        !/^[\p{L}][\p{L}\p{M}.'’-]*(?: [\p{L}][\p{L}\p{M}.'’-]*){0,3}$/u.test(name) ||
+        /\b(?:Nikhil|unknown|speaker|participant|guest|anonymous|caller|host|user|bot|assistant|AI|Fireflies|Otter|notetaker|Claude|ChatGPT|Gemini|Codex)\b/i.test(name)) return;
+    // One addressed sentence per review. Do not attach the rest of the turn,
+    // adjacent replies, a third-person mention, or generic meeting chatter.
+    words.replace(/([.!?;])\s+/g, '$1\n').split('\n').forEach(function (sentence) {
+      var m = direct.exec(sentence) || ending.exec(sentence);
+      if (!m || sentence.length > 600 || NWC_INJECT_RE.test(sentence)) return;
+      var body = m[1];
+      if (/^(?:said|says|told|asked|thinks|knows|mentioned|will(?! you\b)|was|is|and)\b/i.test(body)) return;
+      var request = /^(?:(?:can|could|will|would) you |please |remember to |don['’]t forget to )(?:please )?(?:bring|book|call|send|submit|pick up|pay|sign|register|return|check|confirm|finish|schedule|take|meet)\b/i.test(body);
+      var personal = /\b(?:you|your|yours|yourself)\b/i.test(body) &&
+        /\b(?:appointment|booking|reservation|meeting|flight|interview|deadline|due|reminder|scheduled|confirmed|rescheduled|cancelled|canceled|approved|accepted|selected|passed|won|finished|succeeded|congratulations|congrats|proud|glad|happy|excited|struggling|difficult|worried|afraid|scared|sorry|did it|made it)\b/i.test(body);
+      if (request || personal) addressed.push({ speaker: name, at: at, text: sentence });
+    });
+  }
   // The first three lines are metadata. An unlabelled continuation or another
   // speaker's mention of the configured name is never treated as his speech.
   lines.slice(3).forEach(function (line) {
     var m = /^\[(?:(\d+):)?(\d\d):(\d\d) - (?:\d+:)?\d\d:\d\d\] ([^:]+): (.+)$/.exec(line);
-    if (!m || m[4] !== cfg.speaker) return;
+    if (!m) return;
     var at = when + ((Number(m[1] || 0) * 60 + Number(m[2])) * 60 + Number(m[3])) * 1000;
+    if (m[4] !== cfg.speaker) { collectAddressed(m[4], m[5], at); return; }
     nwcPieces_(m[5], NWC_PIECE).forEach(function (text) {
       if (!group || at - group.at > 180000 || group.text.length + 1 + text.length > NWC_PIECE) {
         group = { at: at, text: text };
@@ -3076,18 +4255,21 @@ function nwcFirefliesUnits_(cfg, since, id, receipt) {
       } else group.text += '\n' + text;
     });
   });
-  return groups.map(function (g, index) {
-    var src = 'ff:' + meeting;
-    return { srcKey: 'fireflies', srcId: src, idBase: src + ':' + nwcHash_(index + '|' + g.text, 16),
-      label: 'Fireflies', from_label: 'Fireflies', desc: 'only his own spoken words in a meeting transcript',
+  // Append reviews so saved own-speech indexes, IDs and partial reads stay stable.
+  return groups.concat(addressed).map(function (g, index) {
+    var src = 'ff:' + meeting, review = !!g.speaker;
+    var key = review ? 'addressed:' + nwcHash_(JSON.stringify([index, g.speaker, g.text]), 16) : nwcHash_(index + '|' + g.text, 16);
+    return { srcKey: 'fireflies', srcId: src, idBase: src + ':' + key,
+      label: 'Fireflies', from_label: 'Fireflies', reviewOnly: review, speaker: g.speaker,
+      desc: review ? 'one sentence spoken to Nikhil by someone else in a meeting, for private review' : 'only his own spoken words in a meeting transcript',
       link: '', head: '', text: g.text, // The public app must not get a private transcript URL.
-      folder: 'Fireflies Meetings', folderId: cfg.folder, when: new Date(g.at), own: true, work: false,
+      folder: 'Fireflies Meetings', folderId: cfg.folder, when: new Date(g.at), own: !review, work: false,
       ffOrigin: { id: id, index: index, hash: receipt[3] } };
   });
 }
 function nwcFirefliesCurrent_(u) {
   var cfg = nwcFirefliesConfig_(), o = u.ffOrigin;
-  if (!cfg || !o || !o.id || !u.own || !u.text) return false;
+  if (!cfg || !o || !o.id || !u.text) return false;
   var start = nwcStateRead_('ff:start').list;
   if (start[0] !== cfg.scope) return false;
   var receipt = nwcStateRead_('ff:doc:' + o.id).list;
@@ -3096,6 +4278,7 @@ function nwcFirefliesCurrent_(u) {
   try { fresh = nwcFirefliesUnits_(cfg, Number(start[1]), o.id, receipt)[o.index]; }
   catch (e) { return false; }
   if (!fresh || fresh.idBase !== u.idBase || fresh.when.getTime() !== u.when.getTime() ||
+      fresh.own !== u.own || !!fresh.reviewOnly !== !!u.reviewOnly || (fresh.speaker || '') !== (u.speaker || '') ||
       (fresh.text.indexOf(u.text) < 0 && nwcClip_(fresh.text, 600) !== u.text)) return false;
   u.currentAgendaText = fresh.text;
   return true;
@@ -3159,7 +4342,7 @@ function nwcSheetBlocked_(t) {
 }
 function nwcSheetOpen_(s) {
   var own = nwcOwnIds_();
-  if (own[s.id] || s.id === NWC_LEDGER_ID || s.id === nwiProp_('NW_LOG_ARCHIVE_ID') ||
+  if (own[s.id] || nwiSortHash_(s.id) === NWC_LEDGER_HASH || s.id === nwiProp_('NW_LOG_ARCHIVE_ID') ||
       /^(?:Ledger|Log|State|Learned_Rules|Corrections)$/i.test(s.tab.trim())) return null;
   var f = DriveApp.getFileById(s.id), me = Session.getEffectiveUser().getEmail(), owner = f.getOwner();
   var mirrors = (nwiProp_('CONSOLIDATE_MIRROR_FOLDER_IDS') || '').split(',').map(function (v) { return v.trim(); });
@@ -3271,7 +4454,7 @@ function nwcCorrections_() {
   var text = nwcGet_(NWC_LIST_PROP);
   try { return JSON.parse(text || nwiProp_('CONSOLIDATE_CORRECTIONS') || '[]'); } catch (e) { return []; }
 }
-function nwcCorrectionKind_(v) { return /^(ignore|not mine)$/.test(v) ? 'ignore' : v; }
+function nwcCorrectionKind_(v) { return /^(ignore|not mine|someone else|cancelled)$/.test(v) ? 'ignore' : v; }
 function nwcAddCorrection_(row, value, plan) {
   var list = nwcCorrections_(), u = (plan && plan.u) || {};
   list.push({ at: nwcDay_(new Date()), kind: row.Kind, to: value, was: nwcClip_(row.Went_To, 100), quote: nwcClip_(row.Quote, 120), from: u.from || '', domain: u.domain || '', folder: u.folder || '', source: row.Source });
@@ -3279,11 +4462,16 @@ function nwcAddCorrection_(row, value, plan) {
   nwcPut_(NWC_LIST_PROP, JSON.stringify(list));
   if (nwcIsLive_()) PropertiesService.getScriptProperties().deleteProperty('CONSOLIDATE_CORRECTIONS');
   // Three corrections that share a sender, a sender domain or a Drive folder and point the same way become a rule.
+  // Attribution applies to this item only. Three unrelated events don't turn a sender into an ignore rule.
+  function itemOnly(to, kind) {
+    return /^(not mine|someone else|my words|said to me|cancelled)$/.test(to) || /^(event|reminder|follow_up|calendar_correction)$/.test(kind);
+  }
+  if (itemOnly(value,row.Kind)) return;
   var dir = nwcCorrectionKind_(value), added = false;
   [['sender', 'from'], ['domain', 'domain'], ['folder', 'folder']].forEach(function (pair) {
     var val = (u[pair[1]] || '').toLowerCase();
     if (added || !val) return;
-    var same = list.filter(function (c) { return String(c[pair[1]] || '').toLowerCase() === val && nwcCorrectionKind_(c.to) === dir; });
+    var same = list.filter(function (c) { return !itemOnly(c.to,c.kind) && String(c[pair[1]] || '').toLowerCase() === val && nwcCorrectionKind_(c.to) === dir; });
     if (same.length < 3) return;
     var senders = {}; same.forEach(function (c) { senders[c.from] = 1; });
     if (pair[0] === 'domain' && Object.keys(senders).length < 2) return; // one sender repeated is the sender's rule
@@ -3542,17 +4730,17 @@ function nwcCorrectItem_(r, live) {
       waits = true; went = 'corrected to ' + value + ': waits for the dry run to be switched off (learned)';
     } else if (was === 'check' || was === 'dry-run' || (was === 'ignored' && plan.it && plan.u)) {
       plan.corr = { to: value, was: was, filed: false, kind: '' };
-      if (!/^(ignore|not mine|wrong task)$/.test(value) && NWC_CORRECT_TO.indexOf(value) >= 0 && plan.it && plan.u) {
+      if (!/^(ignore|not mine|someone else|cancelled|wrong task)$/.test(value) && NWC_CORRECT_TO.indexOf(value) >= 0 && plan.it && plan.u) {
         if (live) { // file it as corrected: his word is the bar
           var res = nwcFileAs_(plan, value);
           went = 'corrected to ' + value + ': ' + (res.went || res.note || res.status); nwcSaveWhere_(plan, res);
           if (res.status === 'check') { check = true; went = 'check: ' + (res.note || 'not filed') + '; Correct_To is tried again next run'; }
-          plan.corr = { to: value, was: was, filed: res.status === 'filed', kind: res.status === 'filed' ? value : '' };
+          plan.corr = { to: value, was: was, filed: res.status === 'filed', kind: res.status === 'filed' ? (/^(my words|said to me)$/.test(value) ? plan.it.kind : value) : '' };
         }
       }
     } else if (was === 'filed' && plan.where) {
       went = nwcCorrectFiled_(plan, value, r);
-      plan.corr = { to: value, was: 'filed', filed: !/^(ignore|not mine|wrong task)$/.test(value), kind: (plan.it && plan.it.kind) || '' };
+      plan.corr = { to: value, was: 'filed', filed: !/^(ignore|not mine|someone else|cancelled|wrong task)$/.test(value), kind: (plan.it && plan.it.kind) || '' };
     }
   } catch (e) {
     NWC.beforeWrite = null; NWC.cur = null;
@@ -3585,7 +4773,15 @@ function nwcCorrectItem_(r, live) {
 // replay; until then a correction was decided by task name, so a replaced Trello card was marked done.
 function nwcFileAs_(plan, kind, keyFrom) {
   var u = nwcUnitFromPlan_(plan.u); u.text = plan.u.text; u.openLines = plan.lines || [];
-  var it = JSON.parse(JSON.stringify(plan.it)); if (it.origConfidence === undefined) it.origConfidence = it.confidence; it.kind = kind; it.confidence = 1;
+  var it = JSON.parse(JSON.stringify(plan.it));
+  if (/^(my words|said to me)$/.test(kind)) {
+    it.attribution = kind === 'my words' ? 'mine' : 'to_me';
+    kind = it.kind;
+    if (!/^(task|prediction|joy|win|challenge|went_wrong|worry)$/.test(kind))
+      return nwcAgendaIssue_('Attribution saved. Check the action separately.',true);
+    it.suggested = it.attribution !== 'mine';
+  }
+  if (it.origConfidence === undefined) it.origConfidence = it.confidence; it.kind = kind; it.confidence = 1;
   NWC.keyPlan = keyFrom || plan;
   try { return nwcDecide_(u, it, 'corrected'); } finally { NWC.keyPlan = null; }
 }
@@ -3593,7 +4789,15 @@ function nwcFileAs_(plan, kind, keyFrom) {
 // mine, wrong task or another kind; then the item is filed as the new kind. Returns { went, waits, check }.
 function nwcChangeCorrection_(r, value, plan, live) {
   var c = plan.corr || { to: '', was: r.Status === 'corrected' ? 'check' : (plan.was || r.Status), filed: false, kind: '' };
-  var undo = /^(ignore|not mine|wrong task)$/.test(value), kind = !undo && NWC_CORRECT_TO.indexOf(value) >= 0 ? value : '';
+  // A change of attribution edits the same record. Never detach the receipt
+  // needed by a later correction or submit the existing words a second time.
+  if (c.filed && plan.where && /^(my words|said to me)$/.test(value)) {
+    if (!live) return { waits: true, went: 'Attribution change waits for the dry run to be switched off' };
+    var result = nwcCorrectFiled_(plan,value,r);
+    plan.corr = { to:value, was:c.was, filed:true, kind:c.kind };
+    return { went:result };
+  }
+  var undo = /^(ignore|not mine|someone else|cancelled|wrong task)$/.test(value), kind = !undo && NWC_CORRECT_TO.indexOf(value) >= 0 ? value : '';
   // Dec 13, 2026 (Codex's second review): a kind is filed again when it is not filed now, also when it is the kind taken back before
   // (filed update, then ignore, then task_update again: until then "nothing to change", and the update was never put back).
   var takeBack = c.filed && plan.where && (undo || (kind && kind !== c.kind)), file = kind && (kind !== c.kind || !c.filed) && plan.it && plan.u;
@@ -3619,9 +4823,29 @@ function nwcChangeCorrection_(r, value, plan, live) {
 // then ignoring an outcome hid his prediction, and ignoring an update moved his task to the dropped Bucket).
 // takeBack (Dec 13): a correction he changed: what was filed is taken back as for ignore, and the comment names the new value.
 function nwcCorrectFiled_(plan, value, row, takeBack) {
-  var w = plan.where, ignore = takeBack || /^(ignore|not mine)$/.test(value), undo = takeBack || /^(ignore|not mine|wrong task)$/.test(value), out = 'corrected: ' + value;
+  var w = plan.where, ignore = takeBack || /^(ignore|not mine|someone else|cancelled)$/.test(value), undo = takeBack || /^(ignore|not mine|someone else|cancelled|wrong task)$/.test(value), out = 'corrected: ' + value;
+  if (w.fs && /^(my words|said to me)$/.test(value) && w.fs.added && w.fs.id) {
+    var attr = value === 'my words' ? 'mine' : 'to_me';
+    var changed = nwcFsWrite_(w.fs.key,null,function(v) {
+      var hits = (v.entries || []).filter(function(e) { return e && e.id === w.fs.id && e.consolidator && !e.deleted; });
+      if (hits.length !== 1 || hits[0].confirmedMine || hits[0].consolidator.attribution === attr && (!hits[0].suggested || attr !== 'mine')) return 0;
+      var e = hits[0];
+      e.edits = (e.edits || []).concat([{at:new Date().toISOString(),field:'attribution',from:e.consolidator.attribution || 'uncertain',to:attr}]);
+      e.consolidator.attribution = attr;
+      e.suggested = attr !== 'mine';
+      e.u = Date.now();
+      return 1;
+    });
+    return out + (changed ? ' (attribution updated)' : ' (existing choice kept)');
+  }
   if (w.worry) return out + ' (worry kept. Edit or remove it directly in Brain Dump.)';
-  if (w.agenda) return out + ' (Calendar entry kept. Edit or remove it directly in Calendar.)';
+  if (w.agenda) {
+    if (!nwcSuggestions_() || !/^(not mine|someone else|cancelled)$/.test(value))
+      return out + ' (Calendar entry kept. Edit or remove it directly in Calendar.)';
+    var removed = nwcAgendaRetract_(plan,value,true);
+    if (removed.status === 'check') { var blocked = new Error(removed.note); blocked.moved = true; throw blocked; }
+    return out + ' (' + removed.went + ')';
+  }
   if (w.ledger && w.ledger.rows && w.ledger.rows.length) {
     var L = nwcReadLedger_(), cells = [], dropped = nwcBucketList_(L).dropped, took = [], now = [];
     // Dec 12, 2026: each row is found again by its key (task and step, or Trello id), never by the saved row number. A plan saved
@@ -3786,11 +5010,13 @@ function nwcRun_(fromTrigger) {
     nwcApplyCorrections_();
     if (nwcIsLive_()) nwcReplay_();
     console.log('Ready to scan at ' + (Date.now()-t0) + ' ms');
-    var steps = [['Prediction dates', nwcIndexPredictionDates_], ['Brain Dump', nwcRunBrainDump_], ['App entries', nwcAppPredictions_],
+    var steps = [['Calendar feedback', nwcAgendaFeedback_], ['Prediction dates', nwcIndexPredictionDates_], ['Brain Dump', nwcRunBrainDump_], ['App entries', nwcAppPredictions_],
       ['Voice memos', nwiConsolidateVoice_], ['Gmail', nwcRunGmail_], ['Drive', nwcRunDrive_],
-      ['Fireflies', nwcRunFireflies_], ['Personal sheets', nwcRunSheetInputs_], ['Prediction review', nwcFillPredictions_]];
+      ['Fireflies', nwcRunFireflies_], ['Personal sheets', nwcRunSheetInputs_],
+      // Check incoming reports before deciding whether there is still a wait.
+      ['Due follow-ups', nwcRunFollowups_], ['Prediction review', nwcFillPredictions_]];
     steps.forEach(function (s) {
-      if (NWC.stop || nwcOut_()) return;
+      if ((NWC.stop && s[1] !== nwcRunFollowups_) || nwcOut_()) return;
       try { s[1](); } catch (e) { if (e.retry || e.cap) NWC.notes.push(e.message); else NWC.notes.push(s[0] + ': ' + e.message); }
       try { nwcFlush_(); } catch (e) { NWC.notes.push('log: ' + e.message); }
     });
@@ -3827,7 +5053,9 @@ function checkConsolidator() {
     nwcFetch_(NWC_AGENDA_URL + '?maxResults=1&fields=kind');
     return 'primary calendar reachable. No events changed.';
   });
-  tryIt('Gmail (read-only)', function () {
+  out.push('Suggestions: ' + (nwcSuggestions_() ? 'enabled' : 'off') + '. Follow-up drafts: ' +
+    (nwcSuggestions_() && nwcCfg_('CONSOLIDATE_DRAFTS') === 'true' ? 'enabled when live' : 'off') + '. No messages sent.');
+  tryIt('Gmail (read check)', function () {
     var r = nwcFetch_('https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=3&q=' + encodeURIComponent('after:' + Math.floor(nwcFromStart_().getTime() / 1000)));
     return 'reachable; ' + ((r.messages || []).length ? 'mail since ' + nwcCfg_('CONSOLIDATE_FROM') + ' exists, the first run would read the oldest first' : 'no mail since ' + nwcCfg_('CONSOLIDATE_FROM'));
   });
@@ -3849,8 +5077,8 @@ function checkConsolidator() {
   return out;
 }
 function nwcFix_(label, e) {
-  if (e && e.code === 403 && /Gmail/.test(label)) return 'turn on the Gmail API for the nikhils-world Cloud project, then run again and allow the Gmail read-only permission';
-  if (e && e.code === 403 && /Ledger|Sheets/.test(label)) return 'turn on the Google Sheets API for the nikhils-world Cloud project';
+  if (e && e.code === 403 && /Gmail/.test(label)) return 'turn on the Gmail API for the linked Cloud project, then run again and review Gmail read and draft permissions';
+  if (e && e.code === 403 && /Ledger|Sheets/.test(label)) return 'turn on the Google Sheets API for the linked Cloud project';
   if (e && e.code === 403) return 'permission or API missing';
   return 'see the message';
 }

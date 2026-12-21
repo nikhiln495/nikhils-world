@@ -294,6 +294,22 @@ Practice log entries may also carry (all optional, copied as given):
   the same value and clears that one flag. Undo restores it and marks the review `undone`. A conflicting offline edit
   is retained with `conflict: true` and excluded from calibration. Deliberate clears have a history entry, so a later
   scan leaves them empty. Missing fields with no evidence, such as a future outcome, stay open.
+- **Practice → Predictions → Review guesses** includes entries with any unconfirmed field or a question about
+  whose prediction it is. A prediction needs this check when `suggested: true` or when `consolidator.attribution`
+  is present and differs from `mine`. **Mine** saves `confirmedMine: true` and clears an active suggestion with
+  `suggested: false`. It keeps the original attribution and every guess. Each guessed field still needs its own
+  confirmation or edit. **Someone else** removes just the prediction and can be undone (see Deleting below).
+  Until ownership is confirmed, suggestions stay out of the personal record, score comparisons, later score
+  estimates and automatic outcome matching. Today's review counts include suggestions.
+- **How close were the guesses?** uses numeric `before` and `after` reviews on live personal predictions. The gap
+  is the mean absolute difference between the guess and the reviewed score. A positive mean of guess minus
+  reviewed score means the guesses ran high. A confirmation counts as zero. Clears, conflicts and undone reviews
+  are excluded. The app groups the breakdown by local review month and shows before and after separately.
+- The Inbox estimates missing scores from wording, similar entries and the user's ratings, including zero. It gives
+  more weight to shared terms, tags and people. It skips unconfirmed historical scores and ignores guessed
+  historical tags, names and wording when comparing entries. The latest valid correction that still matches the
+  current rating can shift future scores by up to two points. Results are rounded and limited to 0–10. A number
+  in someone else's reply cannot supply the user's own rating.
 - Prediction saves merge changes by field against the current document inside a transaction. A pending note append
   carries `append`, and a rebased change can retain `baseFrom`. A typed rating displaces a concurrent estimate, whose
   value stays in history. The day and any changed linked capture list each get a verified pre-write snapshot. On the
@@ -337,6 +353,7 @@ appear under all three filters. A source filter can narrow any category. Keep th
 | `kind` | Optional primary kind or more specific win type. Values include `joy`, `win`, `challenge`, `done`, `handled` ("Handled well"), `progress`, `relief`, `prediction` ("Didn't come true") and `entry` (no primary category). |
 | `win` | The existing `true` flag still marks a win. Adding another category preserves a specific win type. |
 | `source` | `app` (default), `voice`, `braindump`, `email`, `drive`, `chat`, `fireflies` or `sheet`. An HTTPS `link` or `consolidator.link` opens the original when available. |
+| `consolidator.attribution` | Optional. Wins, Joys and History show `to_me` as "Said to me", `other` as "Someone else" and `uncertain` as "Who said this?". The badge contains no sender name or evidence. `mine` and older entries without attribution have no badge. |
 | `pred` | Optional `{ id, day }` pointing to a prediction in the practice log for `day` (`YYYY-MM-DD`). "Open prediction" uses this link for either the Prediction category or the "Didn't come true" win type. |
 
 The consolidator can also include `prediction`, `went_wrong`, `worry`, `rep`, `task`, `event` or `reminder` in `facets`
@@ -775,13 +792,29 @@ entries. The additional sources below use the same private `Log` and `State` she
 | Source | Eligibility and private state |
 | --- | --- |
 | `app` | The Inbox examines eligible notes, practice entries and personal text in the last seven local dates. `State` key `app:categories-from` holds the first scan time. Additional categories apply to newly recorded text after that cutoff. Moving an older entry to a later day does not make it new. Prediction and outcome detection has its own lookback. |
-| `voice` | The existing sorter handles joys, predictions, outcomes, Went wrong and reps. For newer memos it can also queue verified transcripts for wins, challenges, worries, Ledger actions, notes, events and reminders. Script Property `VOICE_FACETS` holds recording references and hashes. The private `voice:<hash>` State row tracks the transcript version, next piece or `done`, and parts covered. The reader rechecks the complete recording, routes and speakers before using the quoted words. In a conversation it uses only explicitly attributed personal turns. |
+| `voice` | The existing sorter handles joys, predictions, outcomes, Went wrong and reps. For newer memos it can also queue verified transcripts for wins, challenges, worries, Ledger actions, notes, events and reminders. Script Property `VOICE_FACETS` holds recording references and hashes. The private `voice:<hash>` State row tracks the transcript version, next piece or `done`, and parts covered. The reader rechecks the complete recording, routes and speakers before using the quoted words. It separates the owner’s turns from other speakers. With suggestions enabled it can also check remarks addressed to the owner. |
 | `fireflies` | Optional. `CONSOLIDATE_FIREFLIES_SPEAKER` selects an exact speaker in newly saved transcripts in the configured folder. `ff:start` records the configuration and start time. `ff:doc:<id>` records the meeting time, hashes and next group. `ff:done:<id>` marks completion. The reader verifies ownership, folder, transcript content and attribution. It skips older meetings and changed transcripts. |
 | `sheet` | Optional. `CONSOLIDATE_SHEET_INPUTS` selects up to five `{id, tab, column}` inputs in private, solely owned spreadsheets. Each column starts with a silent baseline of its last 250 rows. `sheet:<column hash>:<tab ID>` tracks the scan window, unfinished work and text hashes. Only literal text in the selected column qualifies. Formulas and neighboring cells are excluded. Identical text already seen in the column is skipped. |
 
 Private plans may carry `u.appOrigin`, `u.voiceOrigin`, `u.ffOrigin` or `u.sheetOrigin` to recheck the source on replay.
 Fireflies transcript and personal spreadsheet URLs stay out of app entries. A qualifying quote can appear in the
 app. Keep work, private and confidential material out of personal inputs.
+
+### Attribution, follow-ups and corrections
+
+With `CONSOLIDATE_SUGGESTIONS=true`, ownership and speaker are separate. The private plan can store
+`it.about` (me, shared, other, uncertain) and `it.attribution` (mine, to_me, other, uncertain).
+App entries can carry `suggested: true` and `consolidator.attribution`. A Ledger suggestion adds a separate
+row marked in Comments. Changing attribution uses the existing item ID and keeps the previous value in edits.
+A prediction marked **Someone else** supplies only a fixed source and attribution hint. Those predictions and
+unconfirmed suggestions stay out of personal score estimates. Ownership corrections never create sender exclusions.
+
+The private plan for `follow_up` keeps `where.followup` with the evidence ID, source timestamp, due time,
+local date, optional name and thread identifiers, condition, time estimate and draft eligibility. The next
+eligible hourly run checks the source, corrections and replies before preparing the reminder or unsent draft.
+Only a simple unconditional reminder is placed in advance. A date-only request defaults to 9 AM local time.
+The private State tab keeps `followup:reply:`, `followup:time:` and `followup:draft:` receipts. A draft with
+an uncertain write stays pending for review. Never re-create a missing or edited draft or send mail.
 
 ### App records and corrections
 
@@ -798,8 +831,15 @@ app. Keep work, private and confidential material out of personal inputs.
   The private plan records `where.fs.facet` and whether the Inbox created the entry (`added`).
 - A prediction may carry `note: "His label: fantasy"` when he calls it that. A prediction is not filed again when the same words are
   already in `practice:log` for that day or the days next to it (from the app, a voice memo or an earlier run).
-- An outcome requires a single matching open prediction in the 14-day window. Existing outcomes and ratings are preserved.
-  It can get its own linked `outcomeBd` capture even when the evidence came from the Brain Dump.
+- An outcome requires one matching open personal prediction that predates the evidence. Existing outcomes and
+  ratings are preserved. A reply can be evidence of what happened. Its words stay attributed to the speaker.
+  The outcome can get its own linked `outcomeBd` capture even when the evidence came from the Brain Dump.
+- The voice sorter and consolidator consider the source day and preceding 13 days plus up to 24 older indexed
+  prediction days for matching and score estimates. Script Property `CONSOLIDATE_PREDICTION_DATES` stores only
+  dates (`first` and up to 60 `days`). The consolidator checks up to three more older dates per run back to the
+  configured start. Routine filling of missing fields is limited to the recent 14 days and any one day explicitly
+  selected with `CONSOLIDATE_PREDICTION_DAY` (`YYYY_MM_DD`). It keeps the original entry ID and guided notes.
+  The private log uses a stable `prediction-fill:` key. A dry run previews the changes there.
 - New joys, wins, predictions and Went wrong entries from external sources can get their own Brain Dump capture.
   The Inbox avoids copying app and Brain Dump originals back into the same document. A challenge on its own creates
   no positive capture. A separately verified worry gets an editable `worry:` capture unless already present.
@@ -1057,7 +1097,7 @@ the number of local calendar days since `start`, plus 1; after Day 21 the card s
 
 ## Calendar
 
-### Optional private inserts from NW Inbox
+### Private Calendar actions from NW Inbox
 
 Only the Apps Script consolidator can insert a private event or reminder on the primary calendar. This feature
 defaults to off (`CONSOLIDATE_CALENDAR`). A disabled feature or unclear evidence produces a `check` row. A dry run
@@ -1065,11 +1105,15 @@ can check for duplicates and record a plan without inserting anything.
 
 The private consolidator sheet keeps the insert ID in **Log → Plan → `where.agenda`** alongside the source hash,
 kind, start and end timestamps and alert lead time in minutes. Its shape is
-`{ id, source, kind, start, end, remind_minutes }`. The ID uses `ag` followed by a hash of the normalized title
+`{ id, source, kind, start, end, remind_minutes, tentative? }`. The ID uses `ag` followed by a hash of the normalized title
 and start. Calendar's `extendedProperties.private.nwAgenda` holds a separate hash of the source and quote.
 The Inbox checks for existing entries before inserting and reads the same ID back to verify the result.
 Retries reuse that ID. Reminders are transparent events with a popup at the start. No guests are added.
-Edit or cancel a scheduled entry directly in Calendar.
+An uncertain plan uses tentative status and free time. The private State tab tracks verified inserts and
+removals by event and source hashes. A missing entry suppresses recreation without inferring who cancelled.
+Only a specific owner correction can retract an unchanged private entry created by Inbox. The script checks
+the original receipt, backs up the event, uses its ETag to prevent a stale delete and verifies the result.
+Edit or cancel any scheduled entry directly in Calendar.
 
 Calendar insert IDs, private metadata and search results stay out of Firestore `appdata`. An entry in the app
 can still show an Event or Reminder label based on the original words. Check the private log for the actual decision.
@@ -1176,9 +1220,15 @@ Delete (History, Predictions, the Brain Dump list) keeps the entry in its doc wi
 `deletedAt` (ISO); the save gives it a newer `u`, so the merge by id takes the delete on every device. Every reader leaves it out
 (`pLive`, and `!e.deleted` elsewhere); a backup keeps it. Restore (History, "Deleted from this day") and Undo remove `deleted` and
 `deletedAt` and add `restoredAt` with a newer `u`. Keys: `practice:log|asks|ramp:<day>`, `practice:joy|three|wrong:<month>`,
-`dump:captures:<month>` (and the device-only confidential: captures) — the `entries` docs — and `notes:<day>` (`notes`). A deleted
-joy, prediction, outcome or Went wrong entry also deletes its Brain Dump capture when that is not sent yet (so it is never sent); a
-line already in the Brain Dump Doc stays there (deleting never removes a line from the Doc; only an edit that makes a capture shorter removes the extra paragraphs the app itself wrote, see "Editing a sent capture"). Feedback is never deleted.
+`dump:captures:<month>` (and the device-only confidential: captures) — the `entries` docs — and `notes:<day>` (`notes`).
+
+Prediction cards offer **Delete** with a second tap to confirm. **Someone else** also sets `deletedReason: "other"`.
+Both hide the whole prediction, retaining its outcome, guesses, edits and source IDs. Undo or History → **Deleted
+from this day** restores it and clears the deletion reason. Neither action changes any linked Brain Dump capture
+(`bd` or `outcomeBd`), even if delivery is pending. The original source and any other entries remain intact.
+
+Deleting a joy or Went wrong entry also withdraws its unsent Brain Dump capture. Lines already delivered to
+the Doc stay there. See "Editing a sent capture" for how edits can shorten a line. Feedback is never deleted.
 (Older removals, Undo of a new entry and the Note panel's remove, still leave only `{ id, deleted: true, u }`.)
 
 **From outside the app** (anything with access to Firestore, when he asks): the same, by the rules below: set `deleted: true`,
@@ -1243,8 +1293,9 @@ the app keeps one pointer in the doc for the month of that day:
     "entryId": "e_abc", "field": "happenedAt", "day": "2026-11-20", "u": 1795932014444 } ] }
 ```
 
-The pointers are worked out from the doc before and after each save, so any save keeps them
-right. A pointer no longer needed stays as `{ id, deleted: true, u }`. The doc is merged by `id`
+The app compares the document before and after each save to update pointers. It keeps the pointers
+of a restorable deleted prediction so History can still find it on its edited date. Live lists continue
+to omit the deleted entry. A pointer no longer needed stays as `{ id, deleted: true, u }`. The doc is merged by `id`
 across devices like the other entry docs. History reads a day's own docs, its month docs and this
 one doc, then only the docs its pointers name (8 reads for one day, where #36's first version
 listed every doc of each kind). An outside writer that puts each entry in the doc of its own day

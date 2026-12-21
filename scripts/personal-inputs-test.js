@@ -149,6 +149,71 @@ test('a failed Fireflies receipt does not interrupt or duplicate the transcript 
   assert.equal(env.gemCalls.length, 0);
 });
 
+test('Fireflies isolates direct remarks to him, keeps the speaker and rechecks the exact source', () => {
+  const env = ffEnv({ dry: true });
+  env.props.CONSOLIDATE_SUGGESTIONS = 'true';
+  const appointment = 'Nikhil, your appointment is confirmed for tomorrow at 3 PM.';
+  const win = 'Nikhil I’m so glad you won the recital!';
+  const units = [], handle = env.ctx.nwcHandleUnit_;
+  env.ctx.nwcHandleUnit_ = u => { if (u.srcKey === 'fireflies') units.push(u); return handle(u); };
+  const f = ffSave(env, { sentences: [
+    ffLine('Excluded preamble. ' + appointment + ' Excluded detail.', 2, 'Taylor'),
+    ffLine(win, 15, 'Taylor'), ffLine('Excluded ending.', 17, 'Taylor'),
+  ] });
+  env.say(/your appointment/, [item({ kind: 'event', quote: appointment, title: 'appointment', when: 'tomorrow at 3 PM' })]);
+  env.say(/glad you won/, ['win', 'joy'].map(kind => item({ kind, quote: win, what: win })));
+  env.go(); env.go();
+  assert.deepEqual(units.map(u => u.text), [appointment, win]);
+  assert.equal(new Set(units.map(u => u.idBase)).size, 2);
+  assert.ok(units.every(u => u.reviewOnly && !u.own && u.speaker === 'Taylor'));
+  assert.doesNotMatch(ffWords(env), /Excluded|Meeting ID|Speakers:/);
+  assert.deepEqual(ffRows(env).map(r => r.Kind).sort(), ['event', 'joy', 'win']);
+  assert.ok(ffRows(env).every(r => ['check', 'dry-run'].includes(r.Status)));
+  for (const row of ffRows(env)) {
+    const plan = JSON.parse(row.Plan);
+    assert.ok(plan.u.reviewOnly && !plan.u.own && plan.u.speaker === 'Taylor');
+    assert.ok(plan.it.suggested && plan.it.attribution === 'to_me');
+    assert.ok(env.ctx.nwcFirefliesCurrent_(env.ctx.nwcUnitFromPlan_(plan.u)));
+  }
+  assert.equal(env.firestoreWrites() + env.ledgerWrites().length, 0);
+  assert.ok(!env.log.fetches.some(c => c.url.includes('/calendar/') && c.method !== 'get'));
+  const [u] = units;
+  assert.ok(env.ctx.nwcFirefliesCurrent_(u));
+  assert.equal(u.currentAgendaText, appointment);
+  for (const change of [{ speaker: 'Alex' }, { reviewOnly: false }, { own: true }])
+    assert.equal(env.ctx.nwcFirefliesCurrent_({ ...u, ...change }), false);
+  delete env.props.CONSOLIDATE_SUGGESTIONS;
+  assert.equal(env.ctx.nwcFirefliesCurrent_(u), false);
+  env.props.CONSOLIDATE_SUGGESTIONS = 'true';
+  env.docs[f.id].children.at(-1).text += ' changed';
+  assert.equal(env.ctx.nwcFirefliesCurrent_(u), false);
+});
+
+test('Fireflies keeps own-speech IDs stable and never sends bots, chatter, indirect or ambiguous addresses', () => {
+  const env = ffEnv();
+  const direct = 'Nikhil, your appointment is tomorrow at 3 PM.';
+  ffSave(env, { sentences: [ffLine(direct, 1, 'Taylor')] }); // opt-in cannot expand an older transcript
+  env.props.CONSOLIDATE_SUGGESTIONS = 'true';
+  const names = [ffSpeaker, 'Taylor', 'Unknown', 'Meeting Assistant', 'Fireflies', 'Claude', 'Guest'];
+  ffSave(env, { speakers: names.map(name => ({ name })), sentences: [
+    ...names.slice(2).map(name => ffLine(direct, 1, name)),
+    ffLine('Nikhil, can you hear me?', 4, 'Taylor'),
+    ffLine('Nikhil said your appointment is confirmed.', 5, 'Taylor'),
+    ffLine('I told Nikhil your appointment is tomorrow.', 6, 'Taylor'),
+    ffLine(ffFear, 7),
+  ] });
+  for (const roster of [['Taylor'], [ffSpeaker, 'Taylor', 'Taylor'], [ffSpeaker, 'Nikhil Other', 'Taylor']])
+    ffSave(env, { speakers: roster.map(name => ({ name })), sentences: [ffLine(direct, 1, 'Taylor')] });
+  env.say(/recital will sell out/, [item({ kind: 'prediction', quote: ffFear, prediction: ffFear })]);
+  env.go();
+  assert.equal(env.gemCalls.length, 1);
+  assert.doesNotMatch(ffWords(env), /appointment|hear me/);
+  const row = ffRows(env)[0], plan = JSON.parse(row.Plan).u;
+  assert.equal(row.Status, 'filed');
+  assert.equal(plan.idBase, 'ff:' + env.ctx.nwcHash_('testmeeting1', 24) + ':' + env.ctx.nwcHash_('0|' + ffFear, 16));
+  assert.equal(plan.ffOrigin.index, 0);
+});
+
 // A bounded Sheets grid fake. Formula results and spill values are deliberately present without any typed text.
 function personalColumn(dry = true) {
   const e = cEnv({ dry }).setup();
@@ -218,9 +283,10 @@ test('Disallowed, generated, shared and non-owned sheet inputs are never opened 
     scan();
     for (const key of Object.keys(field)) file[key] = original[key];
   }
+  const originalLedger = e.props.CONSOLIDATE_LEDGER_ID;
   e.props.CONSOLIDATE_LEDGER_ID = s.id;
   scan();
-  delete e.props.CONSOLIDATE_LEDGER_ID;
+  e.props.CONSOLIDATE_LEDGER_ID = originalLedger;
   e.props.NW_LOG_SHEET_ID = s.id;
   scan();
   assert.equal(reads.length, 0);

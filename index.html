@@ -292,9 +292,12 @@
         }
         if (edits.length) out.edits = edits;
         if (entryU(local) >= entryU(remote)) {
-          if (local.deleted && local.deletedAt) Object.assign(out, { deleted: true, deletedAt: local.deletedAt });
+          if (local.deleted && local.deletedAt) {
+            Object.assign(out, { deleted: true, deletedAt: local.deletedAt });
+            if (local.deletedReason === 'other') out.deletedReason = 'other';
+          }
           if (!local.deleted && local.restoredAt && local.restoredAt !== remote.restoredAt) {
-            delete out.deleted; delete out.deletedAt; out.restoredAt = local.restoredAt;
+            delete out.deleted; delete out.deletedAt; delete out.deletedReason; out.restoredAt = local.restoredAt;
           }
         }
         if (entryU(local) > entryU(remote) && local.u) out.u = local.u;
@@ -2714,7 +2717,9 @@ function nwMovedPointers(key, list) {
   const storeDay = (m[1] || m[2] || '').replace(/_/g, '-'), storeMonth = m[3] || m[4] || '';
   const out = [];
   (list || []).forEach(e => {
-    if (!e || typeof e !== 'object' || e.deleted || e.status === 'removed' || e.id == null) return;
+    if (!e || typeof e !== 'object' || e.status === 'removed' || e.id == null) return;
+    // Keep the day reachable in History for Restore. Live lists filter out the deleted prediction itself.
+    if (e.deleted && !(e.deletedAt && /prediction/i.test(e.practiceId || ''))) return;
     const add = (field, stamp) => {
       const d = new Date(stamp);
       if (!stamp || !Number.isFinite(d.getTime())) return;
@@ -10755,13 +10760,17 @@ function pUpdateEntries(key, makeEmpty, mutate) {
 // The entry stays in its doc with every word, marked deleted: true with deletedAt; the save stamps a newer u, so the merge by id
 // takes it on every device and every reader (pLive) leaves it out. pRestoreEntry takes the mark off again (Undo, Restore).
 const pDelMark = () => ({ deleted: true, deletedAt: new Date().toISOString() });
-function pSoftDelete(key, ref) {
+function pSoftDelete(key, ref, reason) {
   return pUpdate(key, null, (d) => {
     const hit = pFindEntry(d, ref);
     if (!hit) throw new Error('That entry is no longer there.');
     Object.assign(hit, pDelMark());
+    if (reason === 'other' && pIsPrediction(hit)) hit.deletedReason = reason;
     return d;
-  }).then(doc => pWhere.get(doc) || 'cloud');
+  }).then(doc => {
+    if (ref.id && doc.entries?.some(e => e.id === ref.id && !e.deleted)) throw new Error('This entry changed. Reopen it before deleting.');
+    return pWhere.get(doc);
+  });
 }
 function pRestoreEntry(key, id) {
   return pSerial(async () => {
@@ -10769,8 +10778,13 @@ function pRestoreEntry(key, id) {
     if (cur.error || !cur.data) throw new Error(`${key} could not be read; nothing was changed.`);
     const list = Array.isArray(cur.data.entries) ? cur.data.entries : [];
     if (!list.some(e => e && e.id === id && e.deleted === true && e.deletedAt)) throw new Error('That entry is not in the deleted list any more.');
-    const entries = list.map(e => { if (!(e && e.id === id)) return e; const { deleted, deletedAt, ...rest } = e; return { ...rest, restoredAt: new Date().toISOString(), u: Date.now() }; });
-    return pWrite(key, { ...cur.data, entries });
+    const entries = list.map(e => { if (!(e && e.id === id)) return e; const { deleted, deletedAt, deletedReason, ...rest } = e; return { ...rest, restoredAt: new Date().toISOString(), u: Date.now() }; });
+    const where = await pWrite(key, { ...cur.data, entries });
+    if (pIsPrediction(list.find(e => e?.id === id))) {
+      const back = await pRead(key);
+      if (!back.data?.entries?.some(e => e.id === id && !e.deleted)) throw new Error('Could not verify the restored prediction. Reopen History to check.');
+    }
+    return where;
   });
 }
 
@@ -10872,6 +10886,9 @@ function pEditEntry(dayKey, ref, patch, { original, confirm, undo } = {}) {
     if (pIsPrediction(original)) {
       const originalId = original.id || window.storage.entryIdOf?.(original);
       if (!prediction || (originalId && originalId !== hit.id)) stale();
+      if (patch.confirmedMine && (!pSameValue(original.prediction, hit.prediction) ||
+          !pSameValue(original.consolidator?.attribution, hit.consolidator?.attribution))) stale();
+      if (confirm && pPredNeedsOwner(hit)) stale();
     }
     Object.keys(patch).forEach(field => {
       const to = patch[field];
@@ -11646,7 +11663,7 @@ const pClock = (d = new Date()) => `${d.toLocaleDateString('en-US', { weekday: '
 
 const pContextLine = (log) => {
   const lvl = pLastWakingLevel(log);
-  const reps = pSortByTime(log?.entries || []).filter(e => e?.practiceId && e.practiceId !== 'waking-ladder' && e.practiceId !== 'forgot-log').map(e => {
+  const reps = pSortByTime(log?.entries || []).filter(e => e?.practiceId && e.practiceId !== 'waking-ladder' && e.practiceId !== 'forgot-log' && !pPredNeedsOwner(e)).map(e => {
     const r = (e.before != null || e.after != null) ? ` (before ${e.before ?? '-'}${e.est?.before ? ' guessed' : ''}, after ${e.after ?? '-'}${e.est?.after ? ' guessed' : ''})` : '';
     return `${e.practiceId}${r}`;
   });
@@ -13594,6 +13611,7 @@ function JoysScreen({ refreshKey }) {
             {items.map(j => (
               <div key={j.id} data-pr-joy style={pCard({ marginBottom: 8 })}>
                 <div style={{ fontSize: 12, color: PC.muted, fontFamily: pMono }}>{j.iso}{j.time ? ` ${pAMPM(j.time)}` : ''}{j.approx ? ' (about)' : ''}{(j.who || []).length ? ` · ${j.who.join(', ')}` : ''}{j.seeded ? ' · seeded, typed by Nikhil' : ''}{nwHasFacets(j) ? ` · ${nwWinLabels(j)}` : ''}</div>
+                <MomentAttribution entry={j} />
                 <div style={{ fontSize: 15, color: PC.text, lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{j.what}</div>
                 {window.NwJoyRow && <window.NwJoyRow j={j} onChanged={() => setTick(t => t + 1)} />}
               </div>
@@ -13676,15 +13694,16 @@ async function pSaveHistoryRep(dayKey, ref, patch, original, onChange, confirm) 
     const merged = pFindEntry(doc, ref) || { ...original, ...patch };
     const lineDay = patch.happenedAt ? pLocalISO(new Date(patch.happenedAt)) : pWhenDay(original, dayKey.replace(/_/g, '-'));
     const lines = [];
-    if (!confirm && original.bd && original.practiceId === 'prediction-log' && (patch.prediction !== undefined || patch.happenedAt || nwPredictLine(merged) !== nwPredictLine(original))) lines.push({ id: original.bd, tag: 'predict:', text: nwPredictLine(merged), was: nwPredictLine(original), day: lineDay, happenedAt: patch.happenedAt });
-    if (!confirm && original.outcomeBd && ['after', 'myNote'].some(k => patch[k] !== undefined) && nwOutcomeLine(merged) !== nwOutcomeLine(original)) lines.push({ id: original.outcomeBd, tag: 'predict outcome:', text: nwOutcomeLine(merged), was: nwOutcomeLine(original), day: original.outcomeAt ? pLocalISO(new Date(original.outcomeAt)) : lineDay, happenedAt: original.outcomeAt });
+    const updateLines = !confirm && !patch.confirmedMine && !pPredNeedsOwner(original);
+    if (updateLines && original.bd && original.practiceId === 'prediction-log' && (patch.prediction !== undefined || patch.happenedAt || nwPredictLine(merged) !== nwPredictLine(original))) lines.push({ id: original.bd, tag: 'predict:', text: nwPredictLine(merged), was: nwPredictLine(original), day: lineDay, happenedAt: patch.happenedAt });
+    if (updateLines && original.outcomeBd && ['after', 'myNote'].some(k => patch[k] !== undefined) && nwOutcomeLine(merged) !== nwOutcomeLine(original)) lines.push({ id: original.outcomeBd, tag: 'predict outcome:', text: nwOutcomeLine(merged), was: nwOutcomeLine(original), day: original.outcomeAt ? pLocalISO(new Date(original.outcomeAt)) : lineDay, happenedAt: original.outcomeAt });
     // The line has clock times and no date, so a date-only change (same times, another day) must also reach the capture (Dec 12, 5v9gbh).
     const wakeMoved = !!patch.happenedAt && patch.happenedAt !== original.happenedAt;
     if (original.bd && nwIsWakeUp(original) && (wakeMoved || nwWakingLine(merged) !== nwWakingLine(original))) lines.push({ id: original.bd, tag: 'waking:', text: nwWakingLine(merged), was: nwWakingLine(original), day: lineDay, happenedAt: patch.happenedAt || original.happenedAt });
     if (lines.length) await nwCapEnsureMonths(lineDay, original.at, original.outcomeAt);
     const snaps = lines.map(l => nwDumpLineSnap(l.id));
     lines.forEach(l => nwDumpLineEdit(l.id, l.tag, l.text, l.day, l.happenedAt));
-    window.nwShowBar({ tab: 'practice', mode: 'saved', what: confirm ? P_GUESS_LABELS[confirm] + ' confirmed' : 'Entry edited', where: pWhere.get(doc), undo: async () => {
+    window.nwShowBar({ tab: 'practice', mode: 'saved', what: patch.confirmedMine ? 'Marked as mine' : confirm ? P_GUESS_LABELS[confirm] + ' confirmed' : 'Entry edited', where: pWhere.get(doc), undo: async () => {
       const restored = await pUndoEntry(dayKey, ref, doc);
       onChange?.(restored);
       for (let i = 0; i < lines.length; i++) await nwDumpLineUndo(lines[i].id, snaps[i], lines[i].tag, lines[i].was, pWhenDay(original, dayKey.replace(/_/g, '-')), original.happenedAt || original.at);
@@ -13717,12 +13736,12 @@ async function pDayItems(iso, playbook) {
   const deleted = [];
   const gone = (e, day, kind, title, restore) => { if (e && e.deleted === true && e.deletedAt && pWhenDay(e, day) === iso) deleted.push({ t: pHM(e.happenedAt || e.at) || pTimeOf(e) || null, kind, title: String(title || '').slice(0, 200), deletedAt: e.deletedAt, id: e.id, restore }); };
   const goneIn = (set, field, kind, titleOf, dayOf) => set.docs.forEach(({ key, data }) => (data?.[field] || []).forEach(e => gone(e, dayOf ? dayOf(e) : pHistoryDay(key), kind, titleOf(e), field === 'notes' ? () => window.nwRestoreNote(key, e.id) : () => pRestoreEntry(key, e.id))));
-  goneIn(lg, 'entries', 'Practice', (e) => (pIsPrediction(e) ? e.prediction || pStepNote(e, 1) : `${pPracticeName(playbook, e.practiceId)}${e.note ? ` · ${e.note}` : ''}`));
+  goneIn(lg, 'entries', 'Practice', (e) => (pIsPrediction(e) ? `${e.deletedReason === 'other' ? 'Someone else · ' : ''}${e.prediction || pStepNote(e, 1)}` : `${pPracticeName(playbook, e.practiceId)}${e.note ? ` · ${e.note}` : ''}`));
   goneIn(ak, 'entries', 'Asked Claude', (e) => e.words);
   goneIn(nt, 'notes', 'Note', (e) => e.text);
   goneIn(rp, 'entries', 'What now?', (e) => e.words);
   goneIn(th, 'entries', "Today's three", (e) => nwThreeTitle(e), (e) => e.date);
-  jy.docs.forEach(({ key, data }) => (data?.entries || []).forEach(e => gone(e, pLocalISO(new Date(e.happenedAt || e.at)), 'Joy', e.what, () => pRestoreEntry(key, e.id))));
+  jy.docs.forEach(({ key, data }) => (data?.entries || []).forEach(e => gone(e, pLocalISO(new Date(e.happenedAt || e.at)), nwHasFacets(e) ? nwWinLabels(e) : 'Joy', e.what, () => pRestoreEntry(key, e.id))));
   (wrongDoc?.data?.entries || []).forEach(e => gone(e, pLocalISO(new Date(e.happenedAt || e.at)), 'Went wrong', e.what, () => pRestoreEntry(P_KEYS.wrong(mk), e.id)));
   Object.entries(NWC.cloud).forEach(([m, list]) => (list || []).forEach(c => gone(c, pLocalISO(new Date(c.happenedAt || c.at)), 'Brain Dump', `${c.tag ? c.tag + ' ' : ''}${c.text}`, () => nwCapRestore({ ...c, storageMonth: m }))));
   nwCapDevice().forEach(c => gone(c, pLocalISO(new Date(c.happenedAt || c.at)), 'Brain Dump', `${c.tag ? c.tag + ' ' : ''}${c.text}`, () => nwCapRestore({ ...c, onlyHere: true })));
@@ -13770,8 +13789,10 @@ async function pHistoryDelete(ed) {
     return { where, undo: () => nwCapRestore(entry), note: entry.status === 'sent' ? NW_DOC_LINE_STAYS : '' };
   }
   const id = entry.id || window.storage.entryIdOf(entry);
-  const where = await pSoftDelete(key, entry.id ? { id: entry.id } : { index });
-  // Its Brain Dump line (joy, prediction, outcome, Went wrong): not sent yet, deleted too, so it is never sent; sent, it stays.
+  const where = await pSoftDelete(key, id ? { id } : { index }, ed.reason);
+  // A prediction can point at a win, chat or other evidence. Never take back its sources or copies.
+  if (pIsPrediction(entry)) return { where, undo: () => pRestoreEntry(key, id), note: 'Only the prediction was removed. Source entries stay in place.' };
+  // For joys and Went wrong, also withdraw a linked Brain Dump line still waiting to be sent.
   const linked = [entry.bd, entry.outcomeBd].filter(Boolean).map(b => nwCaptures().find(c => c.id === b)).filter(Boolean);
   const took = [];
   let note = '';
@@ -13886,6 +13907,7 @@ function HistoryScreen({ data }) {
         return (
         <div key={k} data-pr-hist-item style={pCard({ marginBottom: 8, padding: 12 })}>
           <div style={{ fontSize: 12, color: PC.muted, fontFamily: pMono }}>{it.t ? pAMPM(it.t) : 'no time'} · {it.kind}</div>
+          {ed.type === 'joy' && <MomentAttribution entry={ed.entry} />}
           <div style={{ fontSize: 15, color: PC.text, fontWeight: 600, lineHeight: 1.4, overflowWrap: 'anywhere' }}>{it.title}</div>
           {pIsPrediction(ed.entry) && editing !== k && <PredGuessNote entry={ed.entry} />}
           {it.lines.map((l, j) => <div key={j} style={{ fontSize: 13, color: PC.text, lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{l}</div>)}
@@ -17100,6 +17122,8 @@ const { useState, useEffect, useRef, useMemo, useCallback } = React;
 // The fields a guided prediction-log flow saves next to its step notes (1 prediction, 3 what happened, 4 result).
 const pPredFields = (sn) => { const g = (n) => (sn.find(x => x.step === n) || {}).note || ''; return { prediction: g(1) || undefined, outcome: g(3) || undefined, result: pParseResult(g(4)) || undefined }; };
 const pIsPrediction = (e) => /prediction/i.test(String(e?.practiceId || ''));
+const pPredNeedsOwner = e => pIsPrediction(e) && !e.confirmedMine &&
+  (e.suggested === true || (!!e.consolidator?.attribution && e.consolidator.attribution !== 'mine'));
 const P_RESULTS = [{ id: 'came true', label: 'Came true' }, { id: 'partly', label: 'Partly' }, { id: "didn't", label: "Didn't" }];
 // "came true" | "partly" | "didn't" | '' from what he wrote (negatives first: "didn't come true" is not "came true").
 function pParseResult(text) {
@@ -17149,7 +17173,7 @@ function pPredCounts(list) {
 // One line for the context sent to Claude: the last 30 days. '' when there are none.
 async function pPredictionLine(now = new Date()) {
   const from = pLocalISO(pDaysAgo(29, now));
-  const list = (await pAllPredictions()).filter(p => p.iso >= from);
+  const list = (await pAllPredictions()).filter(p => p.iso >= from && !pPredNeedsOwner(p.entry));
   if (!list.length) return '';
   const c = pPredCounts(list);
   const newest = list.filter(p => p.outcome || p.result).slice(0, 3).map(p => {
@@ -17288,6 +17312,7 @@ function PredConsequences({ list, onChanged }) {
                   {p.wentBetter && <div style={{ color: PC.text }}>Went better than predicted: {p.wentBetter}</div>}
                   {open === k ? <PredOutcome p={p} onSaved={() => { setOpen(null); onChanged(); }} onCancel={() => setOpen(null)} />
                     : <button style={pBtn('ghost', { marginTop: 4, fontSize: 13 })} onClick={() => setOpen(k)}>{pPredHasConsequence(p) ? 'Edit what happened because of it' : 'Add what happened because of it'}</button>}
+                  {open !== k && <PredRemove p={p} onChanged={onChanged} />}
                 </div>
               );
             })}
@@ -17305,6 +17330,7 @@ function PredConsequences({ list, onChanged }) {
                       <div style={{ color: p.wentBetter ? PC.text : PC.muted }}>{p.wentBetter ? `Went better than predicted: ${p.wentBetter}` : 'Nothing written yet about what went better.'}</div>
                       {open === bk ? <PredOutcome p={p} onSaved={() => { setOpen(null); onChanged(); }} onCancel={() => setOpen(null)} />
                         : <button style={pBtn('ghost', { marginTop: 4, fontSize: 13 })} onClick={() => setOpen(bk)}>{p.wentBetter ? 'Edit what went better' : 'Add what went better'}</button>}
+                      {open !== bk && <PredRemove p={p} onChanged={onChanged} />}
                     </div>
                   );
                 })}
@@ -17325,9 +17351,11 @@ const P_GUESS_LABELS = {
 const pGuessFields = entry => Object.keys(P_GUESS_LABELS).filter(field => entry?.est?.[field] === true);
 function PredGuessNote({ entry }) {
   const fields = pGuessFields(entry);
-  if (!fields.length) return null;
+  const pending = pPredNeedsOwner(entry);
+  if (!fields.length && !pending) return null;
   return <span style={{ display: 'block', fontSize: 13, lineHeight: 1.6, margin: '4px 0', color: PC.muted }}>
-    <PTag color={PC.warn}>guessed</PTag>{fields.map(f => P_GUESS_LABELS[f]).join(', ')}
+    {pending && <MomentAttribution entry={entry} />}
+    {!!fields.length && <><PTag color={PC.warn}>guessed</PTag>{fields.map(f => P_GUESS_LABELS[f]).join(', ')}</>}
   </span>;
 }
 
@@ -17371,9 +17399,33 @@ function PredReviewHistory({ entry }) {
   </details>;
 }
 
+// All prediction views share the same reversible, entry-only removal.
+function PredRemove({ p, onChanged, other = false }) {
+  const [busy, wrap] = window.useBusy();
+  const remove = wrap(async () => {
+    let r;
+    try {
+      r = await pHistoryDelete({ type: 'rep', entry: p.entry, index: p.index,
+        key: P_KEYS.log(p.storageDay.replace(/-/g, '_')), reason: other ? 'other' : undefined });
+    } catch (e) { r = { where: false, error: e.message }; }
+    window.nwShowBar({ tab: 'practice', mode: 'saved', what: other ? 'Removed from my predictions' : 'Deleted prediction',
+      where: r.where, error: r.error, undoDone: 'Restored',
+      undo: r.undo && (async () => { const where = await r.undo(); onChanged(); return where; }) });
+    onChanged();
+  });
+  const style = pBtn('ghost', { minHeight: 38, fontSize: 14, padding: '5px 10px', color: other ? PC.text : PC.bad });
+  return other ? <button style={style} disabled={busy} onClick={remove}>Someone else</button>
+    : <window.NwDeleteButton style={style} onDelete={remove} />;
+}
+
 // Controls sit with the guessed value on the record and in the filtered review list.
 function PredRecord({ p, onEdit, onChanged, editing }) {
   const [busy, wrap] = window.useBusy();
+  const needsOwner = pPredNeedsOwner(p.entry);
+  const mine = wrap(async () => {
+    const patch = { confirmedMine: true, ...(p.entry.suggested ? { suggested: false } : {}) };
+    await pSaveHistoryRep(p.storageDay.replace(/-/g, '_'), p.id ? { id: p.id } : { index: p.index }, patch, p.entry, onChanged);
+  });
   const confirm = field => wrap(async () => {
     await pSaveHistoryRep(p.storageDay.replace(/-/g, '_'), p.id ? { id: p.id } : { index: p.index },
       { [field]: p.entry[field] }, p.entry, onChanged, field);
@@ -17385,7 +17437,7 @@ function PredRecord({ p, onEdit, onChanged, editing }) {
     const style = pBtn('ghost', { minHeight: 38, fontSize: 13, padding: '5px 9px' });
     return <span data-pr-guess={field} style={{ display: 'inline-flex', alignItems: 'center', gap: 5, margin: '3px 0 3px 4px', flexWrap: 'wrap' }}>
       <PTag color={PC.warn}>{field === 'outcomeAt' ? 'Date and time' : P_GUESS_LABELS[field]} guessed</PTag>
-      {!editing && <>
+      {!editing && !needsOwner && <>
         <button aria-label={`Confirm ${label}`} style={{ ...style, color: PC.accent }} disabled={busy} onClick={confirm(field)}>Confirm</button>
         <button aria-label={`Edit guessed ${label}`} style={style} disabled={busy} onClick={() => onEdit(outcome)}>Edit</button>
       </>}
@@ -17393,6 +17445,17 @@ function PredRecord({ p, onEdit, onChanged, editing }) {
   };
   const line = { fontSize: 15, color: PC.text, lineHeight: 1.55, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' };
   return <>
+    {needsOwner && <div data-pr-pred-owner style={{ ...line, marginBottom: 8 }}>
+      <MomentAttribution entry={p.entry} />
+      <div>Whose prediction is this?</div>
+      {!editing && <>
+        <div style={{ display: 'flex', gap: 6, margin: '4px 0' }}>
+          <button style={pBtn('solid', { minHeight: 38 })} disabled={busy} onClick={mine}>Mine</button>
+          <PredRemove p={p} onChanged={onChanged} other />
+        </div>
+        <div style={{ color: PC.muted, fontSize: 13 }}>Choosing Someone else removes only this prediction. You can undo it.</div>
+      </>}
+    </div>}
     <div style={{ ...line, fontSize: 12, color: PC.muted, fontFamily: pMono }}>{p.iso}{p.time ? ` ${pAMPM(p.time)}` : ''}{p.tags.length ? ` · ${p.tags.join(', ')}` : ''}{controls('tags')}</div>
     <div style={line}><strong>Predicted:</strong> {p.prediction || '–'}{controls('prediction')} <span style={{ color: PC.muted }}>(before {p.before ?? '–'}/10)</span>{controls('before')}</div>
     <div style={line}><strong>What happened:</strong> {p.outcome || '–'}{controls('outcome')} <span style={{ color: PC.muted }}>(after {p.after ?? '–'}/10)</span>{controls('after')}</div>
@@ -17413,10 +17476,11 @@ function PredictionsScreen({ refreshKey }) {
   useEffect(() => { let live = true; pAllPredictions().then(l => { if (live) setList(l); }).catch(() => { if (live) setList([]); }); return () => { live = false; }; }, [refreshKey, tick]);
   window.nwSetContext && window.nwSetContext('practice', { screen: 'Predictions' });
   if (!list) return <div style={{ fontSize: 14, color: PC.muted }}>Reading predictions…</div>;
-  const week = pPredCounts(list.filter(p => p.iso >= pLocalISO(pDaysAgo(6))));
-  const all = pPredCounts(list);
-  const waiting = list.filter(pPredWaiting);
-  const pending = list.filter(p => pGuessFields(p.entry).length);
+  const personal = list.filter(p => !pPredNeedsOwner(p.entry));
+  const week = pPredCounts(personal.filter(p => p.iso >= pLocalISO(pDaysAgo(6))));
+  const all = pPredCounts(personal);
+  const waiting = personal.filter(pPredWaiting);
+  const pending = list.filter(p => pPredNeedsOwner(p.entry) || pGuessFields(p.entry).length);
   const today = pLocalISO();
   const refresh = () => setTick(t => t + 1);
   const line = (c) => `${c.came} came true · ${c.partly} partly · ${c.didnt} didn't`;
@@ -17428,7 +17492,8 @@ function PredictionsScreen({ refreshKey }) {
           <div>This week ({week.total} logged): {line(week)}</div>
           <div>All time ({all.total} logged): {line(all)}</div>
           <div>Waiting for what happened: {all.waiting}</div>
-          {pending.some(p => p.entry.est.result) && <div style={{ color: PC.muted, fontSize: 13 }}>These totals include guessed results.</div>}
+          {personal.some(p => p.entry.est?.result) && <div style={{ color: PC.muted, fontSize: 13 }}>These totals include guessed results.</div>}
+          {personal.length < list.length && <div style={{ color: PC.muted, fontSize: 13 }}>Only your predictions count toward your record and score accuracy.</div>}
         </div>
       </div>
       <div data-pr-pred-audit style={pCard()}>
@@ -17437,9 +17502,9 @@ function PredictionsScreen({ refreshKey }) {
           onClick={() => { setReview(!review); setOpen(null); setEditing(null); }}>
           {review ? 'Show all predictions' : `Review guesses (${pending.length})`}
         </button>
-        <PredScoreHistory list={list} />
+        <PredScoreHistory list={personal} />
       </div>
-      {!review && <PredConsequences list={list} onChanged={refresh} />}
+      {!review && <PredConsequences list={personal} onChanged={refresh} />}
       {!review && waiting.length > 0 && (
         <div style={{ marginBottom: 14 }}>
           <div style={pLabel}>Waiting for what happened ({waiting.length})</div>
@@ -17450,7 +17515,10 @@ function PredictionsScreen({ refreshKey }) {
                 <div style={{ fontSize: 12, color: PC.muted, fontFamily: pMono }}>{p.iso}{p.time ? ` ${pAMPM(p.time)}` : ''}{p.before != null ? ` · before ${p.before}/10` : ''}{p.tags.length ? ` · ${p.tags.join(', ')}` : ''}</div>
                 <div style={{ fontSize: 15, color: PC.text, lineHeight: 1.5, overflowWrap: 'anywhere' }}>{p.prediction || '(no prediction written)'}</div>
                 <PredGuessNote entry={p.entry} />
-                {open === k ? <PredOutcome p={p} onSaved={() => { setOpen(null); setTick(t => t + 1); }} /> : <button style={pBtn('ghost', { marginTop: 6, fontSize: 13 })} onClick={() => setOpen(k)}>Add what happened</button>}
+                {open === k ? <PredOutcome p={p} onSaved={() => { setOpen(null); setTick(t => t + 1); }} /> : <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
+                  <button style={pBtn('ghost')} onClick={() => setOpen(k)}>Add what happened</button>
+                  <PredRemove p={p} onChanged={refresh} />
+                </div>}
               </div>
             );
           })}
@@ -17470,13 +17538,7 @@ function PredictionsScreen({ refreshKey }) {
             <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
               <button style={pBtn('ghost')} onClick={() => setEditing(key)}>Edit prediction</button>
               {!pPredWaiting(p) && <button style={pBtn('ghost')} onClick={() => setEditing(`outcome:${key}`)}>Edit outcome</button>}
-              {window.NwDeleteButton && <window.NwDeleteButton style={pBtn('ghost')} onDelete={async () => {
-                let r;
-                try { r = await pHistoryDelete({ type: 'rep', entry: p.entry, index: p.index, key: P_KEYS.log(p.storageDay.replace(/-/g, '_')) }); } catch (e) { r = { where: false, error: e.message }; }
-                window.nwShowBar({ tab: 'practice', mode: 'saved', what: `Deleted prediction: ${String(p.prediction || '').slice(0, 40)}`, where: r.where, error: r.error, undoDone: 'Restored',
-                  undo: r.undo && (async () => { const w = await r.undo(); setTick(t => t + 1); return w; }) });
-                setTick(t => t + 1);
-              }} />}
+              <PredRemove p={p} onChanged={refresh} />
             </div>}
         </div>
       ); })}
@@ -18470,6 +18532,15 @@ const nwWinKeys = e => {
   return keys;
 };
 const nwWinLabels = e => nwWinKeys(e).map(k => NW_WIN_FILTERS.find(([id]) => id === k)?.[1] || k).join(' · ');
+// Show only the attribution decision. Sender details and evidence stay out of the badge.
+function MomentAttribution({ entry }) {
+  const by = entry.consolidator?.attribution;
+  const label = by === 'to_me' ? 'Said to me' : by === 'other' ? 'Someone else' : by === 'uncertain' ? 'Who said this?' : pPredNeedsOwner(entry) ? 'Suggested' : '';
+  if (!label) return null;
+  return <span data-nw-moment-attribution style={{ display: 'block', margin: '4px 0' }}>
+    <PTag color={by === 'uncertain' ? PC.warn : PC.accent}>{label}</PTag>
+  </span>;
+}
 const nwWinSource = (e) => {
   const s = String((e && e.source) || '').toLowerCase().replace(/[^a-z]/g, '');
   return { app: 'app', voice: 'voice', braindump: 'braindump', email: 'email', mail: 'email', gmail: 'email', drive: 'drive', chat: 'chat', fireflies: 'fireflies', sheet: 'sheet' }[s] || 'app';
@@ -18678,6 +18749,7 @@ function WinRow({ j, onChanged, onClose }) {
       <div style={{ fontSize: 12, color: PC.muted, fontFamily: pMono }}>
         {j.iso}{j.time ? ` ${pAMPM(j.time)}` : ''}{j.approx ? ' (about)' : ''} · <strong data-nw-win-kind style={{ color: PC.text }}>{nwWinLabels(j)}</strong> · <span data-nw-win-source>{nwWinSourceLabel(curSrc)}</span>{(j.who || []).length ? ` · ${j.who.join(', ')}` : ''}
       </div>
+      {!onClose && <MomentAttribution entry={j} />}
       <div style={{ fontSize: 15, color: PC.text, lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{j.what}</div>
       {j.myNote && <div style={{ fontSize: 13, color: PC.muted, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>Note: {j.myNote}</div>}
       {link && <a href={link} target="_blank" rel="noopener noreferrer" style={{ fontSize: 13, color: PC.accent || '#7dd3c0' }}>Open the original</a>}

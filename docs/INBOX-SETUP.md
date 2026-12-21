@@ -1,8 +1,10 @@
-# NW Inbox setup (voice memos to text, Fireflies to Drive)
+# NW Inbox setup (voice memos, Fireflies and the consolidator)
 
 This is a separate Google Apps Script project named **NW Inbox**. It is not part of the app and not part of the Drive backup script.
-Code: `tools/inbox/` (`Code.gs`, `Voice.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Backfill.gs`, `Fireflies.gs`, `reque-held.gs`, `appsscript.json`). It makes no Claude or Anthropic calls. Since Nov 27, 2026 it writes to Firestore in one place only: `Sort.gs` (see the last section).
-Transcription is Gemini on Vertex AI, billed to the Google Cloud project `nikhils-world` (Blaze plan, your cloud credits). Google does not train on Vertex AI data. The free Gemini API tier is never used.
+Code lives in `tools/inbox/`. The sorter and consolidator can write to Nikhil's World. This project makes no Claude or Anthropic calls.
+For an existing installation, see [Updating an existing NW Inbox project](#updating-an-existing-nw-inbox-project).
+Read [Permissions Google will ask for](#permissions-google-will-ask-for) before approving the manifest, including the new Gmail draft permission.
+Transcription is Gemini on Vertex AI, billed to the linked Google Cloud project (Blaze plan, your cloud credits). Google does not train on Vertex AI data. The free Gemini API tier is never used.
 
 ## 1. Create the project
 1. Open https://script.google.com and sign in as your own Google account (the one that owns "Transcripts of Voice Recordings").
@@ -12,8 +14,8 @@ Transcription is Gemini on Vertex AI, billed to the Google Cloud project `nikhil
 5. Do the same for `Fireflies`, pasting `tools/inbox/Fireflies.gs`.
 6. Click the gear (**Project Settings**). Tick **Show "appsscript.json" manifest file in editor**. Go back to Editor, open `appsscript.json`, replace everything with `tools/inbox/appsscript.json`. Press Ctrl+S (Cmd+S).
 
-## 2. Link it to the nikhils-world Cloud project
-1. Open https://console.cloud.google.com/, choose the project **nikhils-world** in the top bar. Click the top bar's project name again: the **Project number** (digits only) is shown in the list. Copy it.
+## 2. Link it to the existing Google Cloud project
+1. Open https://console.cloud.google.com/, choose the project used by the app in the top bar. Click the top bar's project name again: the **Project number** (digits only) is shown in the list. Copy it.
 2. In Apps Script: **Project Settings** (gear) → **Google Cloud Platform (GCP) Project** → **Change project**. Paste the project number. Click **Set project**.
 3. In the Cloud console, search for **Vertex AI API** and click **Enable**. Search for **Cloud Storage API** (usually already on) and make sure it says enabled.
 
@@ -28,12 +30,12 @@ Project Settings → **Script Properties** → **Add script property**. Names mu
 | `TZ_SCHEDULE` | Optional | Time zone by date, e.g. `[{"from":"2026-12-16","tz":"Asia/Kolkata"},{"from":"2027-03-06","tz":"America/Anchorage"}]`. The latest entry whose date is not after today is used, so nothing needs changing by hand on the day. |
 | `VERTEX_MODEL` | Optional | Default `gemini-2.5-flash` (Flash tier, takes audio). Newer Flash ids (for example `gemini-3.5-flash`) can be put here. |
 | `VERTEX_REGION` | Optional | Default `us-central1`. `global` also works. |
-| `GCP_PROJECT` | Optional | Default `nikhils-world`. |
+| `GCP_PROJECT` | Optional | Use the project selected in step 2. Keep the existing value on upgrades. |
 | `DAILY_CAP_MINUTES` | Optional | Audio minutes per day, default 180. |
-| `BUCKET_NAME` | Optional | Default `nikhils-world-nw-inbox-temp`. Used for long memos, emptied after 1 day. |
+| `BUCKET_NAME` | Optional | Keep the configured voice storage bucket. Used for long memos, emptied after 1 day. |
 | `FIREFLIES_START_DATE` | Optional | `YYYY-MM-DD`. Fireflies meetings before this are ignored. Default: the day you run setup. |
 | `TRANSCRIPTS_DOC_ID` | Optional | The id of "Transcripts of Voice Recordings" (the long text in its web address between `/d/` and `/edit`). Use it only if the doc is not found by its exact title. Since Nov 29, 2026 this is the transcript doc being written now; the script changes it by itself when it makes the next one (see the last section), and it must be one of the docs in `TRANSCRIPTS_DOC_IDS`. |
-| `TRANSCRIPTS_DOC_IDS` | Made by the script | Every transcript doc, oldest first, separated by commas. Not needed by hand: the first time it is used it is made from `18IPx6CCBQF9otXvNJt7fbMQ5bNfDSFwcuvey_II6Rxs` followed by the current `TRANSCRIPTS_DOC_ID`. A new doc is added at the end by the script. A long list shows `@pieces`. Keep that marker and the `TRANSCRIPTS_DOC_IDS_BIG` pieces together. |
+| `TRANSCRIPTS_DOC_IDS` | Made by the script | Every transcript doc, oldest first, separated by commas. Not needed by hand: the first time it is used it is made from the first transcript document followed by the current `TRANSCRIPTS_DOC_ID`. A new doc is added at the end by the script. A long list shows `@pieces`. Keep that marker and the `TRANSCRIPTS_DOC_IDS_BIG` pieces together. |
 | `BACKFILL_FROM` | Optional | `YYYY-MM-DD`. The first day `backfillVoiceMemos()` reads from the old transcript docs. Default `2026-11-16`. |
 | `VOICE_INBOX_FOLDER_ID`, `FIREFLIES_FOLDER_ID` | Optional | Folder ids (the text after `/folders/` in the address). When set, used instead of searching by name. |
 
@@ -109,10 +111,11 @@ without me having to go in and do it all over again manually." And Nov 27: "it j
   `outcome`, `result`, `after`, `wentBetter`, `outcomeAt`, `outcomeBd` and `edits`. Went wrong → `practice:wrong:<YYYY_MM>`; practice reps he says he did →
   `practice:log:<day>`, one entry per rep (a range like "two or three" logs the smaller number). Each joy, prediction, outcome
   and Went wrong entry gets its Brain Dump line through `dump:captures` (status `device`, no `dev`), so the next device that
-  opens the app writes it under the memo's day, exactly as for something typed in the app. Tasks, questions and other notes
-  are not filed: the memo is already in the Brain Dump.
+  opens the app writes it under the memo's day, exactly as for something typed in the app. The hourly consolidator
+  separately checks verified transcripts for tasks and other categories.
 - **Safeguards:** every item must quote the memo's own words (checked in the script; otherwise it is left out and counted).
-  In a memo with several speakers only what Nikhil plainly says about himself is filed. A memo starting with "work" or
+  In a memo with several speakers the voice sorter uses Nikhil's own words. The optional suggestions setting lets the
+  hourly consolidator consider other speakers separately. A memo starting with "work" or
   "private" is not sorted. Ids come from the recording, so nothing is filed twice. Only plain docs are written, never over
   900,000 bytes; a doc that changed while writing is read again. A doc it can't write is named in the line under the memo.
 - **Where to see it:** in the app (Joys, Predictions, Went wrong, Practice, Day history), and one line under the memo in
@@ -123,10 +126,8 @@ without me having to go in and do it all over again manually." And Nov 27: "it j
 ## Nov 29, 2026: a full transcript doc, long memos in the Brain Dump, and the memos from Nov 16 on (Backfill.gs)
 
 Why: until Nov 28, 2026 the live script was the version from before `Sort.gs`. The voice memos from Nov 16 until `Sort.gs` was
-installed (Nov 28, about 11:55 AM Alaska time) were written into "NW Inbox — Automatic Voice Memo Transcripts" (id
-`18IPx6CCBQF9otXvNJt7fbMQ5bNfDSFwcuvey_II6Rxs`), but never copied to the Brain Dump and never sorted. A Google Doc holds about 1.02
-million characters at most, and that doc is near the limit. On Nov 28 (about 12:17 PM) the doc "… (from Nov 28)" (id
-`1R3Ga1ifgPAv8fXTJXP4YC88X2Wj66aP78h_A09cgKmY`) was made and `TRANSCRIPTS_DOC_ID` points at it. "Brain Dump Nov 2026" has about 700,000
+installed (Nov 28, about 11:55 AM Alaska time) were written into "NW Inbox — Automatic Voice Memo Transcripts", but never copied to the Brain Dump and never sorted. A Google Doc holds about 1.02
+million characters at most, and that doc is near the limit. On Nov 28 (about 12:17 PM) the doc "… (from Nov 28)" was made and `TRANSCRIPTS_DOC_ID` points at it. "Brain Dump Nov 2026" has about 700,000
 characters, and the Nov 16 to 26 memos add up to about 820,000, so they cannot be copied into it in full.
 
 What changed:
@@ -153,7 +154,7 @@ What changed:
 ### What the backfill does
 
 You run `backfillVoiceMemos()` once, by hand. It:
-1. Puts the Drive file `1aHGONsGrOGFR8DZ4egWr8YMQHDCgqyYj` (Nov 26, 3:45 PM) in `SORT_DONE`, before anything else. Its items were filed
+1. Puts the previously filed recording (Nov 26, 3:45 PM) in `SORT_DONE`, before anything else. Its items were filed
    by hand with other ids, so sorting it again would make duplicates. Its Brain Dump line still goes in.
 2. Reads every transcript doc in `TRANSCRIPTS_DOC_IDS` and makes a list of the recordings from `BACKFILL_FROM` (default 2026-11-16) on,
    oldest first. The parts of one recording are one recording: Recly `…_p001`, `…_p002`; older entries say "(voice memo, 3:45 PM,
@@ -224,8 +225,10 @@ One more file in the same NW Inbox project. Once an hour it looks at what is new
 predictions and so on, and puts each where it belongs, so nothing is missed and you stop relaying things by hand. Voice memos go through `Sort.gs` and the same review log for additional categories.
 See [Self-completing predictions](#self-completing-predictions) for the shared behavior and upgrade steps.
 
-**It starts in dry run.** `CONSOLIDATE_DRY_RUN` is `true` until you set it to `false`. In a dry run the only thing it writes is its
-own log sheet: each row says what it *would* have done and where. The consolidator leaves Calendar, the Ledger, the Brain Dump and Nikhil's World unchanged.
+**It starts in dry run.** Set `CONSOLIDATE_DRY_RUN=true` explicitly before upgrading a live project. The consolidator
+records previews and state in its private log. It leaves Calendar, Gmail drafts, the Ledger, the Brain Dump and
+Nikhil's World unchanged. Separate triggers such as voice transcription can still run.
+Review the whole queue before going live. The next live run can apply earlier previews and pending corrections too.
 
 ### What it reads (each source has a cursor, so a run reads only what is new)
 
@@ -238,7 +241,8 @@ own log sheet: each row says what it *would* have done and where. The consolidat
    or a sender on the learned ignore list) and anything about the union are set aside before the model sees them and are logged
    ("ignored: newsletter", "ignored: union rule"). Quoted replies and signatures are cut before the text goes to the model.
    Long messages are read in overlapping parts with one set of item IDs and a saved position for retries.
-   Gmail is **read only**: the script cannot send, reply, forward, label, archive or delete mail.
+   Drafts stay out of the input scan. The optional [follow-up feature](#follow-ups-and-unsent-drafts) can create
+   and read back unsent drafts. NW Inbox never sends, forwards, labels, archives or deletes mail.
 3. **Google Drive.** Every Google Doc, text file and PDF you own or that is shared with you, in any folder. The first pass is a
    **baseline**: it records what each file holds and files nothing. After that it reads only paragraphs that are new or changed. It
    skips what this project writes (the transcript docs, the Brain Dumps, the Ledger, the log sheets, the folders "Nikhil's World
@@ -249,10 +253,13 @@ own log sheet: each row says what it *would* have done and where. The consolidat
 4. **Nikhil's World.** Includes newly typed notes, joys, wins, Went wrong, practice notes, and personal prediction
    and outcome text. Linked captures are checked in Brain Dump. Generated answers, guessed fields and copies stay out.
 5. **Voice memos.** The existing sorter handles joys, Went wrong, predictions, outcomes and practices. The hourly pass
-   checks verified complete transcripts for the other categories. It excludes private, work and uncertain speakers.
+   checks verified complete transcripts for the other categories. It skips private and work memos. With suggestions
+   enabled, it can consider other speakers' words separately and flag uncertain attribution.
    A voiced joy can gain a win or challenge label without creating a second joy.
-6. **Fireflies, optional.** Only new transcripts saved by this project, with an exact speaker match. Other turns, meeting
-   titles and URLs stay out of the extraction request. Work, restricted, edited or unverifiable transcripts are skipped.
+6. **Fireflies, optional.** Only new transcripts saved by this project in `FIREFLIES_FOLDER_ID`, with the exact
+   configured speaker name. If suggestions are enabled at save and scan time, another named speaker's relevant
+   sentence addressed directly to you can be considered separately. Unrelated turns, meeting titles, summaries
+   and URLs stay out of extraction. Work, restricted, edited or unverifiable transcripts are skipped.
 7. **Personal spreadsheet notes, optional.** Select up to five columns in unshared, owner-only files. Each starts
    with a silent baseline of the last 250 rows. The reader follows new text, pages large appends and checks recent
    changes. It skips formula results, spills, project logs, the Ledger, mirrors and protected text. A repeated text
@@ -272,13 +279,15 @@ There is a limit of five Ledger changes per source unit. Other labels do not con
 
 | Kind | Goes to |
 |---|---|
-| `task` | new rows in the Ledger tab, one per step, written by header name (never by column position). If it matches one open task it adds a comment to that task instead; two possible tasks go to the check list |
+| `task` | new rows in the Ledger tab, one per step, by header name. An ordinary match updates Comments on one open task. Suggestions only add new tasks. Ambiguous matches go to the check list |
 | `task_update` | added to the Comments of the one matching open task (never replaces text) |
 | `done` | `Done` TRUE and `Completed_At` ("2026-11-29 13:30") on the one matching open row, confidence at least 0.85, never into a column that holds formulas |
 | `joy`, `win`, `challenge`, `prediction`, `outcome`, `went_wrong`, `rep` | Nikhil's World with source attribution. **Work items never go to Firestore**; they stay in the log (work wins go to the log's `Wins` tab) |
 | `note` | one line in the Brain Dump under today's heading, newest first: `email: <summary> — <link> (consolidator, 1:30 PM)` |
 | `worry` | editable Brain Dump worry in the original words, unless already tagged |
 | `event`, `reminder` | private Google Calendar entry when enabled and verified. Otherwise a check row |
+| `calendar_correction` | checks a clear correction against a single verified Inbox entry on Calendar |
+| `follow_up` | dated plan in the private log. When due, it can trigger a Calendar reminder and an unsent Gmail draft |
 | `no_action` | the log only |
 
 The original Brain Dump line stays intact. A new concern can get a separate tagged capture.
@@ -288,10 +297,22 @@ that one line, the way you type it by hand, and marks that task's Ledger row don
 its Comments). It appends only; it changes, moves and deletes nothing else. A paste line (`paste: 23 lines, …`) is a pointer: the
 full text is read from "Brain Dump Pastes <Mon yyyy>".
 
-Every item has a quote copied word for word from the source (an item whose quote is not in the source is dropped), and a confidence
-from 0 to 1. Below **0.7** (0.8 for an outcome, 0.85 for a done) it is **not** filed: it waits in the check list. Anything it is unsure
-about waits there: two possible tasks, two possible predictions, two possible `task:` lines, a formula column, text in a source that
-tries to give it orders ("ignore your instructions…").
+Every item needs a word-for-word quote from its source. Ordinary filing needs confidence of at least **0.7**,
+**0.8** for an outcome or practice rep and **0.85** for a completion. Ambiguous matches, formula columns
+and text that tries to give the script instructions go to review.
+
+### Optional suggestions
+
+`CONSOLIDATE_SUGGESTIONS=true` lets the hourly run pick up plausible items below the ordinary thresholds,
+including things someone said to you. It keeps the speaker separate from the person the item concerns.
+New human messages in copied Brain Dump chats become eligible after a first baseline. Assistant turns stay out.
+Something clearly assigned only to someone else stays in the log.
+
+**Suggestions can be filed automatically once live.** They can add a marked win, joy, challenge, worry,
+prediction or Went wrong entry, a new Ledger task with a `[Suggested · …]` comment, or a tentative Calendar
+entry. They cannot mark a task done, change an existing task or resolve a prediction without evidence.
+Review the words and attribution during preview. The Ledger is shared by link and the app's data is publicly
+readable. Keep sensitive material out of these sources and only enable the additional inputs you want.
 
 ### Private Calendar events and reminders
 
@@ -302,12 +323,54 @@ date/time from the source and confidence of at least 0.9. An event lasts 30 minu
 duration is supported. A standalone reminder is a five-minute free-time event with a popup at the start. An explicit
 lead time on an event gives it one popup. Other new events have no default alerts. Check device notification settings.
 
-The script adds private entries without attendees or invitations. It checks for duplicates and reads an insert back.
-Existing entries are never edited, rescheduled or deleted. Correct them directly in Calendar. Uncertain dates, pasted
-pointers, PDF extractions, shared editing access, tentative plans, work and unsupported time zones go to review.
-Files and spreadsheet cells need absolute dates. Received bookings also require an exact approved sender, a single
-matching owner recipient and a matching Gmail authentication result. Review ordinary invitations yourself.
+With both Calendar and suggestions enabled, an uncertain commitment or invitation can become a **tentative,
+private** event or reminder. It appears as free time. It still needs a specific future date and time and a title
+from the original words. Files and spreadsheet cells need absolute dates. Uncertain times, pasted pointers,
+PDF extractions, shared editing access, work and unsupported time zones go to review.
+
+Received bookings need an exact approved sender for confirmed filing. Authenticated direct email from other
+senders can support tentative entries. Both require a single matching owner recipient and a matching Gmail
+authentication result. Inbox checks for duplicates, adds no guests, sends no invitations and reads back each
+insert. Respond to invitations and make edits or schedule changes directly in Calendar.
 The hourly trigger can miss a near-term reminder. Run `consolidateNow` for an immediate check. Past times stay in review.
+
+#### Correcting a Calendar entry
+
+- If you delete an Inbox entry yourself, the script records the removal when it detects it and avoids recreating
+  that entry. It treats the reason as unknown. This alone says nothing about who the event belonged to.
+- With both Calendar and suggestions enabled, enter `someone else`, `not mine` or `cancelled` in **Correct_To**
+  on the filed `event` or `reminder` row of the private log. `ignore` leaves an existing Calendar entry in place.
+  A clear, recent correction in your own words can also work. For an entry titled “piano lesson”, write
+  “I cancelled my piano lesson.” as its own line. The full title must identify exactly one recent Inbox entry.
+- Before removal the script checks the original receipt and version, confirms that the future entry is private
+  and unchanged, and saves and reads back a backup in the private log's **State** tab. It verifies the removal
+  afterward. It leaves edited events, recurring events, entries with guests and events created elsewhere alone.
+  Check the log if it cannot verify the match. In dry run, removals wait for live processing.
+
+### Follow-ups and unsent drafts
+
+With suggestions enabled, “follow up with Sam in about two weeks if I haven’t heard back” creates a
+`follow_up` plan in the private log. The due date is two weeks from the original entry. For a day without a
+clock time, Inbox marks **9 AM local time** as a guess. Check the date and time zone in **Went_To**.
+In dry run you see the plan and whether a draft is intended. An already queued job reaching its deadline
+during a dry run is previewed in the private State tab. No job is consumed. A simple, unconditional call
+reminder is scheduled for the requested time on the first live pass, even if a reply arrives later.
+
+On the next available hourly run at or after the due time, Inbox rechecks the source and any corrections.
+For Gmail it checks the original thread for a later reply. A verified reply stops the follow-up. For other
+sources a clear later report like “Sam replied” can clear a single matching conditional plan. Inbox can miss
+replies in a different thread, app or conversation, or a report it hasn't processed yet. Check before sending.
+
+- With `CONSOLIDATE_CALENDAR=true`, an outstanding follow-up can add a private reminder a few minutes
+  after the due check. Otherwise check the log for due reminders.
+- With `CONSOLIDATE_DRAFTS=true`, an eligible follow-up can also create **one unsent draft**. A simple
+  reminder alone does not request an email. In a verified one-to-one Gmail thread the draft replies to the
+  actual correspondent only when the name matches. With an ambiguous name the draft can have a blank
+  recipient. Group messages, uncertain addresses or an existing thread draft go to review. An explicit
+  request to avoid email or drafting still permits a private reminder.
+  For a non-Gmail follow-up, **To stays blank**. Inbox never guesses an address from a name.
+- Inbox reads the draft back to check it. Open **Gmail → Drafts** to verify the recipient, subject and generic
+  wording, then edit, send or discard it yourself. If verification failed, check Drafts before making another.
 
 ### The log sheet and the check list
 
@@ -322,13 +385,16 @@ shared by link). Keep it out of shared folders: a file in a shared folder is sha
 - **Wins**: work wins (Time, Source, Quote, Link).
 - **State**: what it has already read (do not edit).
 
-**Correcting.** On an older log, type a new category directly if the dropdown predates it. Ignoring one label on a
-shared moment preserves the others and respects your edits. Edit filed worries in Brain Dump and events directly in
-Calendar. For other corrections, fill **Correct_To** on any row. At the next run it is applied and the row says `corrected`: on a filed Ledger row it adds
+**Correcting.** On an older log, type a new category directly if the dropdown predates it. Use `my words` or
+`said to me` for attribution. Ignoring one label on a shared moment preserves the others and respects your edits.
+Edit filed worries in Brain Dump. See [Correcting a Calendar entry](#correcting-a-calendar-entry) for removals.
+Use `ignore` on an unwanted follow-up before it comes due. For other corrections, fill **Correct_To** on a row.
+Once applied, the row says `corrected`. On a filed Ledger row the script adds
 the comment "Corrected by Nikhil: <value>" and, for `ignore` or `not mine`, sets Bucket to the Ledger's "dropped" or "stale" value if there
 is one (it never deletes a row); on a Nikhil's World entry it marks it deleted (it stays, with what it said before); on a check row it files
-the item as the kind you chose. Your last 200 corrections go to the model as examples. When 3 corrections share a sender, a sender domain
-or a Drive folder and point the same way, it adds a row to Learned_Rules, and that rule is applied before the model is called.
+the item as the kind you chose when the evidence supports it. Inbox retains up to 50 corrections as examples.
+Three similar corrections can create a rule for a sender, sender domain or Drive folder. Calendar, follow-up
+and attribution corrections do not create those rules on their own.
 
 ### Limits
 
@@ -348,8 +414,10 @@ or a Drive folder and point the same way, it adds a row to Learned_Rules, and th
 |---|---|---|
 | `CONSOLIDATE_ENABLED` | `true` | `false` makes the hourly run do nothing |
 | `CONSOLIDATE_DRY_RUN` | `true` | `false` lets it write. Set it after you have read the first log |
-| `CONSOLIDATE_CALENDAR` | `false` | enable verified personal events and reminders on the primary calendar. Dry run still applies |
-| `CONSOLIDATE_CALENDAR_SENDERS` | unset | comma-separated exact email addresses approved for incoming booking confirmations |
+| `CONSOLIDATE_SUGGESTIONS` | `false` | add plausible personal items, including words said to you, and enable follow-ups. Existing installs stay opted out until enabled |
+| `CONSOLIDATE_CALENDAR` | `false` | enable primary Calendar events and reminders. Together with suggestions, allow tentative entries, due reminders and verified corrections |
+| `CONSOLIDATE_CALENDAR_SENDERS` | unset | comma-separated exact email addresses approved for confirmed incoming bookings |
+| `CONSOLIDATE_DRAFTS` | `false` | with suggestions enabled, prepare unsent Gmail drafts for eligible due follow-ups |
 | `CONSOLIDATE_FIREFLIES_SPEAKER` | unset | exact transcript name starting with Nikhil, in the configured Fireflies folder |
 | `CONSOLIDATE_SHEET_INPUTS` | unset | private notes only, e.g. `[{"id":"YOUR_FILE_ID","tab":"Notes","column":"B"}]` |
 | `CONSOLIDATE_PREDICTION_DAY` | unset | optional local date `YYYY_MM_DD` for a prediction-only recheck of older evidence |
@@ -358,33 +426,38 @@ or a Drive folder and point the same way, it adds a row to Learned_Rules, and th
 | `CONSOLIDATE_DAILY_MAX` | `300` | model calls a day |
 | `CONSOLIDATE_BUDGET_MINUTES` | `45` | minutes of consolidator run time a day before runs are skipped |
 | `CONSOLIDATE_WORK_DOMAINS` | `alaska.edu` | mail from these sender domains counts as work (never to Firestore) |
-| `CONSOLIDATE_LEDGER_ID` | the Ledger's id in `Consolidate.gs` | only if the Ledger spreadsheet changes |
+| `CONSOLIDATE_LEDGER_ID` | original Ledger verified by its ID hash | Set privately to the existing spreadsheet ID before upgrading, especially if its name changed. |
 | `CONSOLIDATE_PASTES_DOC_ID` | not set | a fallback id for the Pastes doc (it is found by its name, "Brain Dump Pastes <Mon yyyy>") |
 | kept by the script | | `CONSOLIDATE_LOG_SHEET_ID`, `CONSOLIDATE_CUR_GMAIL`, `CONSOLIDATE_GMAIL_TAIL`, `CONSOLIDATE_CUR_DRIVE`, `CONSOLIDATE_DRIVE_BASELINE`, `CONSOLIDATE_BASE_STARTED`, `CONSOLIDATE_BASE_CUR`, `CONSOLIDATE_USED`, `CONSOLIDATE_CALLS`, `CONSOLIDATE_CORRECTIONS` |
 
 ### Permissions Google will ask for
 
-The current `appsscript.json` includes `https://www.googleapis.com/auth/calendar.events.owned`. Google grants
-access to events on owned calendars even if scheduling is switched off. The script only inserts private entries on
-the primary calendar with scheduling enabled and dry run off. Gmail uses `https://www.googleapis.com/auth/gmail.readonly`: **read your mail, nothing else** (no send,
-label, archive or delete). The others were already there: `drive` (find and read Docs, text files, PDFs and the Brain Dump; add
-" - DONE" to a Brain Dump line), `documents` (the Brain Dump), `spreadsheets` (the Ledger and
-the log sheet), `cloud-platform` (Gemini on Vertex AI and Nikhil's World in Firestore), `script.external_request` (web calls),
-`script.scriptapp` (the hourly trigger) and `devstorage.read_write` (voice memos). Because a scope was added, Google shows the
-permission screen once more the first time you run a function.
+Google asks the project owner to approve the scopes in `appsscript.json` on first use and again after scopes
+are added. **The permissions apply to the whole Apps Script project, even in dry run or with features off.**
 
-Two Google APIs must be on for the Cloud project **nikhils-world**: **Gmail API** and **Google Sheets API** (Cloud console →
+- `https://www.googleapis.com/auth/gmail.readonly` allows reading Gmail, including the original conversation.
+- The new `https://www.googleapis.com/auth/gmail.compose` permission allows the project to manage drafts
+  **and send mail**. NW Inbox only creates and reads back unsent drafts. Its code never sends mail.
+- `https://www.googleapis.com/auth/calendar.events.owned` grants access to events on owned calendars. NW Inbox
+  uses the primary calendar for private entries and the limited corrections described above.
+
+Keep the other scopes for Drive files, Docs, spreadsheets, Vertex AI, Firestore, web requests, triggers,
+voice storage and verification of the signed-in owner's email.
+
+Two Google APIs must be on for the linked Cloud project: **Gmail API** and **Google Sheets API** (Cloud console →
 APIs & Services → Library → search the name → Enable). Enable **Google Calendar API** as well for scheduling. The Docs and Drive APIs are not needed by this file.
 
-### Install steps (about 40 minutes of your time; the minutes are estimates, not measured on the real Apps Script)
+### Install steps (about 40 minutes, estimated)
 
-1. **Paste the files (6 minutes).** In the NW Inbox project at https://script.google.com: click **+** next to Files, choose **Script**,
-   name it `Consolidate`, paste in `tools/inbox/Consolidate.gs`. Open `appsscript.json` (Project Settings → tick "Show appsscript.json
-   manifest file in editor"), replace everything with `tools/inbox/appsscript.json`. Also paste `Code.gs`, `Voice.gs`, `Cloud
-   Bridge.gs`, `Sort.gs` and `Backfill.gs`: `Consolidate.gs` uses their functions. Take them from this branch once the voice fixes
-   (PR 40) are merged into it, or from `main` once both PRs are merged; never an older copy, which would undo the voice fixes.
-   Press Ctrl+S (Cmd+S).
-2. **Turn on two APIs (3 minutes).** Gmail API and Google Sheets API for the project nikhils-world (see above).
+1. **Paste the files (6 minutes).** In the NW Inbox project at https://script.google.com click **+** next to Files,
+   choose **Script**, name it `Consolidate` and paste in `tools/inbox/Consolidate.gs`. Use the matching `Code.gs`,
+   `Voice.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Fireflies.gs`, `Backfill.gs`, `BdSend.gs` and `Delete.gs` from the same version.
+   Show the manifest in Project Settings, paste the matching `appsscript.json`, and press Ctrl+S (Cmd+S). For a running installation
+   follow [Updating an existing NW Inbox project](#updating-an-existing-nw-inbox-project) instead.
+2. **Enable APIs and set up the preview (3 minutes).** Turn on Gmail API, Google Sheets API and Google Calendar
+   API in the linked Cloud project. In Project Settings → Script Properties set `CONSOLIDATE_DRY_RUN=true` first.
+   Set `CONSOLIDATE_LEDGER_ID` to the ID of the existing Ledger spreadsheet, then set `CONSOLIDATE_SUGGESTIONS=true`, `CONSOLIDATE_CALENDAR=true` and `CONSOLIDATE_DRAFTS=true`
+   to preview all three options. Each defaults to `false`. Select optional input sources separately.
 3. **Run `checkConsolidator` (3 minutes).** Pick it in the function dropdown, click **Run**, and allow the permissions (about 2
    minutes of screens). The Execution log lists Gmail, Ledger, Brain Dump, Brain Dump Pastes, Drive and Nikhil's World, each as
    reachable or "NOT REACHABLE" with what to turn on. It writes nothing. Fix anything not reachable and run it again.
@@ -393,20 +466,21 @@ APIs & Services → Library → search the name → Enable). Enable **Google Cal
    finish it and file nothing from Drive until it is done). The Execution log says what it did. Running it twice is safe.
 5. **Run `consolidateNow` once (5 minutes).** This is a dry run: it reads the Brain Dump and Gmail from `CONSOLIDATE_FROM` (it may
    need a few runs to catch up: each stops at 4.5 minutes and carries on). The hourly trigger does the same from now on.
-6. **Read the first log (20 minutes, over the first day).** Open "NW Consolidator log" → Log. Every row says what it would have done in
-   Went_To. Fill **Correct_To** on anything wrong (for example `ignore`, `not mine`, `task`). In a dry run a correction is learned and
+6. **Read the first log (20 minutes, over the first day).** Open "NW Consolidator log" → Log. Check **Went_To** for
+   suggested items, attribution, Calendar times and removals, follow-up dates and draft plans.
+   Fill **Correct_To** on anything wrong (for example `ignore`, `not mine`, `task`). In a dry run a correction is learned and
    the row says `pending`; it is filed when the dry run is switched off. Look at the `check` rows too: those are what it was not sure
    about.
-7. **Switch it on (1 minute).** Project Settings → Script Properties → set `CONSOLIDATE_DRY_RUN` to `false`. The next run files what the
-   dry runs planned (a row you corrected is filed as you corrected it), then carries on with new text. Each filed row becomes
-   `filed` and says where it went.
+7. **Switch it on (1 minute).** In Project Settings → Script Properties turn off any options you don't want.
+   After checking the full queue, set `CONSOLIDATE_DRY_RUN` to `false`. The next run processes pending corrections,
+   previews, due follow-ups and new text. Check **Went_To** for the result and **Status** for any items needing review.
 
 **To switch it off:** delete the hourly trigger (Triggers → `runConsolidator` → delete), or set `CONSOLIDATE_ENABLED` to `false`
 (then the trigger runs and does nothing). To go back to only the log, set `CONSOLIDATE_DRY_RUN` back to `true`. Nothing it filed is
-deleted by switching it off; undo a filed item with Correct_To `ignore`.
+deleted by switching it off. Review existing Calendar entries and Gmail drafts in their respective apps.
 
 What to look for if it goes wrong:
-- "NOT REACHABLE — 403 … Gmail API has not been used": turn on the Gmail API for nikhils-world, then run `checkConsolidator` again.
+- "NOT REACHABLE — 403 … Gmail API has not been used": turn on the Gmail API for the linked project, then run `checkConsolidator` again.
 - "not set up: run setupConsolidator() first" in "NW Inbox log": run `setupConsolidator`.
 - A task you expected is in the check list with "two open tasks could match": the Ledger has two tasks that look alike; fill
   Correct_To with `task` to add it anyway, or comment the right one by hand.
@@ -770,7 +844,8 @@ To turn the new parts off: Script Property `BD_NEW_DOCS` = `false`. To stop the 
 ## Self-completing predictions
 
 A win can also contain a fear. A later entry can answer it even if the reply never repeats the prediction.
-The existing hourly consolidator and voice timer share the same prediction helpers. They use the existing timers. The separate Calendar scope requires Google consent.
+The hourly consolidator and voice timer share prediction helpers. The update also includes Calendar and Gmail
+draft permissions, which require Google consent even if you only use predictions.
 
 ### What gets recorded
 
@@ -779,7 +854,8 @@ The existing hourly consolidator and voice timer share the same prediction helpe
   entries, and the system's own prediction lines stay out. Work items stay out of the app.
 - The consolidator also checks the last seven local days of personal app notes, unlinked joys, wins, Went wrong and practice
   notes. It sends only eligible text to the existing extraction service, up to eight additional requests per run. Gmail and
-  Drive follow their existing filters. Only an owned source can supply a prediction. A message received can supply its outcome.
+  Drive follow their existing filters. Ordinary predictions use your own words. With suggestions enabled, other
+  people's words about you may support a marked suggestion. A message received can supply evidence of an outcome.
 - Each prediction keeps the matching wording. The same app capture or voice recording may contain multiple predictions.
   For older app captures without a named range, the consolidator recovers the ID and time only when the saved delivery
   receipt matches the full block exactly once in the same document and on the same day. A short quote from a longer
@@ -805,23 +881,33 @@ newer changes. Compare the relevant differences first.
 
 1. **Save the existing source and settings privately (2–4 minutes).** Check the current triggers and pending dry-run
    rows. In Project Settings → Script Properties set `CONSOLIDATE_DRY_RUN` to `true`. Record its previous value.
-2. **Update the project (5–10 minutes).** Merge the new Calendar scope into `tools/inbox/appsscript.json`, keeping all
-   other live settings. Apply `Sort.gs`, then `Consolidate.gs`, then `Fireflies.gs`. Save and reopen each file.
+   Keep `CONSOLIDATE_LEDGER_ID`. If missing, copy the existing Ledger ID from the live script into that private
+   property before replacing it. Verify the ID matches the current Ledger. The fallback accepts only the original
+   spreadsheet by its ID hash and original name. It never selects a new spreadsheet by name alone.
+2. **Update the project (5–10 minutes).** Compare the live manifest with `tools/inbox/appsscript.json`. Add any
+   missing scopes, including `https://www.googleapis.com/auth/calendar.events.owned` and the new
+   `https://www.googleapis.com/auth/gmail.compose`. Keep `gmail.readonly` and all other live settings.
+   Apply `Sort.gs`, then `Consolidate.gs`, then `Fireflies.gs` from the same version. Save and reopen each file.
    Keep later live changes, triggers and properties. No setup routine or web-app redeployment is needed.
-3. **Check access (2–5 minutes).** Enable Google Calendar API in the linked project. Set `CONSOLIDATE_CALENDAR=true`
-   for preview. Leave the sender, speaker and column properties unset unless the owner selected those sources.
-   Approve the additional scope as the project owner. Run `checkConsolidator` and confirm the log says dry run. Run `checkVoiceSorting`.
+3. **Check access (2–5 minutes).** Verify that the Gmail, Google Sheets and Google Calendar APIs are enabled.
+   While still in dry run, set **all three** properties to preview the new behavior. Set `CONSOLIDATE_SUGGESTIONS=true`,
+   `CONSOLIDATE_CALENDAR=true` and `CONSOLIDATE_DRAFTS=true`. Leave the sender, speaker and column properties
+   unset unless the owner selected those sources. Run `checkConsolidator` as the project owner and review the
+   [permissions](#permissions-google-will-ask-for), including Gmail's ability to send mail. Confirm the log says
+   dry run. The check reads Gmail and Calendar without creating drafts or appointments. Run `checkVoiceSorting`.
    Do not copy private file IDs or the execution log into a public issue.
-4. **Preview (3–7 minutes).** Run `consolidateNow` once. Review overlapping labels, Ledger actions, Calendar times,
-   reminders, `prediction`, `outcome` and `check` rows in the private
-   NW Consolidator log. Dry runs only update the consolidator's log and state. A mixed voice memo with a prediction
+4. **Preview (3–7 minutes).** Run `consolidateNow` once. In the private NW Consolidator log review suggested
+   items, speakers, overlapping labels, Ledger actions, tentative entries, reminders, Calendar corrections,
+   `follow_up` dates and draft plans, `prediction`, `outcome` and `check` rows. Dry runs only update the
+   consolidator's log and state. A mixed voice memo with a prediction
    stays queued with a preview in the voice log until live filing resumes. Transcription continues independently.
    For a previously scanned day, set `CONSOLIDATE_PREDICTION_DAY` to its local date as `YYYY_MM_DD`. The additional
    pass only considers predictions and outcomes in that day's Brain Dump parts, in up to eight batches per run.
    Use the date of the source, then the later reply date if needed. Remove the property after the preview is complete.
    If the selected day is older than 14 days, keep the property through the first live run to fill that day's existing entries.
-5. **Activate and verify (2–5 minutes).** Check the full queue before setting `CONSOLIDATE_DRY_RUN` to `false`.
-   This enables all pending consolidator work, including unrelated items. Run `consolidateNow` or let the hourly trigger
+5. **Activate and verify (2–5 minutes).** Turn off any options you don't want and check the full queue before setting
+   `CONSOLIDATE_DRY_RUN` to `false`. This enables all pending consolidator work, including unrelated items,
+   due follow-ups and pending Calendar removals. Run `consolidateNow` or let the hourly trigger
    run. After the first change to an existing prediction document, verify the private Drive backup and inspect the
    entry in the app. A second run with unchanged sources should make no additional predictions or outcome lines.
 
