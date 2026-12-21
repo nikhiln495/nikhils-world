@@ -180,20 +180,21 @@ const checks = {
     assert.equal(String(fake.sheets.Ledger[1][0]).toUpperCase(), String(before[1][0]).toUpperCase());
     assert.equal(fake.sheets.Ledger[1][12], before[1][12]);
   },
-  async 'cascade includes tasks'(page, fake) {
+  async 'cascade includes tasks and worries'(page, fake) {
     await click(page, 'Practice');
     await click(page, 'Stuck');
     await page.locator('[data-pr-cascade-open]').click();
     const cascade = page.locator('[data-pr-cascade]');
     await click(cascade, 'Next');
-    assert.match(await cascade.innerText(), /each task on its own line starting with task:/i);
-    await cascade.getByLabel('The cascade').fill('task: water the plants\nI am worried I will forget.\ntask: set a reminder');
+    assert.match(await cascade.innerText(), /new line with task: for a task or worry: for a worry/i);
+    await cascade.getByLabel('The cascade').fill('worry: plants drying out\nI am worried I will forget.\ntask: water the plants\ntask: set a reminder');
     await click(cascade, 'Put it in the Brain Dump');
     await page.waitForFunction(() => window.nwBrainDump.captures().some(c => c.text.includes('task: set a reminder') && c.status === 'sent'));
     const text = fake.doc.paras.map(p => p.text);
+    assert.ok(text.includes('worry: plants drying out'));
     assert.ok(text.some(line => line === 'task: water the plants'));
     assert.ok(text.some(line => line.startsWith('task: set a reminder')));
-    assert.ok(text.some(line => line.includes('I am worried I will forget.')));
+    assert.ok(text.includes('I am worried I will forget.'));
   },
   async 'Google retry on Play'(page) {
     await page.evaluate(() => {
