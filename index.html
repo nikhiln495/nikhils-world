@@ -12592,7 +12592,7 @@ function CascadeScreen({ onLog, onClose }) {
   const park = wrap(async () => {
     const t = text.trim();
     if (t && window.nwBrainDump && window.nwBrainDump.add) {
-      const c = window.nwBrainDump.add(/^\s*task:/im.test(t) ? `Cascade:\n${t}` : `Cascade: ${t}`, 'note:', { cascade: true, happenedAt: (whenPicked ? new Date(whenPicked) : new Date()).toISOString(), day: pLocalISO(whenPicked ? new Date(whenPicked) : new Date()) });
+      const c = window.nwBrainDump.add(t.split('\n').some(line => D_ITEM_PREFIX.test(line)) ? `Cascade:\n${t}` : `Cascade: ${t}`, 'note:', { cascade: true, happenedAt: (whenPicked ? new Date(whenPicked) : new Date()).toISOString(), day: pLocalISO(whenPicked ? new Date(whenPicked) : new Date()) });
       const where = await c.saved;
       if (where === false) { setMsg('Nothing was stored: this device is full. Copy the text somewhere safe.'); return; }
       if (pOnline() && window.nwGoogle && window.nwGoogle.token()) { try { await window.nwBrainDump.sendWaiting(); } catch (_) {} }
@@ -12623,7 +12623,7 @@ function CascadeScreen({ onLog, onClose }) {
       {stage === 'contain' && (
         <div>
           <div style={pLabel}>Contain</div>
-          <div style={{ fontSize: 16, color: PC.text, marginBottom: 8 }}>Write your thoughts, feelings, and what you expect to happen. Put each task on its own line starting with <code>task:</code>.</div>
+          <div style={{ fontSize: 16, color: PC.text, marginBottom: 8 }}>Write your thoughts, feelings, and what you expect to happen. Start a new line with <code>task:</code> for a task or <code>worry:</code> for a worry.</div>
           <textarea aria-label="The cascade" value={text} onChange={e => setText(e.target.value)} rows={4} style={{ width: '100%', fontSize: 16, padding: 10, borderRadius: 8, border: `1px solid ${PC.border}`, background: PC.card, color: PC.text, boxSizing: 'border-box' }} />
           <EntryDateTime value={when} onChange={setWhen} />
           {stepNote(2)}
@@ -14777,7 +14777,8 @@ function NwLedgerSetup({ active }) {
 }
 
 // ── Brain Dump: add to the top of this month's Google Doc, from any tab ──
-const D_TAGS = ['task:', 'note:', 'wins:', 'class:', 'geog:', 'stagecraft:', 'work:', 'life:', 'private:', 'confidential:'];
+const D_ITEM_TAGS = ['task:', 'worry:'];
+const D_TAGS = [...D_ITEM_TAGS, 'note:', 'wins:', 'class:', 'geog:', 'stagecraft:', 'work:', 'life:', 'private:', 'confidential:'];
 const nwDumpTitle = (d = new Date()) => `Brain Dump ${d.toLocaleDateString('en-US', { month: 'short' })} ${d.getFullYear()}`;
 const nwDumpPasteTitle = (d = new Date()) => `Brain Dump Pastes ${d.toLocaleDateString('en-US', { month: 'short' })} ${d.getFullYear()}`;
 // confidential: (Nov 18, research data): never in the database, never in the main Brain Dump, never sent to Claude by the app.
@@ -14799,10 +14800,16 @@ const nwWordsStr = (list) => {
 const nwWordsList = (w) => (!w || w === 'mine' ? ['mine'] : w === 'ai' ? ['ai'] : String(w).split(', ').map(x => (x === 'Nikhil' ? 'mine' : x === 'AI draft' ? 'ai' : x)));
 // Tags (several at once since Nov 20) are kept as one string: "task: wins:".
 const nwTagList = (tag) => String(tag || '').split(/\s+/).filter(Boolean);
+// A capture can have both tags. Use one set of controls, with task first just as in the tag picker.
+const nwDumpItemTag = (tag) => {
+  const tags = nwTagList(tag);
+  return D_ITEM_TAGS.find(t => tags.includes(t));
+};
+const D_ITEM_PREFIX = new RegExp('^\\s*(?:' + D_ITEM_TAGS.join('|') + ')\\s*', 'i');
 const nwDumpSuffix = (d = new Date(), words) => `(from Nikhil's World, ${nwDumpStamp(d)}${nwDumpWho(words)})`;
 // These tags keep one Brain Dump paragraph per typed line (his Nov 9 note). Any other tag, or none, keeps the lines together.
-// Since Nov 17 the stamp goes once, on the last line, not on every line; the tags stay on every line (each task stands alone).
-const D_SPLIT_TAGS = ['task:', 'done:', 'wins:'];
+// Since Nov 17 the stamp goes once, on the last line, not on every line; the tags stay on every line (each item stands alone).
+const D_SPLIT_TAGS = [...D_ITEM_TAGS, 'done:', 'wins:'];
 const D_PASTE_LINES = 12, D_PASTE_CHARS = 1500;
 // A soft line break: a new line inside one paragraph (tested against a Google Doc on Nov 15: it shows as a line break).
 const D_LINE_BREAK = '\u000b';
@@ -14814,7 +14821,7 @@ const D_LINE_BREAK = '\u000b';
 const D_DONE_PHRASE_WORDS = ['get', 'have', 'be', "when I'm"];
 // The tags that can stand in front of a line (Dec 12, Codex review): the Brain Dump tags and the tags the app writes on its own lines. Only these are skipped before a
 // done mark is looked for; "laundry:" is not a tag, so "laundry: Done" is a done task.
-const D_LEAD_TAGS = ['task', 'note', 'done', 'class', 'stagecraft', 'geog', 'work', 'life', 'private', 'wins', 'confidential', 'joy', 'waking', 'predict', 'wrong', 'edit'];
+const D_LEAD_TAGS = [...D_TAGS.map(t => t.slice(0, -1)), 'done', 'joy', 'waking', 'predict', 'wrong', 'edit'];
 const D_LEAD_TAGS_RE = new RegExp('^\\s*(?:(?:' + D_LEAD_TAGS.join('|') + '):\\s*)+', 'i');
 const D_DONE_PHRASE_RE = new RegExp('(?:^|\\s)(?:' + D_DONE_PHRASE_WORDS.map(w => w.replace(/[^\w\s']/g, '\\$&').replace(/\s+/g, '\\s+')).join('|') + ')(?:\\s|$)', 'i');
 // → { head, mark } (the line without its mark, and the mark with the space or punctuation that leads into it), or null.
@@ -14837,8 +14844,8 @@ function nwDoneSplit(line) {
 }
 const nwIsDoneLine = (line) => !!nwDoneSplit(line);
 // What a capture becomes: { paras, paste }.
-//  • task:, done:, wins: — one paragraph per line, each with the tags; the stamp once, after the last line. (A task: capture that is
-//    "All one task" — a pasted block by default — is always one paragraph, the lines kept as soft line breaks, however long: never a paste.)
+//  • task:, worry:, done:, wins: — one paragraph per line with all tags, stamped once on the last line.
+//    A grouped task or worry stays in a single paragraph with soft line breaks, regardless of its length.
 //  • anything else up to 12 lines and 1,500 characters — one paragraph: the tag once, the lines kept (soft line breaks), the stamp once.
 //    A line that starts with a name and a colon ("Corky:", "Me:") is its own line, never joined to another.
 //  • longer — a paste: the full text goes to "Brain Dump Pastes <Mon YYYY>"; the Brain Dump gets one pointer line.
@@ -14849,14 +14856,13 @@ function nwDumpShape(text, tag, d = new Date(), words, cascade = false, one = fa
   // The stamp goes at the end, before a closing done mark (" - DONE" since Dec 2, any mark since Dec 11): the mark is the last thing on the line, the way he types it by
   // hand in the Doc and the way the NW Inbox Consolidator marks a line done (it reads a line ending in DONE as finished).
   // A `wins:` line the app wrote ends in its kind in brackets, "(done)" for the kind Done: that is not a done mark (Dec 12, Wins tab).
-  const winKindEnd = nwTagList(tag).includes('wins:') && !nwTagList(tag).includes('task:') && /\((?:done|handled|progress|relief|prediction|win)\)$/.test(lines[lines.length - 1]);
+  const winKindEnd = nwTagList(tag).includes('wins:') && !nwDumpItemTag(tag) && /\((?:done|handled|progress|relief|prediction|win)\)$/.test(lines[lines.length - 1]);
   const stamped = (body) => { const m = winKindEnd ? null : nwDoneSplit(body); return m ? `${m.head} ${sfx}${m.mark}` : `${body} ${sfx}`; };
-  // `one` (Dec 12, feedback bappsk): a task: capture he marked "All one task" is one paragraph, however many lines or characters it has: it
-  // is never a paste (a paste cannot be changed in the Doc afterwards, so "Each line a task" would be refused).
-  if (one && nwTagList(tag).includes('task:')) return { paras: [stamped(`${t}${lines.join(D_LINE_BREAK)}`)], paste: null };
+  // Keep a grouped block editable in the Doc, even when it exceeds the normal paste limit.
+  if (one && nwDumpItemTag(tag)) return { paras: [stamped(`${t}${lines.join(D_LINE_BREAK)}`)], paste: null };
   if (nwTagList(tag).some(x => D_SPLIT_TAGS.includes(x))) return { paras: lines.map((x, i) => (i === lines.length - 1 ? stamped(`${t}${x}`) : `${t}${x}`)), paste: null };
-  if (cascade && lines.some(x => /^task:/i.test(x))) {
-    const paras = lines.map((line, i) => i === 0 && !/^task:/i.test(line) ? t + line : line);
+  if (cascade && lines.some(x => D_ITEM_PREFIX.test(x))) {
+    const paras = lines.map((line, i) => i === 0 && !D_ITEM_PREFIX.test(line) ? t + line : line);
     paras[paras.length - 1] = stamped(paras[paras.length - 1]);
     return { paras, paste: null };
   }
@@ -15052,7 +15058,7 @@ const nwCapDeviceSet = (list) => { const ok = nwDev.set(NW_DEV.dump, list); nwCa
 // dump from nw?"). A capture waits for the device that made it (`dev`). So that it does not wait for that device to open the app again,
 // the device keeps on each capture of its own that is waiting exactly what it would write: `send: { sig, paras, paste, tz }` (the
 // paragraphs of nwDumpShape for the Brain Dump, the Pastes doc's paragraphs or null, and this device's time zone). `sig` is the
-// capture's words, tag, time, whose words, cascade and "All one task" as one string; a `send` whose `sig` no longer matches is never
+// capture's words, tag, time, whose words, cascade and grouping as one string; a `send` whose `sig` no longer matches is never
 // used. When a capture has waited 5 minutes, the NW Inbox (tools/inbox/BdSend.gs) claims it (`dev` "NW Inbox", `madeOn` this device)
 // and writes it the same way; `send` goes when the capture is sent. A confidential: capture never has one (it never leaves the device).
 const nwCapSendSig = (e) => JSON.stringify([String(e.text || ''), e.tag || '', e.happenedAt || e.at || '', e.words || '', !!e.cascade, nwCapOne(e)]);
@@ -15259,8 +15265,8 @@ const nwCapMine = () => { const me = nwCapMe(); return nwCaptures().filter(c => 
 // paragraphs the app wrote for this capture (Undo writes them back); nothing the app did not write is ever touched.
 // The edit waits on the capture (`docEdit: { from, to, at, dev, status: waiting | sent | not-changed | same, why? }`) until
 // this device is online and signed in to Google. Every edit adds { at, from } to `edits`, and Undo is another edit back.
-// "All one task" (Dec 12, feedback bappsk): a task: capture whose lines are one task (`taskSplit: 'one'`; absent or '' = each line a task).
-const nwCapOne = (c) => !!c && c.taskSplit === 'one' && nwTagList(c.tag).includes('task:');
+// Both tags use the existing taskSplit field. Missing or empty means one item per nonblank line.
+const nwCapOne = (c) => !!c && c.taskSplit === 'one' && !!nwDumpItemTag(c.tag);
 const nwCapShapeParas = (c) => {
   const shape = nwDumpShape(c.text, c.tag, new Date(c.happenedAt || c.at), c.words, c.cascade, nwCapOne(c));
   return { paras: nwCapIsConf(c) && shape.paste ? shape.paste.paras : shape.paras, paste: !nwCapIsConf(c) && !!shape.paste };
@@ -15417,24 +15423,27 @@ function nwDocEditLine(c) {
   if (d.status === 'sent') return d.removed ? `Brain Dump Doc changed too: ${d.removed === 1 ? 'the 1 extra line' : `the ${d.removed} extra lines`} the app had added ${d.removed === 1 ? 'was' : 'were'} removed. Undo puts ${d.removed === 1 ? 'it' : 'them'} back.` : 'Brain Dump Doc changed too.';
   return `The Brain Dump Doc copy was not changed: ${d.why || 'the app could not find what it wrote'}.`;
 }
-// Lines of a capture that are tasks: every line of a task: capture, or the task: lines of a cascade.
-// A capture that is "All one task" has one: the whole text (i is -1: Mark DONE ends the whole text, not one line).
-const nwCapTaskLines = (c) => nwCapOne(c) ? (String(c.text || '').trim() ? [{ line: String(c.text), i: -1 }] : [])
-  : String(c.text || '').split('\n').map((line, i) => ({ line, i }))
-  .filter(({ line }) => line.trim() && (nwTagList(c.tag).includes('task:') || (c.cascade && /^\s*task:/i.test(line))));
+// Mark DONE applies to the whole block (index -1), individual items, or just the tagged lines in a cascade.
+function nwCapItems(c) {
+  const text = String(c.text || '');
+  if (nwCapOne(c)) return text.trim() ? [{ line: text, i: -1 }] : [];
+  const itemTag = nwDumpItemTag(c.tag);
+  return text.split('\n').map((line, i) => ({ line, i }))
+    .filter(({ line }) => line.trim() && (itemTag || (c.cascade && D_ITEM_PREFIX.test(line))));
+}
 // The capture as it is now (follows later saves without reading anything again).
 function useCaptureNow(c) {
   const [now, setNow] = useState(c);
   useEffect(() => { setNow(c); const f = (l) => { const x = l.find(y => y.id === c.id); if (x) setNow(x); }; NWC.subs.add(f); return () => NWC.subs.delete(f); }, [c]);
   return now;
 }
-// Under a capture in the Brain Dump panel and in History: "Mark DONE" on each task line, and what happened to the Doc copy.
+// Under a capture in the Brain Dump panel and in History: "Mark DONE" on each task or worry, and what happened to the Doc copy.
 function NwCapExtras({ capture, tab, onChanged }) {
   const c = useCaptureNow(capture);
   const [busy, wrap] = window.useBusy();
   const [err, setErr] = useState('');
   const [full, setFull] = useState(false);
-  const tasks = nwCapTaskLines(c);
+  const items = nwCapItems(c);
   const mark = (i) => wrap(async () => {
     setErr('');
     const lines = String(c.text).split('\n');
@@ -15446,7 +15455,7 @@ function NwCapExtras({ capture, tab, onChanged }) {
     onChanged && onChanged();
   })();
   const line = nwDocEditLine(c);
-  const open = tasks.filter(t => !nwIsDoneLine(t.line));
+  const open = items.filter(t => !nwIsDoneLine(t.line));
   const long = nwCapLong(c);
   return <div data-nw-cap-extras>
     {long && <div style={{ marginTop: 4 }}>
@@ -15455,7 +15464,7 @@ function NwCapExtras({ capture, tab, onChanged }) {
       {full && <div data-nw-cap-full style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 13, marginTop: 6 }}>{c.text}</div>}
     </div>}
     {open.length > 0 && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
-      {open.map(t => <button key={t.i} style={nwQuickBtn} disabled={busy} onClick={() => mark(t.i)}>{tasks.length > 1 ? `Mark DONE: ${t.line.replace(/^\s*task:\s*/i, '').slice(0, 30)}` : 'Mark DONE'}</button>)}
+      {open.map(t => <button key={t.i} style={nwQuickBtn} disabled={busy} onClick={() => mark(t.i)}>{items.length > 1 ? `Mark DONE: ${t.line.replace(D_ITEM_PREFIX, '').slice(0, 30)}` : 'Mark DONE'}</button>)}
     </div>}
     {line && <div data-nw-doc-edit style={{ fontSize: 12, color: c.docEdit.status === 'sent' ? '#86efac' : '#fbbf24', marginTop: 4 }}>{line}</div>}
     {err && <div role="alert" style={{ fontSize: 12, color: '#fca5a5' }}>{err}</div>}
@@ -15586,19 +15595,19 @@ function DumpWhose({ words, setWords }) {
   );
 }
 
-// How many tasks a task: capture is, before it is saved and after (Dec 12, feedback bappsk): "3 tasks" or "1 task", and a one-tap switch
-// between "Each line a task" (typed lines) and "All one task" (a pasted block, like texts from a group chat). Only for a task: capture
-// of two or more lines. The count is just the lines or 1: nothing is guessed.
-const nwTaskLineCount = (text) => String(text || '').split('\n').filter(l => l.trim()).length;
+// Typed lists start as separate items. A multiline paste starts as a single task or worry.
+const nwDumpLineCount = (text) => String(text || '').split('\n').filter(l => l.trim()).length;
 function DumpSplit({ tag, text, one, setOne }) {
-  const n = nwTaskLineCount(text);
-  if (!nwTagList(tag).includes('task:') || n < 2) return null;
+  const itemTag = nwDumpItemTag(tag);
+  const n = nwDumpLineCount(text);
+  if (!itemTag || n < 2) return null;
+  const [singular, plural] = itemTag === 'worry:' ? ['worry', 'worries'] : ['task', 'tasks'];
   const count = one ? 1 : n;
   const b = (label, on, pick) => <button aria-pressed={on} onClick={() => setOne(pick)} style={{ ...nwQuickBtn, minHeight: 32, padding: '4px 8px', ...(on ? nwQuickBtnOn : {}) }}>{label}</button>;
-  return <div data-nw-dump-split role="group" aria-label="How many tasks" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginTop: 6 }}>
-    <span data-nw-dump-count style={{ fontSize: 13, fontWeight: 700 }}>{count} {count === 1 ? 'task' : 'tasks'}</span>
-    {b('Each line a task', !one, false)}
-    {b('All one task', !!one, true)}
+  return <div data-nw-dump-split role="group" aria-label={`How many ${plural}`} style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginTop: 6 }}>
+    <span data-nw-dump-count style={{ fontSize: 13, fontWeight: 700 }}>{count} {count === 1 ? singular : plural}</span>
+    {b(`Each line a ${singular}`, !one, false)}
+    {b(`All one ${singular}`, !!one, true)}
   </div>;
 }
 function DumpEdit({ capture, tab, onClose }) {
@@ -15945,7 +15954,7 @@ function VoiceRecovery({onDraft,canDraft}){
 function DumpPanel({ tab, onDone }) {
   const [voiceOpen,setVoiceOpen]=useState(false);
   const [text, setText, clearText] = useDeviceDraft('dump-text', '');
-  // 'one' | 'lines' | '': how a task: capture of several lines is read. A pasted block of several lines sets 'one'; typed lines stay one each.
+  // 'one' | 'lines' | '': how a multiline task or worry is read. A pasted block of several lines sets 'one'; typed lines stay one each.
   const [splitPick, setSplitPick, clearSplitPick] = useDeviceDraft('dump-split', '');
   useEffect(() => { if (!text.trim() && splitPick) clearSplitPick(); }, [text]);
   const [whenPicked, setWhen, clearWhen] = useDeviceDraft('dump-when', '');
@@ -15969,7 +15978,7 @@ function DumpPanel({ tab, onDone }) {
     if (!when || !nwDumpParas(text, tag).length) return;
     setMsg('');
     const date = whenPicked ? new Date(whenPicked) : new Date();
-    const one = splitPick === 'one' && nwTagList(tag).includes('task:') && nwTaskLineCount(text) > 1;
+    const one = splitPick === 'one' && nwDumpItemTag(tag) && nwDumpLineCount(text) > 1;
     const c = window.nwBrainDump.add(text, tag, { ...(words && words !== 'mine' ? { words } : {}), ...(one ? { taskSplit: 'one' } : {}), happenedAt: date.toISOString(), day: pLocalISO(date) });
     const where = await c.saved;
     if (where) { clearText(); clearSplitPick(); clearWhen(); setTags([]); setWordsSel(['mine']); setLastSent(c.text.split('\n')[0]); }
@@ -16820,7 +16829,7 @@ function WhatNow({ todayLog, onLog, feedbackWords, recordWhen }) {
               <summary style={{ fontSize: 14, color: PC.muted, cursor: 'pointer' }}>Parked worries ({res.parked.length}) · not tasks</summary>
               {res.parked.map((p, i) => (
                 <div key={i} style={{ fontSize: 14, color: PC.text, padding: '6px 0', borderBottom: `1px solid ${PC.border}` }}>
-                  {p} <button data-pr-now-park style={pBtn('ghost', { minHeight: 32, padding: '2px 8px', fontSize: 12 })} disabled={busy2} onClick={() => nwThreePark(p, setMsg)}>Park</button> <button style={pBtn('ghost', { minHeight: 32, padding: '2px 8px', fontSize: 12 })} disabled={busy2} onClick={() => toDump(p, 'note:')}>To Brain Dump</button>
+                  {p} <button data-pr-now-park style={pBtn('ghost', { minHeight: 32, padding: '2px 8px', fontSize: 12 })} disabled={busy2} onClick={() => nwThreePark(p, setMsg)}>Park</button> <button style={pBtn('ghost', { minHeight: 32, padding: '2px 8px', fontSize: 12 })} disabled={busy2} onClick={() => toDump(p, 'worry:')}>To Brain Dump</button>
                 </div>
               ))}
             </details>

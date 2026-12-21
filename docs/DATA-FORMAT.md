@@ -361,7 +361,7 @@ Fields added (all optional):
 - `send: { sig, paras, paste?, tz }`, set by the app on every save of a capture that is still `device`, refreshed when the capture
   changes. `paras` are the exact paragraphs the app would write (`nwDumpShape`, stamp included); `paste` is an array containing a
   long capture's heading and full text for the Pastes doc; `tz` is the device's time zone. `sig` is
-  `JSON.stringify([text, tag || '', happenedAt || at || '', words || '', !!cascade, taskSplit === 'one' && tag has 'task:'])`; when
+  `JSON.stringify([text, tag || '', happenedAt || at || '', words || '', !!cascade, taskSplit === 'one' && (tag has 'task:' or 'worry:')])`; when
   it no longer matches the capture (it was edited on a device with an older app), the NW Inbox does not use `send`.
 - `madeOn`: the device that made it, kept when the NW Inbox claims it (`dev` becomes `"NW Inbox"`, `claimedAt` the time). If the
   claim cannot finish, or the capture changes after it, `dev` goes back to `madeOn`.
@@ -412,7 +412,7 @@ resumes on a later run.
 ### Editing a sent capture (Nov 30, 2026)
 
 Fields added (all optional): `sentParas` (the exact paragraphs the app wrote, set when it is sent, or on the first edit of a
-capture sent before this), `sentDoc: { id, title }` (the Doc it went to), `edits: [{ at, from: { text, tag, words,
+capture sent before this), `sentDoc: { id, title }` (the Doc it went to), `edits: [{ at, from: { text, tag, words, taskSplit?,
 happenedAt?, day? } }]` (one per edit, what it said before; Undo is one more edit back) and `docEdit: { from, to, at, dev,
 status, why?, doneAt? }`. `status`: `waiting` (to be sent by the device `dev`, at its next online sign-in), `sent` (the Doc
 now says `to`, and `sentParas` is `to`), `not-changed` (left alone; `why` says why), `same` (nothing to change).
@@ -425,7 +425,7 @@ range starts at the newline before the first one so the Doc's last paragraph sta
 (the edit's line in the app says so). Undo is the next edit, which adds the lines back after the last one, so the Doc reads as before.
 A capture edited to no text at all is `not-changed`. Nothing else in the Doc is touched. **Deleting a whole capture** does not remove its
 Doc line (`NW_DOC_LINE_STAYS`). A paste is not changed in either Doc. Mark DONE appends
-` - DONE` to that line of the text (task: captures, and task: lines of a cascade). In the Doc, a line whose text ends in
+` - DONE` to that line of the text (tasks, worries and their tagged lines in a cascade). In the Doc, a line whose text ends in
 ` - DONE` gets its stamp before the DONE (`task: buy oat milk (from Nikhil's World, 1:18 PM) - DONE`), so DONE is the
 last thing on the line, as he types it and as the NW Inbox Consolidator writes it.
 
@@ -433,7 +433,7 @@ last thing on the line, as he types it and as the NW Inbox Consolidator writes i
 
 Reading a done mark is **case-insensitive and needs no dash**; the app still writes ` - DONE`. This is the rule for the app
 (`nwIsDoneLine`, `nwDoneSplit`, the stamp placement, Mark DONE, the Ledger match) and for NW Inbox (`Consolidate.gs`, `BdSend.gs`),
-which keep their own copy. A line is done when, after any tags at the start (only real tags: `task:`, `note:`, `done:`, `class:`, `stagecraft:`, `geog:`, `work:`, `life:`, `private:`, `wins:`, `confidential:`, and the app's own line tags `joy:`, `waking:`, `predict:`, `wrong:`, `edit:`; any other word and a colon, as in `laundry: Done`, is the task's own text), it has a non-empty head and then one of
+which keep their own copy. A line is done when, after any tags at the start (only real tags: `task:`, `worry:`, `note:`, `done:`, `class:`, `stagecraft:`, `geog:`, `work:`, `life:`, `private:`, `wins:`, `confidential:`, and the app's own line tags `joy:`, `waking:`, `predict:`, `wrong:`, `edit:`; any other word and a colon, as in `laundry: Done`, is the task's own text), it has a non-empty head and then one of
 these at its very end (a trailing `.` or `!` is allowed after a word mark):
 
 1. a check mark: `✓ ✔ ✅ ☑` (with or without the variation selector), after the head or joined to it;
@@ -458,14 +458,22 @@ The stamp goes before the mark (`<head> (from Nikhil's World, 1:18 PM)<mark as t
 `window.nwBrainDump.isDoneLine(line)` and `window.nwBrainDump.doneSplit(line)` (`{ head, mark }` or `null`) are exposed for tests;
 `scripts/dec12-test.js` (4a to 4c) holds these cases.
 
-### Task captures: one task or one per line (Dec 12, 2026, feedback bappsk)
+### Tasks and worries in Brain Dump
 
-A `task:` capture with two or more lines is one paragraph per line by default (typed lists), and **a pasted block defaults to one task**.
-Before saving, the Dump panel shows the count (`3 tasks` / `1 task`) with a switch: **Each line a task** / **All one task**. No AI counts.
-The choice is stored on the capture as `taskSplit: "one"` (absent or `""` = each line a task); the same switch is in the capture's edit, and
-changing it works like any edit (Doc paragraphs found by exact text, then replaced, added or, since Dec 12, removed). A one-task capture is
-sent as one task, **however many lines or characters it has (never a paste, so it can always be changed in the Doc later)**: lines joined by the soft line break, one stamp at the end; Mark DONE adds ` - DONE` to the whole text. Other tags
-(`done:`, `wins:`) still split by line.
+The `task:` and `worry:` tags share the same controls in Brain Dump and History. Each nonblank typed line starts as a
+separate item. A multiline paste starts as one item. For example, two typed worries show **2 worries** and the choices
+**Each line a worry** and **All one worry**. The count and grouping can be changed before sending or when editing.
+With both tags selected, the capture keeps `task: worry:` and shows one set of task controls. Sending a parked worry
+from What now? uses `worry:`. The tag alone does not add anything directly to the Ledger.
+
+Both tags use `taskSplit: "one"` for a grouped capture. An absent or empty value means one item per line. Separate items
+repeat all tags on each paragraph, with one stamp on the last paragraph. Mark DONE applies to the selected line.
+A grouped capture stays in one editable paragraph with soft breaks, even beyond the normal paste limit. It has one
+stamp and one Mark DONE button. Editing the grouping and Undo use the same Doc updates as text edits. The `done:`
+and `wins:` tags alone still split by line.
+
+The app and `tools/inbox/BdSend.gs` both check the grouping in the send signature. The separate NW Inbox Apps Script
+needs the updated `nwiBdsSig_` for automatic pickup of grouped worries. Until then, the originating app can send them.
 
 **Paste links (Nov 30, 2026).** A paste sent from now on starts in the Pastes doc with its own heading (`paste (from
 Nikhil's World, <time>)`, Heading 3), and its pointer line in the Brain Dump is a link to that heading
@@ -1120,9 +1128,9 @@ paths still stamp `u` when a changed entry is written.
   can also carry `myNote` (his note, added or changed from its edit form; a joy or Went wrong edit keeps the old value in
   `edits`). `pause-contain-return` reps can carry `stepNotes` (1 Pause, 2 Contain, 3 the gesture, 4 Return).
 - `dump:captures:<YYYY_MM>` and the device-only capture queue use `happenedAt` for display and
-  the Brain Dump time stamp. A capture with `cascade: true` keeps mixed notes and tasks together
-  in the app and supplies each `task:` line as a separate paragraph when sent. Since Nov 30, 2026 an edit
-  of an already-sent capture (Edit, or Mark DONE on a task line) also changes its paragraphs in the Google
+  the Brain Dump time stamp. A capture with `cascade: true` keeps mixed notes, tasks and worries together
+  in the app and supplies each `task:` or `worry:` line as a separate paragraph when sent. Since Nov 30, 2026 an edit
+  of an already-sent capture (Edit, or Mark DONE on a task or worry line) also changes its paragraphs in the Google
   Doc; see "Editing a sent capture" under Brain Dump captures. (Before that, the Doc copy stayed as written.)
 - `creative-log-v2`, `creative-log` and `creative-catch` keep `date` as the stored entry stamp.
   `transition-log`, Kaizen Ta-da items and Fuel meals can carry `happenedAt` on the entry.

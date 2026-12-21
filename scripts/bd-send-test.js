@@ -180,7 +180,7 @@ function withDocsApi(env) {
 }
 
 // What index.html's nwCapSendSig gives (the same string as BdSend.gs's nwiBdsSig_).
-const sigOf = (c) => JSON.stringify([String(c.text || ''), c.tag || '', c.happenedAt || c.at || '', c.words || '', !!c.cascade, c.taskSplit === 'one' && String(c.tag || '').split(/\s+/).includes('task:')]);
+const sigOf = (c) => JSON.stringify([String(c.text || ''), c.tag || '', c.happenedAt || c.at || '', c.words || '', !!c.cascade, c.taskSplit === 'one' && String(c.tag || '').split(/\s+/).some(t => t === 'task:' || t === 'worry:')]);
 const APP_AT = '2026-11-29T22:10:00.000Z'; // Sun Nov 29, 1:10 PM in Anchorage: 20 minutes before NOW
 const appCap = (o = {}) => {
   const c = Object.assign({ id: 'd_app9', at: APP_AT, happenedAt: APP_AT, u: Date.parse(APP_AT), text: 'TEST saved on the phone', tag: 'note:', status: 'device', dev: 'iPhone Safari k3f9' }, o);
@@ -214,6 +214,17 @@ function partApp() {
     const before = JSON.stringify(env.bdTexts());
     send(env);
     ok(JSON.stringify(env.bdTexts()) === before, 'running again adds nothing');
+  }
+  {
+    const c = appCap({ text: 'TEST rain\nTEST traffic', tag: 'worry: life:', taskSplit: 'one' });
+    const line = "worry: life: TEST rain\u000bTEST traffic (from Nikhil's World, 1:10 PM)";
+    c.send.paras = [line];
+    const stale = { ...c, id: 'd_split', taskSplit: '' };
+    const env = appEnv([c, stale]);
+    send(env);
+    ok(env.bdTexts().filter(x => x === line).length === 1 && caps(env).find(x => x.id === c.id).status === 'sent',
+      'NW Inbox sends a grouped worry as one paragraph');
+    ok(caps(env).find(x => x.id === stale.id).status === 'device', 'a change to per-line worries invalidates the grouped send');
   }
   {
     console.log('\n[40b. Its device wrote the line a moment before: not written twice]');

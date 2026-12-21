@@ -147,7 +147,7 @@ function nwiBdsWrite_(doc, c, para) {
 // A capture saved in the app waits for its own device (`dev`), which sends it the moment it can. Since Dec 18 the app also keeps, on
 // each capture it is waiting to send, exactly what it would write (`send`, made by index.html's nwCapSendPrep):
 //   send: { sig, paras: [paragraphs for the Brain Dump], paste: [paragraphs for the Pastes doc] | null, tz: the device's time zone }
-// `sig` is the capture's text, tag, time, words, cascade and "All one task" as one JSON string, so a `send` made before an edit is never
+// `sig` is the capture's text, tag, time, words, cascade and grouping as one JSON string, so a `send` made before an edit is never
 // used. When a capture has waited BD_APP_WAIT_MINUTES (5) since it last changed, the NW Inbox sends it, the way the app does
 // (nwDumpSendWaiting and nwDumpPlan in index.html), through the Google Docs API with the same requests:
 //   1. claims it: `dev` becomes "NW Inbox" and `madeOn` keeps the device that made it. The conditional write also pins `delivery`:
@@ -168,7 +168,7 @@ var NWI_BDS_APP_WAIT_MIN = 5;
 // The same string as index.html's nwCapSendSig.
 function nwiBdsSig_(c) {
   var tags = String(c.tag || '').split(/\s+/).filter(Boolean);
-  return JSON.stringify([String(c.text || ''), c.tag || '', c.happenedAt || c.at || '', c.words || '', !!c.cascade, c.taskSplit === 'one' && tags.indexOf('task:') >= 0]);
+  return JSON.stringify([String(c.text || ''), c.tag || '', c.happenedAt || c.at || '', c.words || '', !!c.cascade, c.taskSplit === 'one' && (tags.indexOf('task:') >= 0 || tags.indexOf('worry:') >= 0)]);
 }
 // 'send' (it has a current `send`), 'look' (no usable `send`: only checked for being in the doc already), or '' (not now).
 function nwiBdsAppWaiting_(c, now) {

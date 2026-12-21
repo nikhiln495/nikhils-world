@@ -455,6 +455,52 @@ const checks = {
     await finish(ctx, '2d');
   },
 
+  async '2e worry lines: split, paste, edit, Mark DONE and Undo'() {
+    console.log('\n[2e. Worries use the task controls and keep their own tag in the Doc]');
+    const fake = fakeWith([{ text: 'Monday, Nov 30, 2026', style: 'HEADING_1' }]);
+    const ctx = await openPage({ now: NOW, fakeFirestore: seedCaps([]), token: true, google: fake.handler });
+    const { page } = ctx;
+    try {
+      await page.locator('[data-nw-quick="dump"]').click();
+      const box = page.getByLabel('Brain Dump text');
+      const split = page.getByRole('group', { name: 'How many worries' });
+      const row = page.locator('[data-nw-capture]').filter({ hasText: 'TEST rain' });
+      const block = 'TEST rain\nTEST traffic';
+      await btn(page, 'worry:').click();
+      await box.fill(block);
+      ok(/2 worries/.test(await split.innerText()) && await btn(split, 'Each line a worry').getAttribute('aria-pressed') === 'true', 'typed lines default to two worries');
+      await btn(page, 'task:').click();
+      ok(await page.locator('[data-nw-dump-split]').count() === 1 && await btn(page, 'Each line a task').count() === 1, 'both tags share one set of controls');
+      await btn(page, 'task:').click();
+      await box.fill('');
+      await page.evaluate(t => navigator.clipboard.writeText(t), block);
+      await page.keyboard.press('ControlOrMeta+V');
+      ok(/1 worry\b/.test(await split.innerText()) && await btn(split, 'All one worry').getAttribute('aria-pressed') === 'true', 'a paste defaults to one worry');
+      await btn(page, 'Send').click();
+      await row.filter({ hasText: /^sent/ }).waitFor();
+      const c = (await cloud(page, 'dump_captures_2026_11')).entries[0];
+      ok(c.tag === 'worry:' && c.taskSplit === 'one' && c.text === block, 'the saved worry retains its grouping');
+      ok(docTexts(fake).length === 2 && docTexts(fake)[1].startsWith('worry: TEST rain' + VT + 'TEST traffic (from ') && await btn(row, 'Mark DONE').count() === 1, 'one paragraph and one Mark DONE button');
+      await btn(row, 'Edit').click();
+      await btn(split, 'Each line a worry').click();
+      await btn(row, 'Save edit').click();
+      const first = btn(row, 'Mark DONE: TEST rain');
+      await first.waitFor();
+      const lines = docTexts(fake);
+      ok(lines.length === 3 && lines[1] === 'worry: TEST rain' && lines[2].startsWith('worry: TEST traffic (from '), 'editing splits the Doc and stamps only the last line');
+      await first.click();
+      const bar = page.locator('[data-nw-savedbar]');
+      await first.waitFor({ state: 'hidden' });
+      await row.locator('[data-nw-doc-edit]').filter({ hasText: 'Doc changed too' }).waitFor();
+      ok(docTexts(fake)[1] === 'worry: TEST rain - DONE' && docTexts(fake)[2] === lines[2], 'Mark DONE changes only the selected worry');
+      await wait(page, 800); // The Saved bar ignores taps for its first 500 ms.
+      await btn(bar, 'Undo').click();
+      await first.waitFor();
+      await bar.filter({ hasText: 'Removed' }).waitFor();
+      ok(JSON.stringify(docTexts(fake)) === JSON.stringify(lines) && forbidden(fake) === 0, 'Undo restores both worry lines in the Doc');
+    } finally { await finish(ctx, '2e'); }
+  },
+
   // ───────── Item 5: waking entries (feedback 5v9gbh) ─────────
   async '5a waking: the whole routine on "What did you do?"'() {
     console.log("\n[5a. 5v9gbh (a): from a step screen, \"What did you do?\" lists the whole routine, the same list History shows, plus the app's own steps]");

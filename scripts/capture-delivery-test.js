@@ -8,9 +8,9 @@ const G = require('./google-fake');
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 const cut = (a, b) => { const start = html.indexOf(a), end = html.indexOf(b, start); assert(start >= 0 && end > start, a); return html.slice(start, end); };
 const source = [
-  cut('const D_TAGS =', '// Brain Dump captures (Nov 15)'),
+  cut('const D_ITEM_TAGS =', '// Brain Dump captures (Nov 15)'),
   cut('const nwCapKey =', '// ── Editing a capture that is already'),
-  cut('const nwCapOne =', '// Lines of a capture that are tasks:'),
+  cut('const nwCapOne =', '// The capture as it is now'),
   cut('let nwDumpSending =', 'window.nwBrainDump ='),
 ].join('\n');
 const mergeSource = cut('const hasId =', 'const mergerOf =');
@@ -71,6 +71,18 @@ function setup(options = {}) {
 let passes = 0;
 async function test(name, run) { await run(); passes++; console.log('  ✓ ' + name); }
 async function main() {
+  await test('only tagged cascade lines get completion buttons, and mixed tags preserve done marks', async () => {
+    const t = setup();
+    const cap = { text: 'Cascade:\n  Worry: TEST rain\nTEST note\ntask: TEST check forecast', tag: 'note:', cascade: true };
+    assert.deepEqual(copy(t.call('nwCapItems(cap).map(item => item.i)', { cap })), [1, 3]);
+    assert.deepEqual(copy(t.call('nwCapShapeParas(cap).paras.slice(0, 3)')), ['note: Cascade:', 'Worry: TEST rain', 'TEST note']);
+    assert.equal(t.call("nwIsDoneLine('worry: done')"), false);
+    assert.equal(t.call("nwIsDoneLine('worry: get it done')"), false);
+    const lines = t.call("nwDumpShape(input, 'worry: wins:').paras", { input: 'TEST one\n\nTEST two (done)' });
+    assert.equal(lines.length, 2);
+    assert.equal(lines[0], 'worry: wins: TEST one');
+    assert.match(lines[1], /^worry: wins: TEST two \(from .+\) \(done\)$/);
+  });
   await test('distinct dated captures with identical words/time are both sent, and an edit changes only its marked capture', async () => {
     const t = setup();
     const first = await t.add('TEST water the plants', { happenedAt: '2026-12-18T10:00:00Z', day: '2026-12-18' });
