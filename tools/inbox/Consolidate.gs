@@ -997,7 +997,7 @@ function nwcLineTitle_(text) {
 // mode 'run': a fresh item; 'replay': a dry-run plan now that the dry run is off; 'corrected': Nikhil named its kind (his word is the bar).
 function nwcSupplementCurrent_(u, it) {
   if (u.otherChat) return nwcOtherChatCurrent_(u, it);
-  if (u.srcKey === 'voice') return nwiVoiceReplayCurrent_(u) && nwiVoiceAllows_(u, it.kind) && nwiVoiceEvidence_(u, it);
+  if (u.srcKey === 'voice') return nwiVoiceReplayCurrent_(u) && nwiVoiceAllows_(u, it.kind, it) && nwiVoiceEvidence_(u, it);
   if (u.srcKey === 'sheet') return nwcSheetCurrent_(u);
   if (u.srcKey === 'fireflies') return nwcFirefliesCurrent_(u);
   return true;
@@ -1626,7 +1626,7 @@ function nwcAgendaCorrectionCues_(u, items) {
       return it.kind === 'calendar_correction' && nwcNorm_(it.quote) === nwcNorm_(cue.quote);
     })) return;
     var it = nwcNormItem_({ kind: 'calendar_correction', quote: cue.quote, title: cue.title, confidence: 1, speaker_role: 'mine', about: 'me' });
-    if (u.srcKey !== 'voice' || (nwiVoiceAllows_(u, it.kind) && nwiVoiceEvidence_(u, it))) found.push(it);
+    if (u.srcKey !== 'voice' || (nwiVoiceAllows_(u, it.kind, it) && nwiVoiceEvidence_(u, it))) found.push(it);
   });
   return found;
 }
@@ -3085,7 +3085,7 @@ function nwcHandleUnit_(u) {
   }
   items = items.filter(function (it) {
     return it.kind && (nwcSuggestions_() || !/^(calendar_correction|follow_up)$/.test(it.kind)) && nwcAppAllows_(u, it.kind) &&
-      (u.srcKey !== 'voice' || (nwiVoiceAllows_(u, it.kind) && nwiVoiceEvidence_(u, it)));
+      (u.srcKey !== 'voice' || (nwiVoiceAllows_(u, it.kind, it) && nwiVoiceEvidence_(u, it)));
   });
   if (items.some(function (it) { return it.kind !== 'no_action'; }))
     items = items.filter(function (it) { return it.kind !== 'no_action'; });

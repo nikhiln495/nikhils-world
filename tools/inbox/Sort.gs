@@ -693,9 +693,7 @@ function nwiSortOne_(key, it, manual, strict) {
 }
 
 // ── Additional voice categories. The sorter and consolidator run under the same script lock. ──
-// Dec 21, 2026: outcome too, for later updates on a prediction that already has its first outcome (first outcomes stay with the
-// voice sorter above; the consolidator lists only predictions with an outcome for a voice memo).
-var NWI_VOICE_EXTRA = ['task', 'task_update', 'done', 'worry', 'challenge', 'win', 'event', 'reminder', 'note', 'calendar_correction', 'follow_up', 'outcome'];
+var NWI_VOICE_EXTRA = ['task', 'task_update', 'done', 'worry', 'challenge', 'win', 'event', 'reminder', 'note', 'calendar_correction', 'follow_up'];
 var NWI_VOICE_CHECK = NWI_VOICE_EXTRA.filter(function (k) { return k !== 'calendar_correction' && k !== 'follow_up'; })
   .concat(['joy', 'prediction', 'outcome', 'went_wrong', 'rep']);
 function nwiVoiceReviewEnabled_() {
@@ -703,10 +701,19 @@ function nwiVoiceReviewEnabled_() {
   var enabled = typeof nwcSuggestions_ === 'function' && nwcSuggestions_;
   return !!(typeof NWC_VOICE_REVIEW !== 'undefined' && NWC_VOICE_REVIEW && enabled && enabled());
 }
-function nwiVoiceAllows_(u, kind) {
+function nwiVoiceAllows_(u, kind, it) {
   if (!u.voiceOrigin) return false;
   if (u.reviewOnly) return !u.own && !!u.speaker && NWI_VOICE_CHECK.indexOf(kind) >= 0;
+  if (kind === 'outcome') return !!u.own && !u.speaker && !!it && nwiVoiceLater_(u, it);
   return !!u.own && !u.speaker && NWI_VOICE_EXTRA.indexOf(kind) >= 0;
+}
+// Dec 21, 2026: in his own memo, an outcome counts here only as later news for a prediction that already has its first outcome
+// (an update, nwiPredUpdate_). First outcomes stay with the voice sorter above.
+function nwiVoiceLater_(u, it) {
+  var ids = (it.prediction_ids || []).filter(function (x, i, a) { return a.indexOf(x) === i; });
+  var open = typeof nwcOpenPredictions_ === 'function' && nwcOpenPredictions_; // Consolidate.gs may be pasted after this file
+  if (ids.length !== 1 || !open) return false;
+  return open(u.when, '').some(function (w) { return w.id === ids[0]; });
 }
 function nwiVoiceEvidence_(u, it) {
   var compact = function (s) { return String(s || '').replace(/\s+/g, ' ').trim(); };
@@ -896,7 +903,7 @@ function nwiConsolidateVoice_() {
         link: '', when: when, text: piece.text, head: g.text, work: false, openLines: [], logEmpty: false,
         voiceOrigin: Object.assign({ piece: j }, o), voiceEarlier: g.earlier, currentAgendaText: g.text,
         desc: g.speaker ? 'voice memo, speaker ' + g.speaker + '. Suggest categories for review only. These words may be addressed to Nikhil or have an uncertain speaker. Do not attribute them to him.' :
-          'his own words in a voice memo. Return only these additional categories: ' + NWI_VOICE_EXTRA.join(', ') };
+          'his own words in a voice memo. Return only these additional categories: ' + NWI_VOICE_EXTRA.join(', ') + ', and outcome only for later news on an open prediction that already has an outcome' };
       if (!nwcHandleUnit_(u)) return;
       nwcFlush_();
       var last = j + 1 === body.pieces.length;
