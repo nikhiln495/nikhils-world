@@ -709,7 +709,7 @@ const checks = {
     const shown = async () => (await page.locator('[data-nw-win]').allInnerTexts()).map(t => (t.match(/TEST[^\n]*/) || [''])[0]).filter(Boolean);
     const kindBar = page.locator('[data-nw-wins-kinds]'), srcBar = page.locator('[data-nw-wins-sources]');
     ok((await kindBar.locator('button').allInnerTexts()).join('|') === "All kinds|Joy|Done|Handled well|Progress|Relief|Didn't come true|Win", 'kind filter lists every kind');
-    ok((await srcBar.locator('button').allInnerTexts()).join('|') === 'All sources|app|voice|Brain Dump|mail|Drive|chat', 'source filter lists every source');
+    ok((await srcBar.locator('button').allInnerTexts()).join('|') === 'All sources|app|voice|Brain Dump|mail|Drive|chat|Fireflies|Sheet', 'source filter lists every source');
     await btn(kindBar, 'Handled well').click();
     ok((await shown()).join('|') === 'TEST stayed calm in the call', 'kind: Handled well → one entry');
     await btn(kindBar, 'Joy').click();
@@ -725,6 +725,24 @@ const checks = {
     await btn(srcBar, 'All sources').click();
     ok((await shown()).length === 5 && await page.locator('[data-nw-win]').count() === 6, 'All sources → everything again');
     await finish(ctx, '3b');
+  },
+
+  async '3b optional input filters'() {
+    const seed = seedWins();
+    const inputs = [['fireflies', 'Fireflies'], ['sheet', 'Sheet']];
+    const extra = inputs.map(([source, name]) => ({
+      id: 'input_' + source, source, what: 'TEST from ' + name, win: true,
+      at: '2026-12-12T17:58:00Z', time: '08:58',
+    }));
+    seed.practice_joy_2026_12.value = JSON.stringify({ ...JOY12, entries: [...JOY12.entries, ...extra] });
+    const ctx = await openWins({ seed }), { page } = ctx;
+    for (const [, name] of inputs) {
+      await btn(page.locator('[data-nw-wins-sources]'), name).click();
+      const rows = page.locator('[data-nw-win]');
+      ok(await rows.count() === 1 && (await rows.innerText()).includes('TEST from ' + name),
+        name + ' filters to the matching entry');
+    }
+    await finish(ctx, '3b optional sources');
   },
 
   async '3g wins: overlapping categories and a challenge on its own'() {
