@@ -181,9 +181,13 @@ Every entry the app records can be edited later, including the date and time it 
   on every object, nullable as `anyOf` with null, no `minimum`/`maximum`/`minLength`/`maxLength`, `minItems` only 0 or 1, no
   property that asks for reasoning. A non-200 from the proxy shows the API's own message (`pProxyError`). The harness fails if
   `index.html` ever sends a forced tool choice.
-- **Google Calendar is read only and device only** (`__nw_cal_token`, `__nw_cal_cache`; titles can hold other people's names).
+- **The web app's Google Calendar access is read only and device only** (`__nw_cal_token`, `__nw_cal_cache`; titles can hold other people's names).
   Calendar items are givens: the day's three are chosen around them, and Claude is told they are fixed. Work events go to
-  Claude as "Work event, busy" with times only.
+  Claude as "Work event, busy" with times only. The separate NW Inbox Apps Script has an opt-in Calendar writer.
+  Limit it to private entries on the owner's primary calendar. Only an explicit owner correction may retract an
+  unmodified entry created by Inbox, after verification and backup. Never invite guests, notify others, edit existing
+  events or copy Calendar data to app storage. Gmail writes are limited to creating unsent drafts when enabled.
+  Never send mail from these automations. See docs/INBOX-SETUP.md.
 - **Today's three** (`practice:three:<YYYY_MM>`, `practice:three-start`; shape in `docs/DATA-FORMAT.md`). Every other tab that
   adds to the one-line context for Claude does it through `pContextLine`, which now includes the three (a Ledger step is not
   named there, because that line is saved with the answer).

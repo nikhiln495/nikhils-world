@@ -105,8 +105,8 @@ const seedWins = () => asDocs({ ...F.base(),
   'practice:joy:2026_12': JSON.stringify(JOY12),
   'practice:log:2026_12_09': JSON.stringify({ date: '2026-12-09', entries: [{ id: 'e_pred1', at: '2026-12-09T20:00:00.000Z', time: '11:00', practiceId: 'prediction-log', before: 7, prediction: 'TEST the meeting will go badly', outcome: 'TEST it was fine', result: "didn't", after: 2, stepNotes: [{ step: 1, text: 'Prediction', note: 'TEST the meeting will go badly' }] }] }),
   'dump:captures:2026_12': caps12([wcap('d_joya', 'joy:', 'TEST warm tea on the porch · with Corky', '2026-12-10T20:00:00.000Z'), wcap('d_winb', 'wins:', 'TEST sent the form on time', '2026-12-11T19:00:00.000Z'), wcap('d_winc', 'wins:', 'TEST stayed calm in the call (handled)', '2026-12-11T23:00:00.000Z')]) });
-async function openWins({ fake = null } = {}) {
-  const ctx = await openPage({ now: '2026-12-12T09:50:00', fakeFirestore: seedWins(), ...(fake ? { token: true, google: fake.handler } : {}) });
+async function openWins({ fake = null, seed = seedWins() } = {}) {
+  const ctx = await openPage({ now: '2026-12-12T09:50:00', fakeFirestore: seed, ...(fake ? { token: true, google: fake.handler } : {}) });
   const { page } = ctx;
   await wait(page, 2500);
   await page.getByRole('button', { name: 'Wins', exact: true }).click().catch(() => {});
@@ -709,7 +709,7 @@ const checks = {
     const shown = async () => (await page.locator('[data-nw-win]').allInnerTexts()).map(t => (t.match(/TEST[^\n]*/) || [''])[0]).filter(Boolean);
     const kindBar = page.locator('[data-nw-wins-kinds]'), srcBar = page.locator('[data-nw-wins-sources]');
     ok((await kindBar.locator('button').allInnerTexts()).join('|') === "All kinds|Joy|Done|Handled well|Progress|Relief|Didn't come true|Win", 'kind filter lists every kind');
-    ok((await srcBar.locator('button').allInnerTexts()).join('|') === 'All sources|app|voice|Brain Dump|mail|Drive|chat', 'source filter lists every source');
+    ok((await srcBar.locator('button').allInnerTexts()).join('|') === 'All sources|app|voice|Brain Dump|mail|Drive|chat|Fireflies|Sheet', 'source filter lists every source');
     await btn(kindBar, 'Handled well').click();
     ok((await shown()).join('|') === 'TEST stayed calm in the call', 'kind: Handled well → one entry');
     await btn(kindBar, 'Joy').click();
@@ -725,6 +725,126 @@ const checks = {
     await btn(srcBar, 'All sources').click();
     ok((await shown()).length === 5 && await page.locator('[data-nw-win]').count() === 6, 'All sources → everything again');
     await finish(ctx, '3b');
+  },
+
+  async '3b optional input filters'() {
+    const seed = seedWins();
+    const inputs = [['fireflies', 'Fireflies'], ['sheet', 'Sheet']];
+    const extra = inputs.map(([source, name]) => ({
+      id: 'input_' + source, source, what: 'TEST from ' + name, win: true,
+      at: '2026-12-12T17:58:00Z', time: '08:58',
+    }));
+    seed.practice_joy_2026_12.value = JSON.stringify({ ...JOY12, entries: [...JOY12.entries, ...extra] });
+    const ctx = await openWins({ seed }), { page } = ctx;
+    for (const [, name] of inputs) {
+      await btn(page.locator('[data-nw-wins-sources]'), name).click();
+      const rows = page.locator('[data-nw-win]');
+      ok(await rows.count() === 1 && (await rows.innerText()).includes('TEST from ' + name),
+        name + ' filters to the matching entry');
+    }
+    await finish(ctx, '3b optional sources');
+  },
+
+  async '3g wins: overlapping categories and a challenge on its own'() {
+    console.log('\n[3g. A source can appear under several categories without duplicating it or treating a challenge as a joy]');
+    const seed = seedWins();
+    const facets = ['joy', 'win', 'challenge', 'prediction', 'worry', 'rep', 'task', 'event', 'reminder'];
+    const mixed = { id: 'joy_multi', what: 'TEST shared   my first song. 💛 ', who: ['Sam'], source: 'voice',
+      kind: 'handled', win: true, at: '2026-12-12T18:05:00Z', time: '09:05', facets, pred: JOY12.entries[3].pred, voice: { id: 'test-memo' } };
+    const challenge = { id: 'challenge', what: 'TEST the crowd felt overwhelming', at: '2026-12-12T18:00:00Z',
+      source: 'chat', kind: 'challenge', facets: ['challenge'] };
+    seed.practice_joy_2026_12.value = JSON.stringify({ ...JOY12, entries: [...JOY12.entries, mixed, challenge] });
+    const ctx = await openWins({ seed });
+    const { page } = ctx;
+    const kindBar = page.locator('[data-nw-wins-kinds]'), srcBar = page.locator('[data-nw-wins-sources]');
+    const rows = page.locator('[data-nw-win]'), row = rows.filter({ hasText: 'my first song' });
+    const current = async () => (await cloud(page, 'practice_joy_2026_12')).entries.find(e => e.id === mixed.id);
+    const kinds = await row.locator('[data-nw-win-kind]').innerText();
+    ok(await rows.count() === 8 && /Handled well · Joy · Win · Challenge · Prediction · Worry/.test(kinds), 'one row shows its original kind and all categories');
+    for (const name of ['Joy', 'Win', 'Challenge', 'Prediction', 'Worry', 'Practice rep', 'Task', 'Event', 'Reminder']) {
+      await btn(kindBar, name).click();
+      ok(await row.count() === 1, name + ' finds the same entry exactly once');
+    }
+    await btn(kindBar, "Didn't come true").click();
+    ok(await row.count() === 0 && await rows.count() === 1, 'Prediction and Didn’t come true are separate filters');
+    await btn(kindBar, 'Challenge').click();
+    await btn(srcBar, 'chat').click();
+    ok(await rows.count() === 1 && (await rows.locator('[data-nw-win-kind]').innerText()) === 'Challenge', 'a challenge can stand alone and combine with source filtering');
+    await btn(srcBar, 'All sources').click();
+    await btn(kindBar, 'All kinds').click();
+    await btn(row, 'Edit').click();
+    await row.getByLabel('Edit win note').fill('TEST I kept going');
+    await btn(row, 'Save edit').click();
+    await btn(row, 'Edit').waitFor();
+    let e = await current();
+    ok(e.what === mixed.what && e.myNote === 'TEST I kept going' && JSON.stringify(e.facets) === JSON.stringify(facets) && !('facets' in e.edits[0].from),
+      'an unrelated edit preserves exact words and categories');
+    await btn(row, 'Edit').click();
+    const picks = row.locator('[data-nw-win-facets]');
+    await btn(picks, 'Challenge').click();
+    await btn(picks, 'Went wrong').click();
+    await btn(row, 'Save edit').click();
+    await btn(row, 'Edit').waitFor();
+    e = await current();
+    ok(!e.facets.includes('challenge') && e.facets.includes('went_wrong') && e.win && e.kind === 'handled' && e.what === mixed.what &&
+      e.voice.id === 'test-memo' && e.pred.id === mixed.pred.id && e.myNote === 'TEST I kept going' && JSON.stringify(e.edits.at(-1).from.facets) === JSON.stringify(facets),
+      'reviewing categories keeps the original tags in history and preserves custom kind, note, words and source links');
+    await btn(kindBar, 'Went wrong').click();
+    ok(await rows.count() === 1 && await row.count() === 1, 'Went wrong selects the edited row independently of Challenge');
+    await wait(page, 750);
+    await btn(page.locator('[data-nw-savedbar]'), 'Undo').click();
+    await row.waitFor({ state: 'hidden' });
+    ok(JSON.stringify((await current()).facets) === JSON.stringify(facets), 'Undo restores the previous categories');
+    await btn(page, 'Practice').click();
+    await page.getByRole('tab', { name: 'Joys' }).click();
+    await page.locator('[data-pr-joy]').filter({ hasText: 'my first song' }).waitFor();
+    ok(await page.locator('[data-pr-joy]').filter({ hasText: challenge.what }).count() === 0, 'the Joys screen leaves out a challenge on its own');
+    await page.getByRole('tab', { name: 'History' }).click();
+    const history = page.locator('[data-pr-hist-item]').filter({ hasText: challenge.what });
+    ok(/Challenge/.test(await history.innerText()) && !/Joy|Win/.test(await history.innerText()), 'History does not call a standalone challenge a joy or a win');
+    await btn(history, 'Edit').click();
+    ok(await btn(history.locator('[data-nw-win-facets]'), 'Challenge').getAttribute('aria-pressed') === 'true', 'the History editor shows the same categories');
+    await btn(history.locator('[data-nw-win-facets]'), 'Challenge').click();
+    await btn(history, 'Save edit').click();
+    await history.getByText(/Uncategorized/).first().waitFor();
+    const cleared = (await cloud(page, 'practice_joy_2026_12')).entries.find(x => x.id === challenge.id);
+    ok(cleared.what === challenge.what && !cleared.win && cleared.kind === 'entry' && !cleared.facets.length && cleared.edits.at(-1).from.kind === 'challenge',
+      'removing the last category preserves the words and leaves an uncategorized entry');
+    await finish(ctx, '3g');
+  },
+
+  async '3h attribution on Wins, Joys and History'() {
+    console.log('\n[3h. The same moment shows who spoke without revealing private evidence]');
+    const seed = seedWins();
+    const examples = [
+      ['to_me', 'Said to me'], ['other', 'Someone else'], ['uncertain', 'Who said this?'], ['mine', ''],
+    ];
+    const entries = examples.map(([attribution], i) => ({
+      id: 'attribution_' + i, what: 'TEST moment ' + i, at: '2026-12-12T18:0' + i + ':00Z',
+      source: 'email', facets: ['joy', 'win'], win: true,
+      consolidator: { attribution, sender: 'TEST hidden sender', quote: 'TEST hidden quote' },
+    }));
+    seed.practice_joy_2026_12.value = JSON.stringify({ ...JOY12, entries: [...JOY12.entries, ...entries] });
+    const ctx = await openWins({ seed });
+    const { page } = ctx;
+    const check = async (selector, screen) => {
+      const cards = page.locator(selector);
+      await cards.filter({ hasText: entries[0].what }).waitFor();
+      const badges = await Promise.all(entries.map(async e =>
+        (await cards.filter({ hasText: e.what }).locator('[data-nw-moment-attribution]').allInnerTexts()).join('|')));
+      ok(badges.every((text, i) => text === examples[i][1]), screen + ' distinguishes incoming, other and uncertain words and leaves personal entries unmarked');
+      ok(await cards.locator('[data-nw-moment-attribution]').count() === 3 && !/TEST hidden/.test((await cards.allInnerTexts()).join(' ')),
+        screen + ' shows no sender or evidence quote and leaves older entries unmarked');
+    };
+    await check('[data-nw-win]', 'Wins');
+    await btn(page, 'Practice').click();
+    await page.getByRole('tab', { name: 'Joys' }).click();
+    await check('[data-pr-joy]', 'Joys');
+    await page.getByRole('tab', { name: 'History' }).click();
+    await check('[data-pr-hist-item]', 'History');
+    const stored = await cloud(page, 'practice_joy_2026_12');
+    ok(entries.every(e => JSON.stringify(stored.entries.find(x => x.id === e.id)) === JSON.stringify(e)), 'viewing attribution leaves the original data unchanged');
+    await finish(ctx, '3h');
   },
 
   async '3c win quick-add'() {

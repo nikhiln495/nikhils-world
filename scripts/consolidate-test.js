@@ -12,7 +12,7 @@ let failures = 0, passes = 0;
 const ok = (cond, label) => { if (cond) { passes++; console.log('  ✓', label); } else { failures++; console.log('  ✗', label); } };
 const eq = (a, b, label) => { const same = JSON.stringify(a) === JSON.stringify(b); ok(same, label); if (!same) console.log('    got     ', JSON.stringify(a), '\n    expected', JSON.stringify(b)); };
 
-const LEDGER_ID = '14Tp5_D6i4jfaSq05nIzpq8NFPR6QtBLt0AbX3XkUNao';
+const LEDGER_ID = 'synthetic-ledger-for-inbox-tests';
 const NOW = '2026-11-29T22:30:00Z'; // Sun Nov 29, 1:30 PM in Anchorage
 const TODAY = 'Sunday, Nov 29, 2026';
 const INBOX_BUCKET = '0. 📥 INBOX', DROPPED_BUCKET = '9. 🗑 DROPPED', SPARK = '1. 🎯 TODAY SPARK (Max 3)', WEEK = '2. 🔥 THIS WEEK';
@@ -145,7 +145,7 @@ function installGmail(env) {
 
 // ── one test world: the sort environment (Docs, Drive, Firestore, Gemini) plus Sheets and Gmail ──
 function cEnv(opts = {}) {
-  const env = sortEnv({ now: opts.now || NOW, props: Object.assign({ CONSOLIDATE_ENABLED: 'true' }, opts.props || {}) });
+  const env = sortEnv({ now: opts.now || NOW, props: Object.assign({ CONSOLIDATE_ENABLED: 'true', CONSOLIDATE_LEDGER_ID: LEDGER_ID }, opts.props || {}) });
   const prev = env.route, sheets = installSheets(env), gmail = installGmail(env);
   env.route = (c) => sheets(c) || gmail(c) || prev(c);
   env.makeLedger(opts.rows, opts.head);
@@ -222,10 +222,13 @@ t('S1. setupConsolidator makes the private log sheet, the hourly trigger and the
   eq([env.props.CONSOLIDATE_DRY_RUN, env.props.CONSOLIDATE_FROM, env.props.CONSOLIDATE_DAILY_MAX], ['true', '2026-11-16', '300'], 'defaults set: dry run true, from 2026-11-16, 300 calls a day');
 });
 
-t('S2. Gmail is read-only: scope in appsscript.json, only GET calls, no send, label, archive or delete', () => {
+t('S2. Inbox scan uses only GET calls. Compose scope for opt-in follow-up drafts. No sending, labelling or deletion.', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'tools', 'inbox', 'appsscript.json'), 'utf8'));
   ok(manifest.oauthScopes.includes('https://www.googleapis.com/auth/gmail.readonly'), 'gmail.readonly is in the scopes');
-  ok(!manifest.oauthScopes.some(s => /mail\.google\.com|gmail\.(modify|send|compose|labels|insert|settings)/.test(s)), 'no wider Gmail scope');
+  {
+    const mail = manifest.oauthScopes.filter(s => /mail\.google\.com|gmail\./.test(s)).sort();
+    ok(JSON.stringify(mail) === JSON.stringify(['https://www.googleapis.com/auth/gmail.compose', 'https://www.googleapis.com/auth/gmail.readonly']), 'exact Gmail scopes for reading and composing drafts');
+  }
   const env = cEnv().setup();
   env.addMail({ id: 'm1', body: 'Can you call the plumber tomorrow?' });
   env.say(/plumber/, [taskItem({ quote: 'call the plumber tomorrow' })]);
@@ -425,7 +428,7 @@ t('D7. done: only with exactly one open row, confidence 0.85, and never into a f
   ok(e2.ledgerObjs().find(r => r.Parent_Task === 'Book the dentist').Done === false && e2.rows()[0].Status === 'check' && /formula/i.test(e2.rows()[0].Went_To), 'a formula in Completed_At: check, nothing written');
 });
 
-t('D8. an event is never put in a calendar: check list with the date and time found', () => {
+t('D8. with Calendar disabled an event waits in the check list with the date and time found', () => {
   const env = cEnv().setup();
   env.addMail({ id: 'ev1', body: 'Dinner at the lodge on Dec 3 at 6:30 PM.' });
   env.say(/lodge/, [item({ kind: 'event', quote: 'Dinner at the lodge on Dec 3 at 6:30 PM', summary: 'Dinner at the lodge', when: '2026-12-03 18:30' })]);
@@ -454,7 +457,7 @@ t('M1. dry run writes only the log; turning it off files what was planned', () =
   env.setBd([{ h: TODAY }, 'a voice line (voice, 9:00 AM)']);
   env.addMail({ id: 'dr1', body: 'Please call the plumber about the sink.' });
   env.addMail({ id: 'dr2', subject: 'Trail', body: 'The trail map is at the club site.', internalDate: Date.parse(NOW) - 500000 });
-  env.addMail({ id: 'dr3', body: 'We had so much fun at the lodge, it went great.', internalDate: Date.parse(NOW) - 400000 });
+  env.addMail({ id: 'dr3', from: 'me@x.com', body: 'We had so much fun at the lodge, it went great.', internalDate: Date.parse(NOW) - 400000 });
   env.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]);
   env.say(/trail map/, [item({ kind: 'note', quote: 'The trail map is at the club site', summary: 'Trail map' })]);
   env.say(/lodge/, [item({ kind: 'win', confidence: 0.8, quote: 'We had so much fun at the lodge, it went great', summary: 'fun at the lodge' })]);
@@ -477,7 +480,7 @@ t('DR1 (Dec 12). Proof: a dry run writes nothing outside its own log sheet, for 
   env.fsPut('practice_log_2026_11_28', { date: '2026-11-28', entries: [{ id: 'e_ticket', time: '09:00', practiceId: 'prediction-log', prediction: 'I will probably get a parking ticket' }] });
   env.setBd([{ h: TODAY }, "no ticket fortunately, all fine (from Nikhil's World, 12:00 PM)", "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)", "the dentist says to book the dentist for after the 15th (from Nikhil's World, 12:06 PM)"]);
   env.addMail({ id: 'k1', from: 'Nikhil <me@x.com>', subject: 'Sunday', body: 'We laughed so hard in the kitchen making garlic bread. I left the stove on though and Sam yelled. I did the Pause, Contain, Return twice at the store.' });
-  env.addMail({ id: 'k2', body: 'Please call the plumber about the sink. Dinner at the lodge on Dec 3 at 6:30 PM. The trail map is at the club site. I am afraid the car will not start tomorrow. We won the trivia night, it went great.' });
+  env.addMail({ id: 'k2', from: 'Nikhil <me@x.com>', body: 'Please call the plumber about the sink. Dinner at the lodge on Dec 3 at 6:30 PM. The trail map is at the club site. I am afraid the car will not start tomorrow. We won the trivia night, it went great.' });
   env.addFile({ id: 'dk1', name: 'Notes', mime: DOC, updated: new Date(Date.parse(NOW) - 300000), parent: 'root' });
   env.docs.dk1 = { id: 'dk1', name: 'Notes', children: [{ text: 'Remember to renew the parking permit.', heading: 'NORMAL', attrs: {} }] };
   env.docs.dk1.children.forEach(c => { c.doc = env.docs.dk1; });
@@ -515,7 +518,7 @@ t('DR1 (Dec 12). Proof: a dry run writes nothing outside its own log sheet, for 
   ok(snap() === before, 'Nikhil\'s World (Firestore), the Ledger, every other sheet, every Doc (the Brain Dump too), Drive, the Script Properties, the NW Inbox log and the triggers are exactly as before');
   ok(JSON.stringify(env.gs[env.logId()].tabs) !== logBefore, '...and its own log sheet was written');
   const rows = env.rows(), kinds = new Set(rows.filter(r => r.Status === 'dry-run').map(r => r.Kind));
-  ok(['task', 'done', 'outcome', 'joy', 'went_wrong', 'rep', 'note', 'task_update', 'prediction', 'win'].every(k => kinds.has(k)) && rows.some(r => r.Kind === 'event' && r.Status === 'check'), 'the run did plan every kind (an event is always a check row: none is created) → ' + [...kinds].join(', ') + ' / ' + rows.filter(r => r.Status !== 'dry-run').map(r => r.Kind + ':' + r.Status + ':' + r.Went_To).join(' | '));
+  ok(['task', 'done', 'outcome', 'joy', 'went_wrong', 'rep', 'note', 'task_update', 'prediction', 'win'].every(k => kinds.has(k)) && rows.some(r => r.Kind === 'event' && r.Status === 'check'), 'the run did plan every kind (an event waits with Calendar disabled) → ' + [...kinds].join(', ') + ' / ' + rows.filter(r => r.Status !== 'dry-run').map(r => r.Kind + ':' + r.Status + ':' + r.Went_To).join(' | '));
   // The payload asked about: a dry-run row whose Plan says added: true is the plan of what WOULD be added, not a record of a write.
   const planOf = (r) => JSON.parse(env.gs[env.logId()].tabs.Log[r._row - 1][LOG_HEAD.indexOf('Plan')] || '{}');
   const taskRow = rows.find(r => r.Status === 'dry-run' && r.Kind === 'task' && /plumber/.test(r.Quote)), joyRow = rows.find(r => r.Status === 'dry-run' && r.Kind === 'joy');
@@ -1059,7 +1062,7 @@ t('L2. a correction on a check row files it as corrected; one on a voice-style a
   env.go();
   ok(env.ledgerObjs().some(r => r.Parent_Task === 'Check the gutters') && env.rows()[0].Status === 'corrected', 'Correct_To "task": filed as corrected');
   const e2 = cEnv().setup();
-  e2.addMail({ id: 'cc2', body: 'I am so happy we went skiing and laughing the whole time.' });
+  e2.addMail({ id: 'cc2', from: 'me@x.com', body: 'I am so happy we went skiing and laughing the whole time.' });
   e2.say(/skiing/, [item({ kind: 'joy', quote: 'we went skiing and laughing the whole time', summary: 'j', what: 'skiing and laughing the whole time', who: [] })]);
   e2.go();
   const joyId = e2.fsVal('practice_joy_2026_11').entries.find(j => j.device === 'NW Consolidator').id;

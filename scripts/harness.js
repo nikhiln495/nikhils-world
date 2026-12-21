@@ -73,6 +73,20 @@ const steps = [
   ['Predictions: went better, editable ratings, Brain Dump lines', ['pred-dump-test.js']],
   ['Dec 12 build: shorter edits, one task per paste, Wins tab, done marks, waking entries', ['dec12-test.js', 'all']],
   ['Dec 18 build: app entries sent by the NW Inbox, no line twice, the newest Brain Dump part', ['dec18-test.js', 'all']],
+  ['overlapping categories and linked actions', ['facets-test.js']],
+  ['additional voice categories', ['voice-facets-test.js']],
+  ['optional personal inputs', ['personal-inputs-test.js']],
+  ['speaker attribution and actions', ['attribution-test.js']],
+  ['provisional tasks in the Ledger', ['provisional-task-test.js']],
+  ['possible entries and received chat turns', ['suggestions-test.js']],
+  ['conditional follow-ups and unsent drafts', ['followup-test.js']],
+  ['private Calendar events and reminders', ['agenda-test.js']],
+  ['prediction guesses, evidence and calibration', ['pred-logic-test.js']],
+  ['predictions and outcomes in Brain Dump and chats', ['pred-detection-test.js']],
+  ['predictions in app entries', ['pred-app-source-test.js']],
+  ['prediction backups and conditional saves', ['pred-storage-test.js']],
+  ['prediction replay, existing entries and voice', ['pred-integration-test.js']],
+  ['prediction audit and corrections', ['pred-audit-test.js']],
 ];
 const results = [];
 const html = fs.readFileSync(path.join(dir, '..', 'index.html'), 'utf8');

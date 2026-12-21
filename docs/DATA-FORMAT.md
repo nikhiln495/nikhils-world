@@ -231,10 +231,10 @@ Notes are listed by `at`.
 
 Both docs are `{ "date", "entries": [ … ] }`. Every save is one Firestore transaction: read the cloud doc,
 join this device's entries into it, write it back only if the doc is still the version that was read (if
-another device wrote in between, Firestore runs it again). Merge: entries are joined by `id`; none is
-dropped; per id the larger `u` (ms; else `at`) wins, and on a tie this device's copy wins. A doc that is
-split, has sealed parts or would pass 900,000 bytes is merged by reading it first and writing it with the
-usual splitting. Offline, the save waits on the device and goes through the same merge when it uploads.
+another device wrote in between, Firestore runs it again). The app joins entries by `id` and preserves
+each one. Predictions merge field changes as described below. For other entries the larger `u` (ms, else
+`at`) wins, and on a tie this device's copy wins. A split practice log uses the same transaction for its
+manifest and pieces. Offline, the save waits on the device and goes through the same merge when it uploads.
 
 - `id` — on every entry. Claude answers: `a_<time><random>`. Reps: `e_<time><random>`. An entry saved before
   ids gets `h_<hash of its text>` (the same on every device) the first time it is saved.
@@ -277,10 +277,46 @@ Practice log entries may also carry (all optional, copied as given):
   `none` or `unmarked`) read as before. In History any step can be changed, including to Not done, and the routine's own steps
   that are not in the entry yet can be added. `wake` (steps with times, counts, sleeps) is unchanged.
 - `inTheWay` — on the same entries (Dec 11): the "What's in the way?" answers as an array of labels (the same words as in `note`).
-- `wentBetter` — on a `prediction-log` entry (Dec 11): free text, what went better than predicted. Written from "Edit outcome"
-  when the result is `didn't` or `partly`. Optional; every other prediction field keeps its meaning. `before` and `after` (0 to 10)
+- `wentBetter` holds free text on a `prediction-log` entry. "Edit outcome" offers it for `didn't` or `partly` and
+  lets him review an existing value for any result. The ratings `before` and `after` (0 to 10)
   can be changed from the Predictions screen and from History (an edit keeps the old value in `edits`; clearing a rating sets it
   to null).
+- Prediction entries use the same `practiceId: "prediction-log"` and store the original wording in `prediction` and
+  `outcome`. Existing guided `stepNotes` remain readable. `result` is `came true`, `partly` or `didn't`. The outcome's
+  ISO timestamp is `outcomeAt` and its independent Brain Dump capture ID is `outcomeBd`. The original win, chat or
+  note remains a separate source. A reference such as `predictionSourceId` or `outcomeSourceId` identifies the source
+  item for replay. Voice sources also carry `voice.file` or `outcomeVoice.file`. Marked app captures keep their
+  original `consolidator.captureId` and a `revision` fingerprint. Keep these references across edits.
+- An optional `est` map holds only unconfirmed guesses, for example `{"before":true,"tags":true,"after":true}`.
+  Treat each flag independently. Never present a flagged value as a personal rating. An outcome time inferred from
+  the reply timestamp also carries a flag. Factual links and verbatim wording have no flag. An absent map is valid.
+- A prediction edit keeps `{at, field, from, to}`. Reviews also keep `wasGuess: true` and `confirmed`. Confirming keeps
+  the same value and clears that one flag. Undo restores it and marks the review `undone`. A conflicting offline edit
+  is retained with `conflict: true` and excluded from calibration. Deliberate clears have a history entry, so a later
+  scan leaves them empty. Missing fields with no evidence, such as a future outcome, stay open.
+- **Practice → Predictions → Review guesses** includes entries with any unconfirmed field or a question about
+  whose prediction it is. A prediction needs this check when `suggested: true` or when `consolidator.attribution`
+  is present and differs from `mine`. **Mine** saves `confirmedMine: true` and clears an active suggestion with
+  `suggested: false`. It keeps the original attribution and every guess. Each guessed field still needs its own
+  confirmation or edit. **Someone else** removes just the prediction and can be undone (see Deleting below).
+  Until ownership is confirmed, suggestions stay out of the personal record, score comparisons, later score
+  estimates and automatic outcome matching. Today's review counts include suggestions.
+- **How close were the guesses?** uses numeric `before` and `after` reviews on live personal predictions. The gap
+  is the mean absolute difference between the guess and the reviewed score. A positive mean of guess minus
+  reviewed score means the guesses ran high. A confirmation counts as zero. Clears, conflicts and undone reviews
+  are excluded. The app groups the breakdown by local review month and shows before and after separately.
+- The Inbox estimates missing scores from wording, similar entries and the user's ratings, including zero. It gives
+  more weight to shared terms, tags and people. It skips unconfirmed historical scores and ignores guessed
+  historical tags, names and wording when comparing entries. The latest valid correction that still matches the
+  current rating can shift future scores by up to two points. Results are rounded and limited to 0–10. A number
+  in someone else's reply cannot supply the user's own rating.
+- Prediction saves merge changes by field against the current document inside a transaction. A pending note append
+  carries `append`, and a rebased change can retain `baseFrom`. A typed rating displaces a concurrent estimate, whose
+  value stays in history. The day and any changed linked capture list each get a verified pre-write snapshot. On the
+  app side this uses IndexedDB database `nw-prediction-backups`, store `kv`, key `__nw_prediction_backup:<id>:<hash>`.
+  Each snapshot contains `id`, `fields` and, for a split document, `assembled`. The localStorage fallback uses the same
+  key. These are device-local, separate from normal exports. The Inbox keeps the prior Firestore REST document in
+  owner-only Drive storage. Both writers verify the saved version after writing.
 - `sleepAt` — on a `waking-ladder` entry with no `level` and `source: "app-waking-sleep"`: the time he went back to sleep.
 - `rejuvenate` entries (Nov 25, `source: "app-rejuvenate"`, no `level`): `note` is `off the bed` or `stayed where I was`,
   then what he did, `; `-separated (`mindful orientation`, `learn: <title Claude gave>`). Since Nov 30, 2026 the screen shows that note as
@@ -305,30 +341,45 @@ Practice log entries may also carry (all optional, copied as given):
 month, append-only, merged by `id` exactly like the practice log (same transaction, same `u` rule). Undo
 leaves `{ id, deleted: true, u }`. No ratings.
 
-### Wins on the Wins tab (Dec 12, 2026)
+### Wins, joys and challenges
 
-The Wins tab (main tab beside Practice) lists **every entry of `practice:joy:<YYYY_MM>`**, newest first. Nothing moved and no id
-changed: a joy from the Joy button is a joy entry, and a win filed by the consolidator is a joy entry with `win: true`. Three optional
-fields sit on the same entry (an entry without them is read as before):
+The Wins tab lists each live entry in `practice:joy:<YYYY_MM>` once, newest first. A single entry can describe a struggle,
+something accomplished and a moment of joy. For example, `facets: ["joy", "win", "challenge"]` makes that same entry
+appear under all three filters. A source filter can narrow any category. Keep the original ID, words and links.
 
-| Field | Values | When it is missing |
-| --- | --- | --- |
-| `kind` | `joy`, `done`, `handled` (shown "Handled well"), `progress`, `relief`, `prediction` (shown "Didn't come true"), `win` | `win` when `win: true`, else `joy` |
-| `source` | `app`, `voice`, `braindump` (shown "Brain Dump"), `email` (shown "mail"), `drive` (shown "Drive"), `chat` | `app`. The consolidator already writes `email`, `drive`, `braindump`; a voice memo writes `voice` |
-| `pred` | `{ id, day }`: the `id` of a `practice:log:<day>` prediction entry and `day` as `YYYY-MM-DD` | none; only a `kind: "prediction"` win uses it ("Open prediction" shows that prediction) |
+| Field | Meaning |
+| --- | --- |
+| `facets` | Optional array of distinct category names. The main categories are `joy`, `win` and `challenge`. A challenge means a difficulty or struggle. It can stand alone, even when nothing went wrong. |
+| `kind` | Optional primary kind or more specific win type. Values include `joy`, `win`, `challenge`, `done`, `handled` ("Handled well"), `progress`, `relief`, `prediction` ("Didn't come true") and `entry` (no primary category). |
+| `win` | The existing `true` flag still marks a win. Adding another category preserves a specific win type. |
+| `source` | `app` (default), `voice`, `braindump`, `email`, `drive`, `chat`, `fireflies` or `sheet`. An HTTPS `link` or `consolidator.link` opens the original when available. |
+| `consolidator.attribution` | Optional. Wins, Joys and History show `to_me` as "Said to me", `other` as "Someone else" and `uncertain` as "Who said this?". The badge contains no sender name or evidence. `mine` and older entries without attribution have no badge. |
+| `pred` | Optional `{ id, day }` pointing to a prediction in the practice log for `day` (`YYYY-MM-DD`). "Open prediction" uses this link for either the Prediction category or the "Didn't come true" win type. |
 
-- The link back to the origin is `consolidator.link` (mail, Drive) or `link`, when it is an `https://` address. A prediction win's link back
-  is `pred`. An entry with neither shows no link.
-- Edits on the Wins tab (kind, source, words, who, date and time `happenedAt`, note `myNote`, `pred`) keep what each changed field said
-  before in `edits: [{ at, from: { field: old } }]`, like every joy edit; Undo is one more edit back. Only a field that actually changed is
-  written (editing the kind of an old win does not write a `source`).
+The consolidator can also include `prediction`, `went_wrong`, `worry`, `rep`, `task`, `event` or `reminder` in `facets`
+when the same passage supports those labels. **Prediction** means the passage contains an expectation. The older
+`kind: "prediction"` means the expectation did not come true. Each related action has its own evidence checks,
+destination and log decision. A Task label alone tells you nothing about whether the Ledger has a row. Changing
+these labels in the app only categorizes the entry. It cannot create, move or cancel a task, prediction or event.
+
+Entries without `facets` keep their older display rules. A missing `kind` on those entries means Win when
+`win: true` and Joy otherwise. History shows all categories for entries with `facets`. Practice → Joys retains
+older entries and shows categorized entries that include Joy. A standalone `{ kind: "challenge", facets: ["challenge"] }`
+appears as Challenge in Wins and History and stays out of Joys.
+
+- The editor keeps earlier field values in `edits: [{ at, from: { field: old } }]`. A category change records the
+  previous `facets` array (or `null` if absent) and any affected `win` or `kind` values. Undo appends a restoring edit.
+  Removing the last label with no specific win type leaves `kind: "entry"`, `facets: []`, `win: false` and the
+  original entry visible as Uncategorized. A note or source edit leaves categories and original wording alone.
+  The Inbox respects manual category changes on future scans.
 - Remove and Undo work as on the Joys screen. **Work wins never reach the app**: they stay in the private log's `Wins` sheet.
 - **The Wins quick-add** (Wins tab, "Add a win") saves a joy entry with `kind` (one tap), `source: "app"`, `bd` (its Brain Dump capture
   id), `happenedAt`, `time` and, for a prediction win, `pred`. The Joy button saves exactly what it saved before (no `kind`, no `source`).
-- **Brain Dump line**: a win entered in the app is `wins: <what> (<kind>)` where `<kind>` is the stored word (`done`, `handled`,
+- A win entered in the app produces a **Brain Dump line** `wins: <what> (<kind>)` where `<kind>` is the stored word (`done`, `handled`,
   `progress`, `relief`, `prediction`, `win`); line breaks in `<what>` become ` / `. A joy keeps `joy: <what> · with <who>`. The `wins:`
   tag works exactly as before (one paragraph per typed line, the stamp once at the end; the consolidator reads it). A `wins:` line that
-  ends in `(done)` gets its stamp after that `(done)`, so the kind is never read as a done mark. Changing an entry's kind to or from
+  ends in `(done)` gets its stamp after that `(done)`, so the kind is never read as a done mark. Editing only the categories leaves
+  the Brain Dump source untouched. Changing a legacy entry's kind to or from
   `joy` changes its line's tag (`joy:` / `wins:`) while the line is still waiting; a line already in the Doc stays and an `edit:` line
   follows. Older lines (`wins: <what>` from the consolidator) are not rewritten unless the entry's words, who or kind change.
 
@@ -500,7 +551,7 @@ made it; the next read there moves those entries here and removes the key.
 
 ## Brain Dump lines for joys, predictions and Went wrong (build v5)
 
-Each joy, prediction, prediction outcome and Went wrong entry adds one capture (see Brain Dump captures), written as one
+The app's quick actions for joy, prediction, prediction outcome and Went wrong add one capture each (see Brain Dump captures), written as one
 Brain Dump line: `joy: <what> · with <who>`, `predict: <prediction>`, `predict outcome: <outcome> (came true|partly|didn't)`,
 `wrong: <what> · did: <did> · with: <who>`, each ending with the stamp. Joys, predictions and Went wrong entries keep the
 capture's id as `bd`. Undo before sending marks the capture `status: "removed"` (never sent); an edit before sending changes the
@@ -520,7 +571,8 @@ A part he did not fill is left out, with its ` · ` separator. A note on the ent
 | `waking:` | `<what's going on, word for word> · up: <h:mm AM> · eyes open: <h:mm AM> · in the way: <a, b> · Did: <a; b> · Tried: <a; b> · Not done: <a; b> · note: <note>` |
 
 - `<before>/10` and `<after>/10` are whole numbers 0 to 10. `because of it:` is `<consequence> (how bad <n>/10)`, either half
-  alone when only one was filled. `went better:` is only for a prediction that did not come true or came true partly.
+  alone when only one was filled. Linked lines omit unconfirmed ratings, consequences and `wentBetter`. Inferred
+  wording carries ` (guessed)` and an inferred result carries ` · result guessed` after the parenthesized result.
 - `waking:` is written once per waking entry logged from the flow (`practiceId: "waking-ladder"`, `source: "app-waking"`); going
   back to sleep and a quick "Up at" log send no line. `Did`, `Tried` and `Not done` list the `wakeDone` steps with that `how`
   (`unmarked` steps are left out of the line). Times are in his local time.
@@ -534,10 +586,10 @@ A part he did not fill is left out, with its ` · ` separator. A note on the ent
   `eyesOpen` (`{ kind, at, minutesAgo? }`) is labeled "Eyes open (the first time your eyes opened)" and the entry's time "Up (when you got up)"
   on screen and in History; both are editable in History (`eyesOpen: { kind: "time", at }`, `minutesEyesToUp` worked out again; eyes open can
   not be after up). In the line: `up: <h:mm AM> · eyes open: <h:mm AM>`.
-- Every edit of the entry (text, a rating, the note, the waking steps) changes its line while the capture is still `device` (waiting to be sent)
+- Edits that affect the linked line change it while the capture is still `device` (waiting to be sent)
   (same capture id, kept on the entry as `bd` / `outcomeBd`); after it was sent it adds `edit: <tag> <new text>`, as above. Undo and
   Delete take a line that was not sent back (`status: "removed"`). Lines already written before this build are not rewritten, so an old
-  line can lack the new parts. NW Inbox (`tools/inbox/`) is not changed by this build; match these shapes there.
+  line can lack the new parts. Confirming a guess alone does not trigger a Brain Dump edit.
 
 ## Entries filed from voice memos (NW Inbox, Nov 27, 2026)
 
@@ -555,8 +607,9 @@ claimed by setting `dev: "NW Inbox"` and `claimedAt`, written into "Brain Dump <
 `nw-cap:<id>` on the paragraph, then marked `status: "sent"` with `sentAt`, `sentParas` and `sentDoc`. A capture claimed by the
 NW Inbox but not yet sent is finished by its next run. If the Doc write fails, `dev` and `claimedAt` are removed again. A paste (over
 12 lines or 1,500 characters) or a capture of more than one line is left for the app. With no doc of that exact name, nothing is
-claimed (the app, which falls back to the newest Brain Dump doc, still sends it). The Consolidator never reads back a paragraph
-that carries an `nw-cap:` named range. `BD_SEND_ENABLED = false` turns it off.
+claimed (the app, which falls back to the newest Brain Dump doc, still sends it). The consolidator skips Inbox deliveries
+marked `nw-cap:<id>`. It can scan eligible user entries marked `nw-app:<id>` or matched by their delivery receipts
+for additional categories. `BD_SEND_ENABLED = false` turns off Inbox delivery.
 
 Since Nov 29, 2026 `tools/inbox/Backfill.gs` also queues the memos recorded from Nov 16 on that were transcribed before `Sort.gs` was
 installed. They go through the same code and give the same shapes; `at`, `time`, `voice.memoAt` and the capture's `day` are the memo's
@@ -665,7 +718,7 @@ characters>…', full text: <link to the transcript doc> (voice, <h:mm AM/PM>)`.
   verified source needs a new transcript it can reopen the same record. A restored context part stays context.
 - **Long JSON values** (`nwiBigJson_` / `nwiSetBigJson_`): up to 8,000 bytes the value is stored as before, in the property itself.
   Bigger, it is stored in pieces under `<name>_BIG` (`<name>_BIG_GEN`, `<name>_BIG_a_0`, …, all or nothing) and the property holds
-  `{"__big":1}`. Used for `VOICE_RECOVER`, `VOICE_UNREADABLE_NAMES`, `VOICE_PARTS`, `VOICE_PARTIAL`
+  `{"__big":1}`. Used for `VOICE_RECOVER`, `VOICE_UNREADABLE_NAMES`, `VOICE_PARTS`, `VOICE_PARTIAL`, `VOICE_FACETS`
   and `RECLY_QUEUE_V2`. The Recly reader also accepts the earlier count and numbered groups, or `RECLY_SCAN_QUEUE`.
   Unresolved partial warnings no longer expire at 50. The shared project storage limit still applies.
 - **Transcript list.** `TRANSCRIPTS_DOC_IDS` is comma-separated in oldest-first order. Above 8,000 UTF-8 bytes
@@ -723,32 +776,79 @@ line, a key that is not exactly one row, a done mark with no comment line): a `c
 An entry that cannot be settled stays and puts the item in `NWC.blocked` for the run (corrections wait, replay skips, a fresh item is a
 `check` row).
 
-**Near matches.** `nwcDupKind_` gives `exact` (normalized words equal), `fuzzy` (contains, or 80% of 5+ words shared) or none; `exact`
-skips as before, `fuzzy` is a `check` row for joy, win, Went wrong, prediction and rep. An earlier joy is only marked a win by an exact match.
+**Near matches.** `nwcDupKind_` returns `exact` for equal normalized words and `fuzzy` for sufficiently similar wording.
+For a joy, win or challenge the Inbox looks for a unique app entry or linked capture first, then an exact quote
+when eligible. It can add a missing label to a unique match. Multiple matches, a missing original entry or a fuzzy
+match alone go to `check`. The Inbox skips an already filed label.
 
 ## Entries filed by the consolidator (NW Inbox `Consolidate.gs`, Nov 29, 2026)
 
-`tools/inbox/Consolidate.gs` reads the Brain Dump, Gmail and Drive and files what it finds. It follows "Writing from outside the app"
-below (plain docs only, merged by id, never over 900,000 bytes, read again when the doc changed while writing) and files into
-the same docs and shapes as `Sort.gs`, with these differences:
+`tools/inbox/Consolidate.gs` reads the Brain Dump (including attributed chat turns), Gmail, Drive and eligible app
+entries. The additional sources below use the same private `Log` and `State` sheets. The consolidator follows
+"Writing from outside the app" below. A dry run records plans and progress in the private log without filing them.
 
-- `source` is `"email"`, `"drive"` or `"braindump"`, and `device` is `"NW Consolidator"`. Where a voice entry has `voice: {…}`, these have
-  `consolidator: { source: "email"|"Drive"|"Brain Dump", link, quote }` (an outcome adds `outcomeConsolidator` with the same fields).
-  `at` and `time` are the source's own date and time (the message, the file's last change, or the Brain Dump line's day and stamp).
-- Ids: `joy_c…` (joy and win), `e_c…` (prediction, rep), `w_c…` (Went wrong), `d_c…` (the Brain Dump capture). They come from the item (its
-  source id, its kind and a hash of its quote), so a rerun adds nothing. **A win** is a joy with `win: true`, `what` = his words (the
-  quote), and its id comes from the quote alone, so the same words from two sources are one win; a joy that has the same words is marked
-  `win: true` (`edits: [{ at, field: "win", from: null }]`) instead of being filed again.
+### Source evidence and replay
+
+| Source | Eligibility and private state |
+| --- | --- |
+| `app` | The Inbox examines eligible notes, practice entries and personal text in the last seven local dates. `State` key `app:categories-from` holds the first scan time. Additional categories apply to newly recorded text after that cutoff. Moving an older entry to a later day does not make it new. Prediction and outcome detection has its own lookback. |
+| `voice` | The existing sorter handles joys, predictions, outcomes, Went wrong and reps. For newer memos it can also queue verified transcripts for wins, challenges, worries, Ledger actions, notes, events and reminders. Script Property `VOICE_FACETS` holds recording references and hashes. The private `voice:<hash>` State row tracks the transcript version, next piece or `done`, and parts covered. The reader rechecks the complete recording, routes and speakers before using the quoted words. It separates the owner’s turns from other speakers. With suggestions enabled it can also check remarks addressed to the owner. |
+| `fireflies` | Optional. `CONSOLIDATE_FIREFLIES_SPEAKER` selects an exact speaker in newly saved transcripts in the configured folder. `ff:start` records the configuration and start time. `ff:doc:<id>` records the meeting time, hashes and next group. `ff:done:<id>` marks completion. The reader verifies ownership, folder, transcript content and attribution. It skips older meetings and changed transcripts. |
+| `sheet` | Optional. `CONSOLIDATE_SHEET_INPUTS` selects up to five `{id, tab, column}` inputs in private, solely owned spreadsheets. Each column starts with a silent baseline of its last 250 rows. `sheet:<column hash>:<tab ID>` tracks the scan window, unfinished work and text hashes. Only literal text in the selected column qualifies. Formulas and neighboring cells are excluded. Identical text already seen in the column is skipped. |
+
+Private plans may carry `u.appOrigin`, `u.voiceOrigin`, `u.ffOrigin` or `u.sheetOrigin` to recheck the source on replay.
+Fireflies transcript and personal spreadsheet URLs stay out of app entries. A qualifying quote can appear in the
+app. Keep work, private and confidential material out of personal inputs.
+
+### Attribution, follow-ups and corrections
+
+With `CONSOLIDATE_SUGGESTIONS=true`, ownership and speaker are separate. The private plan can store
+`it.about` (me, shared, other, uncertain) and `it.attribution` (mine, to_me, other, uncertain).
+App entries can carry `suggested: true` and `consolidator.attribution`. A Ledger suggestion adds a separate
+row marked in Comments. Changing attribution uses the existing item ID and keeps the previous value in edits.
+A prediction marked **Someone else** supplies only a fixed source and attribution hint. Those predictions and
+unconfirmed suggestions stay out of personal score estimates. Ownership corrections never create sender exclusions.
+
+The private plan for `follow_up` keeps `where.followup` with the evidence ID, source timestamp, due time,
+local date, optional name and thread identifiers, condition, time estimate and draft eligibility. The next
+eligible hourly run checks the source, corrections and replies before preparing the reminder or unsent draft.
+Only a simple unconditional reminder is placed in advance. A date-only request defaults to 9 AM local time.
+The private State tab keeps `followup:reply:`, `followup:time:` and `followup:draft:` receipts. A draft with
+an uncertain write stays pending for review. Never re-create a missing or edited draft or send mail.
+
+### App records and corrections
+
+- New entries carry `device: "NW Consolidator"`, a `source` key (`email`, `drive`, `braindump` or one above) and
+  `consolidator: { source, link, quote }`. Here the nested `source` is a display label. An outcome adds
+  `outcomeConsolidator` to the existing prediction. The Inbox uses the source timestamp for `at` and `time`
+  when known. A sheet cell has no source date, so the plan carries `undated: true` and uses the scan time.
+- IDs start with `joy_c…` (joy, win or challenge), `e_c…` (prediction or rep), `w_c…` (Went wrong) or `d_c…` (capture).
+  They derive from stable source and item identifiers. For a win the seed uses the normalized quote, allowing
+  matching words from two sources to identify the same win in that month.
+- When the Inbox adds a new label to an existing entry it keeps the ID and appends
+  `{ at, field: "facets", from: previousLabels, inboxFacet: label }` to `edits`. A new Win label can also set
+  `win: true`. The Inbox leaves manual choices alone, including a user edit of `kind`, `win` or `facets`.
+  The private plan records `where.fs.facet` and whether the Inbox created the entry (`added`).
 - A prediction may carry `note: "His label: fantasy"` when he calls it that. A prediction is not filed again when the same words are
   already in `practice:log` for that day or the days next to it (from the app, a voice memo or an earlier run).
-- An outcome is written only on a waiting prediction (no `outcome`, no `result`) of the last 14 days, exactly one match, and never over
-  an `outcome` or `result` that is set.
-- Captures (the Brain Dump lines) are written only for `email` and `drive` items. A line he typed in the Brain Dump is never copied back.
+- An outcome requires one matching open personal prediction that predates the evidence. Existing outcomes and
+  ratings are preserved. A reply can be evidence of what happened. Its words stay attributed to the speaker.
+  The outcome can get its own linked `outcomeBd` capture even when the evidence came from the Brain Dump.
+- The voice sorter and consolidator consider the source day and preceding 13 days plus up to 24 older indexed
+  prediction days for matching and score estimates. Script Property `CONSOLIDATE_PREDICTION_DATES` stores only
+  dates (`first` and up to 60 `days`). The consolidator checks up to three more older dates per run back to the
+  configured start. Routine filling of missing fields is limited to the recent 14 days and any one day explicitly
+  selected with `CONSOLIDATE_PREDICTION_DAY` (`YYYY_MM_DD`). It keeps the original entry ID and guided notes.
+  The private log uses a stable `prediction-fill:` key. A dry run previews the changes there.
+- New joys, wins, predictions and Went wrong entries from external sources can get their own Brain Dump capture.
+  The Inbox avoids copying app and Brain Dump originals back into the same document. A challenge on its own creates
+  no positive capture. A separately verified worry gets an editable `worry:` capture unless already present.
 - Nothing from work (VINE, ASMP, STARR, RTI, students, teachers, mentors, study data, participants, the union) is ever written here.
-- A correction of an entry he made in the log sheet (Correct_To `ignore` or `not mine`) sets `deleted: true` (with
-  `edits: [{ at, field: "deleted", from }]`) and `consolidatorCorrection: { value, at }`. Nothing is removed. Since Nov 30, 2026 that is
-  only for an entry the consolidator added; on his own entry it takes back only what it added (an outcome's `outcome`, `result`, `after`
-  and its step 3 and 4 notes, back to the `from` of their last edit; a `win` mark), while they still hold its values.
+- For a filed label, a private `Correct_To` retraction such as `ignore` or `not mine` targets that label only.
+  Other categories and manual choices survive. An Inbox-created entry can be marked `deleted: true` when the
+  retraction leaves no Joy, Win or Challenge. Its words remain in the document. Corrections to a matched outcome
+  restore only unchanged fields that the Inbox added. The entry records `consolidatorCorrection: { value, at }`.
+  Correct worries in the Brain Dump and scheduled items in Calendar. A log correction leaves those items in place.
 - Since Nov 30, 2026 a rep's id comes from the source (doc, file or mail id), the practice and a hash of the quote, and a rep is not filed
   when that day's `practice:log` has one for the practice with the same or nearly the same words.
 
@@ -756,13 +856,13 @@ the same docs and shapes as `Sort.gs`, with these differences:
 today's heading, newest first; and, for a `task:` line that a paste or a later line finishes, ` - DONE` appended to the end of that one
 line. Its own lines end `(consolidator, h:mm AM/PM)` and are skipped when the Brain Dump is read again.
 
-**Ledger rows it writes** (the sheet; columns by header name): new task rows set only `Parent_Task, Step_Num, Step_Action,
+**Ledger rows** use column headers. New task rows set only `Parent_Task, Step_Num, Step_Action,
 First_Physical_Step` (step 1), `Hands_On_Mins, Waiting_Time, Deadline` (only if the source states one), `Domain, Priority_Labels, Bucket,
 Comments` (step 1). `Step_Num`, `Hands_On_Mins`, `Priority_Labels` and `Domain` follow the last 30 rows; `Bucket` is the value in the Bucket
-column's list that contains "Inbox" (else "Backlog"; else blank). `Comments` is `From <email|Drive|Brain Dump>, <Nov 29, 1:20 PM>:
+column's list that contains "Inbox" (else "Backlog"; else blank). `Comments` is `From <source label>, <Nov 29, 1:20 PM>:
 "<quote, 20 words at most>" (consolidator)`. A done item sets `Done` TRUE and `Completed_At` (`YYYY-MM-DD HH:mm`, local time) and adds that
 comment (since Nov 30, 2026 only with one open row for the task; a finished `task:` line with no Ledger row waits in the check list).
-Only his own sources (the Brain Dump, mail he sent, a file he owns) can mark a task done or add an update. A column that holds formulas (in
+Only his own sources can mark a task done or add an update. A column that holds formulas (in
 any row, the heading row too), `My_*`, `Pin`, `AI_Queue`,
 `Flow_Order`, `Actual_Mins`, the Trello columns and any column not named here are never written; nothing is deleted or cleared.
 
@@ -770,11 +870,13 @@ any row, the heading row too), `My_*`, `Pin`, `AI_Queue`,
 - `Log`: `Time, Source, Source_Link, Kind, Quote, Went_To, Confidence, Status, Correct_To, Note, Item_Id, Plan`. `Status` is `filed`, `check`
   (the check list), `ignored`, `dry-run` (what would have happened), `pending` (a correction made in the dry run, or one whose write
   failed: filed later), `corrected`, or (kept from Dec 13, 2026) `stale` (an old dry-run plan; a Correct_To typed on it is the item's). `Went_To` says where it went or why it waits. `Note` is
-  his (the script never writes it). `Item_Id` is `<source>:<message id | paragraph hash | file id:paragraph hash>:<kind>:<quote hash>`
-  (`…:ignored` and `…:none` for set-aside and empty items). `Plan` is JSON: `{ it: the item, u: the source in brief, where: { ledger: { task, rows }
-  | fs: { key, id, kind } | bd: { docId, day, text } }, lines? }`, enough to file it later (after a dry run) or to correct it. Since Nov 30,
-  2026 `where.ledger` also has `added` (true: rows it added), `comment` (the line it added) and `done: { stamp, prev }`; `where.fs` has
-  `added`, `ids`, `values` (an outcome) or `win`. A plan over 45,000 characters is `state:plan:<item id>:<n>` in the cell and its text in
+  his (the script never writes it). Each item uses `<source identifier>:<kind>:<quote hash>` for `Item_Id` so the same
+  evidence can support independent decisions. Suffixes `…:ignored` and `…:none` identify set-aside and empty items.
+  `Plan` holds JSON `{ it, u, where, lines? }` with the item, source evidence and destination for replay or correction.
+  `where.ledger` can contain `task`, `rows`, `added`, `comment` and `done: { stamp, prev }`. `where.fs` has `key`, `id`,
+  `kind` and, where applicable, `added`, `ids`, `facet`, `values` (an outcome) or `win` (older plans). `where.bd` holds
+  `{docId, day, text}`, `where.worry` holds the capture's `{key, id}`, and `where.agenda` holds the private Calendar plan.
+  A plan over 45,000 characters is `state:plan:<item id>:<n>` in the cell and its text in
   n State rows `plan:<item id>#<k>`. A run reads `Log!A2:K` and a row's Plan only when it needs it. Since Dec 14, 2026 a plan can also hold
   `ident`, `uncertain` and `corr` (see "Dec 14, 2026: the consolidator, conservative rules"); `where.ledger.keys` are `{ task, step, action }` and a
   new task's `where.ledger` has `comment`.
@@ -993,7 +1095,30 @@ fixed JSON shape `{ academic, other, nourishment }` (each a string or null). The
 `practice:three-start` is `{ "start": "YYYY-MM-DD", "at" }`: the date Day 1 of the 21 days was. The card asks once. Day N is
 the number of local calendar days since `start`, plus 1; after Day 21 the card says "Day 21 done."
 
-## Calendar givens (on the device only)
+## Calendar
+
+### Private Calendar actions from NW Inbox
+
+Only the Apps Script consolidator can insert a private event or reminder on the primary calendar. This feature
+defaults to off (`CONSOLIDATE_CALENDAR`). A disabled feature or unclear evidence produces a `check` row. A dry run
+can check for duplicates and record a plan without inserting anything.
+
+The private consolidator sheet keeps the insert ID in **Log → Plan → `where.agenda`** alongside the source hash,
+kind, start and end timestamps and alert lead time in minutes. Its shape is
+`{ id, source, kind, start, end, remind_minutes, tentative? }`. The ID uses `ag` followed by a hash of the normalized title
+and start. Calendar's `extendedProperties.private.nwAgenda` holds a separate hash of the source and quote.
+The Inbox checks for existing entries before inserting and reads the same ID back to verify the result.
+Retries reuse that ID. Reminders are transparent events with a popup at the start. No guests are added.
+An uncertain plan uses tentative status and free time. The private State tab tracks verified inserts and
+removals by event and source hashes. A missing entry suppresses recreation without inferring who cancelled.
+Only a specific owner correction can retract an unchanged private entry created by Inbox. The script checks
+the original receipt, backs up the event, uses its ETag to prevent a stale delete and verifies the result.
+Edit or cancel any scheduled entry directly in Calendar.
+
+Calendar insert IDs, private metadata and search results stay out of Firestore `appdata`. An entry in the app
+can still show an Event or Reminder label based on the original words. Check the private log for the actual decision.
+
+### Calendar givens (on the device only)
 
 "Connect Calendar" asks Google for `https://www.googleapis.com/auth/calendar.readonly`, only when tapped, through the same
 token client as the Drive sign-in. Nothing from the calendar goes to Firestore.
@@ -1095,9 +1220,15 @@ Delete (History, Predictions, the Brain Dump list) keeps the entry in its doc wi
 `deletedAt` (ISO); the save gives it a newer `u`, so the merge by id takes the delete on every device. Every reader leaves it out
 (`pLive`, and `!e.deleted` elsewhere); a backup keeps it. Restore (History, "Deleted from this day") and Undo remove `deleted` and
 `deletedAt` and add `restoredAt` with a newer `u`. Keys: `practice:log|asks|ramp:<day>`, `practice:joy|three|wrong:<month>`,
-`dump:captures:<month>` (and the device-only confidential: captures) — the `entries` docs — and `notes:<day>` (`notes`). A deleted
-joy, prediction, outcome or Went wrong entry also deletes its Brain Dump capture when that is not sent yet (so it is never sent); a
-line already in the Brain Dump Doc stays there (deleting never removes a line from the Doc; only an edit that makes a capture shorter removes the extra paragraphs the app itself wrote, see "Editing a sent capture"). Feedback is never deleted.
+`dump:captures:<month>` (and the device-only confidential: captures) — the `entries` docs — and `notes:<day>` (`notes`).
+
+Prediction cards offer **Delete** with a second tap to confirm. **Someone else** also sets `deletedReason: "other"`.
+Both hide the whole prediction, retaining its outcome, guesses, edits and source IDs. Undo or History → **Deleted
+from this day** restores it and clears the deletion reason. Neither action changes any linked Brain Dump capture
+(`bd` or `outcomeBd`), even if delivery is pending. The original source and any other entries remain intact.
+
+Deleting a joy or Went wrong entry also withdraws its unsent Brain Dump capture. Lines already delivered to
+the Doc stay there. See "Editing a sent capture" for how edits can shorten a line. Feedback is never deleted.
 (Older removals, Undo of a new entry and the Note panel's remove, still leave only `{ id, deleted: true, u }`.)
 
 **From outside the app** (anything with access to Firestore, when he asks): the same, by the rules below: set `deleted: true`,
@@ -1162,8 +1293,9 @@ the app keeps one pointer in the doc for the month of that day:
     "entryId": "e_abc", "field": "happenedAt", "day": "2026-11-20", "u": 1795932014444 } ] }
 ```
 
-The pointers are worked out from the doc before and after each save, so any save keeps them
-right. A pointer no longer needed stays as `{ id, deleted: true, u }`. The doc is merged by `id`
+The app compares the document before and after each save to update pointers. It keeps the pointers
+of a restorable deleted prediction so History can still find it on its edited date. Live lists continue
+to omit the deleted entry. A pointer no longer needed stays as `{ id, deleted: true, u }`. The doc is merged by `id`
 across devices like the other entry docs. History reads a day's own docs, its month docs and this
 one doc, then only the docs its pointers name (8 reads for one day, where #36's first version
 listed every doc of each kind). An outside writer that puts each entry in the doc of its own day
