@@ -1519,7 +1519,12 @@ function nwcRunGmail_() {
 // project writes (transcript docs, the Brain Dumps, the Ledger, the log sheets, "Nikhil's World Backups", Fireflies, the Voice Inbox)
 // are skipped, and so are audio, images and video (voice memos have their own pipeline). A Google Sheet is logged as "sheet changed".
 var NWC_MIME_DOC = 'application/vnd.google-apps.document', NWC_MIME_SHEET = 'application/vnd.google-apps.spreadsheet';
-var NWC_MIRROR_FOLDERS = ['1u4ob38w0s_8hoExkVdc2JnXm9YQUqpVL', '1BY5hX7RIazdVVGL_8vw0AJbFOWaKLLh9'];
+// Keep excluding both existing mirror folders even if the private property is empty.
+// Their full SHA-256 hashes let us match Drive parents without publishing folder IDs.
+var NWC_MIRROR_FOLDER_HASHES = [
+  '0d7d68e3cb9df206ece2fdf62eecf2b0606294d92fd321c9a3818bc504d0b83e',
+  'fe916868905610feab193ef33efa8875f7f321928480127f53a946e8db02210b'
+];
 var NWC_SKIP_NAME = /^(NW Live Mirror INDEX\.txt$|NW Chunk [a-zA-Z0-9_-]{43}\.txt$|NW Record — |NW Bridge — Test$|NW Inbox|NW Consolidator|Brain Dump|Nikhil's World|⚡ Universal Spark Ledger|Fireflies Transcript)/i;
 var NWC_SKIP_FOLDERS = ["nikhil's world backups", 'fireflies meetings', "nikhil's world voice inbox"];
 function nwcOwnIds_() {
@@ -1535,11 +1540,14 @@ function nwcFolders_(f) {
   while (it && it.hasNext() && n++ < 8) { var p = it.next(); out.push({ id: p.getId(), name: p.getName() }); it = p.getParents ? p.getParents() : null; }
   return out;
 }
-function nwcDriveSkip_(f, own) {
+function nwcDriveSkip_(f, own, extraMirrors) {
   var name = f.getName();
   if (own[f.getId()] || NWC_SKIP_NAME.test(name)) return 'this project\'s own file';
   var folders = nwcFolders_(f), voice = nwiProp_('VOICE_INBOX_FOLDER_ID'), ff = nwiProp_('FIREFLIES_FOLDER_ID');
-  if (folders.some(function (x) { return NWC_MIRROR_FOLDERS.indexOf(x.id) >= 0 || NWC_SKIP_FOLDERS.indexOf(String(x.name).toLowerCase()) >= 0 || x.id === voice || x.id === ff; })) return 'a folder this project writes';
+  if (folders.some(function (x) {
+    return NWC_SKIP_FOLDERS.indexOf(String(x.name).toLowerCase()) >= 0 || x.id === voice || x.id === ff ||
+      extraMirrors.indexOf(x.id) >= 0 || NWC_MIRROR_FOLDER_HASHES.indexOf(nwiSortHash_(x.id)) >= 0;
+  })) return 'a folder this project writes';
   return '';
 }
 // Files changed after sinceIso (and up to untilIso, when given), oldest first: [{ f, id, name, mime, updated, folder, folderId }].
@@ -1548,12 +1556,13 @@ function nwcDriveSkip_(f, own) {
 var NWC_DRIVE_LIST = 600;
 function nwcDriveList_(sinceIso, withSheets, untilIso) {
   var q = "modifiedDate > '" + sinceIso + "'" + (untilIso ? " and modifiedDate <= '" + untilIso + "'" : '') + " and trashed = false and ('me' in owners or sharedWithMe = true) and (mimeType = '" + NWC_MIME_DOC + "' or mimeType = 'text/plain' or mimeType = 'application/pdf'" + (withSheets ? " or mimeType = '" + NWC_MIME_SHEET + "'" : '') + ')';
+  var extraMirrors = (nwiProp_('CONSOLIDATE_MIRROR_FOLDER_IDS') || '').split(',').map(function (id) { return id.trim(); }).filter(Boolean);
   var it = DriveApp.searchFiles(q), own = nwcOwnIds_(), out = [], n = 0;
   out.truncated = false; out.outOfTime = false;
   while (it.hasNext()) {
     if (nwcOut_()) { out.truncated = true; out.outOfTime = true; break; }
     var f = it.next();
-    if (nwcDriveSkip_(f, own)) continue;
+    if (nwcDriveSkip_(f, own, extraMirrors)) continue;
     // Count eligible inputs only. A mirror refresh can write hundreds of excluded files.
     if (n++ >= NWC_DRIVE_LIST) { out.truncated = true; break; }
     var fo = nwcFolders_(f)[0] || { id: '', name: '' };
