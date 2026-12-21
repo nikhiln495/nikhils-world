@@ -173,7 +173,15 @@ function nwcFetch_(url, opts) {
   }
   opts.muteHttpExceptions = true;
   opts.headers = Object.assign({}, opts.headers || {}, { Authorization: 'Bearer ' + nwiToken_() });
-  var r = UrlFetchApp.fetch(url, opts), code = r.getResponseCode(), text = r.getContentText();
+  // Dec 21, 2026: Sheets allows 60 reads (and 60 writes) a minute for one user, and the live preview went past that. A 429 from Sheets
+  // changed nothing, so the same request is sent again after 20 s, twice at most, while the run is not near Apps Script's 6 minutes.
+  var r, code, text;
+  for (var tries = 0; ; tries++) {
+    r = UrlFetchApp.fetch(url, opts); code = r.getResponseCode(); text = r.getContentText();
+    if (code !== 429 || tries >= 2 || url.indexOf('https://sheets.googleapis.com/') !== 0) break;
+    if (NWC_DEADLINE && Date.now() + 20000 > NWC_DEADLINE + 60000) break;
+    Utilities.sleep(20000);
+  }
   if (code >= 300) {
     var msg = text; try { msg = (JSON.parse(text).error || {}).message || text; } catch (e) { /* not JSON */ }
     var err = new Error(code + ': ' + String(msg).slice(0, 200)); err.code = code; throw err;
@@ -4760,6 +4768,13 @@ function nwcGroupCorrect_(r) {
   nwcSiblings_(r).forEach(function (x) { var v = nwcFreshCorrect_(x); if (v && !seen[v]) { seen[v] = 1; vals.push(v); } });
   return { value: vals.length === 1 ? vals[0] : '', values: vals, conflict: vals.length > 1 };
 }
+// The same from the log as it was loaded, with no read: for previewReplay, which writes nothing, so a value filled during the run does not
+// need to win (Dec 21, 2026: a read of every row's Correct_To went past Sheets' 60 reads a minute).
+function nwcGroupLoaded_(r) {
+  var vals = [], seen = {};
+  nwcSiblings_(r).forEach(function (x) { var v = String(x.Correct_To || '').trim(); if (v && !seen[v]) { seen[v] = 1; vals.push(v); } });
+  return { value: vals.length === 1 ? vals[0] : '', values: vals, conflict: vals.length > 1 };
+}
 function nwcCorrectConflict_(r, g) {
   var w = 'check: the log rows of this item hold different Correct_To values (' + g.values.join(', ') + '); nothing is applied until they agree';
   if (r.Status === 'check' && r.Went_To === w) return;
@@ -5088,7 +5103,7 @@ function nwcReplay_(opts) {
     // Correct_To is read again now (on every row of the item), and again right before every write: a value he filled while the run
     // was going wins (the row is left for the corrections of the next run; nothing is written from the plan).
     var cur;
-    try { cur = nwcGroupCorrect_(r); } catch (e) { NWC.notes.push('replay: ' + e.message); return; }
+    try { cur = preview ? nwcGroupLoaded_(r) : nwcGroupCorrect_(r); } catch (e) { NWC.notes.push('replay: ' + e.message); return; }
     if (cur.value || cur.conflict) { r.Correct_To = cur.value || r.Correct_To; note(r, 'corrected', 'Correct_To ' + (cur.value || 'conflict')); return; }
     var u = nwcUnitFromPlan_(plan.u); u.text = plan.u.text; u.openLines = plan.lines || [];
     var res, dupKey = nwcHash_(plan.it.kind + '|' + nwiSortWords_(plan.it.quote || ''), 16);

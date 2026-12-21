@@ -185,5 +185,25 @@ test('a row whose Brain Dump doc is not read yet waits for the next part when th
   assert.equal(new Set(env.tab('Replay_Preview').map(r => r['Log row'])).size, 2);
 });
 
+test('previewReplay reads no Correct_To cell per row, and a Sheets 429 is sent again after 20 s (Sheets allows 60 reads a minute)', () => {
+  const env = cEnv({ dry: true }).setup();
+  const a = item({ kind: 'win', confidence: 0.9, quote: 'I finally fixed the bike chain myself', what: 'I finally fixed the bike chain myself' });
+  const b = item({ kind: 'win', confidence: 0.9, quote: 'I cooked dinner for the whole family tonight', what: 'I cooked dinner for the whole family tonight' });
+  sayAll(env, [a, b]);
+  env.setBd([{ h: DAY }, "TEST I finally fixed the bike chain myself (from Nikhil's World, 9:00 AM)",
+    "TEST I cooked dinner for the whole family tonight (from Nikhil's World, 9:30 AM)"]);
+  env.go();
+  const base = env.route; let busy = 1;
+  env.route = (c) => (busy && /sheets\.googleapis\.com/.test(c.url) && /properties\.title/.test(c.url) ? (busy--, { code: 429, body: { error: { message: 'Quota exceeded' } } }) : base(c));
+  const f0 = env.log.fetches.length, s0 = env.log.sleeps.length;
+  const out = env.run('previewReplay');
+  const calls = env.log.fetches.slice(f0).map(c => decodeURIComponent(c.url));
+  assert.ok(!calls.some(u => /Log!I\d+:K\d+/.test(u)), 'no per-row read of Correct_To → ' + calls.filter(u => /Log!I/.test(u)).join(' '));
+  assert.deepEqual(env.log.sleeps.slice(s0), [20000], 'one wait of 20 s after the 429');
+  assert.ok(/Replay preview of 2 dry-run rows/.test(String(out)), out);
+  assert.equal(env.tab('Replay_Preview').length, 2);
+  env.route = base;
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
