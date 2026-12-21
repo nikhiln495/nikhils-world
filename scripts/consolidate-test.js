@@ -82,6 +82,8 @@ function installSheets(env) {
     const ss = env.gs[id];
     if (!ss) return { code: 404, body: { error: { message: 'Requested entity was not found.' } } };
     const render = q.get('valueRenderOption') || 'FORMATTED_VALUE';
+    if (c.method === 'get' && rest === '' && /sheets\.properties\.title/.test(q.get('fields') || '') && !q.get('ranges')) // the tab titles
+      return { code: 200, body: { sheets: Object.keys(ss.tabs).map(t => ({ properties: { title: t } })) } };
     if (c.method === 'get' && rest === '') { // grid data: the data validation list of the Bucket column
       if (!env.bucketList) return { code: 200, body: { sheets: [] } };
       return { code: 200, body: { sheets: [{ data: [{ rowData: [{ values: [{ dataValidation: { condition: { type: 'ONE_OF_LIST', values: env.bucketList.map(v => ({ userEnteredValue: v })) } } }] }] }] }] } };

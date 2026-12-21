@@ -127,5 +127,38 @@ test('previewReplay writes only its tab; duplicates and an assistant offer are f
   assert.ok(!env.ledgerWrites().some(w => /refund|receipt/i.test(String(w.value))), 'the offer did not become a Ledger task');
 });
 
+test('previewReplay of a long backlog goes in parts: the next run continues, adds to the tab and still names a copy', () => {
+  const env = cEnv({ dry: true }).setup();
+  const win = item({ kind: 'win', confidence: 0.9, quote: 'I finally fixed the bike chain myself', what: 'I finally fixed the bike chain myself' });
+  const offer = item({ kind: 'task', confidence: 0.9, quote: "share the receipt and I'll figure out the refund and draft whatever you need", title: 'Share the receipt', steps: [{ action: 'Share the receipt' }] });
+  sayAll(env, [win, offer]);
+  const A = "TEST I finally fixed the bike chain myself (from Nikhil's World, 9:00 AM)";
+  env.setBd([{ h: DAY }, A]);
+  env.go();
+  env.setBd([{ h: DAY }, A, "TEST again: I finally fixed the bike chain myself (from Nikhil's World, 9:30 AM)",
+    "TEST share the receipt and I'll figure out the refund and draft whatever you need (from Nikhil's World, 10:00 AM)"]);
+  env.go();
+  assert.equal(env.rows().filter(r => r.Status === 'dry-run').length, 3);
+  const fsBefore = env.firestoreWrites(), ledgerBefore = env.ledgerWrites().length, statuses = env.rows().map(r => r.Status).join();
+  const decide = env.ctx.nwcDecide_;
+  env.ctx.nwcDecide_ = function () { env.advance(300000); return decide.apply(this, arguments); }; // one row takes 5 minutes
+  const first = env.run('previewReplay');
+  assert.ok(/part done/.test(String(first)) && /Run previewReplay again/.test(String(first)), 'it says to run it again → ' + first);
+  assert.equal(env.tab('Replay_Preview').length, 1, 'the first part is in the tab');
+  env.ctx.nwcDecide_ = decide;
+  const second = env.run('previewReplay');
+  const tab = env.tab('Replay_Preview');
+  assert.ok(/all parts/.test(String(second)), 'the second part finishes → ' + second);
+  assert.equal(tab.length, 3, 'one row per dry-run row across both parts → ' + JSON.stringify(tab));
+  assert.equal(new Set(tab.map(r => r['Log row'])).size, 3, 'no row twice');
+  assert.ok(tab.some(r => r['Would be'] === 'ignored' && /same words/.test(r['What and why'])), 'the copy in the second part is still named');
+  assert.ok(tab.some(r => r['Would be'] === 'check' && /someone talking to you/.test(r['What and why'])), 'the offer waits for a check');
+  assert.equal(env.firestoreWrites(), fsBefore); assert.equal(env.ledgerWrites().length, ledgerBefore);
+  assert.equal(env.rows().map(r => r.Status).join(), statuses, 'no log row changed');
+  assert.ok(!env.props.REPLAY_PREVIEW_STATE_GEN, 'nothing left to continue once every row is in');
+  env.run('previewReplay');
+  assert.equal(env.tab('Replay_Preview').length, 3, 'a new preview replaces the tab');
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

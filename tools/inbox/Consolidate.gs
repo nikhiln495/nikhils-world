@@ -5058,11 +5058,15 @@ var NWC_REPLAY_BATCH = 40;
 function nwcReplay_(opts) {
   opts = opts || {};
   var preview = !!opts.preview, out = [], limit = preview ? Infinity : Math.max(1, Number(nwcCfg_('CONSOLIDATE_REPLAY_BATCH')) || NWC_REPLAY_BATCH);
-  var seen = {}, used = 0, waiting = 0;
+  // Dec 21, 2026: the preview of a long backlog goes in parts (opts.after: the last log row an earlier part decided; opts.seen: the
+  // words it planned, so a copy in a later part is still named). seen keys are short hashes so the parts' state fits in Script Properties.
+  var seen = opts.seen || {}, used = 0, waiting = 0, after = Number(opts.after) || 0;
+  NWC.replayLast = after; NWC.replaySeen = seen; NWC.replayLeft = 0;
   var note = function (r, status, went) { if (preview) out.push([r.row, r.Item_Id, r.Kind, status, String(went || '').slice(0, 400), nwcClip_(r.Quote, 120)]); };
-  NWC.logRows.filter(function (r) { return r.Status === 'dry-run' && !r.Correct_To; }).forEach(function (r) {
-    if (nwcOut_() || NWC.stop) return;
+  NWC.logRows.filter(function (r) { return r.Status === 'dry-run' && !r.Correct_To && r.row > after; }).forEach(function (r) {
+    if (nwcOut_() || NWC.stop) { NWC.replayLeft++; return; }
     if (used >= limit) { waiting++; return; }
+    NWC.replayLast = r.row;
     if (String(r.Item_Id).indexOf('prediction-fill:') === 0) return; // recalculated from current fields in nwcFillPredictions_
     if (NWC.blocked[r.Item_Id]) { NWC.notes.push('replay: log row ' + r.row + ' waits: a Ledger write for this item is not settled yet'); note(r, 'waits', 'a Ledger write for this item is not settled yet'); return; }
     var plan = nwcParsePlan_(r);
@@ -5082,7 +5086,7 @@ function nwcReplay_(opts) {
     try { cur = nwcGroupCorrect_(r); } catch (e) { NWC.notes.push('replay: ' + e.message); return; }
     if (cur.value || cur.conflict) { r.Correct_To = cur.value || r.Correct_To; note(r, 'corrected', 'Correct_To ' + (cur.value || 'conflict')); return; }
     var u = nwcUnitFromPlan_(plan.u); u.text = plan.u.text; u.openLines = plan.lines || [];
-    var res, dupKey = plan.it.kind + '|' + nwiSortWords_(plan.it.quote || '');
+    var res, dupKey = nwcHash_(plan.it.kind + '|' + nwiSortWords_(plan.it.quote || ''), 16);
     if (seen[dupKey]) res = { status: 'ignored', went: 'already filed', note: 'the same words were ' + (preview ? 'planned' : 'filed') + ' from log row ' + seen[dupKey] };
     else if (u.srcKey === 'braindump' && !u.otherChat && nwcAddressedToHim_(plan.it))
       res = { status: 'check', went: '', note: 'these words read as someone talking to you (a pasted reply?); Correct_To "my words" files them as yours' };
@@ -5119,33 +5123,53 @@ function nwcAddressedToHim_(it) {
 }
 // By hand, in the editor, before switching the dry run off: what the next live runs would do with every dry-run row of the backlog,
 // decided now against the sources and destinations as they are, with nothing written anywhere (no Ledger, Firestore, Brain Dump,
-// Calendar, Gmail or log row change). The rows go to the private log's Replay_Preview tab (replaced each time) and the counts to
-// the execution log. Safe to run any number of times.
+// Calendar, Gmail or log row change). The rows go to the private log's Replay_Preview tab (a new preview replaces it; a part that
+// continues one adds to it) and the counts to the execution log. Safe to run any number of times.
+var NWC_PREVIEW_STATE = 'REPLAY_PREVIEW_STATE'; // { at: ms, after: last log row decided, written: tab rows, seen: {}, counts: {} }
+var NWC_PREVIEW_STALE_MS = 6 * 3600000;        // a part older than this is not continued: the preview starts again
 function previewReplay() {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) { Logger.log('Another run is going; try again in a minute.'); return 'busy'; }
+  // Dec 21, 2026: the first real backlog (about 800 dry-run rows) ran past Apps Script's 6 minutes before the tab was written. The
+  // preview now stops starting rows at NWC_RUN_MS (4.5 min, room left for the tab), writes what it decided, and the next run of
+  // previewReplay continues after the last row it decided (the tab is added to, not replaced) until every row is in it.
   var t0 = Date.now(), summary = '';
-  NWC = nwcFresh_(); NWC.previewOnly = true; NWC_DEADLINE = t0 + 330000;
+  NWC = nwcFresh_(); NWC.previewOnly = true; NWC_DEADLINE = t0 + NWC_RUN_MS;
   try {
     if (!nwcLogId_()) throw new Error('not set up: run setupConsolidator() first');
+    var st = null;
+    try { st = JSON.parse(nwiGetText_(NWC_PREVIEW_STATE) || 'null'); } catch (e) { st = null; }
+    if (st && !(Date.now() - Number(st.at) < NWC_PREVIEW_STALE_MS)) st = null;
     nwcLoadLog_(); nwcLoadRules_(); nwcReadLedger_();
-    var rows = nwcReplay_({ preview: true }), counts = {};
+    var rows = nwcReplay_({ preview: true, after: st ? st.after : 0, seen: st ? st.seen : null });
+    var counts = st ? st.counts || {} : {}, written = st ? Number(st.written) || 0 : 0, left = NWC.replayLeft;
     rows.forEach(function (x) { counts[x[3]] = (counts[x[3]] || 0) + 1; });
-    nwcPreviewTab_(rows);
-    summary = 'Replay preview of ' + rows.length + ' dry-run rows' + (nwcOut_() ? ' (stopped at the time limit; run it again for the rest)' : '') + ': ' +
-      Object.keys(counts).map(function (k) { return counts[k] + ' ' + k; }).join(', ') + '. Nothing was written except the Replay_Preview tab. ' + Math.round((Date.now() - t0) / 1000) + ' s.';
+    nwcPreviewTab_(rows, written);
+    written += rows.length;
+    if (left) nwiSetText_(NWC_PREVIEW_STATE, JSON.stringify({ at: Date.now(), after: NWC.replayLast, written: written, seen: NWC.replaySeen, counts: counts }));
+    else nwiSetText_(NWC_PREVIEW_STATE, '');
+    var tally = Object.keys(counts).map(function (k) { return counts[k] + ' ' + k; }).join(', ');
+    summary = left
+      ? 'Replay preview, part done: ' + written + ' rows in the Replay_Preview tab so far (' + tally + '); ' + left + ' left. Run previewReplay again to continue. '
+      : 'Replay preview of ' + written + ' dry-run rows' + (st ? ' (all parts)' : '') + ': ' + tally + '. ';
+    summary += 'Nothing was written except the Replay_Preview tab. ' + Math.round((Date.now() - t0) / 1000) + ' s.';
   } finally { NWC.previewOnly = false; lock.releaseLock(); }
   Logger.log(summary);
   return summary;
 }
-function nwcPreviewTab_(rows) {
+// written: preview rows already in the tab from earlier parts (0: a new preview, the tab is cleared first).
+function nwcPreviewTab_(rows, written) {
   var id = nwcLogId_(), tab = 'Replay_Preview';
+  written = Number(written) || 0;
   var have = (nwcFetch_(nwcSheetUrl_(id, '?fields=sheets.properties.title')).sheets || []).some(function (x) { return x.properties.title === tab; });
-  if (!have) nwcPost_(nwcSheetUrl_(id, ':batchUpdate'), { requests: [{ addSheet: { properties: { title: tab } } }] });
-  nwcPost_(nwcSheetUrl_(id, '/values/' + encodeURIComponent(tab + '!A:F') + ':clear'), {});
-  var values = [['Log row', 'Item_Id', 'Kind', 'Would be', 'What and why', 'Quote']].concat(rows);
+  if (!have) { nwcPost_(nwcSheetUrl_(id, ':batchUpdate'), { requests: [{ addSheet: { properties: { title: tab } } }] }); written = 0; }
+  var values = rows, start = written + 2;
+  if (!written) {
+    nwcPost_(nwcSheetUrl_(id, '/values/' + encodeURIComponent(tab + '!A:F') + ':clear'), {});
+    values = [['Log row', 'Item_Id', 'Kind', 'Would be', 'What and why', 'Quote']].concat(rows); start = 1;
+  }
   for (var i = 0; i < values.length; i += 500)
-    nwcPost_(nwcSheetUrl_(id, '/values:batchUpdate'), { valueInputOption: 'RAW', data: [{ range: tab + '!A' + (i + 1), values: values.slice(i, i + 500) }] });
+    nwcPost_(nwcSheetUrl_(id, '/values:batchUpdate'), { valueInputOption: 'RAW', data: [{ range: tab + '!A' + (start + i), values: values.slice(i, i + 500) }] });
 }
 
 // ── The run ──
