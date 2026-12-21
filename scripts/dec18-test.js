@@ -21,7 +21,7 @@ async function finish(ctx, label) {
 }
 const NOW = '2026-11-30T10:00:00';
 const TODAY = 'Monday, Nov 30, 2026';
-const sigOf = (c) => JSON.stringify([String(c.text || ''), c.tag || '', c.happenedAt || c.at || '', c.words || '', !!c.cascade, c.taskSplit === 'one' && String(c.tag || '').split(/\s+/).includes('task:')]);
+const sigOf = (c) => JSON.stringify([String(c.text || ''), c.tag || '', c.happenedAt || c.at || '', c.words || '', !!c.cascade, c.taskSplit === 'one' && String(c.tag || '').split(/\s+/).some(t => t === 'task:' || t === 'worry:')]);
 
 const checks = {
   async '1 send'() {
@@ -41,6 +41,14 @@ const checks = {
     await wait(page, 600);
     c = (await cloud(page, 'dump_captures_2026_11')).entries.find(x => x.id === id2);
     ok(c.send && c.send.paras.length === 1 && /^paste: 14 lines/.test(c.send.paras[0]) && c.send.paste.length === 15 && c.send.paste[14] === 'TEST pasted line 14', 'a paste: the pointer line and the full text for the Pastes doc');
+    const worry = await page.evaluate(async text => {
+      const c = window.nwBrainDump.add(text, 'worry: life:', { taskSplit: 'one' });
+      await c.saved;
+      return c.id;
+    }, long);
+    c = (await cloud(page, 'dump_captures_2026_11')).entries.find(x => x.id === worry);
+    ok(c.send.sig === sigOf(c) && JSON.parse(c.send.sig)[5] === true && c.send.paste === null && c.send.paras.length === 1 &&
+      c.send.paras[0].startsWith('worry: life: ' + long.replace(/\n/g, '\u000b')), 'a long grouped worry keeps its soft breaks and grouping in the waiting payload');
     const id3 = await page.evaluate(async () => { const c = window.nwBrainDump.add('TEST a private line', 'confidential:'); await c.saved; return c.id; });
     await wait(page, 600);
     ok(!JSON.stringify(await cloud(page, 'dump_captures_2026_11')).includes(id3) && !JSON.stringify(await cloud(page, 'dump_captures_2026_11')).includes('TEST a private line'), 'a confidential: capture never reaches the database, send or not');

@@ -739,7 +739,7 @@ async function part3() {
     await page.locator('[data-pr-now-parked] summary').click();
     await page.locator('[data-pr-now-parked]').getByRole('button', { name: 'To Brain Dump' }).click();
     await wait(page, 1500);
-    ok(fake.doc.paras.some(p => /^note: I worry about the lease \(from Nikhil's World/.test(p.text)), 'a parked worry goes to the Brain Dump in one tap (note:)');
+    ok(fake.doc.paras.some(p => /^worry: I worry about the lease \(from Nikhil's World/.test(p.text)), 'a parked worry goes to the Brain Dump in one tap (worry:)');
     await page.locator('[data-pr-now-newtasks]').getByRole('button', { name: 'To Brain Dump' }).click();
     await wait(page, 1500);
     ok(fake.doc.paras.some(p => /^task: Call Dana about the move \(from Nikhil's World/.test(p.text)), 'a new task goes to the Brain Dump (task:)');
