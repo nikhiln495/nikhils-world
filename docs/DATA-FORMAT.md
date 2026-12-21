@@ -335,6 +335,23 @@ Practice log entries may also carry (all optional, copied as given):
   `dateUnknown` marks attempts whose morning is not known (kept on Oct 10, left out of the 14-day chart).
 - `situation` — the optional "What's going on right now?" line a flow starts with.
 
+### Later updates on a prediction (Dec 21, 2026)
+
+A prediction keeps evolving after its first outcome. `outcome`, `result`, `after`, `outcomeAt` and `outcomeBd` stay the first
+outcome; everything after it is one item of `updates`: `{ id, at, happenedAt, source: { kind, ref?, file?, captureId?, link? },
+speaker: "mine" | "to_me" | "other", quote?, outcome?, result?, wentBetter?, fear? (his own 0 to 10), consequences?: [{ text,
+severity (how bad, 0 to 10, or null) }], corrects?: { update, field, index?, from, to }, conflict?, reviewed?, deleted?, u }`.
+
+- `id` is stable for the source and excerpt (`upd:<hash>` from the Inbox, `voice:<file>:<hash>` from the voice sorter, `pu_<…>` typed
+  in the app), so a retry, a replay or a mirrored copy adds nothing twice.
+- A correction is its own update: `corrects.update` is the update it corrects (or `entry` for the entry's own `before`, `after` or
+  `consequenceBad`, which also gets an edit, `wasGuess` when the old value was a guess), `field` is `fear`, `severity`, `before`,
+  `after` or `consequenceBad`, and `from` and `to` keep both values. The value now is the newest live correction.
+- `conflict: true` marks a result that differs from the saved one; it is kept for review (Review guesses lists it until **Keep both**
+  sets `reviewed: true`). Removing an update sets `deleted: true` (Undo clears it); it is never taken out.
+- Ratings in an update are his only (`speaker: "mine"`); someone else's message can add what happened, never a number.
+- Two copies of an entry merge `updates` by `id` (the newer `u` wins), in the storage layer and in the Inbox writer.
+
 ## Joys (practice:joy:<YYYY_MM>)
 
 `{ "month", "entries": [{ id, at (ISO), time (HH:MM), what, who: [names], approx?, seeded? }] }`. One doc per
@@ -510,6 +527,12 @@ The stamp goes before the mark (`<head> (from Nikhil's World, 1:18 PM)<mark as t
 `scripts/dec12-test.js` (4a to 4c) holds these cases.
 
 ### Tasks and worries in Brain Dump
+
+**Dec 21, 2026:** a worry closes with **Mark as addressed** (` - ADDRESSED`, the same rule as a done mark with the word `addressed`;
+after a plain space only in capitals); the Saved bar says **Marked as addressed** and the capture shows **Addressed**. Tasks keep
+**Mark DONE** (` - DONE`). A worry closed earlier with a done mark stays closed and shows Addressed; its words are not changed. A capture
+tagged `task: worry:` keeps the task controls. A worry the NW Inbox found typed straight into the Doc carries `docPara` (that paragraph as
+it is) and `docBody` (his words in it): its edits change only his words inside that paragraph, so Mark as addressed adds just the mark.
 
 The `task:` and `worry:` tags share the same controls in Brain Dump and History. Each nonblank typed line starts as a
 separate item. A multiline paste starts as one item. For example, two typed worries show **2 worries** and the choices

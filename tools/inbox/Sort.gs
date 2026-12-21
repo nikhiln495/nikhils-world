@@ -693,7 +693,9 @@ function nwiSortOne_(key, it, manual, strict) {
 }
 
 // ── Additional voice categories. The sorter and consolidator run under the same script lock. ──
-var NWI_VOICE_EXTRA = ['task', 'task_update', 'done', 'worry', 'challenge', 'win', 'event', 'reminder', 'note', 'calendar_correction', 'follow_up'];
+// Dec 21, 2026: outcome too, for later updates on a prediction that already has its first outcome (first outcomes stay with the
+// voice sorter above; the consolidator lists only predictions with an outcome for a voice memo).
+var NWI_VOICE_EXTRA = ['task', 'task_update', 'done', 'worry', 'challenge', 'win', 'event', 'reminder', 'note', 'calendar_correction', 'follow_up', 'outcome'];
 var NWI_VOICE_CHECK = NWI_VOICE_EXTRA.filter(function (k) { return k !== 'calendar_correction' && k !== 'follow_up'; })
   .concat(['joy', 'prediction', 'outcome', 'went_wrong', 'rep']);
 function nwiVoiceReviewEnabled_() {
@@ -970,7 +972,7 @@ function nwiSortContext_(when, text, readDay) {
     practices.push({ id: String(p.id), name: String(p.name), when: nwiSortClip_(p.when || '', 120), now: nwiSortClip_(p.now || step || '', 120),
       full: p.status !== 'in-session' });
   });
-  var waiting = [], tags = [], history = [];
+  var waiting = [], tags = [], history = [], open = [];
   var prior = [];
   if (!readDay) {
     try { prior = JSON.parse(nwiProp_('CONSOLIDATE_PREDICTION_DATES') || '{}').days; } catch (e) { /* rebuilt by the consolidator */ }
@@ -990,6 +992,10 @@ function nwiSortContext_(when, text, readDay) {
       if (e.id && said && !e.outcome && !nwiSortStepNote_(e, 3) && !nwiPredCleared_(e, 'outcome') &&
           (isFinite(at) ? at < when.getTime() : k > 0)) waiting.push({ id: String(e.id), day: day, text: String(said).slice(0, 400),
         tags: verifiedTags, result: e.result || nwiSortStepNote_(e, 4) || '' });
+      // Dec 21, 2026: predictions that already have an outcome can still take later updates (nwiPredUpdate_).
+      if (e.id && said && nwiPredOwned_(e) && nwiPredHasOutcome_(e) && (isFinite(at) ? at < when.getTime() : k > 0))
+        open.push({ id: String(e.id), day: day, text: String(said).slice(0, 300), outcome: nwiSortClip_(e.outcome || nwiSortStepNote_(e, 3) || '', 160),
+          result: e.result || nwiSortStepNote_(e, 4) || '', tags: verifiedTags });
     });
   }
   var names = NWI_JOY_WHO.slice();
@@ -1002,7 +1008,7 @@ function nwiSortContext_(when, text, readDay) {
     });
   });
   // Prior ratings and edits are used locally. Only open predictions are shown to the extraction model.
-  return { practices: practices, waiting: waiting, history: history, tags: tags.slice(0, 40), names: names.slice(0, 60) };
+  return { practices: practices, waiting: waiting, open: open, history: history, tags: tags.slice(0, 40), names: names.slice(0, 60) };
 }
 function nwiSortStepNote_(e, n) {
   var hit = (e.stepNotes || []).filter(function (s) { return s && Number(s.step) === n; })[0];
@@ -1449,6 +1455,112 @@ function nwiPredComplete_(entry, raw, history) {
   if (entry.result && !steps.some(function (s) { return s && Number(s.step) === 4; })) steps.push({ step: 4, text: 'Did it come true?', note: entry.result });
   return true;
 }
+// ── Later updates on a prediction (Dec 21, 2026), shared by the voice sorter and the consolidator ──
+// A prediction keeps evolving after its first outcome (nwiPredComplete_ fills that one, once). Each later piece of evidence is one
+// update in entry.updates: { id (stable: source and excerpt), at (when it was recorded), happenedAt (when the source says), source:
+// { kind, ref, file, captureId, link }, speaker: mine | to_me | other, quote (the exact words), outcome?, result?, wentBetter?, fear?
+// (his own 0 to 10, only from his own words), consequences?: [{ text, severity }] (severity is how bad, 0 to 10, his own), corrects?:
+// { update, field, index?, from, to }, conflict? (a result that differs from the saved one, kept for review), u }.
+// Nothing earlier is replaced: a correction is a new update naming the value it corrects (a correction of the entry's own before,
+// after or consequenceBad also keeps an edit, so a guess corrected by him counts for calibration). A blank first-outcome field is
+// filled the same way nwiPredComplete_ fills it (never over a value or a deliberate clear). Returns 'added', 'same' or ''.
+var NWI_PRED_UPD_FIELDS = ['fear', 'severity', 'before', 'after', 'consequenceBad'];
+function nwiPredOwned_(e) { return !!e && !e.deleted && !nwiPredProvisional_(e) && /prediction/i.test(String(e.practiceId || '')) && !(e.suggested && !e.confirmedMine); }
+function nwiPredHasOutcome_(e) { return !!(e && (e.outcome || nwiSortStepNote_(e, 3) || e.result)); }
+function nwiPredUpdLive_(e) { return (Array.isArray(e && e.updates) ? e.updates : []).filter(function (x) { return x && !x.deleted; }); }
+// The value a rating has now: the newest live correction of it, else the value the update recorded.
+function nwiPredUpdValue_(e, upd, field, index) {
+  var fixes = nwiPredUpdLive_(e).filter(function (x) { return x.corrects && x.corrects.update === upd.id && x.corrects.field === field && (index == null || x.corrects.index === index); });
+  if (fixes.length) return fixes[fixes.length - 1].corrects.to;
+  if (field === 'severity') return ((upd.consequences || [])[index] || {}).severity;
+  return upd[field];
+}
+function nwiPredUpdate_(entry, upd) {
+  if (!nwiPredOwned_(entry) || !upd || !upd.id) return '';
+  var list = Array.isArray(entry.updates) ? entry.updates.slice() : [];
+  if (list.some(function (x) { return x && x.id === String(upd.id); })) return 'same';
+  var words = function (t) { return nwiSortWords_(t || ''); }, q = words(upd.quote);
+  // A mirrored copy (the same words already on this prediction: its outcome, the reply it quotes or an earlier update) adds nothing.
+  var known = [entry.outcome, nwiSortStepNote_(entry, 3), (entry.outcomeConsolidator || {}).quote, (entry.outcomeVoice || {}).quote]
+    .concat(list.filter(function (x) { return x && !x.deleted; }).map(function (x) { return x.quote; }));
+  if (q && !upd.corrects && known.some(function (t) { return t && words(t) === q; })) return 'same';
+  var now = new Date().toISOString();
+  var out = { id: String(upd.id), at: upd.at || now, happenedAt: upd.happenedAt || upd.at || now, source: upd.source || {}, speaker: upd.speaker || 'mine', u: Date.now() };
+  if (upd.quote) out.quote = String(upd.quote).slice(0, 1500);
+  var mine = out.speaker === 'mine' && !upd.external;
+  if (upd.outcome) out.outcome = String(upd.outcome).slice(0, 1500);
+  if (/^(came true|partly|didn't)$/.test(upd.result || '')) {
+    out.result = upd.result;
+    var saved = entry.result || nwiSortStepNote_(entry, 4) || '';
+    if (saved && saved !== upd.result) out.conflict = true;
+  }
+  if (upd.wentBetter) out.wentBetter = String(upd.wentBetter).slice(0, 1500);
+  var fear = mine ? nwiSortScore_(upd.fear) : null;
+  if (fear !== null) out.fear = fear;
+  var cons = (Array.isArray(upd.consequences) ? upd.consequences : []).map(function (c) {
+    var t = String((c && c.text) || '').trim().slice(0, 600), sev = mine ? nwiSortScore_(c && c.severity) : null;
+    return t || sev !== null ? { text: t, severity: sev } : null;
+  }).filter(Boolean);
+  if (cons.length) out.consequences = cons;
+  if (upd.corrects) {
+    var fix = nwiPredCorrection_(entry, list, upd.corrects, mine);
+    if (!fix) return '';
+    out.corrects = fix;
+    if (fix.update === 'entry') {
+      var edits = entry.edits || (entry.edits = []), guessed = !!(entry.est && entry.est[fix.field]);
+      var edit = { at: out.at, field: fix.field, from: fix.from, to: fix.to, correction: out.id };
+      if (guessed) { edit.wasGuess = true; edit.confirmed = false; delete entry.est[fix.field]; }
+      edits.push(edit);
+      entry[fix.field] = fix.to;
+    }
+  }
+  if (upd.est) out.est = upd.est;
+  if (!out.outcome && !out.result && !out.wentBetter && out.fear === undefined && !out.consequences && !out.corrects) return '';
+  list.push(out);
+  entry.updates = list;
+  var set = nwiPredFill_(entry, out.at);
+  if (out.consequences && !out.corrects) {
+    set('consequence', out.consequences[0].text, false);
+    if (out.consequences[0].severity !== null) set('consequenceBad', out.consequences[0].severity, false);
+  }
+  if (out.wentBetter) set('wentBetter', out.wentBetter, false);
+  if (out.result && !out.conflict) set('result', out.result, false);
+  entry.u = Date.now();
+  return 'added';
+}
+// Which value an explicit correction changes: { update, field, index?, from, to } or null. A correction names its field; without an
+// update id it goes to the newest value of that field (for how bad, the consequence whose words match best). Only his own words correct.
+function nwiPredCorrection_(entry, list, c, mine) {
+  if (!mine || !c || NWI_PRED_UPD_FIELDS.indexOf(c.field) < 0) return null;
+  var to = nwiSortScore_(c.to);
+  if (to === null) return null;
+  var live = list.filter(function (x) { return x && !x.deleted; });
+  if (c.field === 'before' || c.field === 'after' || c.field === 'consequenceBad') {
+    var from = entry[c.field] === undefined ? null : entry[c.field];
+    return from === to ? null : { update: 'entry', field: c.field, from: from, to: to };
+  }
+  var pick = null, index = null;
+  if (c.update) pick = live.filter(function (x) { return x.id === c.update; })[0] || null;
+  if (c.field === 'fear') {
+    if (!pick) pick = live.filter(function (x) { return x.fear !== undefined && !x.corrects; }).pop() || null;
+    if (!pick) return entry.after != null && entry.after !== to ? { update: 'entry', field: 'after', from: entry.after, to: to } : null;
+  } else {
+    var withCons = live.filter(function (x) { return Array.isArray(x.consequences) && x.consequences.length && !x.corrects; });
+    var said = nwiPredTerms_(c.text || ''), best = -1;
+    (pick ? [pick] : withCons).forEach(function (x) {
+      x.consequences.forEach(function (k, i) {
+        var score = said.length ? nwiPredOverlap_(said, nwiPredTerms_(k.text || '')) : 0;
+        if (score >= best) { best = score; pick = x; index = i; }
+      });
+    });
+    if (!pick || index === null) return null;
+  }
+  var cur = nwiPredUpdValue_(entry, pick, c.field, index);
+  if (cur === to) return null;
+  var out = { update: pick.id, field: c.field, from: cur === undefined ? null : cur, to: to };
+  if (index !== null) out.index = index;
+  return out;
+}
 // ── End of shared prediction helpers ──
 function nwiSortHash_(s) {
   return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(s), Utilities.Charset.UTF_8)
@@ -1680,7 +1792,18 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
       changed = false;
       if (!hit || hit.deleted || !/prediction/i.test(hit.practiceId) ||
           nwiEntryMs_(hit, o.w.day.replace(/_/g, '-')) >= when.getTime() ||
-          nwiPredText_(hit).slice(0, 400) !== o.w.text || (hit.result && hit.result !== o.result)) return 0;
+          nwiPredText_(hit).slice(0, 400) !== o.w.text) return 0;
+      // Dec 21, 2026: an outcome was recorded since the memo was read. This memo's words are a later update on the same prediction
+      // (the shared path in nwiPredUpdate_), never a second first outcome.
+      if (nwiPredHasOutcome_(hit)) {
+        var later = nwiPredUpdate_(hit, { id: 'voice:' + firstId + ':' + nwiSortHash_(nwiSortWords_(o.quote)).slice(0, 16), at: new Date(now).toISOString(),
+          happenedAt: atIso, source: { kind: 'voice', file: firstId }, speaker: o.external ? 'to_me' : 'mine', external: o.external, quote: o.quote,
+          outcome: o.said, result: o.result, wentBetter: o.wentBetter, fear: o.after, consequences: o.cons || o.bad !== null ? [{ text: o.cons, severity: o.bad }] : [] });
+        if (later !== 'added') return 0;
+        hit.u = now; changed = true; o.linked = false;
+        return 1;
+      }
+      if (hit.result && hit.result !== o.result) return 0;
       var raw = { text: text, external: o.external, quote: o.quote, outcome: o.said, result: o.result, after: o.after, consequence: o.cons,
         consequenceBad: o.bad, wentBetter: o.wentBetter, outcomeAt: atIso, outcomeBd: o.c.id, at: new Date(now).toISOString() };
       if (!nwiPredComplete_(hit, raw, ctx.history || [])) return 0;

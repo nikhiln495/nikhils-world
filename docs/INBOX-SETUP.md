@@ -920,3 +920,42 @@ on-device backups for its own prediction edits, described in [DATA-FORMAT.md](DA
 To pause, return to dry run. To revert the code, restore the previous scripts and manifest together. Keep the log, backups,
 and entries. Restore individual values through the app using the saved history. Never replace a whole practice day
 with an older copy over subsequent edits.
+
+## Dec 21, 2026: activation, evolving predictions, worries addressed
+
+**Owner decisions (Dec 21, 2026).** He does not mind personal or sensitive details reaching the app or the Ledger, so the backlog is
+no longer held for privacy. What stays: his own `private:` and `confidential:` tags, the work and union rules (other people's
+research data never goes to Firestore), and sign-in secrets, explicit secrecy words and card-length numbers in suggestions (they
+wait in the private log, and Correct_To files them). Private Calendar entries, reminders, follow-ups and unsent drafts are allowed;
+nothing is ever sent to another person.
+
+**The backlog.** Turning the dry run off files the dry-run rows of the log, decided again against the sources and destinations as
+they are now (as before), with three more safeguards: at most `CONSOLIDATE_REPLAY_BATCH` rows a run (default 40, oldest first), the
+same words of the same kind filed once (a later copy becomes "already filed" and names the first row), and Brain Dump words that read
+as someone talking to him (an offer such as "send me the receipt and I'll figure out the refund", or words to "you" with no "I" or
+"my") wait as check rows. Nothing is deleted or bulk-ignored; every row keeps its plan and its Correct_To.
+
+**previewReplay()** (Consolidate.gs, run by hand) decides every dry-run row the way the live runs would and writes nothing except the
+log's `Replay_Preview` tab (log row, item, kind, what it would be, why, quote). Run it before switching the dry run off.
+
+**Predictions keep evolving.** An outcome for a prediction that already has one is a later update (`updates` on the entry, see
+`docs/DATA-FORMAT.md`): what happened since, his fear now, each consequence with how bad it was, and his explicit corrections. Every
+source that can find outcomes can add updates (the voice route too, for predictions that already have their first outcome). The
+first outcome, its time and its Brain Dump line are never replaced. Someone else's number never becomes his, and a message from
+someone else must say what happened.
+
+**Worries.** "Worry, …" at the start of a voice memo is a tag like "Wins, …" (`worry:` in the Brain Dump). A `worry:` line typed
+straight into the Brain Dump Doc becomes a worry capture that points at that paragraph (nothing is written to the Doc), so the app's
+**Mark as addressed** works on it. Worries close with ` - ADDRESSED`; tasks keep ` - DONE`. Older worries closed with DONE stay closed.
+
+### Install steps (about 15 minutes; estimates, not measured)
+
+1. Run `backupInboxSettings()` (Backup.gs): every Script Property and trigger goes to the private Drive folder "NW Inbox backups".
+2. Keep `CONSOLIDATE_DRY_RUN` = `true`. Set `CONSOLIDATE_LEDGER_ID` to the Ledger's ID if it is missing (the code also finds it by
+   name and hash).
+3. Update the files from `tools/inbox/` at the merged commit: `appsscript.json` (adds `gmail.compose` and `calendar.events.owned`),
+   then Sort.gs, Voice.gs, BdSend.gs, Consolidate.gs and Fireflies.gs, keeping the other files. Save.
+4. Run `checkConsolidator` and `checkVoiceSorting` (approve the new permissions when Google asks), then `consolidateNow` once in the
+   dry run, then `previewReplay` and read the `Replay_Preview` tab.
+5. When the preview is right, set `CONSOLIDATE_DRY_RUN` = `false` and run `consolidateNow` once; read back the log, the app and the
+   Ledger. The hourly timer carries on with the rest of the backlog, 40 rows a run.

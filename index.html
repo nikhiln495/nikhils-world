@@ -243,7 +243,7 @@
         changes.forEach((edit, i) => {
           if (!edit || !edit.at || typeof edit.field !== 'string' || edits.some(e => sameEdit(e, edit))) return;
           const f = edit.field;
-          if (f in Object.prototype || ['id', 'practiceId', 'est', 'edits', 'u', 'deleted', 'deletedAt'].includes(f)) return;
+          if (f in Object.prototype || ['id', 'practiceId', 'est', 'edits', 'u', 'deleted', 'deletedAt', 'updates'].includes(f)) return;
           // Older edits only recorded 'from'. Their next edit's 'from' (or final value) supplies 'to'.
           const next = changes.slice(i + 1).find(e => e && e.field === f);
           const to = 'to' in edit ? edit.to : next ? next.from : local[f];
@@ -289,6 +289,17 @@
           if (revised) edits.push({ at: new Date(entryU(local)).toISOString(), field: 'myNote', from: null, to: note, conflict: true });
           else if (!prior || String(note).startsWith(prior + '\n')) out.myNote = note;
           else if (!('\n' + prior + '\n').includes('\n' + note + '\n')) out.myNote = prior + '\n' + note;
+        }
+        // Later evidence on a prediction (Dec 21, 2026): each update has its own id. Both copies are kept, joined by id; for the
+        // same id the newer u wins (a removed update stays as deleted: true, so another device cannot bring it back).
+        if (Array.isArray(remote.updates) || Array.isArray(local.updates)) {
+          const byId = new Map();
+          [...(Array.isArray(remote.updates) ? remote.updates : []), ...(Array.isArray(local.updates) ? local.updates : [])].forEach(x => {
+            if (!x || typeof x !== 'object' || x.id == null || x.id === '') return;
+            const cur = byId.get(String(x.id));
+            if (!cur || (Number(x.u) || 0) >= (Number(cur.u) || 0)) byId.set(String(x.id), x);
+          });
+          out.updates = [...byId.values()].sort((a, b) => String(a.happenedAt || a.at || '').localeCompare(String(b.happenedAt || b.at || '')));
         }
         if (edits.length) out.edits = edits;
         if (entryU(local) >= entryU(remote)) {
@@ -3095,7 +3106,7 @@ function NwSavedBar() {
   return (
     <div data-nw-savedbar role="status" style={bar}>
       <div style={row}>
-        <span style={{ flex: 1, minWidth: 0, color: cur.where === 'cloud' ? '#86efac' : '#fbbf24' }}>{nwWhereText(cur.where)}</span>
+        <span style={{ flex: 1, minWidth: 0, color: cur.where === 'cloud' ? '#86efac' : '#fbbf24' }}>{nwWhereText(cur.where, cur.savedLabel || 'Saved')}</span>
         {!noteOpen && <button style={nwBarBtn} disabled={busy} onClick={() => { if (!fresh()) setNoteOpen(true); }}>Add note</button>}
         {cur.undo && !noteOpen && <button style={nwBarBtn} disabled={busy} onClick={undo}>Undo</button>}
       </div>
@@ -15070,24 +15081,35 @@ const D_LEAD_TAGS = [...D_TAGS.map(t => t.slice(0, -1)), 'done', 'joy', 'waking'
 const D_LEAD_TAGS_RE = new RegExp('^\\s*(?:(?:' + D_LEAD_TAGS.join('|') + '):\\s*)+', 'i');
 const D_DONE_PHRASE_RE = new RegExp('(?:^|\\s)(?:' + D_DONE_PHRASE_WORDS.map(w => w.replace(/[^\w\s']/g, '\\$&').replace(/\s+/g, '\\s+')).join('|') + ')(?:\\s|$)', 'i');
 // → { head, mark } (the line without its mark, and the mark with the space or punctuation that leads into it), or null.
-function nwDoneSplit(line) {
+// Dec 21, 2026 (his ask: "Mark as addressed" for worries, Done stays for tasks): the same rule reads a second mark word, "addressed",
+// which closes a worry. Its plain-space form counts only in capitals ("… ADDRESSED"), so a sentence that ends "got addressed" is
+// not a mark. A worry closed earlier with a done mark stays closed; nothing already written is rewritten.
+function nwMarkSplit(line, word) {
   const full = String(line == null ? '' : line).replace(/\s+$/, '');
   // The tags in front ("task: ", "task: wins: ") are never part of a mark, and something must be done: "task: done" is not a done task.
   // Only real tags are skipped (D_LEAD_TAGS); any other word and a colon ("laundry: Done") is the task's own text.
   const lead = D_LEAD_TAGS_RE.exec(full), skip = lead ? lead[0].length : 0, body = full.slice(skip);
-  const m = /^([\s\S]*?)(\s*[✓✔✅☑]\uFE0F?)$/.exec(body)
-    || /^([\s\S]*?)(\s*(?:\(\s*done\s*[.!]?\s*\)|\[\s*done\s*[.!]?\s*\])\s*[.!]?)$/i.exec(body)
-    || /^([\s\S]*?)(\s*[-–—]\s*done\s*[.!]?)$/i.exec(body)
-    || /^([\s\S]*?)(\s*[:,/]\s*done\s*[.!]?)$/i.exec(body)
+  const w = word === 'addressed' ? 'addressed' : 'done';
+  const m = (w === 'done' ? /^([\s\S]*?)(\s*[✓✔✅☑]\uFE0F?)$/.exec(body) : null)
+    || new RegExp(`^([\\s\\S]*?)(\\s*(?:\\(\\s*${w}\\s*[.!]?\\s*\\)|\\[\\s*${w}\\s*[.!]?\\s*\\])\\s*[.!]?)$`, 'i').exec(body)
+    || new RegExp(`^([\\s\\S]*?)(\\s*[-–—]\\s*${w}\\s*[.!]?)$`, 'i').exec(body)
+    || new RegExp(`^([\\s\\S]*?)(\\s*[:,/]\\s*${w}\\s*[.!]?)$`, 'i').exec(body)
     || (() => {
-      const p = /^([\s\S]*?)(\s+done\s*[.!]?)$/i.exec(body);
+      const p = w === 'done' ? /^([\s\S]*?)(\s+done\s*[.!]?)$/i.exec(body) : /^([\s\S]*?)(\s+ADDRESSED\s*[.!]?)$/.exec(body);
       if (!p) return null;
       const clause = p[1].replace(/\u2019/g, "'").split(/[,;:.!?]|\s[-–—]\s/).pop();
       return D_DONE_PHRASE_RE.test(clause) ? null : p;
     })();
   return m && m[1].trim() ? { head: full.slice(0, skip) + m[1], mark: m[2] } : null;
 }
+function nwDoneSplit(line) { return nwMarkSplit(line, 'done'); }
+const nwAddressedSplit = (line) => nwMarkSplit(line, 'addressed');
 const nwIsDoneLine = (line) => !!nwDoneSplit(line);
+const nwIsAddressedLine = (line) => !!nwAddressedSplit(line);
+// A worry: line (its own tag, or a worry: line in a cascade). A capture tagged both task: and worry: keeps the task controls.
+const nwIsWorryText = (text) => /^\s*(?:(?:[a-z]+):\s*)*worry:/i.test(String(text || '')) && !/^\s*(?:(?:[a-z]+):\s*)*task:/i.test(String(text || ''));
+// Closed: a task by a done mark; a worry by "addressed" or, for worries closed before Dec 21, 2026, a done mark.
+const nwIsClosedLine = (line, worry) => nwIsDoneLine(line) || (!!worry && nwIsAddressedLine(line));
 // What a capture becomes: { paras, paste }.
 //  • task:, worry:, done:, wins: — one paragraph per line with all tags, stamped once on the last line.
 //    A grouped task or worry stays in a single paragraph with soft line breaks, regardless of its length.
@@ -15102,7 +15124,8 @@ function nwDumpShape(text, tag, d = new Date(), words, cascade = false, one = fa
   // hand in the Doc and the way the NW Inbox Consolidator marks a line done (it reads a line ending in DONE as finished).
   // A `wins:` line the app wrote ends in its kind in brackets, "(done)" for the kind Done: that is not a done mark (Dec 12, Wins tab).
   const winKindEnd = nwTagList(tag).includes('wins:') && !nwDumpItemTag(tag) && /\((?:done|handled|progress|relief|prediction|win)\)$/.test(lines[lines.length - 1]);
-  const stamped = (body) => { const m = winKindEnd ? null : nwDoneSplit(body); return m ? `${m.head} ${sfx}${m.mark}` : `${body} ${sfx}`; };
+  // An addressed worry keeps its mark last too (Dec 21, 2026: " - ADDRESSED").
+  const stamped = (body) => { const m = winKindEnd ? null : nwDoneSplit(body) || (nwIsWorryText(body) ? nwAddressedSplit(body) : null); return m ? `${m.head} ${sfx}${m.mark}` : `${body} ${sfx}`; };
   // Keep a grouped block editable in the Doc, even when it exceeds the normal paste limit.
   if (one && nwDumpItemTag(tag)) return { paras: [stamped(`${t}${lines.join(D_LINE_BREAK)}`)], paste: null };
   if (nwTagList(tag).some(x => D_SPLIT_TAGS.includes(x))) return { paras: lines.map((x, i) => (i === lines.length - 1 ? stamped(`${t}${x}`) : `${t}${x}`)), paste: null };
@@ -15513,6 +15536,14 @@ const nwCapMine = () => { const me = nwCapMe(); return nwCaptures().filter(c => 
 // Both tags use the existing taskSplit field. Missing or empty means one item per nonblank line.
 const nwCapOne = (c) => !!c && c.taskSplit === 'one' && !!nwDumpItemTag(c.tag);
 const nwCapShapeParas = (c) => {
+  // A worry the NW Inbox found already written in the Doc (typed there, Dec 21, 2026) keeps that paragraph as it is: an edit
+  // only adds to or changes his words inside it, so Mark as addressed and Undo touch nothing else (no stamp is added).
+  if (c && typeof c.docPara === 'string' && typeof c.docBody === 'string' && c.docBody && !c.pasted) {
+    const text = String(c.text || '');
+    if (text === c.docBody) return { paras: [c.docPara], paste: false };
+    if (text.startsWith(c.docBody) && !text.slice(c.docBody.length).includes('\n')) return { paras: [c.docPara + text.slice(c.docBody.length)], paste: false };
+    if (c.docPara.split(c.docBody).length === 2 && !text.includes('\n')) return { paras: [c.docPara.replace(c.docBody, () => text)], paste: false };
+  }
   const shape = nwDumpShape(c.text, c.tag, new Date(c.happenedAt || c.at), c.words, c.cascade, nwCapOne(c));
   return { paras: nwCapIsConf(c) && shape.paste ? shape.paste.paras : shape.paras, paste: !nwCapIsConf(c) && !!shape.paste };
 };
@@ -15682,26 +15713,35 @@ function useCaptureNow(c) {
   useEffect(() => { setNow(c); const f = (l) => { const x = l.find(y => y.id === c.id); if (x) setNow(x); }; NWC.subs.add(f); return () => NWC.subs.delete(f); }, [c]);
   return now;
 }
-// Under a capture in the Brain Dump panel and in History: "Mark DONE" on each task or worry, and what happened to the Doc copy.
+// Under a capture in the Brain Dump panel and in History: "Mark DONE" on each task, "Mark as addressed" on each worry (Dec 21, 2026),
+// and what happened to the Doc copy. A capture tagged task: and worry: keeps the task controls. A worry closed before Dec 21 with a done
+// mark stays closed and shows Addressed; its words are not changed.
+const nwCapItemIsWorry = (c, t) => (t.i < 0 || !c.cascade ? nwDumpItemTag(c.tag) === 'worry:' : nwIsWorryText(t.line));
 function NwCapExtras({ capture, tab, onChanged }) {
   const c = useCaptureNow(capture);
   const [busy, wrap] = window.useBusy();
   const [err, setErr] = useState('');
   const [full, setFull] = useState(false);
-  const items = nwCapItems(c);
-  const mark = (i) => wrap(async () => {
+  const items = nwCapItems(c).map(t => ({ ...t, worry: nwCapItemIsWorry(c, t) }));
+  const mark = (t) => wrap(async () => {
     setErr('');
+    const suffix = t.worry ? ' - ADDRESSED' : ' - DONE';
     const lines = String(c.text).split('\n');
-    const text = i < 0 ? `${String(c.text).replace(/\s+$/, '')} - DONE` : lines.map((l, j) => (j === i ? `${l.replace(/\s+$/, '')} - DONE` : l)).join('\n');
+    const text = t.i < 0 ? `${String(c.text).replace(/\s+$/, '')}${suffix}` : lines.map((l, j) => (j === t.i ? `${l.replace(/\s+$/, '')}${suffix}` : l)).join('\n');
     const old = c.text;
     let where = false;
     try { where = await nwCapEdit(c, { text }); } catch (e) { setErr(e.message); }
-    window.nwShowBar({ tab, mode: 'saved', what: 'Marked DONE', where, undo: async () => { const w = await nwCapEdit(c, { text: old }); onChanged && onChanged(); return w; } });
+    window.nwShowBar({ tab, mode: 'saved', what: t.worry ? 'Marked as addressed' : 'Marked DONE', ...(t.worry ? { savedLabel: 'Marked as addressed' } : {}), where, undo: async () => { const w = await nwCapEdit(c, { text: old }); onChanged && onChanged(); return w; } });
     onChanged && onChanged();
   })();
   const line = nwDocEditLine(c);
-  const open = items.filter(t => !nwIsDoneLine(t.line));
+  const open = items.filter(t => !nwIsClosedLine(t.line, t.worry));
+  const addressed = items.filter(t => t.worry && nwIsClosedLine(t.line, true));
   const long = nwCapLong(c);
+  const label = (t) => {
+    const head = t.worry ? 'Mark as addressed' : 'Mark DONE';
+    return items.length > 1 ? `${head}: ${t.line.replace(D_ITEM_PREFIX, '').slice(0, 30)}` : head;
+  };
   return <div data-nw-cap-extras>
     {long && <div style={{ marginTop: 4 }}>
       <button style={nwQuickBtn} aria-expanded={full} onClick={() => setFull(!full)}>{full ? 'Hide full text' : 'Show full text'}</button>
@@ -15709,7 +15749,10 @@ function NwCapExtras({ capture, tab, onChanged }) {
       {full && <div data-nw-cap-full style={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontSize: 13, marginTop: 6 }}>{c.text}</div>}
     </div>}
     {open.length > 0 && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
-      {open.map(t => <button key={t.i} style={nwQuickBtn} disabled={busy} onClick={() => mark(t.i)}>{items.length > 1 ? `Mark DONE: ${t.line.replace(D_ITEM_PREFIX, '').slice(0, 30)}` : 'Mark DONE'}</button>)}
+      {open.map(t => <button key={t.i} style={nwQuickBtn} disabled={busy} onClick={() => mark(t)}>{label(t)}</button>)}
+    </div>}
+    {addressed.length > 0 && <div data-nw-cap-addressed style={{ fontSize: 12, color: '#86efac', marginTop: 4 }}>
+      {addressed.map(t => <div key={t.i}>{items.length > 1 ? `Addressed: ${t.line.replace(D_ITEM_PREFIX, '').replace(/\s*[-–—]\s*(?:ADDRESSED|DONE)\s*[.!]?$/i, '').slice(0, 40)}` : 'Addressed'}</div>)}
     </div>}
     {line && <div data-nw-doc-edit style={{ fontSize: 12, color: c.docEdit.status === 'sent' ? '#86efac' : '#fbbf24', marginTop: 4 }}>{line}</div>}
     {err && <div role="alert" style={{ fontSize: 12, color: '#fca5a5' }}>{err}</div>}
@@ -17399,6 +17442,136 @@ function PredReviewHistory({ entry }) {
   </details>;
 }
 
+// ── Later updates on a prediction (Dec 21, 2026) ──
+// A prediction keeps evolving after its first outcome: what happened since, fear now, each consequence with how bad it was, and
+// corrections. Each update is kept on the entry in `updates` (see docs/DATA-FORMAT.md) with its own id and time; nothing earlier is
+// replaced. A correction is a new update that names the value it corrects, so both values stay. Removing one update is reversible.
+const P_UPD_SOURCES = { app: 'Typed in the app', voice: 'Voice memo', braindump: 'Brain Dump', email: 'Email', drive: 'Drive', fireflies: 'Fireflies', sheet: 'Sheet', chat: 'Chat' };
+const pUpdLive = (e) => (Array.isArray(e?.updates) ? e.updates : []).filter(u => u && !u.deleted);
+const pUpdOpen = (p) => !pPredWaiting(p) && !pPredNeedsOwner(p.entry);
+const pUpdConflicts = (e) => pUpdLive(e).filter(u => u.conflict && !u.reviewed);
+// The value a rating has now: the newest live correction of it, else the value the update recorded.
+function pUpdCurrent(e, upd, field, index) {
+  const fixes = pUpdLive(e).filter(x => x.corrects && x.corrects.update === upd.id && x.corrects.field === field && (index == null || x.corrects.index === index));
+  if (fixes.length) return fixes[fixes.length - 1].corrects.to;
+  if (field === 'severity') return ((upd.consequences || [])[index] || {}).severity ?? null;
+  return upd[field] ?? null;
+}
+async function pUpdSave(p, change, what, undoChange) {
+  const dayKey = p.storageDay.replace(/-/g, '_'), ref = p.id ? { id: p.id } : { index: p.index };
+  const doc = await pUpdate(P_KEYS.log(dayKey), null, (d) => {
+    const hit = pFindEntry(d, ref);
+    if (!hit || hit.deleted) throw new Error('That prediction is no longer there.');
+    hit.updates = Array.isArray(hit.updates) ? hit.updates.slice() : [];
+    change(hit);
+    hit.u = Date.now();
+    return d;
+  });
+  window.nwShowBar({ tab: 'practice', mode: 'saved', what, where: pWhere.get(doc), ref: { what: `Prediction: ${String(p.prediction || '').slice(0, 40)}` },
+    undo: undoChange && (async () => {
+      const back = await pUpdate(P_KEYS.log(dayKey), null, (d) => { const hit = pFindEntry(d, ref); if (hit) { hit.updates = (hit.updates || []).slice(); undoChange(hit); hit.u = Date.now(); } return d; });
+      return pWhere.get(back);
+    }) });
+  return doc;
+}
+const pUpdMark = (id, patch) => (hit) => { hit.updates = hit.updates.map(u => (u && u.id === id ? { ...u, ...patch, u: Date.now() } : u)); };
+function PredUpdateForm({ p, onSaved, onCancel }) {
+  const k = `${p.storageDay}:${p.id || p.index}`;
+  const [text, setText, clearText] = useEntryDraft(`pred-update:${k}`, '', p.entry);
+  const [cons, setCons, clearCons] = useEntryDraft(`pred-update-cons:${k}`, '', p.entry);
+  const [whenDraft, setWhen, clearWhen] = useEntryDraft(`pred-update-when:${k}`, '', p.entry);
+  const [fear, setFear] = useState(null);
+  const [bad, setBad] = useState(null);
+  const [busy, wrap] = window.useBusy();
+  const [err, setErr] = useState('');
+  const when = whenDraft || pDateTime();
+  const empty = !text.trim() && fear == null && !cons.trim() && bad == null;
+  const save = wrap(async () => {
+    setErr('');
+    try {
+      const at = new Date().toISOString(), id = `pu_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      const upd = { id, at, happenedAt: new Date(when).toISOString(), source: { kind: 'app' }, speaker: 'mine', u: Date.now() };
+      if (text.trim()) upd.outcome = text.trim();
+      if (fear != null) upd.fear = fear;
+      if (cons.trim() || bad != null) upd.consequences = [{ text: cons.trim(), severity: bad }];
+      await pUpdSave(p, (hit) => { hit.updates.push(upd); }, 'Prediction update', pUpdMark(id, { deleted: true, deletedAt: new Date().toISOString() }));
+      clearText(); clearCons(); clearWhen(); setFear(null); setBad(null);
+      onSaved && onSaved();
+    } catch (e) { setErr(e.message); }
+  });
+  return <div data-pr-pred-update-form style={{ marginTop: 8 }}>
+    <textarea aria-label="What happened since" rows={2} value={text} onChange={e => setText(e.target.value)} placeholder="What happened since (optional)" style={{ ...pInput, minHeight: 56, marginBottom: 6 }} />
+    <div style={{ fontSize: 12, color: PC.muted, marginBottom: 4 }}>Fear now, 0 to 10 (optional)</div>
+    <PredRatings value={fear} onChange={setFear} label="Fear now" />
+    <textarea aria-label="What happened because of it (update)" rows={2} value={cons} onChange={e => setCons(e.target.value)} placeholder="What happened because of it (optional)" style={{ ...pInput, minHeight: 56, margin: '8px 0 6px' }} />
+    <div style={{ fontSize: 12, color: PC.muted, marginBottom: 4 }}>How bad was it, 0 to 10 (optional)</div>
+    <PredRatings value={bad} onChange={setBad} label="How bad (update)" />
+    <EntryDateTime label="Update date and time" value={when} onChange={setWhen} />
+    <button style={pBtn('solid', { width: '100%' })} disabled={busy || empty || !when} onClick={save}>Save update</button>
+    {onCancel && <button style={pBtn('ghost')} onClick={() => { clearText(); clearCons(); clearWhen(); onCancel(); }}>Cancel</button>}
+    {err && <div role="alert" style={{ fontSize: 13, color: PC.bad, marginTop: 6 }}>{err}</div>}
+  </div>;
+}
+function PredUpdateCorrect({ p, upd, field, index, label, onDone }) {
+  const [busy, wrap] = window.useBusy();
+  const from = pUpdCurrent(p.entry, upd, field, index);
+  const pick = (to) => wrap(async () => {
+    if (to === from) { onDone(); return; }
+    const id = `pu_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+    const fix = { id, at: new Date().toISOString(), happenedAt: new Date().toISOString(), source: { kind: 'app' }, speaker: 'mine', u: Date.now(),
+      corrects: { update: upd.id, field, ...(index != null ? { index } : {}), from, to } };
+    await pUpdSave(p, (hit) => { hit.updates.push(fix); }, `Corrected ${label.toLowerCase()}`, pUpdMark(id, { deleted: true, deletedAt: new Date().toISOString() }));
+    onDone();
+  })();
+  return <div data-pr-pred-update-correct style={{ margin: '4px 0' }}>
+    <div style={{ fontSize: 12, color: PC.muted }}>{label}: pick the right number (both stay in the history)</div>
+    <PredRatings value={from} onChange={v => !busy && v != null && pick(v)} label={`Correct ${label}`} />
+  </div>;
+}
+function PredTimeline({ p, onChanged, editing }) {
+  const [adding, setAdding] = useState(false);
+  const [fixing, setFixing] = useState(null);
+  const [busy, wrap] = window.useBusy();
+  const live = pUpdLive(p.entry).slice().sort((a, b) => String(a.happenedAt || a.at || '').localeCompare(String(b.happenedAt || b.at || '')));
+  const shown = live.filter(u => !u.corrects);
+  if (!pUpdOpen(p) && !shown.length) return null;
+  const remove = (u) => wrap(async () => {
+    await pUpdSave(p, pUpdMark(u.id, { deleted: true, deletedAt: new Date().toISOString() }), 'Removed the update', pUpdMark(u.id, { deleted: false, restoredAt: new Date().toISOString() }));
+    onChanged && onChanged();
+  })();
+  const reviewed = (u) => wrap(async () => { await pUpdSave(p, pUpdMark(u.id, { reviewed: true }), 'Marked reviewed', pUpdMark(u.id, { reviewed: false })); onChanged && onChanged(); })();
+  const line = { fontSize: 14, color: PC.text, lineHeight: 1.5, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' };
+  const fixes = (u) => live.filter(x => x.corrects && x.corrects.update === u.id);
+  return <div data-pr-pred-timeline style={{ marginTop: 8, borderTop: `1px solid ${PC.border}` }}>
+    {shown.length > 0 && <div style={{ ...pLabel, marginTop: 8 }}>Since then ({shown.length})</div>}
+    {shown.map(u => {
+      const when = u.happenedAt || u.at, src = P_UPD_SOURCES[u.source?.kind] || 'Update';
+      const speaker = u.speaker && u.speaker !== 'mine' ? (u.speaker === 'to_me' ? ' · said to you' : ' · someone else') : '';
+      return <div key={u.id} data-pr-pred-update style={{ padding: '6px 0', borderBottom: `1px solid ${PC.border}` }}>
+        <div style={{ fontSize: 12, color: PC.muted, fontFamily: pMono }}>{when ? `${pLocalISO(new Date(when))} ${pAMPM(pHM(when))}` : ''} · {src}{speaker}</div>
+        {u.quote && <div style={{ ...line, color: PC.muted }}>“{u.quote}”</div>}
+        {u.outcome && <div style={line}><strong>What happened:</strong> {u.outcome}</div>}
+        {u.result && <div style={line}><strong>Result:</strong> {u.result}{u.conflict && !u.reviewed && <> <PTag color={PC.warn}>differs from the earlier result</PTag></>}</div>}
+        {u.wentBetter && <div style={line}><strong>Went better:</strong> {u.wentBetter}</div>}
+        {u.fear != null && <div style={line}><strong>Fear now:</strong> {pUpdCurrent(p.entry, u, 'fear')}/10</div>}
+        {(u.consequences || []).map((c, i) => { const sev = pUpdCurrent(p.entry, u, 'severity', i); return <div key={i} style={line}><strong>Because of it:</strong> {c.text || '–'}{sev != null ? ` (how bad ${sev}/10)` : ''}</div>; })}
+        {fixes(u).map(f => <div key={f.id} style={{ fontSize: 12, color: PC.muted }}>{pLocalISO(new Date(f.at))} · corrected {f.corrects.field === 'severity' ? 'how bad' : f.corrects.field === 'fear' ? 'fear' : f.corrects.field}: {f.corrects.from ?? '–'} → {f.corrects.to}</div>)}
+        {!editing && fixing === u.id && <>
+          {u.fear != null && <PredUpdateCorrect p={p} upd={u} field="fear" label="Fear now" onDone={() => { setFixing(null); onChanged && onChanged(); }} />}
+          {(u.consequences || []).map((c, i) => <PredUpdateCorrect key={i} p={p} upd={u} field="severity" index={i} label="How bad" onDone={() => { setFixing(null); onChanged && onChanged(); }} />)}
+        </>}
+        {!editing && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 4 }}>
+          {(u.fear != null || (u.consequences || []).some(c => c.severity != null)) && <button style={pBtn('ghost', { minHeight: 34, fontSize: 13, padding: '4px 9px' })} onClick={() => setFixing(fixing === u.id ? null : u.id)}>{fixing === u.id ? 'Close' : 'Correct a rating'}</button>}
+          {u.conflict && !u.reviewed && <button style={pBtn('ghost', { minHeight: 34, fontSize: 13, padding: '4px 9px' })} disabled={busy} onClick={() => reviewed(u)}>Keep both</button>}
+          <button style={pBtn('ghost', { minHeight: 34, fontSize: 13, padding: '4px 9px', color: PC.bad })} disabled={busy} onClick={() => remove(u)}>Remove this update</button>
+        </div>}
+      </div>;
+    })}
+    {!editing && pUpdOpen(p) && (adding ? <PredUpdateForm p={p} onSaved={() => { setAdding(false); onChanged && onChanged(); }} onCancel={() => setAdding(false)} />
+      : <button data-pr-pred-add-update style={pBtn('ghost', { marginTop: 6 })} onClick={() => setAdding(true)}>Add an update</button>)}
+  </div>;
+}
+
 // All prediction views share the same reversible, entry-only removal.
 function PredRemove({ p, onChanged, other = false }) {
   const [busy, wrap] = window.useBusy();
@@ -17463,6 +17636,7 @@ function PredRecord({ p, onEdit, onChanged, editing }) {
     {p.outcomeAt && <div style={{ ...line, color: PC.muted, fontSize: 14 }}>Outcome on {pLocalISO(new Date(p.outcomeAt))} at {pAMPM(pHM(p.outcomeAt))}{controls('outcomeAt')}</div>}
     {pPredHasConsequence(p) && <div style={line}><strong>Because of it:</strong> {p.consequence || '–'}{controls('consequence')}{p.consequenceBad != null ? ` (how bad ${p.consequenceBad}/10)` : ''}{controls('consequenceBad')}</div>}
     {p.wentBetter && <div data-pr-pred-better style={line}><strong>Went better than predicted:</strong> {p.wentBetter}{controls('wentBetter')}</div>}
+    <PredTimeline p={p} onChanged={onChanged} editing={editing} />
     <PredReviewHistory entry={p.entry} />
   </>;
 }
@@ -17480,7 +17654,7 @@ function PredictionsScreen({ refreshKey }) {
   const week = pPredCounts(personal.filter(p => p.iso >= pLocalISO(pDaysAgo(6))));
   const all = pPredCounts(personal);
   const waiting = personal.filter(pPredWaiting);
-  const pending = list.filter(p => pPredNeedsOwner(p.entry) || pGuessFields(p.entry).length);
+  const pending = list.filter(p => pPredNeedsOwner(p.entry) || pGuessFields(p.entry).length || pUpdConflicts(p.entry).length);
   const today = pLocalISO();
   const refresh = () => setTick(t => t + 1);
   const line = (c) => `${c.came} came true · ${c.partly} partly · ${c.didnt} didn't`;

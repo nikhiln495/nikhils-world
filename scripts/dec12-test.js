@@ -455,7 +455,7 @@ const checks = {
     await finish(ctx, '2d');
   },
 
-  async '2e worry lines: split, paste, edit, Mark DONE and Undo'() {
+  async '2e worry lines: split, paste, edit, Mark as addressed and Undo'() {
     console.log('\n[2e. Worries use the task controls and keep their own tag in the Doc]');
     const fake = fakeWith([{ text: 'Monday, Nov 30, 2026', style: 'HEADING_1' }]);
     const ctx = await openPage({ now: NOW, fakeFirestore: seedCaps([]), token: true, google: fake.handler });
@@ -480,11 +480,11 @@ const checks = {
       await row.filter({ hasText: /^sent/ }).waitFor();
       const c = (await cloud(page, 'dump_captures_2026_11')).entries[0];
       ok(c.tag === 'worry:' && c.taskSplit === 'one' && c.text === block, 'the saved worry retains its grouping');
-      ok(docTexts(fake).length === 2 && docTexts(fake)[1].startsWith('worry: TEST rain' + VT + 'TEST traffic (from ') && await btn(row, 'Mark DONE').count() === 1, 'one paragraph and one Mark DONE button');
+      ok(docTexts(fake).length === 2 && docTexts(fake)[1].startsWith('worry: TEST rain' + VT + 'TEST traffic (from ') && await btn(row, 'Mark as addressed').count() === 1 && await btn(row, 'Mark DONE').count() === 0, 'one paragraph and one Mark as addressed button (worries are addressed, Dec 21, 2026)');
       await btn(row, 'Edit').click();
       await btn(split, 'Each line a worry').click();
       await btn(row, 'Save edit').click();
-      const first = btn(row, 'Mark DONE: TEST rain');
+      const first = btn(row, 'Mark as addressed: TEST rain');
       await first.waitFor();
       const lines = docTexts(fake);
       ok(lines.length === 3 && lines[1] === 'worry: TEST rain' && lines[2].startsWith('worry: TEST traffic (from '), 'editing splits the Doc and stamps only the last line');
@@ -492,7 +492,9 @@ const checks = {
       const bar = page.locator('[data-nw-savedbar]');
       await first.waitFor({ state: 'hidden' });
       await row.locator('[data-nw-doc-edit]').filter({ hasText: 'Doc changed too' }).waitFor();
-      ok(docTexts(fake)[1] === 'worry: TEST rain - DONE' && docTexts(fake)[2] === lines[2], 'Mark DONE changes only the selected worry');
+      ok(docTexts(fake)[1] === 'worry: TEST rain - ADDRESSED' && docTexts(fake)[2] === lines[2], 'Mark as addressed changes only the selected worry');
+      ok(await bar.filter({ hasText: 'Marked as addressed' }).count() === 1, 'the Saved bar says Marked as addressed');
+      ok(await row.locator('[data-nw-cap-addressed]').filter({ hasText: 'Addressed: TEST rain' }).count() === 1, 'the addressed worry shows Addressed');
       await wait(page, 800); // The Saved bar ignores taps for its first 500 ms.
       await btn(bar, 'Undo').click();
       await first.waitFor();

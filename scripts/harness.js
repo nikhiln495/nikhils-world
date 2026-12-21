@@ -28,6 +28,8 @@
 //                             paste links, Rejuvenate and Pause Contain Return step notes, notes on Joy, Went wrong and Today's three
 // 21. dec12-test.js all   — Dec 12 build: a shorter edit also shortens the Doc, a pasted task block is one task, the Wins tab,
 //                             done marks in any case with or without a dash, waking entries (whole routine, notes, in-place edits)
+// 23. dec21-test.js all, dec21-inbox-test.js — Dec 21 build: worries are marked addressed (tasks stay done), predictions keep later
+//     updates (fear now, consequences with how bad, corrections), spoken and typed worries, the replay preview and batches
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
 //                             in the Brain Dump are not written twice, the app writes to the newest part ("… part 2"), the waiting words
 // 20. babel-split-test.js — no Babel script past 500,000 characters; the second Practice part has no object-rest pattern
@@ -74,6 +76,8 @@ const steps = [
   ['Dec 12 build: shorter edits, one task per paste, Wins tab, done marks, waking entries', ['dec12-test.js', 'all']],
   ['Dec 18 build: app entries sent by the NW Inbox, no line twice, the newest Brain Dump part', ['dec18-test.js', 'all']],
   ['overlapping categories and linked actions', ['facets-test.js']],
+  ['Dec 21 build: Mark as addressed for worries, later updates on predictions (app)', ['dec21-test.js', 'all']],
+  ['Dec 21 build: evolving predictions, spoken and typed worries, replay preview and batches (NW Inbox)', ['dec21-inbox-test.js']],
   ['additional voice categories', ['voice-facets-test.js']],
   ['optional personal inputs', ['personal-inputs-test.js']],
   ['speaker attribution and actions', ['attribution-test.js']],

@@ -117,7 +117,7 @@ function nwcInboxLog_(minutes, status) {
   if (nwcIsLive_() || !NWC || !nwcLogId_()) { nwiLog_('consolidator', minutes, '', '', status); return; }
   try { nwcStateText_('run:last', nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm:ss') + ' ' + status); } catch (e) { Logger.log(status); }
 }
-function nwcIsLive_() { return nwcCfg_('CONSOLIDATE_DRY_RUN') === 'false'; }
+function nwcIsLive_() { return !(NWC && NWC.previewOnly) && nwcCfg_('CONSOLIDATE_DRY_RUN') === 'false'; } // previewReplay() never writes (Dec 21, 2026)
 function nwcOut_() { return !!NWC_DEADLINE && Date.now() >= NWC_DEADLINE; } // at the limit is past it (Nov 30, 2026: it was >)
 function nwcHash_(s, n) { return nwiSortHash_(s).slice(0, n || 8); }
 function nwcNorm_(s) { return nwiSortNorm_(s); }
@@ -643,6 +643,7 @@ var NWC_RULES = [
   'Copy the fear or expectation verbatim in "prediction" and "quote", keeping enough surrounding words to identify the situation. Use "who" for people involved and up to two "tags" from his list when possible. "before" is his explicit 0-10 fear score, otherwise null. Do not make another prediction from a later retelling of a waiting one.',
   '- outcome: compare later evidence to the waiting predictions by the situation, people and tags. His update, an actual reply he quotes in a chat, or a message he received may answer a prediction without repeating its words. Copy the actual words of the reply or update in "outcome" and a continuous supporting "quote". Keep punctuation and emoji. A reply is evidence of what happened, never his own prediction. No hypothetical replies, assistant suggestions, mere passage of time or guesses about what happened.',
   'Use exactly one "prediction_ids" value from the waiting list for a clear match. If uncertain include all plausible ids or none and lower confidence. Judge "result" against the original expectation: "came true", "partly" or "didn\'t". Leave out outcomes with no clear result. For "wentBetter" copy the exact words showing what went better when available. "after" is a 0-10 distress number only if he stated it ("two or three" is 2), otherwise null.',
+  '- Later news on a prediction that already has an outcome (the "Open predictions with an outcome" list): still return kind outcome with its id in "prediction_ids". "outcome": what happened since, in his words or the reply he quotes. "after": his fear now, 0 to 10, only if he states it. "consequences": each thing that happened because of it, with "severity" (how bad, 0 to 10) only if he states it. "correct_field" and "correct_value": only when he explicitly corrects an earlier number (for example "that was a 3, not a 0"). Fear is how scared or anxious he is; severity is how bad a consequence was. A number someone else gives is never his.',
   '- went_wrong: something he did wrong, that went wrong, or that he wishes he had done differently. "what", "did", "who".',
   '- rep: only what he says he did. A practice from the list counts when he describes doing it, even without its name: match what he did to its name, "when to use it" and "what to do" (for example "three cyclic sighs" is Exhale first, "cold water on my face" is Cold face). Never his plans or wishes ("I should", "I want to", "I\'m going to"), advice he was given, or what someone else did. One step of a bigger practice is a rep of that practice, with "step": that step in the practice\'s words. "practice_id" from the list only, "count", "count_given" (true only when he says a number), "note". "confidence": how sure you are that he did this practice.',
   '- follow_up: check back for a reply, deliverable or action on a future date or after a delay. Include the condition, who should act, time and contact in the original quote. Never supply an email address or invent contact details. Keep the follow-up separate from earlier assignments to others.',
@@ -670,7 +671,10 @@ var NWC_ITEM_PROPS = {
   prediction_ids: { type: 'ARRAY', items: { type: 'STRING' } }, outcome: { type: 'STRING', nullable: true }, result: { type: 'STRING', nullable: true }, after: { type: 'INTEGER', nullable: true },
   wentBetter: { type: 'STRING', nullable: true },
   practice_id: { type: 'STRING', nullable: true }, count: { type: 'INTEGER', nullable: true }, count_given: { type: 'BOOLEAN', nullable: true }, step: { type: 'STRING', nullable: true },
-  note: { type: 'STRING', nullable: true }, when: { type: 'STRING', nullable: true }, remind_minutes: { type: 'INTEGER', nullable: true }
+  note: { type: 'STRING', nullable: true }, when: { type: 'STRING', nullable: true }, remind_minutes: { type: 'INTEGER', nullable: true },
+  // Dec 21, 2026: later updates on a prediction (each consequence with how bad it was, and his explicit corrections of a number).
+  consequences: { type: 'ARRAY', items: { type: 'OBJECT', properties: { text: { type: 'STRING' }, severity: { type: 'INTEGER', nullable: true } }, required: ['text'] } },
+  correct_field: { type: 'STRING', enum: ['fear', 'severity', 'before', 'after', 'consequenceBad'], nullable: true }, correct_value: { type: 'INTEGER', nullable: true }
 };
 var NWC_SCHEMA = { type: 'OBJECT', properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', properties: NWC_ITEM_PROPS, required: ['kind', 'confidence', 'quote', 'summary'] } } }, required: ['items'] };
 
@@ -711,6 +715,9 @@ function nwcContentSafe_(t) { return String(t || '').replace(/<<<\s*CONTENT|CONT
 function nwcPrompt_(u) {
   var waiting = nwcAppAllows_(u, 'outcome') && u.srcKey !== 'voice' ? nwcWaiting_(u.when) : [], ctx = nwcContext_();
   var predictions = 'Waiting predictions (id, day, what he predicted, tags, people): ' + JSON.stringify(waiting.map(function (w) { return [w.id, w.day, w.text, w.tags, w.who]; }));
+  var open = nwcAppAllows_(u, 'outcome') || u.srcKey === 'voice' ? nwcOpenPredictions_(u.when, u.text) : [];
+  if (open.length) predictions += '\nOpen predictions with an outcome; later news, his fear now, consequences and corrections can be added (id, day, what he predicted, what happened, result, tags, people): ' +
+    JSON.stringify(open.map(function (w) { return [w.id, w.day, w.text, w.outcome, w.result, w.tags, w.who]; }));
   var nonce = nwcHash_(u.idBase + ':' + Date.now() + ':' + Math.random(), 12);
   var content = ['<<<CONTENT ' + nonce, nwcContentSafe_(String(u.text || '').slice(0, NWC_CHARS)), 'CONTENT ' + nonce + '>>>'];
   if (u.predictionsOnly) return [
@@ -783,6 +790,27 @@ function nwcWaiting_(when) {
   return out;
 }
 
+// Dec 21, 2026: predictions that already have an outcome and can still take later updates (nwiPredUpdate_ in Sort.gs). The same days
+// as the waiting list (the recent two weeks and every indexed older day with a prediction), his own predictions only (a suggestion
+// waits for Mine), never work or private ones. Ranked by the words they share with the source, then by time; the 25 best are shown.
+function nwcOpenPredictions_(when, text) {
+  var out = [], terms = nwiPredTerms_(text || '');
+  nwcPredictionHistory_(when, function (e, day) {
+    if (!e.id || !nwiPredOwned_(e) || !nwiPredHasOutcome_(e)) return;
+    var said = nwiPredText_(e), outcome = e.outcome || nwiSortStepNote_(e, 3) || '';
+    if (!said) return;
+    var tags = nwiSortNames_(e.tags), who = nwiSortNames_(e.who || e.people);
+    var source = [said, outcome, e.note, e.myNote].concat(tags, who).join('\n');
+    if (e.work || e.is_work || e.private || e.confidential || nwcWorkText_(source) || nwcPrivateLine_(source)) return;
+    var at = nwiEntryMs_(e, day.replace(/_/g, '-'));
+    if (isFinite(at) && at >= when.getTime()) return;
+    out.push({ id: String(e.id), day: day, text: said.slice(0, 300), outcome: nwcClip_(outcome, 160), result: e.result || nwiSortStepNote_(e, 4) || '',
+      tags: tags, who: who, at: isFinite(at) ? at : null, score: terms.length ? nwiPredOverlap_(terms, nwiPredTerms_([said, outcome].concat(tags, who).join(' '))) : 0 });
+  });
+  out.sort(function (a, b) { return b.score - a.score || (b.at || 0) - (a.at || 0); });
+  return out.slice(0, 25);
+}
+
 // ── Items: check the quote, decide, apply, log ──
 function nwcNormItem_(raw) {
   raw = raw || {};
@@ -807,6 +835,13 @@ function nwcNormItem_(raw) {
   it.count_given = raw.count_given === true || (raw.count_given === undefined && it.count > 1); it.step = nwcClip_(raw.step, 200);
   it.when = str(raw.when).trim().slice(0, 160);
   if (raw.remind_minutes != null) it.remind_minutes = Number.isInteger(raw.remind_minutes) ? raw.remind_minutes : -1;
+  it.consequences = (Array.isArray(raw.consequences) ? raw.consequences : []).slice(0, 6).map(function (c) {
+    return { text: nwcClip_(c && c.text, 600), severity: nwiSortScore_(c && c.severity) };
+  }).filter(function (c) { return c.text || c.severity !== null; });
+  if (!it.consequences.length && (str(raw.consequence).trim() || nwiSortScore_(raw.consequence_bad) !== null))
+    it.consequences = [{ text: nwcClip_(raw.consequence, 600), severity: nwiSortScore_(raw.consequence_bad) }];
+  it.correct_field = NWI_PRED_UPD_FIELDS.indexOf(str(raw.correct_field)) >= 0 ? str(raw.correct_field) : '';
+  it.correct_value = nwiSortScore_(raw.correct_value);
   return it;
 }
 function nwcItemId_(u, it) { return u.idBase + ':' + it.kind + ':' + nwcHash_(nwcNorm_(it.quote), 8); }
@@ -895,7 +930,9 @@ function nwcSuggestionGuard_(u,it) {
   if (!nwcSuggestions_()) return 'Suggested filing is switched off';
   if (!it.quote || !nwcSourceSpan_(u.text, it.quote) || u.inject || NWC_INJECT_RE.test(u.text) ||
       u.ambiguousQuote || u.mixedChat || nwcPrivateLine_(u.text) || nwcIsWork_(u, it)) return 'Check the source and privacy';
-  if (/\b(?:password|passcode|security code|verification code|one.time code|private|confidential)\b|(?:https?:\/\/|[\w.+-]+@[\w.-]+\.\w+)|\d(?:[ -]?\d){9}/i.test(it.quote))
+  // Dec 21, 2026: he does not mind personal or sensitive details being filed (links, addresses and phone numbers are fine now).
+  // Sign-in secrets, explicit secrecy words and card-length numbers still wait in the private log (Correct_To files them).
+  if (/\b(?:password|passcode|security code|verification code|one.time code|private|confidential)\b|\d(?:[ -]?\d){12}/i.test(it.quote))
     return 'Sensitive suggestion kept in the private log';
   if (u.srcKey === 'drive' && !u.own) return 'Shared file needs review';
   return '';
@@ -914,10 +951,30 @@ function nwcPredictionCheck_(u, it) {
     if (!nwcSourceSpan_(u.text, it.label)) it.label = '';
     return null;
   }
+  delete it.update; // decided again on every run and replay (Dec 21, 2026)
   var ids = it.prediction_ids.filter(function (x, i, a) { return a.indexOf(x) === i; });
   if (ids.length !== 1 || it.competing) return check('the outcome needs a single waiting prediction');
   var matches = nwcWaiting_(u.when).filter(function (w) { return w.id === ids[0]; });
-  if (!matches.length) return { status: 'ignored', went: 'left alone', note: 'no earlier waiting prediction matches' };
+  // Dec 21, 2026: the prediction already has an outcome: this is a later update (what happened since, fear now, consequences,
+  // a correction). It needs at least one of those, in the source's words; a number from someone else is never his.
+  if (!matches.length) {
+    var open = nwcOpenPredictions_(u.when, '').filter(function (w) { return w.id === ids[0]; });
+    if (!open.length) return { status: 'ignored', went: 'left alone', note: 'no earlier waiting prediction matches' };
+    var later = nwcSourceSpan_(quote, it.outcome || '') || '';
+    if (later && (nwiPredHypothetical_(u.text, later) || nwiSortWords_(later) === nwiSortWords_(open[0].text))) later = '';
+    it.outcome = later;
+    it.wentBetter = nwcSourceSpan_(u.text, it.wentBetter);
+    if (!/^(came true|partly|didn't)$/.test(it.result)) it.result = '';
+    if (!u.own || nwiPredReported_(u.text, quote)) it.external = true;
+    if (it.external) { it.after = null; it.correct_field = ''; it.consequences = (it.consequences || []).map(function (c) { return { text: c.text, severity: null }; }); }
+    if (!later && it.after === null && !(it.consequences || []).length && !(it.correct_field && it.correct_value !== null) && !it.result)
+      return check('the later entry needs to say what happened since, a number he gives or a consequence');
+    // Someone else's words can say what happened, never only their own numbers or consequences.
+    if (it.external && !later && !it.result) return check('someone else\'s words need to say what happened to this prediction');
+    it.update = { id: open[0].id, day: open[0].day, text: open[0].text };
+    return null;
+  }
+  if (u.srcKey === 'voice') return { status: 'ignored', went: 'left alone', note: 'the voice sorter files the first outcome of a waiting prediction' };
   if (matches.length !== 1) return check('the prediction id appears on several days');
   var w = matches[0];
   if (w.day === nwiFmt_(u.when, 'yyyy_MM_dd') && (w.at === null || u.undated)) return check('the order of these same-day entries is unknown');
@@ -2603,27 +2660,38 @@ function nwcRemoveFacet_(hit, w, at) {
 // A worry is a distinct, editable capture. Preserve the original source and never
 // echo a worry that is already tagged, or a concern expressed by another speaker.
 function nwcWorry_(u, it, live, mode) {
-  var quote = nwcSourceSpan_(u.text, it.quote);
-  if (u.taggedWorry || /^(?:\w+:\s*)*worry:/i.test(u.text.trim()))
-    return { status: 'ignored', went: 'already filed', note: 'already tagged worry' };
+  var quote = nwcSourceSpan_(u.text, it.quote), raw = String(u.text || '').trim();
+  var tagged = !!u.taggedWorry || /^(?:\w+:\s*)*worry:/i.test(raw);
   if (!quote || u.ambiguousQuote || nwcPrivateLine_(u.text) || nwcIsWork_(u, it) ||
       (mode !== 'corrected' && !it.suggested && (!u.own || nwiPredReported_(u.text, quote))))
     return { status: 'check', went: '', note: 'check the concern and whose words these are' };
+  // Dec 21, 2026: a worry: line is "already filed" only when the app really has it: it came from an app capture (its receipt), or a
+  // saved worry capture has the same words that day. A worry: line typed straight into the Doc gets its own capture, pointing at that
+  // paragraph (nothing is written to the Doc), so it can be marked addressed in the app.
   var month = nwiFmt_(u.when, 'yyyy_MM'), day = nwcDay_(u.when);
   var key = 'dump:captures:' + month, id = nwcFsItemId_('d_', nwcItemId_(u, it));
+  var lead = (/^(?:\w+:\s*)+/.exec(raw) || [''])[0], body = tagged ? raw.replace(NWC_BD_STAMP, '').slice(lead.length).trim() : quote;
   var same = function (c) {
-    return c && (c.id === id || c.day === day && /(^|\s)worry:/.test(c.tag) && nwcNorm_(c.text) === nwcNorm_(quote));
+    return c && (c.id === id || c.day === day && /(^|\s)worry:/.test(c.tag) && (nwcNorm_(c.text) === nwcNorm_(quote) || !!body && nwcNorm_(c.text) === nwcNorm_(body)));
   };
+  if (tagged && u.appOrigin) return { status: 'ignored', went: 'already filed', note: 'this worry came from the app' };
   if (((nwcFsGet_(key) || {}).entries || []).some(same))
     return { status: 'ignored', went: 'already filed', note: 'this worry is in Brain Dump' };
+  var docId = /^bd:([\w-]+)$/.exec(u.srcId || ''), stamped = NWC_BD_STAMP.test(raw) || /\((?:voice|consolidator), \d{1,2}:\d{2} [AP]M/i.test(raw);
+  if (tagged && (stamped || !docId || u.srcKey !== 'braindump' || /[\n\r\u000b]/.test(raw) || !body))
+    return { status: 'ignored', went: 'already filed', note: 'already tagged worry' };
   if (live) nwcFsWrite_(key, { month: month, entries: [] }, function (v) {
     if (v.entries.some(same)) return 0;
-    var concern = { id: id, at: u.when.toISOString(), u: Date.now(), text: quote, tag: 'worry:', status: 'device', day: day };
+    var concern = { id: id, at: u.when.toISOString(), u: Date.now(), text: tagged ? body : quote, tag: tagged ? lead.trim().split(/\s+/).join(' ') : 'worry:', status: 'device', day: day };
+    if (tagged) {
+      concern.status = 'sent'; concern.sentAt = new Date().toISOString(); concern.sentDoc = { id: docId[1] };
+      concern.sentParas = [raw]; concern.docPara = raw; concern.docBody = body; concern.source = 'braindump'; concern.device = NWC_DEVICE;
+    }
     if (it.suggested) { concern.suggested = true; concern.attribution = it.attribution; }
     v.entries.push(concern);
     return 1;
   });
-  return nwcResult_(live, 'Brain Dump: worry', 'add a worry to Brain Dump', { worry: { key: key, id: id } });
+  return nwcResult_(live, 'Brain Dump: worry', tagged ? 'make the worry: line in the Doc a worry in Brain Dump' : 'add a worry to Brain Dump', { worry: { key: key, id: id } });
 }
 
 function nwcApp_(u, it, live) {
@@ -2767,6 +2835,8 @@ function nwcApp_(u, it, live) {
       entry.push(re);
     }
     what = pr.name + ' ×' + it.count;
+  } else if (kind === 'outcome' && it.update) {
+    return nwcPredictionUpdate_(u, it, live, src);
   } else if (kind === 'outcome') {
     var waiting = nwcWaiting_(when), pids = it.prediction_ids.filter(function (x, i, a) { return a.indexOf(x) === i; });
     if (pids.length !== 1) return { status: 'check', went: '', note: pids.length ? 'two waiting predictions could match: ' + pids.join(', ') : 'no waiting prediction is named' };
@@ -2834,6 +2904,36 @@ function nwcApp_(u, it, live) {
   }
   return nwcResult_(live, 'Nikhil\'s World: ' + (kind === 'win' ? 'a win (joy with win: true)' : kind === 'went_wrong' ? 'Went wrong' : kind === 'rep' ? 'practice rep ' + what : kind) + ' ' + nwcClip_(what, 60),
     'file a ' + (kind === 'win' ? 'win' : kind) + ' in Nikhil\'s World: ' + (kind === 'prediction' ? nwiPredPreview_(entry, ['prediction', 'before', 'tags']) : nwcClip_(what, 60)), { fs: { key: key, id: entries[0].id, ids: entries.map(function (x) { return x.id; }), kind: kind, added: true, facet: moment ? kind : undefined } });
+}
+// Dec 21, 2026: one later update on a prediction that already has its first outcome. The id comes from the source and the excerpt,
+// so a retry, a replay or a mirrored copy adds nothing twice; a distinct excerpt of the same message is its own update. The same
+// change runs on a copy in the dry run. Never reuses the first outcome's capture or its Brain Dump line.
+function nwcPredictionUpdate_(u, it, live, src) {
+  var target = it.update, key = 'practice:log:' + target.day, updId = 'upd:' + nwcHash_(nwcItemId_(u, it), 20), result = '', preview = '';
+  var payload = { id: updId, at: new Date().toISOString(), happenedAt: u.when.toISOString(),
+    source: { kind: u.srcKey, ref: u.idBase, link: u.link || '', captureId: (u.appOrigin || {}).captureId || '' },
+    speaker: it.external ? 'to_me' : 'mine', external: !!it.external, quote: it.quote, outcome: it.outcome, result: it.result,
+    wentBetter: it.wentBetter, fear: it.after, consequences: it.consequences || [],
+    corrects: it.correct_field && it.correct_value !== null ? { field: it.correct_field, to: it.correct_value, text: ((it.consequences || [])[0] || {}).text || '' } : null };
+  if (it.attribution && it.attribution !== 'mine') payload.attribution = it.attribution;
+  var apply = function (v) {
+    var hit = ((v && v.entries) || []).filter(function (e) { return e && e.id === target.id; })[0];
+    if (!hit || String(nwiPredText_(hit)).slice(0, 300) !== target.text) { result = 'gone'; return 0; }
+    result = nwiPredUpdate_(hit, payload);
+    if (result !== 'added') return 0;
+    var made = hit.updates[hit.updates.length - 1];
+    preview = ['outcome', 'result', 'fear'].filter(function (f) { return made[f] !== undefined; }).map(function (f) { return f + '=' + nwcClip_(made[f], 60); })
+      .concat((made.consequences || []).map(function (c) { return 'consequence=' + nwcClip_(c.text, 40) + (c.severity !== null ? ' (how bad ' + c.severity + ')' : ''); }))
+      .concat(made.corrects ? ['correct ' + made.corrects.field + ' ' + made.corrects.from + ' to ' + made.corrects.to] : []).join(', ') + (made.conflict ? ' (differs from the saved result; kept for review)' : '');
+    return 1;
+  };
+  if (live) nwcFsWrite_(key, null, apply);
+  else apply(JSON.parse(JSON.stringify(nwcFsGet_(key) || {})));
+  if (result === 'same') return { status: 'ignored', went: 'already filed', note: 'this update is already on the prediction' };
+  if (result !== 'added') return { status: 'ignored', went: 'left alone', note: result === 'gone' ? 'the prediction changed or is gone' : 'nothing new for the prediction' };
+  return nwcResult_(live, 'Update added to the prediction "' + nwcClip_(target.text, 60) + '": ' + preview,
+    'add an update to the prediction "' + nwcClip_(target.text, 60) + '": ' + preview,
+    { fs: { key: key, id: target.id, kind: 'prediction_update', added: false, updateId: updId } });
 }
 // Writes through the outside-writer path of Sort.gs (plain docs only, merged by id, never over 900,000 bytes, read again when
 // the doc changed while writing). A doc the writer cannot take is a permanent problem (check); anything else is tried again next run.
@@ -3502,7 +3602,8 @@ function nwcBdDoc_(doc, scan) {
   for (var i = 0; i < fresh.length; i++) {
     if (NWC.stop || nwcOut_()) { break; }
     var p = fresh[i], t = p.text.trim();
-    var skip = !p.day || (!scan && p.day < fromKey) || (!p.duetAt && (/\((voice|consolidator), \d{1,2}:\d{2} [AP]M\)\s*$/i.test(t) || /\bDONE\s*$/i.test(t)));
+    // A line marked done, or a worry marked addressed (Dec 21, 2026), was read before it got its mark.
+    var skip = !p.day || (!scan && p.day < fromKey) || (!p.duetAt && (/\((voice|consolidator), \d{1,2}:\d{2} [AP]M\)\s*$/i.test(t) || /\bDONE\s*$/i.test(t) || /\bADDRESSED\s*$/.test(t)));
     if (skip) { seen.add(p.h); continue; }
     if (nwcPrivateLine_(t)) { seen.add(p.h); if (!NWC.ids['bd:' + p.h + ':private']) nwcLogRow_({ label: 'Brain Dump', link: link }, null, { kind: 'no_action', quote: '', status: 'ignored', went: 'ignored: private line', id: 'bd:' + p.h + ':private' }); continue; }
     var lite = { head: t, from: '', domain: '', folder: '', label: 'Brain Dump', link: link, idBase: 'bd:' + p.h, text: t };
@@ -4839,6 +4940,18 @@ function nwcCorrectFiled_(plan, value, row, takeBack) {
     return out + (changed ? ' (attribution updated)' : ' (existing choice kept)');
   }
   if (w.worry) return out + ' (worry kept. Edit or remove it directly in Brain Dump.)';
+  // Dec 21, 2026: a later update on a prediction is taken back by marking just that update removed (the app can restore it).
+  if (w.fs && w.fs.kind === 'prediction_update' && w.fs.updateId) {
+    if (!undo) return out + ' (update kept. Edit or remove it on the prediction in the app.)';
+    var gone = nwcFsWrite_(w.fs.key, null, function (v) {
+      var hit = ((v && v.entries) || []).filter(function (e) { return e && e.id === w.fs.id; })[0];
+      var up = hit && (hit.updates || []).filter(function (x) { return x && x.id === w.fs.updateId; })[0];
+      if (!up || up.deleted) return 0;
+      up.deleted = true; up.deletedAt = new Date().toISOString(); up.u = Date.now(); hit.u = Date.now();
+      return 1;
+    });
+    return out + (gone ? ' (the update was removed from the prediction)' : ' (the update was already gone)');
+  }
   if (w.agenda) {
     if (!nwcSuggestions_() || !/^(not mine|someone else|cancelled)$/.test(value))
       return out + ' (Calendar entry kept. Edit or remove it directly in Calendar.)';
@@ -4936,15 +5049,28 @@ function nwcCorrectFiled_(plan, value, row, takeBack) {
 // The dry run is off now: what the dry runs planned is filed (a row he corrected is handled by nwcApplyCorrections_).
 // Dec 14, 2026: a plan whose Ledger target is not certain (no whole key, made again from one, or flagged) is never filed, now or later:
 // its log row becomes a check row and stays one.
-function nwcReplay_() {
+// Dec 21, 2026 (activation of the Dec 2–21 backlog): every plan is still decided again against the sources and destinations as they
+// are now. On top of that: at most CONSOLIDATE_REPLAY_BATCH rows per run (default 40), oldest first, so the backlog arrives over
+// several hours and a correction made early still counts for later rows; the same words of the same kind are filed once (a later row
+// becomes "already filed", naming the first row); and words that read as someone talking to him are a check row (nwcAddressedToHim_).
+// previewReplay() runs this same decision with nothing written and puts what each row would do in the log's Replay_Preview tab.
+var NWC_REPLAY_BATCH = 40;
+function nwcReplay_(opts) {
+  opts = opts || {};
+  var preview = !!opts.preview, out = [], limit = preview ? Infinity : Math.max(1, Number(nwcCfg_('CONSOLIDATE_REPLAY_BATCH')) || NWC_REPLAY_BATCH);
+  var seen = {}, used = 0, waiting = 0;
+  var note = function (r, status, went) { if (preview) out.push([r.row, r.Item_Id, r.Kind, status, String(went || '').slice(0, 400), nwcClip_(r.Quote, 120)]); };
   NWC.logRows.filter(function (r) { return r.Status === 'dry-run' && !r.Correct_To; }).forEach(function (r) {
     if (nwcOut_() || NWC.stop) return;
+    if (used >= limit) { waiting++; return; }
     if (String(r.Item_Id).indexOf('prediction-fill:') === 0) return; // recalculated from current fields in nwcFillPredictions_
-    if (NWC.blocked[r.Item_Id]) { NWC.notes.push('replay: log row ' + r.row + ' waits: a Ledger write for this item is not settled yet'); return; }
+    if (NWC.blocked[r.Item_Id]) { NWC.notes.push('replay: log row ' + r.row + ' waits: a Ledger write for this item is not settled yet'); note(r, 'waits', 'a Ledger write for this item is not settled yet'); return; }
     var plan = nwcParsePlan_(r);
-    if (!plan) { NWC.notes.push('replay: the plan of log row ' + r.row + ' could not be read (tried again next run)'); return; }
+    if (!plan) { NWC.notes.push('replay: the plan of log row ' + r.row + ' could not be read (tried again next run)'); note(r, 'waits', 'the plan could not be read'); return; }
     if (!plan.it || !plan.u) return;
+    used++;
     if (nwcUncertain_(plan)) {
+      if (preview) { note(r, 'check', NWC_UNCERTAIN_WENT); return; }
       plan.uncertain = true;
       try { nwcSetLogCells_(r, { Went_To: NWC_UNCERTAIN_WENT, Status: 'check', Plan: nwcPlanCell_(r.Item_Id, plan) }); r.Status = 'check'; r.Went_To = NWC_UNCERTAIN_WENT; }
       catch (e) { NWC.notes.push('replay: log row ' + r.row + ': ' + e.message + ' (tried again next run)'); }
@@ -4954,16 +5080,23 @@ function nwcReplay_() {
     // was going wins (the row is left for the corrections of the next run; nothing is written from the plan).
     var cur;
     try { cur = nwcGroupCorrect_(r); } catch (e) { NWC.notes.push('replay: ' + e.message); return; }
-    if (cur.value || cur.conflict) { r.Correct_To = cur.value || r.Correct_To; return; }
+    if (cur.value || cur.conflict) { r.Correct_To = cur.value || r.Correct_To; note(r, 'corrected', 'Correct_To ' + (cur.value || 'conflict')); return; }
     var u = nwcUnitFromPlan_(plan.u); u.text = plan.u.text; u.openLines = plan.lines || [];
-    var res;
-    // Decided again against the Ledger as it is now (found by its saved key, never by the saved row numbers); a task already done, or
-    // already holding this, is skipped.
-    NWC.replayPlan = plan; NWC.keyPlan = plan;
-    NWC.beforeWrite = function () { var g = nwcGroupCorrect_(r); if (g.value || g.conflict) throw nwcChangedError_(); };
-    NWC.cur = { id: r.Item_Id, row: r.row, mode: 'replay' };
-    try { res = nwcDecide_(u, plan.it, 'replay'); } catch (e) { if (e.permanentWrite) res = { status: 'check', went: '', note: e.message }; else { NWC.notes.push('replay: ' + e.message); return; } }
-    finally { NWC.replayPlan = null; NWC.keyPlan = null; NWC.beforeWrite = null; NWC.cur = null; }
+    var res, dupKey = plan.it.kind + '|' + nwiSortWords_(plan.it.quote || '');
+    if (seen[dupKey]) res = { status: 'ignored', went: 'already filed', note: 'the same words were ' + (preview ? 'planned' : 'filed') + ' from log row ' + seen[dupKey] };
+    else if (u.srcKey === 'braindump' && !u.otherChat && nwcAddressedToHim_(plan.it))
+      res = { status: 'check', went: '', note: 'these words read as someone talking to you (a pasted reply?); Correct_To "my words" files them as yours' };
+    else {
+      // Decided again against the Ledger as it is now (found by its saved key, never by the saved row numbers); a task already done, or
+      // already holding this, is skipped.
+      NWC.replayPlan = plan; NWC.keyPlan = plan;
+      NWC.beforeWrite = function () { var g = nwcGroupCorrect_(r); if (g.value || g.conflict) throw nwcChangedError_(); };
+      NWC.cur = { id: r.Item_Id, row: r.row, mode: 'replay' };
+      try { res = nwcDecide_(u, plan.it, 'replay'); } catch (e) { if (e.permanentWrite) res = { status: 'check', went: '', note: e.message }; else { NWC.notes.push('replay: ' + e.message); note(r, 'waits', e.message); return; } }
+      finally { NWC.replayPlan = null; NWC.keyPlan = null; NWC.beforeWrite = null; NWC.cur = null; }
+    }
+    if ((res.status === 'filed' || res.status === 'dry-run') && !seen[dupKey]) seen[dupKey] = r.row;
+    if (preview) { note(r, res.status === 'dry-run' ? 'would file' : res.status, res.went + (res.note ? (res.went ? ' — ' : '') + res.note : '')); return; }
     if (res.status === 'dry-run') return;
     nwcSaveWhere_(plan, res); // the saved target is never erased by a decision that found nothing
     // A status that cannot be saved is noted, not thrown; the journal entry of the write stays, and the next run settles it first.
@@ -4972,6 +5105,47 @@ function nwcReplay_() {
     nwcJournalDrop_([r.Item_Id]);
     r.Status = res.status;
   });
+  if (waiting && !preview) NWC.notes.push('replay: ' + waiting + ' older dry-run row(s) wait for the next runs (' + limit + ' a run)');
+  return out;
+}
+// Words that read as someone talking to him, not his own account: an offer to do something for him ("send me the paystub and I'll
+// figure out the fix"), or, for his own experiences, words addressed to "you" with no "I" or "my" of his (a pasted reply or a note
+// someone wrote him). A task from them is not his; a win, joy, challenge, went wrong, worry or prediction from them is not his.
+function nwcAddressedToHim_(it) {
+  var q = String((it && it.quote) || '');
+  if (/\b(?:I['’]ll|I will|I can|I could|let me|want me to|happy to)\b[^.!?\n]{0,60}\b(?:figure out|draft|help you|walk you|write (?:it|you|up)|pin down|look (?:it |that )?up|put together|send you|make you)\b/i.test(q)) return true;
+  var you = (q.match(/\byou(?:r|rs|rself)?\b/gi) || []).length, me = /\b(?:I|I['’](?:m|ve|d|ll)|my|me|mine|myself)\b/.test(q);
+  return /^(win|joy|challenge|went_wrong|worry|prediction)$/.test((it && it.kind) || '') && you >= 2 && !me;
+}
+// By hand, in the editor, before switching the dry run off: what the next live runs would do with every dry-run row of the backlog,
+// decided now against the sources and destinations as they are, with nothing written anywhere (no Ledger, Firestore, Brain Dump,
+// Calendar, Gmail or log row change). The rows go to the private log's Replay_Preview tab (replaced each time) and the counts to
+// the execution log. Safe to run any number of times.
+function previewReplay() {
+  var lock = LockService.getScriptLock();
+  if (!lock.tryLock(10000)) { Logger.log('Another run is going; try again in a minute.'); return 'busy'; }
+  var t0 = Date.now(), summary = '';
+  NWC = nwcFresh_(); NWC.previewOnly = true; NWC_DEADLINE = t0 + 330000;
+  try {
+    if (!nwcLogId_()) throw new Error('not set up: run setupConsolidator() first');
+    nwcLoadLog_(); nwcLoadRules_(); nwcReadLedger_();
+    var rows = nwcReplay_({ preview: true }), counts = {};
+    rows.forEach(function (x) { counts[x[3]] = (counts[x[3]] || 0) + 1; });
+    nwcPreviewTab_(rows);
+    summary = 'Replay preview of ' + rows.length + ' dry-run rows' + (nwcOut_() ? ' (stopped at the time limit; run it again for the rest)' : '') + ': ' +
+      Object.keys(counts).map(function (k) { return counts[k] + ' ' + k; }).join(', ') + '. Nothing was written except the Replay_Preview tab. ' + Math.round((Date.now() - t0) / 1000) + ' s.';
+  } finally { NWC.previewOnly = false; lock.releaseLock(); }
+  Logger.log(summary);
+  return summary;
+}
+function nwcPreviewTab_(rows) {
+  var id = nwcLogId_(), tab = 'Replay_Preview';
+  var have = (nwcFetch_(nwcSheetUrl_(id, '?fields=sheets.properties.title')).sheets || []).some(function (x) { return x.properties.title === tab; });
+  if (!have) nwcPost_(nwcSheetUrl_(id, ':batchUpdate'), { requests: [{ addSheet: { properties: { title: tab } } }] });
+  nwcPost_(nwcSheetUrl_(id, '/values/' + encodeURIComponent(tab + '!A:F') + ':clear'), {});
+  var values = [['Log row', 'Item_Id', 'Kind', 'Would be', 'What and why', 'Quote']].concat(rows);
+  for (var i = 0; i < values.length; i += 500)
+    nwcPost_(nwcSheetUrl_(id, '/values:batchUpdate'), { valueInputOption: 'RAW', data: [{ range: tab + '!A' + (i + 1), values: values.slice(i, i + 500) }] });
 }
 
 // ── The run ──
