@@ -5079,14 +5079,15 @@ function nwcReplay_(opts) {
   var preview = !!opts.preview, out = [], limit = preview ? Infinity : Math.max(1, Number(nwcCfg_('CONSOLIDATE_REPLAY_BATCH')) || NWC_REPLAY_BATCH);
   // Dec 21, 2026: the preview of a long backlog goes in parts (opts.after: the last log row an earlier part decided; opts.seen: the
   // words it planned, so a copy in a later part is still named). seen keys are short hashes so the parts' state fits in Script Properties.
-  var seen = opts.seen || {}, used = 0, waiting = 0, after = Number(opts.after) || 0, late = false;
-  NWC.replayLast = after; NWC.replaySeen = seen; NWC.replayLeft = 0;
+  // opts.skip: rows an earlier part left because their doc could not be read in time; they are taken up first.
+  var seen = opts.seen || {}, used = 0, waiting = 0, after = Number(opts.after) || 0, skip = {};
+  (opts.skip || []).forEach(function (n) { skip[n] = 1; });
+  NWC.replayLast = after; NWC.replaySeen = seen; NWC.replayLeft = 0; NWC.replaySkip = [];
   var note = function (r, status, went) { if (preview) out.push([r.row, r.Item_Id, r.Kind, status, String(went || '').slice(0, 400), nwcClip_(r.Quote, 120)]); };
-  NWC.logRows.filter(function (r) { return r.Status === 'dry-run' && !r.Correct_To && r.row > after; }).forEach(function (r) {
-    if (late || nwcOut_() || NWC.stop) { NWC.replayLeft++; return; }
+  NWC.logRows.filter(function (r) { return r.Status === 'dry-run' && !r.Correct_To && (r.row > after || skip[r.row]); }).forEach(function (r) {
+    if (nwcOut_() || NWC.stop) { NWC.replayLeft++; if (r.row <= NWC.replayLast) NWC.replaySkip.push(r.row); return; }
     if (used >= limit) { waiting++; return; }
-    var lastBefore = NWC.replayLast;
-    NWC.replayLast = r.row;
+    NWC.replayLast = Math.max(NWC.replayLast, r.row);
     if (String(r.Item_Id).indexOf('prediction-fill:') === 0) return; // recalculated from current fields in nwcFillPredictions_
     if (NWC.blocked[r.Item_Id]) { NWC.notes.push('replay: log row ' + r.row + ' waits: a Ledger write for this item is not settled yet'); note(r, 'waits', 'a Ledger write for this item is not settled yet'); return; }
     var plan = nwcParsePlan_(r);
@@ -5113,7 +5114,9 @@ function nwcReplay_(opts) {
     else {
       var docId = u.srcKey === 'braindump' && !u.otherChat ? String(u.srcId || '').slice(3) : '';
       if (docId && !(NWC.bdEvidence && NWC.bdEvidence[docId]) && NWC_DEADLINE && Date.now() > NWC_DEADLINE - NWC_SCAN_ROOM_MS) {
-        late = true; used--; NWC.replayLeft++; NWC.replayLast = lastBefore; return; // no time to read its doc: this row and the rest wait
+        // No time to read its doc: this row waits for the next part (or run), and the rows after it go on (Dec 21, 2026: stopping
+        // every row behind it left about 20 rows a part, because the backlog switches between Brain Dump docs).
+        used--; NWC.replayLeft++; NWC.replaySkip.push(r.row); return;
       }
       // Decided again against the Ledger as it is now (found by its saved key, never by the saved row numbers); a task already done, or
       // already holding this, is skipped.
@@ -5149,7 +5152,7 @@ function nwcAddressedToHim_(it) {
 // decided now against the sources and destinations as they are, with nothing written anywhere (no Ledger, Firestore, Brain Dump,
 // Calendar, Gmail or log row change). The rows go to the private log's Replay_Preview tab (a new preview replaces it; a part that
 // continues one adds to it) and the counts to the execution log. Safe to run any number of times.
-var NWC_PREVIEW_STATE = 'REPLAY_PREVIEW_STATE'; // { at: ms, after: last log row decided, written: tab rows, seen: {}, counts: {} }
+var NWC_PREVIEW_STATE = 'REPLAY_PREVIEW_STATE'; // { at: ms, after: last log row decided, written: tab rows, seen: {}, skip: [rows left for later], counts: {} }
 var NWC_PREVIEW_STALE_MS = 6 * 3600000;        // a part older than this is not continued: the preview starts again
 function previewReplay() {
   var lock = LockService.getScriptLock();
@@ -5165,12 +5168,12 @@ function previewReplay() {
     try { st = JSON.parse(nwiGetText_(NWC_PREVIEW_STATE) || 'null'); } catch (e) { st = null; }
     if (st && !(Date.now() - Number(st.at) < NWC_PREVIEW_STALE_MS)) st = null;
     nwcLoadLog_(); nwcLoadRules_(); nwcReadLedger_();
-    var rows = nwcReplay_({ preview: true, after: st ? st.after : 0, seen: st ? st.seen : null });
+    var rows = nwcReplay_({ preview: true, after: st ? st.after : 0, seen: st ? st.seen : null, skip: st ? st.skip : null });
     var counts = st ? st.counts || {} : {}, written = st ? Number(st.written) || 0 : 0, left = NWC.replayLeft;
     rows.forEach(function (x) { counts[x[3]] = (counts[x[3]] || 0) + 1; });
     nwcPreviewTab_(rows, written);
     written += rows.length;
-    if (left) nwiSetText_(NWC_PREVIEW_STATE, JSON.stringify({ at: Date.now(), after: NWC.replayLast, written: written, seen: NWC.replaySeen, counts: counts }));
+    if (left) nwiSetText_(NWC_PREVIEW_STATE, JSON.stringify({ at: Date.now(), after: NWC.replayLast, written: written, seen: NWC.replaySeen, skip: NWC.replaySkip, counts: counts }));
     else nwiSetText_(NWC_PREVIEW_STATE, '');
     var tally = Object.keys(counts).map(function (k) { return counts[k] + ' ' + k; }).join(', ');
     summary = left

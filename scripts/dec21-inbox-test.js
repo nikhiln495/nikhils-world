@@ -185,6 +185,35 @@ test('a row whose Brain Dump doc is not read yet waits for the next part when th
   assert.equal(new Set(env.tab('Replay_Preview').map(r => r['Log row'])).size, 2);
 });
 
+test('a row that waits for its Brain Dump doc does not stop the rows after it whose doc is read (the backlog switches docs)', () => {
+  const env = cEnv({ dry: true }).setup();
+  const a = item({ kind: 'win', confidence: 0.9, quote: 'I finally fixed the bike chain myself', what: 'I finally fixed the bike chain myself' });
+  const b = item({ kind: 'win', confidence: 0.9, quote: 'I cooked dinner for the whole family tonight', what: 'I cooked dinner for the whole family tonight' });
+  const c = item({ kind: 'win', confidence: 0.9, quote: 'I swept the whole garage before lunch', what: 'I swept the whole garage before lunch' });
+  sayAll(env, [a, b, c]);
+  env.setBd([{ h: DAY }, "TEST I finally fixed the bike chain myself (from Nikhil's World, 9:00 AM)",
+    "TEST I cooked dinner for the whole family tonight (from Nikhil's World, 9:30 AM)",
+    "TEST I swept the whole garage before lunch (from Nikhil's World, 9:45 AM)"]);
+  env.go();
+  assert.equal(env.rows().filter(r => r.Status === 'dry-run').length, 3);
+  const decide = env.ctx.nwcDecide_, addressed = env.ctx.nwcAddressedToHim_;
+  let kept = null, seenRows = 0;
+  // After the first row, 3 minutes go and its doc's reading is put aside: the second row has no time to read it. Before the third row
+  // the reading is back (as if the third row's doc were one already read this run): the third row is decided in this part.
+  env.ctx.nwcDecide_ = function () { const res = decide.apply(this, arguments); if (!kept) { env.advance(180000); kept = env.ctx.NWC.bdEvidence; env.ctx.NWC.bdEvidence = null; } return res; };
+  env.ctx.nwcAddressedToHim_ = function () { if (++seenRows === 3) env.ctx.NWC.bdEvidence = kept; return addressed.apply(this, arguments); };
+  const first = env.run('previewReplay');
+  assert.ok(/part done/.test(String(first)) && /1 left/.test(String(first)), 'one row is left → ' + first);
+  const firstRows = env.tab('Replay_Preview').map(r => String(r['Log row']));
+  assert.equal(firstRows.length, 2, 'the first and third rows are in the first part → ' + firstRows.join(','));
+  env.ctx.nwcDecide_ = decide; env.ctx.nwcAddressedToHim_ = addressed;
+  const second = env.run('previewReplay');
+  assert.ok(/all parts/.test(String(second)), second);
+  const all = env.tab('Replay_Preview').map(r => String(r['Log row']));
+  assert.equal(all.length, 3, 'the row that waited is in the next part → ' + all.join(','));
+  assert.equal(new Set(all).size, 3);
+});
+
 test('previewReplay reads no Correct_To cell per row, and a Sheets 429 is sent again after 20 s (Sheets allows 60 reads a minute)', () => {
   const env = cEnv({ dry: true }).setup();
   const a = item({ kind: 'win', confidence: 0.9, quote: 'I finally fixed the bike chain myself', what: 'I finally fixed the bike chain myself' });
