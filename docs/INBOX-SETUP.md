@@ -968,7 +968,8 @@ the reply. A request he makes to an AI is a task for that AI: steps under the op
 to that AI, the only rows where `AI_Queue` is ever written. A request in his own chat lines is filed only when he asks for it later or
 asks another AI. A typed Brain Dump line read now gets the replay's check too: words that read as someone talking to him (an answer he
 pasted from Claude: "your sleep is the problem…") wait as check rows, and Correct_To "my words" files them as his. His own chat turns and
-replies are his.
+replies are his. A pasted chat headed `<Weekday>, <Mon> <d>, <yyyy>, Claude chat (…), …` or `<Weekday>, <Mon> <d>, <yyyy>, <time> — … (verbatim)`
+(88 in the December Brain Dump) is read as a chat, so the lines that go on with Claude's turn after `Claude:` are never taken for his.
 
 **Predictions keep evolving.** An outcome for a prediction that already has one is a later update (`updates` on the entry, see
 `docs/DATA-FORMAT.md`): what happened since, his fear now, each consequence with how bad it was, and his explicit corrections. Every

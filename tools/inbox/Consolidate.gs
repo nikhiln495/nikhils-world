@@ -3335,7 +3335,10 @@ function nwcRunBrainDump_() {
   });
 }
 // A whole imported chat can be formatted as headings. Use source markers and explicit speakers.
-var NWC_DUET_HEAD = /from Claude Duet \(nightly, verbatim\)\s*[.:]?\s*$|^Chat with Claude(?:,| in .+verbatim)|^paste \(from (?:ChatGPT|Claude)[,)]|^CHATGPT CONVERSATION [—-]|^CONTINUATION [—-].+recovered transcript/i;
+// Dec 22, 2026: also a pasted chat headed "<Weekday>, <Mon> <d>, <yyyy>, Claude chat (Personal Support), 8:47 AM …: … Both sides verbatim" or
+// "Sunday, Dec 13, 2026, 12:58 PM — … (verbatim)" (88 of them in the December Brain Dump). Read as a chat, the lines that go on with
+// Claude's turn after "Claude:" are his no more (on Dec 22 a run filed two tasks and a practice rep from them).
+var NWC_DUET_HEAD = /from Claude Duet \(nightly, verbatim\)\s*[.:]?\s*$|^Chat with Claude(?:,| in .+verbatim)|^paste \(from (?:ChatGPT|Claude)[,)]|^CHATGPT CONVERSATION [—-]|^CONTINUATION [—-].+recovered transcript|^[A-Za-z]+, [A-Za-z]{3,9} \d{1,2}, \d{4},.*\b(?:verbatim|Claude chat)\b/i;
 var NWC_SPEAKER = /^\s*(?:\[?(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap]\.?m\.?)?\]?\s*[-–—,]?\s*)?(?:\*\*)?(Nikhil|Claude|ChatGPT|Codex|Gemini|Assistant|User|Me|You said)(?: said)?(?:,\s*(\d{1,2}):(\d{2}) ([AP]M))?(?:\s*\(.*?\))?\s*(?::(?:\*\*)?\s*|\s*·\s*progress\s*$|$)/i;
 var NWC_OWN_SPEAKER = /^(Nikhil|User|Me|You said)$/i;
 var NWC_BD_STAMP = /\(from Nikhil's World, \d{1,2}:\d{2} [AP]M(?:, ([^)]*))?\)/i;

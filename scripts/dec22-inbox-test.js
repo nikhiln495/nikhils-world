@@ -252,5 +252,24 @@ test('a typed line that reads as an answer pasted from an assistant waits as a c
   assert.ok(joys.some(e => /slept better/.test(e.what)), 'his own turn is filed');
 });
 
+
+test('a pasted chat headed "<date>, Claude chat (…), …: … Both sides verbatim" is read as a chat: Claude\'s lines after "Claude:" are not his', () => {
+  const env = withGift();
+  env.setBd([{ h: DAY }, 'Sunday, Nov 29, 2026, Claude chat (Personal Support), 8:47 AM to 9:14 AM: slept through alarms. Both sides verbatim (tool calls omitted).',
+    'Nikhil, 8:47 AM: TEST why did I sleep through every single alarm this morning',
+    'Claude: Your watch shows you asleep the whole time.',
+    'TEST The alarm problem is a separate item. We should fix it before tonight.',
+    "TEST It's already your first waking step; use it at the same time daily.",
+    'Nikhil, 8:48 AM: TEST ok I fixed the alarm volume and tested it twice',
+    'Sunday, Nov 29, 2026, 12:54 PM — follow-ups (verbatim)',
+    '12:54 PM Nikhil: TEST walked the dogs before lunch',
+    '12:54 PM Claude: TEST Good, keep the walk at noon.']);
+  env.say(/[\s\S]/, () => []);
+  env.go();
+  const sent = env.gemCalls.map(c => (c.body.contents[0].parts.map(p => p.text || '').join('\n').split('<<<CONTENT')[1] || '')).join('\n');
+  assert.ok(/sleep through every single alarm/.test(sent) && /fixed the alarm volume/.test(sent) && /walked the dogs/.test(sent), 'his turns are read');
+  assert.ok(!/separate item/.test(sent) && !/first waking step/.test(sent) && !/watch shows you asleep/.test(sent) && !/keep the walk at noon/.test(sent), 'none of Claude\'s lines are');
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;
