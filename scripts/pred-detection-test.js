@@ -276,4 +276,83 @@ test('a named range covering several text runs uses its final stamp for time and
   }
 });
 
+// Older app deliveries can have a receipt in the monthly capture list but no named range in the Doc.
+function olderWin({ dry = false, guest = false, otherDoc = false } = {}) {
+  const env = cEnv({ dry }).setup();
+  const sentParas = ['wins: ' + fear, 'wins: I brought my guitar',
+    "wins: I stayed for dinner (from Nikhil's World, 10:42 AM" + (guest ? ', words: Taylor' : '') + ')'];
+  env.setBd([{ h: TODAY }, ...sentParas]);
+  env.fsPut('dump_captures_2026_11', { month: '2026_11', entries: [{
+    id: 'd_old_song', day: '2026-11-29', tag: 'wins:', status: 'sent', sentParas,
+    sentDoc: { id: otherDoc ? 'other-doc' : env.bd.id, title: env.bd.name },
+  }] });
+  env.say(/posted a song/, [pred(fear)]);
+  return env;
+}
+
+test('a complete unmarked win keeps its capture ID and final stamp through preview, replay and a retry', () => {
+  const env = olderWin({ dry: true });
+  env.go();
+  assert.equal(env.firestoreWrites(), 0);
+  assert.equal(env.rows().find(r => r.Quote === fear).Status, 'dry-run');
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  env.go();
+  env.go();
+  const rows = entries(env, 29);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].consolidator.captureId, 'd_old_song');
+  assert.match(rows[0].predictionSourceId, /:d_old_song:/);
+  assert.equal(rows[0].time, '10:42');
+  assert.equal(rows[0].prediction, fear);
+  assert.equal(env.rows().find(r => r.Quote === fear).Status, 'filed');
+});
+
+test('changed, incomplete and wrong-Doc groups cannot lend a capture ID or timestamp to an unstamped paragraph', () => {
+  for (const variant of ['changed', 'incomplete', 'other-doc']) {
+    const env = olderWin({ otherDoc: variant === 'other-doc' });
+    if (variant === 'changed') env.bd.children[2].text = 'wins: I brought my ukulele';
+    if (variant === 'incomplete') env.bd.children.splice(2, 1);
+    env.go();
+    const [row] = entries(env, 29);
+    assert.ok(row, variant);
+    assert.equal(row.consolidator.captureId, undefined, variant);
+    assert.doesNotMatch(row.predictionSourceId, /d_old_song/, variant);
+    assert.equal(row.time, '12:00', variant);
+  }
+});
+
+test('an unmarked win whose middle paragraph changed cannot replay its prior prediction plan', () => {
+  const env = olderWin({ dry: true });
+  env.go();
+  env.bd.children[2].text = 'wins: I left early';
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  env.go();
+  assert.equal(entries(env, 29).length, 0);
+  assert.equal(env.rows().find(r => r.Quote === fear).Status, 'check');
+});
+
+test('the final non-owner stamp covers every paragraph of an exactly matched unmarked capture', () => {
+  const env = olderWin({ guest: true });
+  env.go();
+  assert.doesNotMatch(sent(env), /posted a song|brought my guitar|stayed for dinner/);
+  assert.equal(entries(env, 29).length, 0);
+});
+
+test('a short excerpt from an older win is checked against a manual prediction at the same time, including on replay', () => {
+  for (const dry of [false, true]) {
+    const env = olderWin({ dry });
+    const short = 'the whole club could hear it';
+    env.model.length = 0;
+    env.say(/posted a song/, [pred(short)]);
+    if (dry) env.go();
+    const saved = { id: 'manual-song', practiceId:'prediction-log', time:'10:42', at:'2026-11-29T19:42:00Z',
+      prediction:'I posted a song that scares me', before:0, tags:['music'] };
+    env.fsPut('practice_log_2026_11_29', { entries:[saved] });
+    env.props.CONSOLIDATE_DRY_RUN = 'false';
+    env.go();
+    assert.deepEqual(entries(env, 29), [saved]);
+    assert.equal(env.rows().find(r => r.Quote === short).Status, 'check');
+  }
+});
+
 console.log('\n' + passed + ' passed, 0 failed');

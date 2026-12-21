@@ -1251,6 +1251,15 @@ function nwcApp_(u, it, live) {
     var pk = [nwcDupKind_(seen, it.quote), nwcDupKind_(seen, what)];
     if (seen.some(function (e) { return nwiPredDuplicate_(e, entry); }))
       return { status: 'ignored', went: 'already filed', note: 'this source or prediction is already logged' };
+    // Extraction may quote only a few words from the middle of a win. If the full
+    // paragraph matches a manual prediction at that time, don't file a shorter copy.
+    var paragraph = u.predictionContext || u.text;
+    var nearManual = function (e) {
+      return src.captureId && e && !e.deleted && !e.consolidator && !e.voice && !e.predictionSourceId &&
+        Math.abs(nwiEntryMs_(e, dayIso) - when.getTime()) < 120000 &&
+        nwiPredDuplicate_(e, { prediction: what, at: atIso, quote: paragraph });
+    };
+    if (seen.some(nearManual)) return nwcFuzzyCheck_('a manual prediction from the same time');
     var markerKey = ':nw-app:' + src.captureId + ':';
     if (src.captureId && (seen.some(function (e) {
       return e.consolidator && e.consolidator.captureId === src.captureId && e.consolidator.revision !== src.revision;
@@ -1346,7 +1355,7 @@ function nwcApp_(u, it, live) {
       v.entries = Array.isArray(v.entries) ? v.entries : [];
       var have = {}; v.entries.forEach(function (x) { if (x && x.id) have[x.id] = 1; });
       // The app may have saved the same prediction while this run was extracting it.
-      if (kind === 'prediction' && v.entries.some(function (e) { return nwiPredDuplicate_(e, entry); })) {
+      if (kind === 'prediction' && v.entries.some(function (e) { return nwiPredDuplicate_(e, entry) || nearManual(e); })) {
         capLine = null;
         return 0;
       }
@@ -1563,13 +1572,17 @@ function nwcChatDate_(t) {
   var m = /^[a-z]+, ([a-z]{3,9}) (\d{1,2}), (\d{4})/i.exec(t);
   return m && nwiHeadingDateKey_('Sun, ' + m[1][0].toUpperCase() + m[1].slice(1,3).toLowerCase() + ' ' + m[2] + ', ' + m[3]);
 }
-function nwcBdScan_(paras, emit) {
+function nwcBdScan_(doc, paras, emit) {
   var day = null, chat = null;
-  paras.forEach(function (p) {
-    var raw = p.getText(), t = raw.trim();
+  var linesByIndex = paras.map(function (p) { return p.getText(); });
+  var markerFor = nwcBdMarkers_(doc, linesByIndex);
+  paras.forEach(function (p, i) {
+    var raw = linesByIndex[i], t = raw.trim();
     if (!t) return;
     var date = nwiHeadingDateKey_(t);
     if (date && nwiIsH1_(p)) { day = date; chat = null; return; }
+    var mark = markerFor(p, raw, i, day);
+    if (mark.origin || mark.ours || mark.blocked) chat = null;
     if (NWC_DUET_HEAD.test(t)) {
       chat = { day: nwcChatDate_(t) || day };
       if (!/[\n\r\v]/.test(t)) return;
@@ -1585,11 +1598,11 @@ function nwcBdScan_(paras, emit) {
     if (!chat && (pointer || !lines.some(function (l) { return NWC_SPEAKER.test(l); }))) {
       // A single person other than Nikhil, or a draft, isn't his own account.
       if (stamp && stamp[1] && !/^words: Nikhil$/i.test(stamp[1]) && !pointer) return;
-      emit(raw, fingerprint(), day, raw, null, p);
+      emit(raw, fingerprint(), day, raw, null, mark);
       return;
     }
     var turn = chat || {}, his = nwcChatWords_(lines, turn);
-    if (his && !nwcPrivateLine_(t) && !nwcPrivateLine_(his)) emit(raw, fingerprint(), turn.day || day, his, turn.at || (stamp ? null : {hh:12,mm:0, undated:true}), p);
+    if (his && !nwcPrivateLine_(t) && !nwcPrivateLine_(his)) emit(raw, fingerprint(), turn.day || day, his, turn.at || (stamp ? null : {hh:12,mm:0, undated:true}), mark);
   });
 }
 function nwcPasteEvidence_(pointer, full) {
@@ -1601,9 +1614,47 @@ function nwcPasteEvidence_(pointer, full) {
   }
   return stamp && stamp[1] && !/^words: Nikhil$/i.test(stamp[1]) ? '' : full;
 }
+function nwcBdCaptureMark_(id, text) {
+  var last = text[text.length - 1], stamp = NWC_BD_STAMP.exec(last), words = text.join('\n');
+  return { origin: { captureId: id, revision: nwcHash_(words, 16) }, stamp: stamp && stamp[0],
+    blocked: nwcPrivateLine_(words) || !!(stamp && stamp[1] && !/^words: Nikhil$/i.test(stamp[1]) && !NWC_PASTE_RE.test(last)),
+    work: nwcWorkText_(words) };
+}
+// Older app deliveries kept a receipt but did not name the paragraphs. Match the entire
+// original block in the same document and day. Never infer an ID from a timestamp alone.
+function nwcBdReceipts_(doc, lines) {
+  var title = /^Brain Dump (\w{3}) (\d{4})(?: part \d+)?$/.exec(doc.getName()), byLine = {};
+  var date = title && nwiHeadingDateKey_('Sun, ' + title[1] + ' 1, ' + title[2]);
+  if (!date) return byLine;
+  var id = doc.getId(), month = date.slice(0, 7).replace('-', '_');
+  var data = nwcFsGet_('dump:captures:' + month), starts = Object.create(null);
+  ((data && data.entries) || []).forEach(function (c) {
+    if (!c || !c.id || c.deleted || c.status !== 'sent' || !c.day || !c.sentDoc || c.sentDoc.id !== id ||
+        !Array.isArray(c.sentParas) || !c.sentParas.length || !NWC_BD_STAMP.test(c.sentParas[c.sentParas.length - 1])) return;
+    var first = c.sentParas[0];
+    (starts[first] || (starts[first] = [])).push({ receipt: c, matches: [] });
+  });
+  lines.forEach(function (line, i) {
+    if (starts[line]) starts[line].forEach(function (x) {
+      if (x.receipt.sentParas.every(function (s, j) { return lines[i + j] === s; })) x.matches.push(i);
+    });
+  });
+  Object.keys(starts).forEach(function (first) {
+    starts[first].forEach(function (x) {
+      if (x.matches.length !== 1) return;
+      var c = x.receipt, mark = nwcBdCaptureMark_(c.id, c.sentParas);
+      mark.day = c.day;
+      c.sentParas.forEach(function (_, j) {
+        var i = x.matches[0] + j;
+        byLine[i] = byLine[i] ? { blocked: true, day: c.day } : mark;
+      });
+    });
+  });
+  return byLine;
+}
 // A capture can span several paragraphs. Only its last paragraph carries the time and speaker.
 // A named range may point at a text run, so resolve the parent paragraph before matching by position.
-function nwcBdMarkers_(doc) {
+function nwcBdMarkers_(doc, lines) {
   var body = doc.getBody(), byIndex = Object.create(null), marked = Object.create(null);
   (doc.getNamedRanges() || []).forEach(function (range) {
     var m = /^nw-(app|cap):([a-zA-Z0-9_-]+)$/.exec(range.getName());
@@ -1620,12 +1671,14 @@ function nwcBdMarkers_(doc) {
       byIndex[i] = byIndex[i] ? { blocked: true } : marker;
     });
     if (marker.ours || !text.length) return;
-    marker.origin = { captureId: m[2], revision: nwcHash_(text.join('\n'), 16) };
-    var stamp = NWC_BD_STAMP.exec(text[text.length - 1]);
-    marker.stamp = stamp && stamp[0];
-    marker.blocked = stamp && stamp[1] && !/^words: Nikhil$/i.test(stamp[1]) && !NWC_PASTE_RE.test(text[text.length - 1]);
+    Object.assign(marker, nwcBdCaptureMark_(m[2], text));
   });
-  return function (p, raw) { return marked[raw] && byIndex[body.getChildIndex(p)] || {}; };
+  var receipts = nwcBdReceipts_(doc, lines);
+  return function (p, raw, i, day) {
+    var named = marked[raw] && byIndex[body.getChildIndex(p)];
+    if (named) return named;
+    return receipts[i] && receipts[i].day === day ? receipts[i] : {};
+  };
 }
 // Check older plans against their source before automatic replay. Explicit user corrections are separate.
 function nwcOldEvidence_(u, it) {
@@ -1633,10 +1686,9 @@ function nwcOldEvidence_(u, it) {
   if (!id || !h) return false;
   var cache = NWC.bdEvidence || (NWC.bdEvidence = Object.create(null));
   if (!cache[id]) {
-    var evidence = Object.create(null), doc = DocumentApp.openById(id), markerFor = nwcBdMarkers_(doc);
-    nwcBdScan_(doc.getBody().getParagraphs(), function (raw, key, day, text, at, p) {
-      var mark = markerFor(p, raw);
-      if (!mark.ours && !mark.blocked && !nwcPrivateLine_(text)) evidence[key] = { text: text, day: day, origin: mark.origin };
+    var evidence = Object.create(null), doc = DocumentApp.openById(id);
+    nwcBdScan_(doc, doc.getBody().getParagraphs(), function (raw, key, day, text, at, mark) {
+      if (!mark.ours && !mark.blocked && !nwcPrivateLine_(text)) evidence[key] = { text: text, day: day, origin: mark.origin, work: mark.work };
     });
     cache[id] = evidence;
   }
@@ -1645,7 +1697,8 @@ function nwcOldEvidence_(u, it) {
   if (u.appOrigin && (!match.origin || u.appOrigin.captureId !== match.origin.captureId || u.appOrigin.revision !== match.origin.revision)) return false;
   var pointer = NWC_PASTE_RE.exec(match.text.trim());
   var body = pointer ? nwcPasteEvidence_(match.text, nwcPasteText_(match.day, pointer[3])) : match.text;
-  if (it.kind === 'prediction' || it.kind === 'outcome') return !nwcWorkText_(body) && !!nwcSourceSpan_(body, it.quote);
+  if (it.kind === 'prediction' && match.origin) u.predictionContext = body;
+  if (it.kind === 'prediction' || it.kind === 'outcome') return !match.work && !nwcWorkText_(body) && !!nwcSourceSpan_(body, it.quote);
   return nwiSortQuoted_(it.quote, body);
 }
 // Store additional pages under separate State keys. Keep the original first page readable.
@@ -1673,19 +1726,17 @@ function nwcBdDoc_(doc, scan) {
   if (!scan) NWC.bdSeen[id] = seen;
   var fromKey = nwcDay_(nwcFromStart_()), day = null, fresh = [], openLines = [], link = 'https://docs.google.com/document/d/' + id + '/edit';
   // Dec 2: lines the NW Inbox wrote for an entry it already filed (BdSend.gs, marked "nw-cap:<id>") are never read back.
-  var markerFor = nwcBdMarkers_(doc);
-  nwcBdScan_(paras, function (raw, h, day, text, at, para) {
-    if (scan && (day !== scan.day || nwcWorkText_(raw) || nwcPrivateLine_(raw) || nwcPrivateLine_(text))) return;
+  nwcBdScan_(doc, paras, function (raw, h, day, text, at, mark) {
+    if (scan && (day !== scan.day || mark.work || nwcWorkText_(raw) || nwcPrivateLine_(raw) || nwcPrivateLine_(text))) return;
     if (scan && NWC.checkedToday && NWC.checkedToday[id + ':' + h]) { seen.add(h); return; }
-    var mark = markerFor(para, raw);
     if (mark.ours || mark.blocked) { seen.add(h); return; }
     if (at || raw !== text) {
-      if (!seen.map[h]) fresh.push({ h: h, text: text, day: day, duetAt: at, work: nwcWorkText_(raw), origin: mark.origin, stamp: mark.stamp });
+      if (!seen.map[h]) fresh.push({ h: h, text: text, day: day, duetAt: at, work: mark.work || nwcWorkText_(raw), origin: mark.origin, stamp: mark.stamp });
       return;
     }
     var t = text.trim(), finished = /\bDONE\s*$/i.test(t);
     if (/^task:/i.test(t) && !finished && !nwcPrivateLine_(t) && day && day >= fromKey && openLines.length < 40) openLines.push({ id: h, day: day, text: text, docId: id });
-    if (!seen.map[h]) fresh.push({ h: h, text: text, day: day, origin: mark.origin, stamp: mark.stamp });
+    if (!seen.map[h]) fresh.push({ h: h, text: text, day: day, work: mark.work, origin: mark.origin, stamp: mark.stamp });
   });
   if (NWC.timing) console.log('Scanned ' + paras.length + ' paragraphs, ' + fresh.length + ' unseen, ' + (Date.now()-NWC.timing) + ' ms');
   fresh.reverse(); // oldest first, so a stop part way leaves the newest for the next run

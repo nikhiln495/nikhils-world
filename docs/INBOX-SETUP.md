@@ -732,6 +732,9 @@ The existing hourly consolidator and voice timer share the same prediction helpe
   notes. It sends only eligible text to the existing extraction service, up to eight additional requests per run. Gmail and
   Drive follow their existing filters. Only an owned source can supply a prediction. A message received can supply its outcome.
 - Each prediction keeps the matching wording. The same app capture or voice recording may contain multiple predictions.
+  For older app captures without a named range, the consolidator recovers the ID and time only when the saved delivery
+  receipt matches the full block exactly once in the same document and on the same day. A short quote from a longer
+  win is also checked against manual predictions from the same time.
   A changed capture that might repeat a previous prediction goes to the check list. One earlier open prediction must be
   identifiable for an outcome. A conflicting result, an ambiguous target or a hypothetical reply stays open for review.
 - Before and after scores use explicit ratings where available. Otherwise wording, related tags, people, previous personal
