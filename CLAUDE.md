@@ -8,6 +8,18 @@ plan from what is `new`. Feedback is append-only: never delete an entry; a build
 The app is one file, `index.html` (React via Babel in the browser, Firestore for data). Grep for what
 you need; don't read it end to end.
 
+## Pull requests and merges
+
+Merging to `main` deploys to the live app. Codex and Claude should open a pull request and leave it open
+unless Nikhil explicitly authorizes a merge. He can authorize a specific PR or give permission up front
+to merge all the PRs needed for a particular job. In the latter case, carry that permission through every
+part of the job until it is complete, without asking again. Keep unrelated PRs out of scope.
+
+For each authorized PR, wait for the test harness and required checks to pass on the latest revision.
+Respect branch protections and required reviews. Fix failures within scope and rerun the checks. If a
+blocker remains, leave the PR open and explain what is blocking it. Otherwise merge through GitHub,
+verify the result and continue with the next part.
+
 ## Two addresses, no build step
 
 The same `main` branch is served at two addresses, and **every change must work at both**:
@@ -42,8 +54,8 @@ The app opens and saves without internet (`sw.js`, registered at the end of `ind
   never swallow it.
 - The System tab shows the running version: a short hash of the page's scripts. The same file gives the
   same version at both addresses; any code change gives a new one. Nothing to bump by hand.
-- **If loading ever breaks because of the service worker**, replace `sw.js` with this and push to `main`
-  (both addresses pick it up on their next online open). It removes its stored copies, unregisters itself
+- **If loading ever breaks because of the service worker**, propose this replacement for `sw.js` in a PR.
+  After deployment, both addresses pick it up on their next online open. It removes its stored copies, unregisters itself
   and reloads open tabs from the network. Restore the real `sw.js` once the fix is in.
 
   ```js
@@ -127,6 +139,14 @@ as Nikhil's own Google account.
    `NODE_PATH=$(npm root -g) node scripts/harness.js`
    It runs the storage-layer check, the page-load check (no console errors), every screen scenario, the
    storage, backup and offline tests, and checks that `index.html` has no direct `api.anthropic.com` calls.
+7. **`bash scripts/check.sh` runs the fast checks** (no browser, about 10 seconds): the two `index.html` checks
+   above, a scan for keys and tokens, the storage-layer check and the NW Inbox tests. In a cloud session it also
+   runs by itself each time you try to finish (the Stop hook in `.claude/settings.json`). If it fails, fix the
+   cause rather than the check; if a check looks wrong or you can't reach something, stop and say what's blocking
+   you. The browser tests stay in the full harness, which CI runs on every pull request.
+8. `.claude/settings.json` blocks direct pushes to `main`, direct Firebase deployments, throwing away work
+   (`reset --hard`, `clean`, `stash drop`) and editing the checks themselves (`scripts/check.sh`, `.claude/`,
+   `.github/workflows/`). For PR merges, follow **Pull requests and merges** above.
 
 ## Screens
 
