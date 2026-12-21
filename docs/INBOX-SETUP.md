@@ -937,6 +937,15 @@ as someone talking to him (an offer such as "send me the receipt and I'll figure
 
 **previewReplay()** (Consolidate.gs, run by hand) decides every dry-run row the way the live runs would and writes nothing except the
 log's `Replay_Preview` tab (log row, item, kind, what it would be, why, quote). Run it before switching the dry run off.
+A long backlog goes in parts (Dec 21, 2026: about 800 dry-run rows ran past Apps Script's 6 minutes before the tab was written): each
+run stops starting rows after 4.5 minutes, adds what it decided to the tab, and its log line says "Run previewReplay again to continue"
+until a run ends with "(all parts)". The parts' state is the Script Property `REPLAY_PREVIEW_STATE` (in pieces); a part older than 6
+hours is not continued, and the next run starts a new preview, which replaces the tab.
+Checking a Brain Dump row reads its whole doc once a run (the December doc took 97 s live). When less than 2.5 minutes are left before
+the 4.5-minute mark and a row's doc is not read yet in this run, that row waits for the next part (in a live run, for the next run),
+so a late read never runs past the 6 minutes. The rows after it go on when their doc is already read; the next part takes up the rows
+that waited first (`skip` in the parts' state). The preview reads Correct_To from the log as it was loaded (not one read per
+row), and any Sheets request that gets Google's "60 reads a minute" answer (429) is sent again after 20 seconds, twice at most.
 
 **Predictions keep evolving.** An outcome for a prediction that already has one is a later update (`updates` on the entry, see
 `docs/DATA-FORMAT.md`): what happened since, his fear now, each consequence with how bad it was, and his explicit corrections. Every
@@ -956,6 +965,6 @@ straight into the Brain Dump Doc becomes a worry capture that points at that par
 3. Update the files from `tools/inbox/` at the merged commit: `appsscript.json` (adds `gmail.compose` and `calendar.events.owned`),
    then Sort.gs, Voice.gs, BdSend.gs, Consolidate.gs and Fireflies.gs, keeping the other files. Save.
 4. Run `checkConsolidator` and `checkVoiceSorting` (approve the new permissions when Google asks), then `consolidateNow` once in the
-   dry run, then `previewReplay` and read the `Replay_Preview` tab.
+   dry run, then `previewReplay` (again, until its log line says "all parts") and read the `Replay_Preview` tab.
 5. When the preview is right, set `CONSOLIDATE_DRY_RUN` = `false` and run `consolidateNow` once; read back the log, the app and the
    Ledger. The hourly timer carries on with the rest of the backlog, 40 rows a run.

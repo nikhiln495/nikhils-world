@@ -173,7 +173,15 @@ function nwcFetch_(url, opts) {
   }
   opts.muteHttpExceptions = true;
   opts.headers = Object.assign({}, opts.headers || {}, { Authorization: 'Bearer ' + nwiToken_() });
-  var r = UrlFetchApp.fetch(url, opts), code = r.getResponseCode(), text = r.getContentText();
+  // Dec 21, 2026: Sheets allows 60 reads (and 60 writes) a minute for one user, and the live preview went past that. A 429 from Sheets
+  // changed nothing, so the same request is sent again after 20 s, twice at most, while the run is not near Apps Script's 6 minutes.
+  var r, code, text;
+  for (var tries = 0; ; tries++) {
+    r = UrlFetchApp.fetch(url, opts); code = r.getResponseCode(); text = r.getContentText();
+    if (code !== 429 || tries >= 2 || url.indexOf('https://sheets.googleapis.com/') !== 0) break;
+    if (NWC_DEADLINE && Date.now() + 20000 > NWC_DEADLINE + 60000) break;
+    Utilities.sleep(20000);
+  }
   if (code >= 300) {
     var msg = text; try { msg = (JSON.parse(text).error || {}).message || text; } catch (e) { /* not JSON */ }
     var err = new Error(code + ': ' + String(msg).slice(0, 200)); err.code = code; throw err;
@@ -3511,19 +3519,58 @@ function nwcBdMarkers_(doc, lines, days) {
     return named || receipts[i] || unmarked;
   };
 }
+// Dec 21, 2026: reading the Nov Brain Dump for nwcOldEvidence_ took about 4 minutes in the live script, and every part of the preview
+// (and every live replay run) read it again, so a part decided 1 or 2 rows. What the replay rows need from a doc (NWC.bdNeed: the line
+// hashes of the dry-run rows waiting, set by nwcReplay_) is now kept in the script cache for NWC_EVIDENCE_KEEP_S, under the doc's
+// Drive last-updated time: an edit to the doc, a line not in the kept copy, or an unreadable cache means the doc is read again.
+var NWC_EVIDENCE_KEEP_S = 3 * 3600, NWC_EVIDENCE_CHUNK = 24000;
+function nwcEvidenceStamp_(id) {
+  try { return String(DriveApp.getFileById(id).getLastUpdated().getTime()); } catch (e) { return ''; }
+}
+function nwcEvidenceKeep_(id, evidence) {
+  if (!NWC.bdNeed) return;
+  try {
+    var stamp = nwcEvidenceStamp_(id); if (!stamp) return;
+    var ev = {}; Object.keys(NWC.bdNeed).forEach(function (k) { if (evidence[k]) ev[k] = evidence[k]; });
+    var json = JSON.stringify({ need: NWC.bdNeed, ev: ev }), parts = {}, n = 0;
+    for (var i = 0; i < json.length; i += NWC_EVIDENCE_CHUNK) parts['nwc-ev:' + id + ':' + n++] = json.slice(i, i + NWC_EVIDENCE_CHUNK);
+    parts['nwc-ev:' + id] = JSON.stringify({ stamp: stamp, n: n });
+    CacheService.getScriptCache().putAll(parts, NWC_EVIDENCE_KEEP_S);
+  } catch (e) { NWC.notes.push('evidence of ' + id + ' not kept: ' + e.message); }
+}
+// Fills NWC.bdEvidence[id] from the kept copy when it is current and covers every line waiting; returns whether it did.
+function nwcEvidenceLoad_(id) {
+  var cache = NWC.bdEvidence || (NWC.bdEvidence = Object.create(null));
+  if (cache[id]) return true;
+  if (!NWC.bdNeed) return false;
+  try {
+    var c = CacheService.getScriptCache(), head = JSON.parse(c.get('nwc-ev:' + id) || 'null');
+    if (!head || !head.n || head.stamp !== nwcEvidenceStamp_(id)) return false;
+    var keys = []; for (var i = 0; i < head.n; i++) keys.push('nwc-ev:' + id + ':' + i);
+    var got = c.getAll(keys), json = '';
+    for (var j = 0; j < keys.length; j++) { if (got[keys[j]] == null) return false; json += got[keys[j]]; }
+    var kept = JSON.parse(json);
+    if (Object.keys(NWC.bdNeed).some(function (k) { return !kept.need[k]; })) return false;
+    cache[id] = { ev: kept.ev, partial: kept.need };
+    return true;
+  } catch (e) { return false; }
+}
 // Check older plans against their source before automatic replay. Explicit user corrections are separate.
 function nwcOldEvidence_(u, it) {
   var id = (u.srcId || '').slice(3), h = (u.idBase || '').split(':')[1];
   if (!id || !h) return false;
-  var cache = NWC.bdEvidence || (NWC.bdEvidence = Object.create(null));
+  var cache = NWC.bdEvidence || (NWC.bdEvidence = Object.create(null)), key = h.split('#')[0];
+  if (cache[id] && cache[id].partial && !cache[id].partial[key]) cache[id] = null; // the kept copy does not cover this line
+  if (!cache[id]) nwcEvidenceLoad_(id);
   if (!cache[id]) {
     var evidence = Object.create(null), doc = DocumentApp.openById(id);
     nwcBdScan_(doc, doc.getBody().getParagraphs(), function (raw, key, day, text, at, mark) {
       if (!mark.ours && !mark.blocked && !nwcPrivateLine_(text)) evidence[key] = { text: text, day: day, origin: mark.origin, work: mark.work, duetAt: at, stamp: mark.stamp, h: key };
     });
-    cache[id] = evidence;
+    cache[id] = { ev: evidence };
+    nwcEvidenceKeep_(id, evidence);
   }
-  var match = cache[id][h.split('#')[0]];
+  var match = cache[id].ev[key];
   if (!match) return false;
   if (u.appOrigin && (!match.origin || u.appOrigin.captureId !== match.origin.captureId || u.appOrigin.revision !== match.origin.revision)) return false;
   var pointer = NWC_PASTE_RE.exec(match.text.trim());
@@ -4760,6 +4807,13 @@ function nwcGroupCorrect_(r) {
   nwcSiblings_(r).forEach(function (x) { var v = nwcFreshCorrect_(x); if (v && !seen[v]) { seen[v] = 1; vals.push(v); } });
   return { value: vals.length === 1 ? vals[0] : '', values: vals, conflict: vals.length > 1 };
 }
+// The same from the log as it was loaded, with no read: for previewReplay, which writes nothing, so a value filled during the run does not
+// need to win (Dec 21, 2026: a read of every row's Correct_To went past Sheets' 60 reads a minute).
+function nwcGroupLoaded_(r) {
+  var vals = [], seen = {};
+  nwcSiblings_(r).forEach(function (x) { var v = String(x.Correct_To || '').trim(); if (v && !seen[v]) { seen[v] = 1; vals.push(v); } });
+  return { value: vals.length === 1 ? vals[0] : '', values: vals, conflict: vals.length > 1 };
+}
 function nwcCorrectConflict_(r, g) {
   var w = 'check: the log rows of this item hold different Correct_To values (' + g.values.join(', ') + '); nothing is applied until they agree';
   if (r.Status === 'check' && r.Went_To === w) return;
@@ -5055,14 +5109,26 @@ function nwcCorrectFiled_(plan, value, row, takeBack) {
 // becomes "already filed", naming the first row); and words that read as someone talking to him are a check row (nwcAddressedToHim_).
 // previewReplay() runs this same decision with nothing written and puts what each row would do in the log's Replay_Preview tab.
 var NWC_REPLAY_BATCH = 40;
+// Dec 21, 2026: checking a Brain Dump row against its doc reads the whole doc once a run (nwcOldEvidence_), and the Dec doc took 97 s
+// in the live script; a read started late ran the preview past Apps Script's 6 minutes twice. A row whose doc is not read yet this run
+// waits for the next run (or the next part of a preview) when less than this is left before NWC_DEADLINE.
+var NWC_SCAN_ROOM_MS = 150000;
 function nwcReplay_(opts) {
   opts = opts || {};
   var preview = !!opts.preview, out = [], limit = preview ? Infinity : Math.max(1, Number(nwcCfg_('CONSOLIDATE_REPLAY_BATCH')) || NWC_REPLAY_BATCH);
-  var seen = {}, used = 0, waiting = 0;
+  // Dec 21, 2026: the preview of a long backlog goes in parts (opts.after: the last log row an earlier part decided; opts.seen: the
+  // words it planned, so a copy in a later part is still named). seen keys are short hashes so the parts' state fits in Script Properties.
+  // opts.skip: rows an earlier part left because their doc could not be read in time; they are taken up first.
+  var seen = opts.seen || {}, used = 0, waiting = 0, after = Number(opts.after) || 0, skip = {};
+  (opts.skip || []).forEach(function (n) { skip[n] = 1; });
+  NWC.replayLast = after; NWC.replaySeen = seen; NWC.replayLeft = 0; NWC.replaySkip = [];
+  NWC.bdNeed = Object.create(null); // the Brain Dump lines the waiting rows rest on (nwcEvidenceKeep_)
+  NWC.logRows.forEach(function (r) { var m = r.Status === 'dry-run' && /^bd:([^:#]+)/.exec(String(r.Item_Id)); if (m) NWC.bdNeed[m[1]] = 1; });
   var note = function (r, status, went) { if (preview) out.push([r.row, r.Item_Id, r.Kind, status, String(went || '').slice(0, 400), nwcClip_(r.Quote, 120)]); };
-  NWC.logRows.filter(function (r) { return r.Status === 'dry-run' && !r.Correct_To; }).forEach(function (r) {
-    if (nwcOut_() || NWC.stop) return;
+  NWC.logRows.filter(function (r) { return r.Status === 'dry-run' && !r.Correct_To && (r.row > after || skip[r.row]); }).forEach(function (r) {
+    if (nwcOut_() || NWC.stop) { NWC.replayLeft++; if (r.row <= NWC.replayLast) NWC.replaySkip.push(r.row); return; }
     if (used >= limit) { waiting++; return; }
+    NWC.replayLast = Math.max(NWC.replayLast, r.row);
     if (String(r.Item_Id).indexOf('prediction-fill:') === 0) return; // recalculated from current fields in nwcFillPredictions_
     if (NWC.blocked[r.Item_Id]) { NWC.notes.push('replay: log row ' + r.row + ' waits: a Ledger write for this item is not settled yet'); note(r, 'waits', 'a Ledger write for this item is not settled yet'); return; }
     var plan = nwcParsePlan_(r);
@@ -5079,14 +5145,20 @@ function nwcReplay_(opts) {
     // Correct_To is read again now (on every row of the item), and again right before every write: a value he filled while the run
     // was going wins (the row is left for the corrections of the next run; nothing is written from the plan).
     var cur;
-    try { cur = nwcGroupCorrect_(r); } catch (e) { NWC.notes.push('replay: ' + e.message); return; }
+    try { cur = preview ? nwcGroupLoaded_(r) : nwcGroupCorrect_(r); } catch (e) { NWC.notes.push('replay: ' + e.message); return; }
     if (cur.value || cur.conflict) { r.Correct_To = cur.value || r.Correct_To; note(r, 'corrected', 'Correct_To ' + (cur.value || 'conflict')); return; }
     var u = nwcUnitFromPlan_(plan.u); u.text = plan.u.text; u.openLines = plan.lines || [];
-    var res, dupKey = plan.it.kind + '|' + nwiSortWords_(plan.it.quote || '');
+    var res, dupKey = nwcHash_(plan.it.kind + '|' + nwiSortWords_(plan.it.quote || ''), 16);
     if (seen[dupKey]) res = { status: 'ignored', went: 'already filed', note: 'the same words were ' + (preview ? 'planned' : 'filed') + ' from log row ' + seen[dupKey] };
     else if (u.srcKey === 'braindump' && !u.otherChat && nwcAddressedToHim_(plan.it))
       res = { status: 'check', went: '', note: 'these words read as someone talking to you (a pasted reply?); Correct_To "my words" files them as yours' };
     else {
+      var docId = u.srcKey === 'braindump' && !u.otherChat ? String(u.srcId || '').slice(3) : '';
+      if (docId && !nwcEvidenceLoad_(docId) && NWC_DEADLINE && Date.now() > NWC_DEADLINE - NWC_SCAN_ROOM_MS) {
+        // No time to read its doc: this row waits for the next part (or run), and the rows after it go on (Dec 21, 2026: stopping
+        // every row behind it left about 20 rows a part, because the backlog switches between Brain Dump docs).
+        used--; NWC.replayLeft++; NWC.replaySkip.push(r.row); return;
+      }
       // Decided again against the Ledger as it is now (found by its saved key, never by the saved row numbers); a task already done, or
       // already holding this, is skipped.
       NWC.replayPlan = plan; NWC.keyPlan = plan;
@@ -5119,33 +5191,53 @@ function nwcAddressedToHim_(it) {
 }
 // By hand, in the editor, before switching the dry run off: what the next live runs would do with every dry-run row of the backlog,
 // decided now against the sources and destinations as they are, with nothing written anywhere (no Ledger, Firestore, Brain Dump,
-// Calendar, Gmail or log row change). The rows go to the private log's Replay_Preview tab (replaced each time) and the counts to
-// the execution log. Safe to run any number of times.
+// Calendar, Gmail or log row change). The rows go to the private log's Replay_Preview tab (a new preview replaces it; a part that
+// continues one adds to it) and the counts to the execution log. Safe to run any number of times.
+var NWC_PREVIEW_STATE = 'REPLAY_PREVIEW_STATE'; // { at: ms, after: last log row decided, written: tab rows, seen: {}, skip: [rows left for later], counts: {} }
+var NWC_PREVIEW_STALE_MS = 6 * 3600000;        // a part older than this is not continued: the preview starts again
 function previewReplay() {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) { Logger.log('Another run is going; try again in a minute.'); return 'busy'; }
+  // Dec 21, 2026: the first real backlog (about 800 dry-run rows) ran past Apps Script's 6 minutes before the tab was written. The
+  // preview now stops starting rows at NWC_RUN_MS (4.5 min, room left for the tab), writes what it decided, and the next run of
+  // previewReplay continues after the last row it decided (the tab is added to, not replaced) until every row is in it.
   var t0 = Date.now(), summary = '';
-  NWC = nwcFresh_(); NWC.previewOnly = true; NWC_DEADLINE = t0 + 330000;
+  NWC = nwcFresh_(); NWC.previewOnly = true; NWC_DEADLINE = t0 + NWC_RUN_MS;
   try {
     if (!nwcLogId_()) throw new Error('not set up: run setupConsolidator() first');
+    var st = null;
+    try { st = JSON.parse(nwiGetText_(NWC_PREVIEW_STATE) || 'null'); } catch (e) { st = null; }
+    if (st && !(Date.now() - Number(st.at) < NWC_PREVIEW_STALE_MS)) st = null;
     nwcLoadLog_(); nwcLoadRules_(); nwcReadLedger_();
-    var rows = nwcReplay_({ preview: true }), counts = {};
+    var rows = nwcReplay_({ preview: true, after: st ? st.after : 0, seen: st ? st.seen : null, skip: st ? st.skip : null });
+    var counts = st ? st.counts || {} : {}, written = st ? Number(st.written) || 0 : 0, left = NWC.replayLeft;
     rows.forEach(function (x) { counts[x[3]] = (counts[x[3]] || 0) + 1; });
-    nwcPreviewTab_(rows);
-    summary = 'Replay preview of ' + rows.length + ' dry-run rows' + (nwcOut_() ? ' (stopped at the time limit; run it again for the rest)' : '') + ': ' +
-      Object.keys(counts).map(function (k) { return counts[k] + ' ' + k; }).join(', ') + '. Nothing was written except the Replay_Preview tab. ' + Math.round((Date.now() - t0) / 1000) + ' s.';
+    nwcPreviewTab_(rows, written);
+    written += rows.length;
+    if (left) nwiSetText_(NWC_PREVIEW_STATE, JSON.stringify({ at: Date.now(), after: NWC.replayLast, written: written, seen: NWC.replaySeen, skip: NWC.replaySkip, counts: counts }));
+    else nwiSetText_(NWC_PREVIEW_STATE, '');
+    var tally = Object.keys(counts).map(function (k) { return counts[k] + ' ' + k; }).join(', ');
+    summary = left
+      ? 'Replay preview, part done: ' + written + ' rows in the Replay_Preview tab so far (' + tally + '); ' + left + ' left. Run previewReplay again to continue. '
+      : 'Replay preview of ' + written + ' dry-run rows' + (st ? ' (all parts)' : '') + ': ' + tally + '. ';
+    summary += 'Nothing was written except the Replay_Preview tab. ' + Math.round((Date.now() - t0) / 1000) + ' s.';
   } finally { NWC.previewOnly = false; lock.releaseLock(); }
   Logger.log(summary);
   return summary;
 }
-function nwcPreviewTab_(rows) {
+// written: preview rows already in the tab from earlier parts (0: a new preview, the tab is cleared first).
+function nwcPreviewTab_(rows, written) {
   var id = nwcLogId_(), tab = 'Replay_Preview';
+  written = Number(written) || 0;
   var have = (nwcFetch_(nwcSheetUrl_(id, '?fields=sheets.properties.title')).sheets || []).some(function (x) { return x.properties.title === tab; });
-  if (!have) nwcPost_(nwcSheetUrl_(id, ':batchUpdate'), { requests: [{ addSheet: { properties: { title: tab } } }] });
-  nwcPost_(nwcSheetUrl_(id, '/values/' + encodeURIComponent(tab + '!A:F') + ':clear'), {});
-  var values = [['Log row', 'Item_Id', 'Kind', 'Would be', 'What and why', 'Quote']].concat(rows);
+  if (!have) { nwcPost_(nwcSheetUrl_(id, ':batchUpdate'), { requests: [{ addSheet: { properties: { title: tab } } }] }); written = 0; }
+  var values = rows, start = written + 2;
+  if (!written) {
+    nwcPost_(nwcSheetUrl_(id, '/values/' + encodeURIComponent(tab + '!A:F') + ':clear'), {});
+    values = [['Log row', 'Item_Id', 'Kind', 'Would be', 'What and why', 'Quote']].concat(rows); start = 1;
+  }
   for (var i = 0; i < values.length; i += 500)
-    nwcPost_(nwcSheetUrl_(id, '/values:batchUpdate'), { valueInputOption: 'RAW', data: [{ range: tab + '!A' + (i + 1), values: values.slice(i, i + 500) }] });
+    nwcPost_(nwcSheetUrl_(id, '/values:batchUpdate'), { valueInputOption: 'RAW', data: [{ range: tab + '!A' + (start + i), values: values.slice(i, i + 500) }] });
 }
 
 // ── The run ──

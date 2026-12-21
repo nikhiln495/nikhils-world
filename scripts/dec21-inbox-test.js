@@ -127,5 +127,150 @@ test('previewReplay writes only its tab; duplicates and an assistant offer are f
   assert.ok(!env.ledgerWrites().some(w => /refund|receipt/i.test(String(w.value))), 'the offer did not become a Ledger task');
 });
 
+test('previewReplay of a long backlog goes in parts: the next run continues, adds to the tab and still names a copy', () => {
+  const env = cEnv({ dry: true }).setup();
+  const win = item({ kind: 'win', confidence: 0.9, quote: 'I finally fixed the bike chain myself', what: 'I finally fixed the bike chain myself' });
+  const offer = item({ kind: 'task', confidence: 0.9, quote: "share the receipt and I'll figure out the refund and draft whatever you need", title: 'Share the receipt', steps: [{ action: 'Share the receipt' }] });
+  sayAll(env, [win, offer]);
+  const A = "TEST I finally fixed the bike chain myself (from Nikhil's World, 9:00 AM)";
+  env.setBd([{ h: DAY }, A]);
+  env.go();
+  env.setBd([{ h: DAY }, A, "TEST again: I finally fixed the bike chain myself (from Nikhil's World, 9:30 AM)",
+    "TEST share the receipt and I'll figure out the refund and draft whatever you need (from Nikhil's World, 10:00 AM)"]);
+  env.go();
+  assert.equal(env.rows().filter(r => r.Status === 'dry-run').length, 3);
+  const fsBefore = env.firestoreWrites(), ledgerBefore = env.ledgerWrites().length, statuses = env.rows().map(r => r.Status).join();
+  const decide = env.ctx.nwcDecide_;
+  env.ctx.nwcDecide_ = function () { env.advance(300000); return decide.apply(this, arguments); }; // one row takes 5 minutes
+  const first = env.run('previewReplay');
+  assert.ok(/part done/.test(String(first)) && /Run previewReplay again/.test(String(first)), 'it says to run it again → ' + first);
+  assert.equal(env.tab('Replay_Preview').length, 1, 'the first part is in the tab');
+  env.ctx.nwcDecide_ = decide;
+  const second = env.run('previewReplay');
+  const tab = env.tab('Replay_Preview');
+  assert.ok(/all parts/.test(String(second)), 'the second part finishes → ' + second);
+  assert.equal(tab.length, 3, 'one row per dry-run row across both parts → ' + JSON.stringify(tab));
+  assert.equal(new Set(tab.map(r => r['Log row'])).size, 3, 'no row twice');
+  assert.ok(tab.some(r => r['Would be'] === 'ignored' && /same words/.test(r['What and why'])), 'the copy in the second part is still named');
+  assert.ok(tab.some(r => r['Would be'] === 'check' && /someone talking to you/.test(r['What and why'])), 'the offer waits for a check');
+  assert.equal(env.firestoreWrites(), fsBefore); assert.equal(env.ledgerWrites().length, ledgerBefore);
+  assert.equal(env.rows().map(r => r.Status).join(), statuses, 'no log row changed');
+  assert.ok(!env.props.REPLAY_PREVIEW_STATE_GEN, 'nothing left to continue once every row is in');
+  env.run('previewReplay');
+  assert.equal(env.tab('Replay_Preview').length, 3, 'a new preview replaces the tab');
+});
+
+test('a row whose Brain Dump doc is not read yet waits for the next part when the run is short of time (the read took 97 s live)', () => {
+  const env = cEnv({ dry: true }).setup();
+  const a = item({ kind: 'win', confidence: 0.9, quote: 'I finally fixed the bike chain myself', what: 'I finally fixed the bike chain myself' });
+  const b = item({ kind: 'win', confidence: 0.9, quote: 'I cooked dinner for the whole family tonight', what: 'I cooked dinner for the whole family tonight' });
+  sayAll(env, [a, b]);
+  env.setBd([{ h: DAY }, "TEST I finally fixed the bike chain myself (from Nikhil's World, 9:00 AM)",
+    "TEST I cooked dinner for the whole family tonight (from Nikhil's World, 9:30 AM)"]);
+  env.go();
+  assert.equal(env.rows().filter(r => r.Status === 'dry-run').length, 2);
+  const decide = env.ctx.nwcDecide_;
+  let calls = 0;
+  // After the first row, 3 minutes have gone and the doc's reading is gone (as in a new run): the second row must not start a read.
+  env.ctx.nwcDecide_ = function () { calls++; const res = decide.apply(this, arguments); env.advance(180000); env.ctx.NWC.bdEvidence = null; return res; };
+  const first = env.run('previewReplay');
+  assert.equal(calls, 1, 'the second row is not decided this part');
+  assert.ok(/part done/.test(String(first)) && /1 left/.test(String(first)), 'it says one row is left → ' + first);
+  assert.equal(env.tab('Replay_Preview').length, 1);
+  assert.ok(!env.tab('Replay_Preview').some(r => r['Would be'] === 'waits'), 'the row is left for the next part, not marked waits');
+  env.ctx.nwcDecide_ = decide;
+  const second = env.run('previewReplay');
+  assert.ok(/all parts/.test(String(second)), second);
+  assert.equal(env.tab('Replay_Preview').length, 2, 'the second row is in the next part');
+  assert.equal(new Set(env.tab('Replay_Preview').map(r => r['Log row'])).size, 2);
+});
+
+test('what the replay rows need from a Brain Dump doc is kept between runs, and read again once the doc changes (the Nov doc took 4 min)', () => {
+  const env = cEnv({ dry: true }).setup();
+  const a = item({ kind: 'win', confidence: 0.9, quote: 'I finally fixed the bike chain myself', what: 'I finally fixed the bike chain myself' });
+  const b = item({ kind: 'win', confidence: 0.9, quote: 'I cooked dinner for the whole family tonight', what: 'I cooked dinner for the whole family tonight' });
+  sayAll(env, [a, b]);
+  env.setBd([{ h: DAY }, "TEST I finally fixed the bike chain myself (from Nikhil's World, 9:00 AM)",
+    "TEST I cooked dinner for the whole family tonight (from Nikhil's World, 9:30 AM)"]);
+  env.go();
+  const store = {}, puts = [];
+  env.ctx.CacheService = { getScriptCache: () => ({
+    get: (k) => (k in store ? store[k] : null),
+    getAll: (ks) => { const o = {}; ks.forEach(k => { if (k in store) o[k] = store[k]; }); return o; },
+    putAll: (o, s) => { puts.push(s); Object.assign(store, o); } }) };
+  let updated = 1000, opened = 0;
+  const getFile = env.ctx.DriveApp.getFileById, open = env.ctx.DocumentApp.openById;
+  env.ctx.DriveApp.getFileById = (id) => { try { const f = getFile(id); if (f) return Object.assign({}, f, { getLastUpdated: () => new Date(updated) }); } catch (e) {} return { getLastUpdated: () => new Date(updated) }; };
+  env.ctx.DocumentApp.openById = function (id) { opened++; return open.apply(this, arguments); };
+  const first = env.run('previewReplay');
+  assert.ok(/all parts|2 dry-run/.test(String(first)), first);
+  const firstOpens = opened;
+  assert.ok(firstOpens >= 1, 'the first run reads the doc');
+  assert.ok(puts.length >= 1 && puts.every(s => s > 0 && s <= 21600), 'the kept copy expires within the cache limit');
+  assert.ok(Object.values(store).every(v => String(v).length <= 24000), 'each cached piece is under the size limit');
+  const kept = Object.keys(store).filter(k => /^nwc-ev:[^:]+:\d+$/.test(k)).map(k => store[k]).join('');
+  assert.ok(kept.includes('bike chain'), 'the kept copy holds the lines the rows rest on');
+  opened = 0;
+  const second = env.run('previewReplay');
+  assert.equal(opened, 0, 'a later run decides from the kept copy without reading the doc → ' + second);
+  assert.equal(env.tab('Replay_Preview').filter(r => r['Would be'] === 'would file').length, 2, 'both rows still decided the same way');
+  updated = 2000; opened = 0;
+  env.run('previewReplay');
+  assert.ok(opened >= 1, 'an edit to the doc means it is read again');
+  for (const k of Object.keys(store)) if (/^nwc-ev:[^:]+$/.test(k)) store[k] = JSON.stringify({ stamp: '2000', n: 9 });
+  opened = 0;
+  env.run('previewReplay');
+  assert.ok(opened >= 1, 'a kept copy with a missing piece is not used');
+});
+
+test('a row that waits for its Brain Dump doc does not stop the rows after it whose doc is read (the backlog switches docs)', () => {
+  const env = cEnv({ dry: true }).setup();
+  const a = item({ kind: 'win', confidence: 0.9, quote: 'I finally fixed the bike chain myself', what: 'I finally fixed the bike chain myself' });
+  const b = item({ kind: 'win', confidence: 0.9, quote: 'I cooked dinner for the whole family tonight', what: 'I cooked dinner for the whole family tonight' });
+  const c = item({ kind: 'win', confidence: 0.9, quote: 'I swept the whole garage before lunch', what: 'I swept the whole garage before lunch' });
+  sayAll(env, [a, b, c]);
+  env.setBd([{ h: DAY }, "TEST I finally fixed the bike chain myself (from Nikhil's World, 9:00 AM)",
+    "TEST I cooked dinner for the whole family tonight (from Nikhil's World, 9:30 AM)",
+    "TEST I swept the whole garage before lunch (from Nikhil's World, 9:45 AM)"]);
+  env.go();
+  assert.equal(env.rows().filter(r => r.Status === 'dry-run').length, 3);
+  const decide = env.ctx.nwcDecide_, addressed = env.ctx.nwcAddressedToHim_;
+  let kept = null, seenRows = 0;
+  // After the first row, 3 minutes go and its doc's reading is put aside: the second row has no time to read it. Before the third row
+  // the reading is back (as if the third row's doc were one already read this run): the third row is decided in this part.
+  env.ctx.nwcDecide_ = function () { const res = decide.apply(this, arguments); if (!kept) { env.advance(180000); kept = env.ctx.NWC.bdEvidence; env.ctx.NWC.bdEvidence = null; } return res; };
+  env.ctx.nwcAddressedToHim_ = function () { if (++seenRows === 3) env.ctx.NWC.bdEvidence = kept; return addressed.apply(this, arguments); };
+  const first = env.run('previewReplay');
+  assert.ok(/part done/.test(String(first)) && /1 left/.test(String(first)), 'one row is left → ' + first);
+  const firstRows = env.tab('Replay_Preview').map(r => String(r['Log row']));
+  assert.equal(firstRows.length, 2, 'the first and third rows are in the first part → ' + firstRows.join(','));
+  env.ctx.nwcDecide_ = decide; env.ctx.nwcAddressedToHim_ = addressed;
+  const second = env.run('previewReplay');
+  assert.ok(/all parts/.test(String(second)), second);
+  const all = env.tab('Replay_Preview').map(r => String(r['Log row']));
+  assert.equal(all.length, 3, 'the row that waited is in the next part → ' + all.join(','));
+  assert.equal(new Set(all).size, 3);
+});
+
+test('previewReplay reads no Correct_To cell per row, and a Sheets 429 is sent again after 20 s (Sheets allows 60 reads a minute)', () => {
+  const env = cEnv({ dry: true }).setup();
+  const a = item({ kind: 'win', confidence: 0.9, quote: 'I finally fixed the bike chain myself', what: 'I finally fixed the bike chain myself' });
+  const b = item({ kind: 'win', confidence: 0.9, quote: 'I cooked dinner for the whole family tonight', what: 'I cooked dinner for the whole family tonight' });
+  sayAll(env, [a, b]);
+  env.setBd([{ h: DAY }, "TEST I finally fixed the bike chain myself (from Nikhil's World, 9:00 AM)",
+    "TEST I cooked dinner for the whole family tonight (from Nikhil's World, 9:30 AM)"]);
+  env.go();
+  const base = env.route; let busy = 1;
+  env.route = (c) => (busy && /sheets\.googleapis\.com/.test(c.url) && /properties\.title/.test(c.url) ? (busy--, { code: 429, body: { error: { message: 'Quota exceeded' } } }) : base(c));
+  const f0 = env.log.fetches.length, s0 = env.log.sleeps.length;
+  const out = env.run('previewReplay');
+  const calls = env.log.fetches.slice(f0).map(c => decodeURIComponent(c.url));
+  assert.ok(!calls.some(u => /Log!I\d+:K\d+/.test(u)), 'no per-row read of Correct_To → ' + calls.filter(u => /Log!I/.test(u)).join(' '));
+  assert.deepEqual(env.log.sleeps.slice(s0), [20000], 'one wait of 20 s after the 429');
+  assert.ok(/Replay preview of 2 dry-run rows/.test(String(out)), out);
+  assert.equal(env.tab('Replay_Preview').length, 2);
+  env.route = base;
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
