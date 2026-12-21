@@ -255,20 +255,24 @@ test('a marked app preview cannot be replayed under an unrelated marker with the
   assert.equal(env.rows().find(r => r.Quote === fear).Status, 'check');
 });
 
+function markAppBlock(env) {
+  const open = env.ctx.DocumentApp.openById;
+  env.ctx.DocumentApp.openById = id => {
+    const doc = open(id);
+    if (id === env.bd.id) doc.getNamedRanges = () => [{
+      getName: () => 'nw-app:d_lines',
+      getRange: () => ({ getRangeElements: () => doc.getBody().getParagraphs().slice(1).map(p =>
+        ({ getElement: () => ({ getParent: () => p }) })) }),
+    }];
+    return doc;
+  };
+}
+
 test('a named range covering several text runs uses its final stamp for time and speaker on all lines', () => {
   for (const guest of [false, true]) {
     const env = cEnv().setup();
     env.setBd([{h:TODAY}, "wins: " + fear, "wins: I went home (from Nikhil's World, 10:30 AM" + (guest ? ", words: Taylor" : "") + ")"]);
-    const open = env.ctx.DocumentApp.openById;
-    env.ctx.DocumentApp.openById = id => {
-      const doc = open(id);
-      if (id === env.bd.id) doc.getNamedRanges = () => [{
-        getName: () => 'nw-app:d_lines',
-        getRange: () => ({ getRangeElements: () => doc.getBody().getParagraphs().slice(1).map(p =>
-          ({ getElement: () => ({ getParent: () => p }) })) }),
-      }];
-      return doc;
-    };
+    markAppBlock(env);
     env.say(/posted a song/, [pred(fear)]);
     env.go();
     if (guest) assert.doesNotMatch(sent(env), /posted a song/);
@@ -336,6 +340,53 @@ test('the final non-owner stamp covers every paragraph of an exactly matched unm
   env.go();
   assert.doesNotMatch(sent(env), /posted a song|brought my guitar|stayed for dinner/);
   assert.equal(entries(env, 29).length, 0);
+});
+
+test('a chat inside a single app capture keeps assistant continuation lines out of his predictions', () => {
+  for (const marker of ['named range', 'receipt']) {
+    const env = cEnv().setup();
+    const sentParas = ['wins: Nikhil: I picked a new tune', 'wins: Claude: Here is a draft',
+      'wins: ' + fear, "wins: I sent it last night (from Nikhil's World, 10:42 AM)"];
+    if (marker === 'receipt') sentParas.unshift('wins: Nov 29 from Claude Duet (nightly, verbatim)');
+    env.setBd([{ h: TODAY }, ...sentParas]);
+    if (marker === 'named range') markAppBlock(env);
+    else env.fsPut('dump_captures_2026_11', { month: '2026_11', entries: [{
+      id: 'd_chat', day: '2026-11-29', tag: 'wins:', status: 'sent', sentParas, sentDoc: { id: env.bd.id },
+    }] });
+    env.say(/posted a song/, [pred(fear)]);
+    env.go();
+    assert.match(sent(env), /I picked a new tune/, marker);
+    assert.doesNotMatch(sent(env), /Here is a draft|posted a song|sent it last night/, marker);
+    assert.equal(entries(env, 29).length, 0, marker);
+  }
+});
+
+test('a matching receipt from another day cannot remove the guest restriction or lend its ID', () => {
+  for (const guest of [true, false]) {
+    const env = olderWin({ guest });
+    const month = env.fsVal('dump_captures_2026_11');
+    month.entries.push({ ...month.entries[0], id: 'd_earlier', day: '2026-11-26' });
+    env.fsPut('dump_captures_2026_11', month);
+    env.go();
+    if (guest) {
+      assert.doesNotMatch(sent(env), /posted a song|brought my guitar|stayed for dinner/);
+      assert.equal(entries(env, 29).length, 0);
+    } else assert.equal(entries(env, 29)[0].consolidator.captureId, 'd_old_song');
+  }
+});
+
+test('duplicate blocks on one day keep guest and private restrictions on all paragraphs', () => {
+  for (const guest of [true, false]) {
+    const env = olderWin({ guest });
+    const month = env.fsVal('dump_captures_2026_11');
+    const paras = month.entries[0].sentParas;
+    if (!guest) paras[1] = 'wins: private: I brought my guitar';
+    env.fsPut('dump_captures_2026_11', month);
+    env.setBd([{ h: TODAY }, ...paras, ...paras]);
+    env.go();
+    assert.doesNotMatch(sent(env), /posted a song|brought my guitar|stayed for dinner/);
+    assert.equal(entries(env, 29).length, 0);
+  }
 });
 
 test('a short excerpt from an older win is checked against a manual prediction at the same time, including on replay', () => {

@@ -1573,22 +1573,29 @@ function nwcChatDate_(t) {
   return m && nwiHeadingDateKey_('Sun, ' + m[1][0].toUpperCase() + m[1].slice(1,3).toLowerCase() + ' ' + m[2] + ', ' + m[3]);
 }
 function nwcBdScan_(doc, paras, emit) {
-  var day = null, chat = null;
-  var linesByIndex = paras.map(function (p) { return p.getText(); });
-  var markerFor = nwcBdMarkers_(doc, linesByIndex);
+  var currentDay = null, days = [], headings = [], chat = null, previous = null;
+  var linesByIndex = paras.map(function (p, i) {
+    var raw = p.getText(), date = nwiHeadingDateKey_(raw.trim());
+    if (date && nwiIsH1_(p)) { currentDay = date; headings[i] = true; }
+    days[i] = currentDay;
+    return raw;
+  });
+  var markerFor = nwcBdMarkers_(doc, linesByIndex, days);
   paras.forEach(function (p, i) {
-    var raw = linesByIndex[i], t = raw.trim();
+    var raw = linesByIndex[i], t = raw.trim(), day = days[i];
     if (!t) return;
-    var date = nwiHeadingDateKey_(t);
-    if (date && nwiIsH1_(p)) { day = date; chat = null; return; }
-    var mark = markerFor(p, raw, i, day);
-    if (mark.origin || mark.ours || mark.blocked) chat = null;
+    if (headings[i]) { chat = null; previous = null; return; }
+    var mark = markerFor(p, raw, i);
+    // A speaker's turn can span paragraphs, including the one with the final app stamp.
+    // Reset at the boundary of a capture, never in the middle of the same one.
+    if (mark !== previous) chat = null;
+    previous = mark;
     if (NWC_DUET_HEAD.test(t)) {
       chat = { day: nwcChatDate_(t) || day };
       if (!/[\n\r\v]/.test(t)) return;
     }
     if (chat && /^END OF (?:RECOVERED CONVERSATION|CONTINUATION(?: \d+)?)$/i.test(t)) { chat = null; return; }
-    if (chat && (/^(?:Automatic draft —|(?:\(continued\) )?voice memo, )|\((voice|consolidator), \d{1,2}:\d{2} [AP]M[^)]*\)\s*$/i.test(t) || NWC_BD_STAMP.test(t))) chat = null;
+    if (chat && (/^(?:Automatic draft —|(?:\(continued\) )?voice memo, )|\((voice|consolidator), \d{1,2}:\d{2} [AP]M[^)]*\)\s*$/i.test(t) || (!mark.origin && NWC_BD_STAMP.test(t)))) chat = null;
     if (chat && /^[A-Z]+, [A-Z]{3,9} \d{1,2}, \d{4}/.test(t)) { chat.day = nwcChatDate_(t) || chat.day; chat.body = false; return; }
     // The old paragraph ID stays stable when a conversation has a more precise date.
     var fingerprint = function () { return nwcHash_((day || '') + '|' + raw); };
@@ -1601,6 +1608,7 @@ function nwcBdScan_(doc, paras, emit) {
       emit(raw, fingerprint(), day, raw, null, mark);
       return;
     }
+    if (!chat && mark.origin) chat = { day: day };
     var turn = chat || {}, his = nwcChatWords_(lines, turn);
     if (his && !nwcPrivateLine_(t) && !nwcPrivateLine_(his)) emit(raw, fingerprint(), turn.day || day, his, turn.at || (stamp ? null : {hh:12,mm:0, undated:true}), mark);
   });
@@ -1622,7 +1630,7 @@ function nwcBdCaptureMark_(id, text) {
 }
 // Older app deliveries kept a receipt but did not name the paragraphs. Match the entire
 // original block in the same document and day. Never infer an ID from a timestamp alone.
-function nwcBdReceipts_(doc, lines) {
+function nwcBdReceipts_(doc, lines, days) {
   var title = /^Brain Dump (\w{3}) (\d{4})(?: part \d+)?$/.exec(doc.getName()), byLine = {};
   var date = title && nwiHeadingDateKey_('Sun, ' + title[1] + ' 1, ' + title[2]);
   if (!date) return byLine;
@@ -1636,17 +1644,21 @@ function nwcBdReceipts_(doc, lines) {
   });
   lines.forEach(function (line, i) {
     if (starts[line]) starts[line].forEach(function (x) {
-      if (x.receipt.sentParas.every(function (s, j) { return lines[i + j] === s; })) x.matches.push(i);
+      var c = x.receipt;
+      if (c.sentParas.every(function (s, j) { return days[i + j] === c.day && lines[i + j] === s; })) x.matches.push(i);
     });
   });
   Object.keys(starts).forEach(function (first) {
     starts[first].forEach(function (x) {
-      if (x.matches.length !== 1) return;
-      var c = x.receipt, mark = nwcBdCaptureMark_(c.id, c.sentParas);
-      mark.day = c.day;
-      c.sentParas.forEach(function (_, j) {
-        var i = x.matches[0] + j;
-        byLine[i] = byLine[i] ? { blocked: true, day: c.day } : mark;
+      // Repeated or overlapping blocks have no unique owner. An ambiguous receipt
+      // must never cause a guest's or restricted paragraph to be read as personal.
+      var c = x.receipt;
+      x.matches.forEach(function (start) {
+        var mark = x.matches.length === 1 ? nwcBdCaptureMark_(c.id, c.sentParas) : { blocked: true };
+        c.sentParas.forEach(function (_, j) {
+          var i = start + j;
+          byLine[i] = byLine[i] ? { blocked: true } : mark;
+        });
       });
     });
   });
@@ -1654,7 +1666,7 @@ function nwcBdReceipts_(doc, lines) {
 }
 // A capture can span several paragraphs. Only its last paragraph carries the time and speaker.
 // A named range may point at a text run, so resolve the parent paragraph before matching by position.
-function nwcBdMarkers_(doc, lines) {
+function nwcBdMarkers_(doc, lines, days) {
   var body = doc.getBody(), byIndex = Object.create(null), marked = Object.create(null);
   (doc.getNamedRanges() || []).forEach(function (range) {
     var m = /^nw-(app|cap):([a-zA-Z0-9_-]+)$/.exec(range.getName());
@@ -1673,11 +1685,10 @@ function nwcBdMarkers_(doc, lines) {
     if (marker.ours || !text.length) return;
     Object.assign(marker, nwcBdCaptureMark_(m[2], text));
   });
-  var receipts = nwcBdReceipts_(doc, lines);
-  return function (p, raw, i, day) {
+  var receipts = nwcBdReceipts_(doc, lines, days), unmarked = {};
+  return function (p, raw, i) {
     var named = marked[raw] && byIndex[body.getChildIndex(p)];
-    if (named) return named;
-    return receipts[i] && receipts[i].day === day ? receipts[i] : {};
+    return named || receipts[i] || unmarked;
   };
 }
 // Check older plans against their source before automatic replay. Explicit user corrections are separate.
