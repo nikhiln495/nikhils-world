@@ -3243,6 +3243,13 @@ function nwcHandleUnit_(u) {
       if (!NWC.ids[oid]) nwcLogRow_(v, it, { status: 'ignored', went: 'not his words', note: 'these are the words he replied to (Claude\'s or another assistant\'s); nothing filed', id: oid });
       return;
     }
+    // Dec 22, 2026: the check the replay makes (nwcAddressedToHim_) also holds for a typed Brain Dump line read now: about 240 older
+    // typed lines are answers he pasted from Claude ("your sleep is the problem…"). His own turns in a chat and his replies are his.
+    if (v.srcKey === 'braindump' && !v.otherChat && !v.chatTurn && !it.replyTo && nwcAddressedToHim_(it)) {
+      var aid = nwcItemId_(v, it);
+      if (!NWC.ids[aid]) nwcLogRow_(v, it, { status: 'check', went: '', note: 'these words read as someone talking to you (a pasted reply?); Correct_To "my words" files them as yours', id: aid, plan: { it: it, u: nwcUnitPlan_(v), where: null } });
+      return;
+    }
     var shortEvidence = /^(prediction|outcome|worry|event|reminder|challenge|joy|win|calendar_correction|follow_up)$/.test(it.kind) && nwiSortWords_(it.quote).split(' ').length >= 2 && nwcSourceSpan_(u.text, it.quote);
     if (it.kind !== 'no_action' && !shortEvidence && !nwiSortQuoted_(it.quote, u.text)) { // the quote must be the source's own words
       var qid = nwcItemId_(v, it);
@@ -3863,6 +3870,7 @@ function nwcBdUnit_(group, openLines, link) {
     if (prediction && p.origin) v.appOrigin = p.origin;
     if (it.kind === 'prediction' && p.origin) v.idBase += ':nw-app:' + p.origin.captureId + ':' + p.day;
     v.undated = p.duetAt ? !!p.duetAt.undated : !NWC_BD_STAMP.test(p.stamp || p.text);
+    v.chatTurn = !!p.duetAt; // his own turn in a conversation (Dec 22, 2026)
     return v;
   };
   u.times = whens;

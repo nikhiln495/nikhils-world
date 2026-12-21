@@ -236,5 +236,21 @@ test('a request to an AI with no open task is a new task for that AI; without "a
   assert.ok(wax && !wax.AI_Queue, 'his own task has no AI_Queue');
 });
 
+
+test('a typed line that reads as an answer pasted from an assistant waits as a check row; his own chat turn with "you" is his', () => {
+  const env = withGift();
+  env.setBd([{ h: DAY }, "TEST Your sleep is the problem, but your body is fine: your heart rate is right at your average (from Nikhil's World, 9:00 AM)",
+    "10:00 AM Nikhil: thank you, you were right, I slept better and felt great after the walk"]);
+  const both = [item({ kind: 'win', confidence: 0.9, quote: 'your body is fine: your heart rate is right at your average', what: 'body is fine' }),
+    item({ kind: 'win', confidence: 0.9, quote: 'I slept better and felt great after the walk', what: 'slept better and felt great after the walk' })];
+  env.say(/[\s\S]/, (user) => both.filter(i => (user.split('<<<CONTENT')[1] || user).includes(i.quote)));
+  env.go();
+  const joys = (env.fsVal('practice_joy_2026_11') || { entries: [] }).entries;
+  assert.ok(!joys.some(e => /heart rate/.test(e.what)), 'the pasted answer is not filed as his');
+  const r = env.rows().find(x => /heart rate/.test(x.Quote));
+  assert.ok(r && r.Status === 'check' && /someone talking to you/.test(r.Went_To), 'it waits in the check list: ' + (r && r.Went_To));
+  assert.ok(joys.some(e => /slept better/.test(e.what)), 'his own turn is filed');
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

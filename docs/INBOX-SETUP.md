@@ -966,7 +966,9 @@ entry (`what` ends ` — re: "…"`, and `consolidator.replyTo`) and in the log'
 Ledger rows its quoted words may name. A done, update or outcome that quotes only the quoted words, with a reply after them, is read as
 the reply. A request he makes to an AI is a task for that AI: steps under the open task it serves (else a new task) with `AI_Queue` set
 to that AI, the only rows where `AI_Queue` is ever written. A request in his own chat lines is filed only when he asks for it later or
-asks another AI.
+asks another AI. A typed Brain Dump line read now gets the replay's check too: words that read as someone talking to him (an answer he
+pasted from Claude: "your sleep is the problem…") wait as check rows, and Correct_To "my words" files them as his. His own chat turns and
+replies are his.
 
 **Predictions keep evolving.** An outcome for a prediction that already has one is a later update (`updates` on the entry, see
 `docs/DATA-FORMAT.md`): what happened since, his fear now, each consequence with how bad it was, and his explicit corrections. Every
