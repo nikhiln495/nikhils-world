@@ -1,0 +1,131 @@
+// Dec 21, 2026 build (NW Inbox side): predictions keep evolving after their first outcome, worries are spoken as a tag and typed
+// worry: lines become actionable, and the dry-run backlog is previewed, batched and checked before it is filed.
+// Run: NODE_PATH=$(npm root -g) node scripts/dec21-inbox-test.js
+// Every Google service is mocked (scripts/consolidate-test.js and scripts/inbox-test.js). Invented entries only.
+const assert = require('node:assert/strict');
+const { cEnv, item } = require('./consolidate-test');
+let passed = 0, failed = 0;
+function test(name, fn) {
+  try { fn(); console.log('  ✓', name); passed++; } catch (e) { console.log('  ✗', name, '→', e.message.split('\n').slice(0, 6).join(' | ')); failed++; }
+}
+const DAY = 'Sunday, Nov 29, 2026';
+const KEY = 'practice_log_2026_11_26';
+const pred = (extra = {}) => ({ id: 'p_train', practiceId: 'prediction-log', at: '2026-11-26T18:00:00Z', time: '09:00', source: 'manual',
+  prediction: 'TEST I will miss the train to the city', before: 7, tags: ['train'],
+  outcome: 'TEST I caught it with a minute to spare', result: "didn't", after: 4, outcomeAt: '2026-11-26T22:00:00Z',
+  outcomeVoice: { file: 'TESTFILE', memoAt: '2026-11-26T22:00:00Z', quote: 'TEST I caught it with a minute to spare' }, ...extra });
+// The fake model answers with every listed item whose quote is in the text it was given (one call can hold several paragraphs).
+const sayAll = (env, items) => env.say(/[\s\S]/, (user) => items.filter(i => (user.split('<<<CONTENT')[1] || user).includes(i.quote)));
+const live = (env) => (env.fsVal(KEY).entries.find(e => e.id === 'p_train').updates || []).filter(u => !u.deleted);
+
+test('acceptance: fear later, a consequence, a correction and someone else\'s number, all on one prediction', () => {
+  const env = cEnv().setup();
+  env.fsPut(KEY, { date: '2026-11-26', entries: [pred()] });
+  env.setBd([{ h: DAY },
+    "TEST thinking about the train again, my fear about it is down to a 2 now (from Nikhil's World, 9:00 AM)",
+    "TEST because of the rush I missed the train home later, honestly that was a 0, no big deal (from Nikhil's World, 10:00 AM)",
+    "TEST correction: missing the train home was more like a 3, not a 0 (from Nikhil's World, 11:00 AM)"]);
+  env.addMail({ from: 'Pat <pat@friend.example>', subject: 'trains', body: 'TEST For me missing a train is a 9 out of 10, awful.' });
+  sayAll(env, [
+    item({ kind: 'outcome', confidence: 0.9, quote: 'For me missing a train is a 9 out of 10, awful.', prediction_ids: ['p_train'], after: 9, consequences: [{ text: 'missing a train', severity: 9 }] }),
+    item({ kind: 'outcome', confidence: 0.9, quote: 'my fear about it is down to a 2 now', prediction_ids: ['p_train'], after: 2 }),
+    item({ kind: 'outcome', confidence: 0.9, quote: 'because of the rush I missed the train home later, honestly that was a 0', prediction_ids: ['p_train'],
+      consequences: [{ text: 'I missed the train home later', severity: 0 }] }),
+    item({ kind: 'outcome', confidence: 0.9, quote: 'missing the train home was more like a 3, not a 0', prediction_ids: ['p_train'],
+      consequences: [{ text: 'missed the train home', severity: 3 }], correct_field: 'severity', correct_value: 3 })]);
+  env.go();
+  const e = env.fsVal(KEY).entries.find(x => x.id === 'p_train');
+  const ups = live(env);
+  assert.equal(env.fsVal(KEY).entries.filter(x => /prediction/.test(x.practiceId)).length, 1, 'still one prediction');
+  assert.equal(e.outcome, 'TEST I caught it with a minute to spare'); assert.equal(e.result, "didn't"); assert.equal(e.after, 4); assert.equal(e.before, 7);
+  assert.equal(e.outcomeAt, '2026-11-26T22:00:00Z');
+  const fear = ups.find(u => u.fear !== undefined), cons = ups.find(u => u.consequences && !u.corrects), fix = ups.find(u => u.corrects);
+  assert.equal(fear.fear, 2, 'fear now 2');
+  assert.equal(cons.consequences[0].severity, 0, 'a typed 0 is kept');
+  assert.deepEqual([fix.corrects.update, fix.corrects.field, fix.corrects.from, fix.corrects.to], [cons.id, 'severity', 0, 3], 'the correction keeps both values');
+  assert.ok(!ups.some(u => u.fear === 9) && !ups.some(u => (u.consequences || []).some(c => c.severity === 9)), "someone else's 9/10 never becomes his");
+  assert.ok(!ups.some(u => u.source.kind === 'email'), 'a message with only someone else\'s number and no news of what happened adds nothing');
+  assert.ok(ups.every(u => u.quote && u.happenedAt && u.at && u.source.kind), 'each update keeps its words, times and source');
+  assert.equal(e.consequence, 'I missed the train home later', 'a blank first consequence is filled from the first one');
+  const n = ups.length;
+  env.go();
+  assert.equal(live(env).length, n, 'a second run adds nothing (stable ids)');
+});
+
+test('an outcome replayed after its prediction got an outcome by hand becomes an update, and the dry run writes nothing', () => {
+  const env = cEnv({ dry: true }).setup();
+  env.fsPut(KEY, { date: '2026-11-26', entries: [pred({ outcome: undefined, result: undefined, after: undefined, outcomeAt: undefined, outcomeVoice: undefined })] });
+  env.setBd([{ h: DAY }, "TEST I made the train but missed my stop because of it (from Nikhil's World, 9:00 AM)"]);
+  env.say(/missed my stop/, [item({ kind: 'outcome', confidence: 0.9, quote: 'I made the train but missed my stop because of it', prediction_ids: ['p_train'],
+    outcome: 'I made the train but missed my stop because of it', result: "didn't", consequences: [{ text: 'missed my stop', severity: null }] })]);
+  env.go();
+  assert.equal(env.firestoreWrites(), 0, 'the dry run writes nothing');
+  const doc = env.fsVal(KEY); doc.entries[0] = Object.assign(doc.entries[0], { outcome: 'TEST typed by hand: made it', result: "didn't", outcomeAt: '2026-11-29T20:00:00Z' });
+  env.fsPut(KEY, doc);
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  env.go();
+  const e = env.fsVal(KEY).entries[0];
+  assert.equal(e.outcome, 'TEST typed by hand: made it', 'his own outcome stays');
+  assert.equal(live(env).length, 1, 'the replayed evidence is one later update');
+  assert.equal(live(env)[0].consequences[0].text, 'missed my stop');
+});
+
+test('a spoken "Worry," is a tag; the Brain Dump line starts with worry:', () => {
+  const env = cEnv().setup();
+  assert.equal(env.ctx.nwiSpokenTag_(['Worry, what if I miss the train?']), 'worry');
+  const t = env.ctx.nwiBrainDumpText_(new Date('2026-11-29T18:00:00Z'), 'worry', ['Worry, what if I miss the train?'], false, 'doc1');
+  assert.ok(/^worry: what if I miss the train\? \(voice, /.test(t), t);
+});
+
+test('a worry: line typed in the Doc becomes one worry the app can mark addressed; an app worry and an addressed line are left alone', () => {
+  const env = cEnv().setup();
+  env.setBd([{ h: DAY }, 'worry: TEST the ferry will be full', 'worry: TEST the bridge is icy - ADDRESSED']);
+  env.say(/ferry will be full/, [item({ kind: 'worry', confidence: 0.9, quote: 'the ferry will be full' }), item({ kind: 'prediction', confidence: 0.9, quote: 'the ferry will be full', prediction: 'the ferry will be full' })]);
+  env.say(/bridge is icy/, [item({ kind: 'worry', confidence: 0.9, quote: 'the bridge is icy' })]);
+  env.go();
+  const caps = (env.fsVal('dump_captures_2026_11') || { entries: [] }).entries.filter(c => /worry:/.test(c.tag));
+  assert.equal(caps.length, 1, JSON.stringify(caps));
+  const c = caps[0];
+  assert.deepEqual([c.status, c.text, c.docPara, c.docBody, c.sentParas[0]], ['sent', 'TEST the ferry will be full', 'worry: TEST the ferry will be full', 'TEST the ferry will be full', 'worry: TEST the ferry will be full']);
+  assert.ok(env.rows().some(r => r.Kind === 'prediction' && /prediction/.test(r.Went_To)), 'its prediction is filed too');
+  assert.ok(!env.rows().some(r => /bridge is icy/.test(r.Quote)), 'the addressed line is not read again');
+  env.go();
+  assert.equal((env.fsVal('dump_captures_2026_11').entries || []).filter(x => /worry:/.test(x.tag)).length, 1, 'once only');
+});
+
+test('previewReplay writes only its tab; duplicates and an assistant offer are flagged; live replay goes in batches', () => {
+  const env = cEnv({ dry: true }).setup();
+  const win = item({ kind: 'win', confidence: 0.9, quote: 'I finally fixed the bike chain myself', what: 'I finally fixed the bike chain myself' });
+  const offer = item({ kind: 'task', confidence: 0.9, quote: "share the receipt and I'll figure out the refund and draft whatever you need", title: 'Share the receipt', steps: [{ action: 'Share the receipt' }] });
+  sayAll(env, [win, offer]);
+  const A = "TEST I finally fixed the bike chain myself (from Nikhil's World, 9:00 AM)";
+  env.setBd([{ h: DAY }, A]);
+  env.go();
+  env.setBd([{ h: DAY }, A, "TEST again: I finally fixed the bike chain myself (from Nikhil's World, 9:30 AM)",
+    "TEST share the receipt and I'll figure out the refund and draft whatever you need (from Nikhil's World, 10:00 AM)"]);
+  env.go();
+  const dry = env.rows().filter(r => r.Status === 'dry-run');
+  assert.equal(dry.length, 3, 'three dry-run plans → ' + dry.map(r => r.Kind + ':' + r.Quote).join(' | '));
+  const fsBefore = env.firestoreWrites(), ledgerBefore = env.ledgerWrites().length, statuses = env.rows().map(r => r.Status).join();
+  env.run('previewReplay');
+  const tab = env.tab('Replay_Preview');
+  assert.equal(env.firestoreWrites(), fsBefore); assert.equal(env.ledgerWrites().length, ledgerBefore);
+  assert.equal(env.rows().map(r => r.Status).join(), statuses, 'no log row changed');
+  assert.equal(tab.length, 3, 'one preview row per dry-run row');
+  assert.ok(tab.some(r => r['Would be'] === 'would file' && r.Kind === 'win'), 'the first win would be filed → ' + JSON.stringify(tab));
+  assert.ok(tab.some(r => r['Would be'] === 'ignored' && /same words/.test(r['What and why'])), 'the copy is named as already planned');
+  assert.ok(tab.some(r => r['Would be'] === 'check' && /someone talking to you/.test(r['What and why'])), 'the assistant offer waits for a check');
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  env.props.CONSOLIDATE_REPLAY_BATCH = '1';
+  env.go();
+  assert.equal(env.rows().filter(r => r.Status === 'dry-run').length, 2, 'one row a run with a batch of 1');
+  env.props.CONSOLIDATE_REPLAY_BATCH = '40';
+  env.go();
+  assert.equal(env.rows().filter(r => r.Status === 'dry-run').length, 0, 'the rest on the next run');
+  const wins = (env.fsVal('practice_joy_2026_11') || { entries: [] }).entries.filter(j => /bike chain/.test(j.what) && !j.deleted);
+  assert.equal(wins.length, 1, 'the win is filed once → ' + wins.length);
+  assert.ok(!env.ledgerWrites().some(w => /refund|receipt/i.test(String(w.value))), 'the offer did not become a Ledger task');
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

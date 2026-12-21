@@ -17,7 +17,7 @@ var NWI_PROMPT = 'Transcribe this audio recording verbatim. Use light punctuatio
   'Use a person\'s name in place of the number only when the recording itself says it: someone says their own name, ' +
   'is addressed by name, or is named afterwards (for example "that was Corky"). Never guess a name. ' +
   'If one person speaks, do not add any speaker label. ' +
-  'If the recording begins with one of these words: task, note, done, wins, joy, coach, geog, stagecraft, life, private, ' +
+  'If the recording begins with one of these words: task, note, done, wins, joy, worry, coach, geog, stagecraft, life, private, ' +
   'label the person who says that first word "Nikhil:"; everyone else is "Speaker 2:", "Speaker 3:" and so on, unless the recording names them. ' +
   'Output only the transcript.';
 
@@ -44,7 +44,8 @@ function nwiApplyLabels_(lines, map) {
 }
 // Tag words: a memo that begins with one is copied with "<tag>:" in front. Since Nov 16 every memo goes to the Brain Dump
 // (untagged ones as said), except one that begins with "work".
-var NWI_TAGS = ['task', 'note', 'done', 'wins', 'joy', 'coach', 'geog', 'stagecraft', 'life', 'private'];
+// Dec 21, 2026: worry too ("Worry, what if I miss the train?" is a worry: line, like wins: or joy:).
+var NWI_TAGS = ['task', 'note', 'done', 'wins', 'joy', 'worry', 'coach', 'geog', 'stagecraft', 'life', 'private'];
 var NWI_LABEL_RE = /^(Speaker (?:\d+|unsure)|[A-Z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'-]*)?):\s*/;
 
 function runVoiceInbox() {

@@ -90,7 +90,9 @@ function nwiBdsLine_(c) {
   var w = c.words, who = !w || w === 'mine' ? '' : w === 'ai' ? ', AI draft' : ', words: ' + String(w).replace(/[()\n]/g, ' ').trim();
   var sfx = '(from Nikhil\'s World, ' + nwiFmt_(new Date(c.happenedAt || c.at), 'h:mm a') + who + ')';
   var body = (c.tag ? c.tag + ' ' : '') + lines[0];
-  var m = /^([\s\S]*?)(\s+-\s*DONE)$/.exec(body); // DONE stays the last thing on the line (index.html, nwDumpShape)
+  // DONE stays the last thing on the line (index.html, nwDumpShape); so does ADDRESSED on a worry (Dec 21, 2026).
+  var worry = /(?:^|\s)worry:/.test(c.tag || '') && !/(?:^|\s)task:/.test(c.tag || '');
+  var m = /^([\s\S]*?)(\s+-\s*DONE)$/.exec(body) || (worry ? /^([\s\S]*?)(\s+-\s*ADDRESSED)$/.exec(body) : null);
   return m ? m[1] + ' ' + sfx + m[2] : body + ' ' + sfx;
 }
 

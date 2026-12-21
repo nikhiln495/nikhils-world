@@ -782,7 +782,12 @@ t('B3. an outcome fills the one matching waiting prediction; two candidates, or 
   ok(t2.outcome === 'she was fine' && t2.result === "didn't", 'an outcome that is already set is not overwritten');
   const rows = env.rows();
   ok(rows.find(r => /car and the key/.test(r.Quote)).Status === 'check', 'two candidates: check');
-  ok(rows.find(r => /upset after all/.test(r.Quote)).Status !== 'filed', 'the already-set one is not filed');
+  // Dec 21, 2026: later evidence keeps a prediction evolving. It is a later update (flagged as differing from the saved result),
+  // never an overwrite of the first outcome.
+  const later = (t2.updates || []).filter(x => !x.deleted);
+  ok(later.length === 1 && later[0].result === 'came true' && later[0].conflict === true && later[0].quote === 'she was upset after all, actually',
+    'the already-set one gets the later evidence as an update, flagged as differing → ' + JSON.stringify(later));
+  ok(rows.find(r => /upset after all/.test(r.Quote)).Status === 'filed' && /Update added/.test(rows.find(r => /upset after all/.test(r.Quote)).Went_To), 'its log row says an update was added');
   const e2 = cEnv().setup();
   e2.fsPut('practice_log_2026_11_28', { date: '2026-11-28', entries: [{ id: 'e_w', time: '09:00', practiceId: 'prediction-log', prediction: 'I will get a ticket' }] });
   e2.setBd([{ h: TODAY }, "maybe no ticket, who knows (from Nikhil's World, 12:00 PM)"]);
