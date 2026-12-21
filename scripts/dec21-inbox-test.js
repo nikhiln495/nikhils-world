@@ -160,5 +160,30 @@ test('previewReplay of a long backlog goes in parts: the next run continues, add
   assert.equal(env.tab('Replay_Preview').length, 3, 'a new preview replaces the tab');
 });
 
+test('a row whose Brain Dump doc is not read yet waits for the next part when the run is short of time (the read took 97 s live)', () => {
+  const env = cEnv({ dry: true }).setup();
+  const a = item({ kind: 'win', confidence: 0.9, quote: 'I finally fixed the bike chain myself', what: 'I finally fixed the bike chain myself' });
+  const b = item({ kind: 'win', confidence: 0.9, quote: 'I cooked dinner for the whole family tonight', what: 'I cooked dinner for the whole family tonight' });
+  sayAll(env, [a, b]);
+  env.setBd([{ h: DAY }, "TEST I finally fixed the bike chain myself (from Nikhil's World, 9:00 AM)",
+    "TEST I cooked dinner for the whole family tonight (from Nikhil's World, 9:30 AM)"]);
+  env.go();
+  assert.equal(env.rows().filter(r => r.Status === 'dry-run').length, 2);
+  const decide = env.ctx.nwcDecide_;
+  let calls = 0;
+  // After the first row, 3 minutes have gone and the doc's reading is gone (as in a new run): the second row must not start a read.
+  env.ctx.nwcDecide_ = function () { calls++; const res = decide.apply(this, arguments); env.advance(180000); env.ctx.NWC.bdEvidence = null; return res; };
+  const first = env.run('previewReplay');
+  assert.equal(calls, 1, 'the second row is not decided this part');
+  assert.ok(/part done/.test(String(first)) && /1 left/.test(String(first)), 'it says one row is left → ' + first);
+  assert.equal(env.tab('Replay_Preview').length, 1);
+  assert.ok(!env.tab('Replay_Preview').some(r => r['Would be'] === 'waits'), 'the row is left for the next part, not marked waits');
+  env.ctx.nwcDecide_ = decide;
+  const second = env.run('previewReplay');
+  assert.ok(/all parts/.test(String(second)), second);
+  assert.equal(env.tab('Replay_Preview').length, 2, 'the second row is in the next part');
+  assert.equal(new Set(env.tab('Replay_Preview').map(r => r['Log row'])).size, 2);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

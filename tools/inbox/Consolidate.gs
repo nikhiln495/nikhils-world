@@ -5055,17 +5055,22 @@ function nwcCorrectFiled_(plan, value, row, takeBack) {
 // becomes "already filed", naming the first row); and words that read as someone talking to him are a check row (nwcAddressedToHim_).
 // previewReplay() runs this same decision with nothing written and puts what each row would do in the log's Replay_Preview tab.
 var NWC_REPLAY_BATCH = 40;
+// Dec 21, 2026: checking a Brain Dump row against its doc reads the whole doc once a run (nwcOldEvidence_), and the Dec doc took 97 s
+// in the live script; a read started late ran the preview past Apps Script's 6 minutes twice. A row whose doc is not read yet this run
+// waits for the next run (or the next part of a preview) when less than this is left before NWC_DEADLINE.
+var NWC_SCAN_ROOM_MS = 150000;
 function nwcReplay_(opts) {
   opts = opts || {};
   var preview = !!opts.preview, out = [], limit = preview ? Infinity : Math.max(1, Number(nwcCfg_('CONSOLIDATE_REPLAY_BATCH')) || NWC_REPLAY_BATCH);
   // Dec 21, 2026: the preview of a long backlog goes in parts (opts.after: the last log row an earlier part decided; opts.seen: the
   // words it planned, so a copy in a later part is still named). seen keys are short hashes so the parts' state fits in Script Properties.
-  var seen = opts.seen || {}, used = 0, waiting = 0, after = Number(opts.after) || 0;
+  var seen = opts.seen || {}, used = 0, waiting = 0, after = Number(opts.after) || 0, late = false;
   NWC.replayLast = after; NWC.replaySeen = seen; NWC.replayLeft = 0;
   var note = function (r, status, went) { if (preview) out.push([r.row, r.Item_Id, r.Kind, status, String(went || '').slice(0, 400), nwcClip_(r.Quote, 120)]); };
   NWC.logRows.filter(function (r) { return r.Status === 'dry-run' && !r.Correct_To && r.row > after; }).forEach(function (r) {
-    if (nwcOut_() || NWC.stop) { NWC.replayLeft++; return; }
+    if (late || nwcOut_() || NWC.stop) { NWC.replayLeft++; return; }
     if (used >= limit) { waiting++; return; }
+    var lastBefore = NWC.replayLast;
     NWC.replayLast = r.row;
     if (String(r.Item_Id).indexOf('prediction-fill:') === 0) return; // recalculated from current fields in nwcFillPredictions_
     if (NWC.blocked[r.Item_Id]) { NWC.notes.push('replay: log row ' + r.row + ' waits: a Ledger write for this item is not settled yet'); note(r, 'waits', 'a Ledger write for this item is not settled yet'); return; }
@@ -5091,6 +5096,10 @@ function nwcReplay_(opts) {
     else if (u.srcKey === 'braindump' && !u.otherChat && nwcAddressedToHim_(plan.it))
       res = { status: 'check', went: '', note: 'these words read as someone talking to you (a pasted reply?); Correct_To "my words" files them as yours' };
     else {
+      var docId = u.srcKey === 'braindump' && !u.otherChat ? String(u.srcId || '').slice(3) : '';
+      if (docId && !(NWC.bdEvidence && NWC.bdEvidence[docId]) && NWC_DEADLINE && Date.now() > NWC_DEADLINE - NWC_SCAN_ROOM_MS) {
+        late = true; used--; NWC.replayLeft++; NWC.replayLast = lastBefore; return; // no time to read its doc: this row and the rest wait
+      }
       // Decided again against the Ledger as it is now (found by its saved key, never by the saved row numbers); a task already done, or
       // already holding this, is skipped.
       NWC.replayPlan = plan; NWC.keyPlan = plan;

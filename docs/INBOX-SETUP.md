@@ -941,6 +941,9 @@ A long backlog goes in parts (Dec 21, 2026: about 800 dry-run rows ran past Apps
 run stops starting rows after 4.5 minutes, adds what it decided to the tab, and its log line says "Run previewReplay again to continue"
 until a run ends with "(all parts)". The parts' state is the Script Property `REPLAY_PREVIEW_STATE` (in pieces); a part older than 6
 hours is not continued, and the next run starts a new preview, which replaces the tab.
+Checking a Brain Dump row reads its whole doc once a run (the December doc took 97 s live). When less than 2.5 minutes are left before
+the 4.5-minute mark and a row's doc is not read yet in this run, that row and the rest wait for the next part (in a live run, for the
+next run), so a late read never runs past the 6 minutes.
 
 **Predictions keep evolving.** An outcome for a prediction that already has one is a later update (`updates` on the entry, see
 `docs/DATA-FORMAT.md`): what happened since, his fear now, each consequence with how bad it was, and his explicit corrections. Every
