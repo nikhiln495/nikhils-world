@@ -440,7 +440,7 @@ function nwiBdsAppLook_(key, c) {
   looked[c.id] = Date.now();
   var ids = Object.keys(looked).sort(function (a, b) { return looked[a] - looked[b]; });
   while (ids.length > 100) delete looked[ids.shift()];
-  PropertiesService.getScriptProperties().setProperty('BD_APP_LOOKED', JSON.stringify(looked));
+  nwiPropPut_('BD_APP_LOOKED', JSON.stringify(looked));
   var para = nwiBdsLine_(c), sig = nwiBdsSig_(c);
   if (!para) return false;
   var found = nwiBdsFindMarkedDoc_(c, new Date(), nwiBdsTz_(c.send && c.send.tz), 'nw-app:' + c.id);
@@ -503,6 +503,6 @@ function nwiBdSize_(file) {
   try { c = JSON.parse(nwiProp_('BD_SIZE_SEEN') || '{}'); } catch (e) { c = {}; }
   if (c.id === id && upd && c.upd === upd) return c.len;
   var len = DocumentApp.openById(id).getBody().getText().length;
-  PropertiesService.getScriptProperties().setProperty('BD_SIZE_SEEN', JSON.stringify({ id: id, upd: upd, len: len }));
+  nwiPropPut_('BD_SIZE_SEEN', JSON.stringify({ id: id, upd: upd, len: len }));
   return len;
 }

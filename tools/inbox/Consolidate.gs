@@ -25,7 +25,7 @@
 // Script Properties (all optional; defaults in NWC_DEFAULTS): CONSOLIDATE_ENABLED, CONSOLIDATE_DRY_RUN (true until he reads the first
 // log), CONSOLIDATE_FROM, CONSOLIDATE_MODEL, CONSOLIDATE_DAILY_MAX, CONSOLIDATE_BUDGET_MINUTES, CONSOLIDATE_WORK_DOMAINS,
 // CONSOLIDATE_LEDGER_ID, CONSOLIDATE_PASTES_DOC_ID, CONSOLIDATE_CALENDAR, CONSOLIDATE_CALENDAR_SENDERS, CONSOLIDATE_SUGGESTIONS, CONSOLIDATE_DRAFTS,
-// CONSOLIDATE_SHEET_INPUTS, CONSOLIDATE_FIREFLIES_SPEAKER. Kept by the script: NWC_JOURNAL, CONSOLIDATE_LOG_SHEET_ID, CONSOLIDATE_CUR_GMAIL,
+// CONSOLIDATE_SHEET_INPUTS, CONSOLIDATE_FIREFLIES_SPEAKER, CONSOLIDATE_REPLAY_BATCH, CONSOLIDATE_BD_WAIT_BEFORE (Dec 22, 2026). Kept by the script: NWC_JOURNAL, CONSOLIDATE_LOG_SHEET_ID, CONSOLIDATE_CUR_GMAIL,
 // CONSOLIDATE_CUR_DRIVE, CONSOLIDATE_DRIVE_BASELINE, CONSOLIDATE_BASE_CUR, CONSOLIDATE_USED, CONSOLIDATE_CALLS, CONSOLIDATE_CORRECTIONS_LIST (in pieces).
 // Run by hand in the editor: checkConsolidator(), setupConsolidator(), consolidateNow(). The hourly trigger runs runConsolidator().
 
@@ -44,6 +44,9 @@ var NWC_VOICE_FACETS = true; // also checked by the voice sorter during a staged
 var NWC_RUN_MS = 270000;          // stop starting new work after 4.5 of the 6 minutes
 var NWC_CHARS = 6000;             // the most text sent to the model for one item
 var NWC_DEADLINE = 0;
+// Dec 22, 2026: the end of the share of the run the current step (or the replay) may use; 0 when none is set. nwcOut_() answers for
+// the earlier of this and NWC_DEADLINE.
+var NWC_STEP_DEADLINE = 0;
 var NWC = null;                   // state of the run in progress
 var NWC_DEVICE = 'NW Consolidator';
 // The Ledger columns this script may write. Everything else (My_ columns, Pin, AI_Queue, Flow_Order, Actual_Mins, the Trello
@@ -118,7 +121,10 @@ function nwcInboxLog_(minutes, status) {
   try { nwcStateText_('run:last', nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm:ss') + ' ' + status); } catch (e) { Logger.log(status); }
 }
 function nwcIsLive_() { return !(NWC && NWC.previewOnly) && nwcCfg_('CONSOLIDATE_DRY_RUN') === 'false'; } // previewReplay() never writes (Dec 21, 2026)
-function nwcOut_() { return !!NWC_DEADLINE && Date.now() >= NWC_DEADLINE; } // at the limit is past it (Nov 30, 2026: it was >)
+function nwcOut_() { // at the limit is past it (Nov 30, 2026: it was >)
+  var d = NWC_STEP_DEADLINE && (!NWC_DEADLINE || NWC_STEP_DEADLINE < NWC_DEADLINE) ? NWC_STEP_DEADLINE : NWC_DEADLINE;
+  return !!d && Date.now() >= d;
+}
 function nwcHash_(s, n) { return nwiSortHash_(s).slice(0, n || 8); }
 function nwcNorm_(s) { return nwiSortNorm_(s); }
 function nwcClip_(s, n) { return nwiSortClip_(s, n); }
@@ -3272,9 +3278,9 @@ function nwcOtherTurns_(text, author, emit) {
 // Resolve ranges and older receipts before looking at text: a guest stamp or a private
 // marker on the last paragraph applies to the whole capture. Never use a paste preview.
 function nwcOtherChatUnits_(doc, paras, emit) {
-  var id = doc.getId(), from = nwcDay_(nwcFromStart_()), day, days = [], headings = [];
+  var id = doc.getId(), from = nwcDay_(nwcFromStart_()), day, days = [], headings = [], texts = nwcParaTexts_(doc, paras);
   var lines = paras.map(function (p, i) {
-    var t = p.getText(), date = nwiHeadingDateKey_(t.trim());
+    var t = texts[i], date = nwiHeadingDateKey_(t.trim());
     if (date && nwiIsH1_(p)) { day = date; headings[i] = true; }
     days[i] = day;
     return t;
@@ -3396,10 +3402,24 @@ function nwcChatDate_(t) {
   var m = /^[a-z]+, ([a-z]{3,9}) (\d{1,2}), (\d{4})/i.exec(t);
   return m && nwiHeadingDateKey_('Sun, ' + m[1][0].toUpperCase() + m[1].slice(1,3).toLowerCase() + ' ' + m[2] + ', ' + m[3]);
 }
+// Dec 22, 2026: every paragraph's text from one read of the body's text (38 ms for the December Brain Dump in the live script; read one
+// by one, its 11,934 paragraphs took about 8 s). The body's text is its paragraphs joined by "\n" (a line break inside a paragraph is
+// "\r", so it never splits one). When the count differs (a table, say) or a sampled paragraph reads differently, each is read on its own.
+function nwcParaTexts_(doc, paras) {
+  try {
+    var lines = doc.getBody().getText().split('\n'), n = paras.length;
+    if (n && lines.length === n) {
+      var step = Math.max(1, Math.floor(n / 16)), same = true;
+      for (var i = 0; same && i < n; i += step) same = paras[i].getText() === lines[i];
+      if (same && paras[n - 1].getText() === lines[n - 1]) return lines;
+    }
+  } catch (e) { /* each paragraph on its own, below */ }
+  return paras.map(function (p) { return p.getText(); });
+}
 function nwcBdScan_(doc, paras, emit) {
-  var currentDay = null, days = [], headings = [], chat = null, previous = null;
+  var currentDay = null, days = [], headings = [], chat = null, previous = null, texts = nwcParaTexts_(doc, paras);
   var linesByIndex = paras.map(function (p, i) {
-    var raw = p.getText(), date = nwiHeadingDateKey_(raw.trim());
+    var raw = texts[i], date = nwiHeadingDateKey_(raw.trim());
     if (date && nwiIsH1_(p)) { currentDay = date; headings[i] = true; }
     days[i] = currentDay;
     return raw;
@@ -3646,12 +3666,18 @@ function nwcBdDoc_(doc, scan) {
     nwcFlush_(); nwcBdSave_(state, doc.getName(), seen); seen.dirty = false;
     return true;
   };
+  // Dec 22, 2026: with CONSOLIDATE_BD_WAIT_BEFORE (YYYY-MM-DD; empty by default) the lines of days before it wait, unseen, for a run
+  // after it is cleared. Set while about 2,400 older lines (mostly pasted conversations, Dec 7 to 21) waited for the reading of
+  // "Re the quote" replies and of requests to an AI.
+  var waitBefore = scan ? '' : nwcCfg_('CONSOLIDATE_BD_WAIT_BEFORE'), waiting = 0;
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(waitBefore)) waitBefore = '';
   for (var i = 0; i < fresh.length; i++) {
     if (NWC.stop || nwcOut_()) { break; }
     var p = fresh[i], t = p.text.trim();
     // A line marked done, or a worry marked addressed (Dec 21, 2026), was read before it got its mark.
     var skip = !p.day || (!scan && p.day < fromKey) || (!p.duetAt && (/\((voice|consolidator), \d{1,2}:\d{2} [AP]M\)\s*$/i.test(t) || /\bDONE\s*$/i.test(t) || /\bADDRESSED\s*$/.test(t)));
     if (skip) { seen.add(p.h); continue; }
+    if (waitBefore && p.day < waitBefore) { waiting++; continue; }
     if (nwcPrivateLine_(t)) { seen.add(p.h); if (!NWC.ids['bd:' + p.h + ':private']) nwcLogRow_({ label: 'Brain Dump', link: link }, null, { kind: 'no_action', quote: '', status: 'ignored', went: 'ignored: private line', id: 'bd:' + p.h + ':private' }); continue; }
     var lite = { head: t, from: '', domain: '', folder: '', label: 'Brain Dump', link: link, idBase: 'bd:' + p.h, text: t };
     var hit = nwcRuleHit_(lite);
@@ -3701,6 +3727,7 @@ function nwcBdDoc_(doc, scan) {
   }
   if (!NWC.stop && !nwcOut_()) flush();
   if (seen.dirty) { nwcFlush_(); nwcBdSave_(state, doc.getName(), seen); seen.dirty = false; }
+  if (waiting) NWC.notes.push(doc.getName() + ': ' + waiting + ' line(s) from before ' + waitBefore + ' wait (CONSOLIDATE_BD_WAIT_BEFORE)');
   if (!scan && nwcSuggestions_()) nwcOtherChats_(doc, paras);
 }
 function nwcBdUnit_(group, openLines, link) {
@@ -4608,7 +4635,7 @@ function nwcAddCorrection_(row, value, plan) {
   list.push({ at: nwcDay_(new Date()), kind: row.Kind, to: value, was: nwcClip_(row.Went_To, 100), quote: nwcClip_(row.Quote, 120), from: u.from || '', domain: u.domain || '', folder: u.folder || '', source: row.Source });
   list = list.slice(-NWC_CORRECTIONS_KEEP);
   nwcPut_(NWC_LIST_PROP, JSON.stringify(list));
-  if (nwcIsLive_()) PropertiesService.getScriptProperties().deleteProperty('CONSOLIDATE_CORRECTIONS');
+  if (nwcIsLive_()) nwiPropDrop_('CONSOLIDATE_CORRECTIONS');
   // Three corrections that share a sender, a sender domain or a Drive folder and point the same way become a rule.
   // Attribution applies to this item only. Three unrelated events don't turn a sender into an ignore rule.
   function itemOnly(to, kind) {
@@ -5202,7 +5229,8 @@ function previewReplay() {
   // preview now stops starting rows at NWC_RUN_MS (4.5 min, room left for the tab), writes what it decided, and the next run of
   // previewReplay continues after the last row it decided (the tab is added to, not replaced) until every row is in it.
   var t0 = Date.now(), summary = '';
-  NWC = nwcFresh_(); NWC.previewOnly = true; NWC_DEADLINE = t0 + NWC_RUN_MS;
+  NWC = nwcFresh_(); NWC.previewOnly = true; NWC_DEADLINE = t0 + NWC_RUN_MS; NWC_STEP_DEADLINE = 0;
+  try { nwiPropsHold_(true); } catch (e) { nwiPropsHold_(false); }
   try {
     if (!nwcLogId_()) throw new Error('not set up: run setupConsolidator() first');
     var st = null;
@@ -5221,7 +5249,7 @@ function previewReplay() {
       ? 'Replay preview, part done: ' + written + ' rows in the Replay_Preview tab so far (' + tally + '); ' + left + ' left. Run previewReplay again to continue. '
       : 'Replay preview of ' + written + ' dry-run rows' + (st ? ' (all parts)' : '') + ': ' + tally + '. ';
     summary += 'Nothing was written except the Replay_Preview tab. ' + Math.round((Date.now() - t0) / 1000) + ' s.';
-  } finally { NWC.previewOnly = false; lock.releaseLock(); }
+  } finally { NWC.previewOnly = false; nwiPropsHold_(false); lock.releaseLock(); }
   Logger.log(summary);
   return summary;
 }
@@ -5260,12 +5288,20 @@ function nwcAddUsed_(seconds) {
 // The hourly trigger. consolidateNow() is the same run by hand (it ignores the on/off switch and the day's time budget).
 function runConsolidator() { nwcRun_(true); }
 function consolidateNow() { nwcRun_(false); }
+// Dec 22, 2026: a step that has steps after it may use half of the run's time left when it starts, and at least NWC_SHARE_MIN_MS.
+var NWC_SHARE_MIN_MS = 20000;
+function nwcShare_() {
+  if (!NWC_DEADLINE) return;
+  var now = Date.now(), left = NWC_DEADLINE - now;
+  NWC_STEP_DEADLINE = left > 0 ? Math.min(NWC_DEADLINE, now + Math.max(NWC_SHARE_MIN_MS, Math.round(left / 2))) : 0;
+}
 function nwcRun_(fromTrigger) {
   if (fromTrigger && nwcCfg_('CONSOLIDATE_ENABLED') === 'false') return;
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) return;
   var t0 = Date.now(), note = '';
-  NWC = nwcFresh_(); NWC.timing = t0;
+  NWC = nwcFresh_(); NWC.timing = t0; NWC_STEP_DEADLINE = 0;
+  try { nwiPropsHold_(true); } catch (e) { nwiPropsHold_(false); } // read one by one when the store cannot be read at once
   try {
     if (fromTrigger && !nwcBudgetOk_()) { nwcInboxLog_('', 'skipped: daily time budget (' + nwcCfg_('CONSOLIDATE_BUDGET_MINUTES') + ' minutes used today, voice runs included)'); return; }
     if (!nwcLogId_()) { nwiLog_('consolidator', '', '', '', 'not set up: run setupConsolidator() first'); return; }
@@ -5274,18 +5310,30 @@ function nwcRun_(fromTrigger) {
     nwcLoadLog_(); nwcLoadRules_(); nwcReadLedger_();
     nwcJournalRecover_(); // Dec 13: a Ledger write whose log status was not saved is recorded first
     nwcApplyCorrections_();
-    if (nwcIsLive_()) nwcReplay_();
+    if (nwcIsLive_()) { nwcShare_(); try { nwcReplay_(); } finally { NWC_STEP_DEADLINE = 0; } }
     console.log('Ready to scan at ' + (Date.now()-t0) + ' ms');
-    var steps = [['Calendar feedback', nwcAgendaFeedback_], ['Prediction dates', nwcIndexPredictionDates_], ['Brain Dump', nwcRunBrainDump_], ['App entries', nwcAppPredictions_],
-      ['Voice memos', nwiConsolidateVoice_], ['Gmail', nwcRunGmail_], ['Drive', nwcRunDrive_],
-      ['Fireflies', nwcRunFireflies_], ['Personal sheets', nwcRunSheetInputs_],
+    var steps = [['Calendar feedback', nwcAgendaFeedback_], ['Prediction dates', nwcIndexPredictionDates_], ['Brain Dump', nwcRunBrainDump_, 1], ['App entries', nwcAppPredictions_, 1],
+      ['Voice memos', nwiConsolidateVoice_, 1], ['Gmail', nwcRunGmail_, 1], ['Drive', nwcRunDrive_, 1],
+      ['Fireflies', nwcRunFireflies_, 1], ['Personal sheets', nwcRunSheetInputs_, 1],
       // Check incoming reports before deciding whether there is still a wait.
       ['Due follow-ups', nwcRunFollowups_], ['Prediction review', nwcFillPredictions_]];
-    steps.forEach(function (s) {
+    // Dec 22, 2026: a step with a backlog (2,214 unseen December Brain Dump lines after go-live) ran until the run's time limit, so the
+    // steps after it never ran. A source step (third value 1) now stops at its share of the time left (nwcShare_) while a step comes
+    // after it; the time the later steps leave goes back to the source steps that stopped at their share, in order (second pass).
+    var stopped = [], runStep = function (s, shared, again) {
       if ((NWC.stop && s[1] !== nwcRunFollowups_) || nwcOut_()) return;
+      if (shared) nwcShare_();
+      var at = Date.now();
       try { s[1](); } catch (e) { if (e.retry || e.cap) NWC.notes.push(e.message); else NWC.notes.push(s[0] + ': ' + e.message); }
+      finally {
+        if (shared && NWC_STEP_DEADLINE && Date.now() >= NWC_STEP_DEADLINE && !(NWC_DEADLINE && Date.now() >= NWC_DEADLINE)) stopped.push(s);
+        NWC_STEP_DEADLINE = 0;
+      }
+      if (Date.now() - at >= 1000) console.log(s[0] + (again ? ' (second pass)' : '') + ': ' + (Date.now() - at) + ' ms');
       try { nwcFlush_(); } catch (e) { NWC.notes.push('log: ' + e.message); }
-    });
+    };
+    steps.forEach(function (s, i) { runStep(s, !!s[2] && i < steps.length - 1, false); });
+    stopped.forEach(function (s) { runStep(s, false, true); });
     if (nwcOut_()) NWC.notes.unshift('stopped at the time limit; the next run carries on from the cursors');
     nwcFlush_();
     // Dec 2: its Brain Dump lines go into the Brain Dump now (BdSend.gs), not when a device opens the app.
@@ -5295,6 +5343,7 @@ function nwcRun_(fromTrigger) {
     var secs = (Date.now() - t0) / 1000;
     try { nwcAddUsed_(secs); nwcPutsFlush_(); } catch (e) { /* the log has the time */ }
     if (NWC && NWC.made !== undefined) nwcInboxLog_(Math.round(secs / 6) / 10, 'run: ' + (Math.round(secs * 10) / 10) + ' s; ' + NWC.made + ' log rows' + (nwcIsLive_() ? '' : ' (dry run)') + (NWC.notes.length ? '; ' + NWC.notes.join('; ') : '') + note);
+    NWC_STEP_DEADLINE = 0; nwiPropsHold_(false);
     lock.releaseLock();
   }
 }

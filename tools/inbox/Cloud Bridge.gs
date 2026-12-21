@@ -67,7 +67,7 @@ function nwiCloudFinalize_(f, folders, state, prop, skipped) {
     : incomplete ? 'Incomplete draft retained. Check failed sections against the original audio before filing.'
     : 'Automatic draft saved by cloud worker. All decoded intervals processed; words/speakers unverified. Source retained.'));
   if (!f.keepInPlace) f.file.moveTo(folders.done);
-  PropertiesService.getScriptProperties().deleteProperty(prop);
+  nwiPropDrop_(prop);
   nwiLog_(f.name, state.duration_seconds ? state.duration_seconds / 60 : '', '', '', skipped
     ? 'skipped: under 3 seconds or no intelligible speech; nothing written'
     : incomplete ? 'check: incomplete draft retained. Review failed sections against the original audio.'
@@ -444,7 +444,7 @@ function nwiVoicePaused_() { var p = nwiJson_('NWI_PAUSED', null); return p && !
 function resumeVoiceInbox() {
   var p = nwiVoicePaused_(), restored = '';
   if (p && Object.prototype.hasOwnProperty.call(p, 'consolidate')) {
-    if (p.consolidate === null || p.consolidate === undefined) PropertiesService.getScriptProperties().deleteProperty('CONSOLIDATE_ENABLED');
+    if (p.consolidate === null || p.consolidate === undefined) nwiPropDrop_('CONSOLIDATE_ENABLED');
     else nwiSet_('CONSOLIDATE_ENABLED', p.consolidate);
     restored = 'CONSOLIDATE_ENABLED is back to its value before the pause: ' + (p.consolidate === null || p.consolidate === undefined ? 'not set (the consolidator\'s default)' : p.consolidate) + '.';
   } else restored = 'No value saved by a pause, so CONSOLIDATE_ENABLED was left as it is (' + nwiProp_('CONSOLIDATE_ENABLED') + '); set it by hand if it should change.';
