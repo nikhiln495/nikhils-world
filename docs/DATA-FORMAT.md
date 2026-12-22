@@ -374,7 +374,8 @@ appear under all three filters. A source filter can narrow any category. Keep th
 | `pred` | Optional `{ id, day }` pointing to a prediction in the practice log for `day` (`YYYY-MM-DD`). "Open prediction" uses this link for either the Prediction category or the "Didn't come true" win type. |
 
 The consolidator can also include `prediction`, `went_wrong`, `worry`, `rep`, `task`, `event` or `reminder` in `facets`
-when the same passage supports those labels. **Prediction** means the passage contains an expectation. The older
+when the same passage supports those labels, and since Dec 22, 2026 `humor` (something funny or playful) and `improvement` (something
+he does better than before, or made work better). **Prediction** means the passage contains an expectation. The older
 `kind: "prediction"` means the expectation did not come true. Each related action has its own evidence checks,
 destination and log decision. A Task label alone tells you nothing about whether the Ledger has a row. Changing
 these labels in the app only categorizes the entry. It cannot create, move or cancel a task, prediction or event.
@@ -383,6 +384,14 @@ Entries without `facets` keep their older display rules. A missing `kind` on tho
 `win: true` and Joy otherwise. History shows all categories for entries with `facets`. Practice → Joys retains
 older entries and shows categorized entries that include Joy. A standalone `{ kind: "challenge", facets: ["challenge"] }`
 appears as Challenge in Wins and History and stays out of Joys.
+
+**Humor without a tap (Dec 22, 2026).** An entry whose words say it was funny (`NW_FUNNY`: "laughed", "joke", "lol", 😂) shows the Humor
+label, older entries too. Nothing is written for it. Labels he chose himself win: `facets` the app saved, or an edit with `from.facets`.
+The Joy and Win forms have "Also: Humor · Improvement" and save the choice in `facets`. On an entry that already has its main label, the
+consolidator can add either one by itself (`edits: [{ field: "facets", inboxFacet }]`), never over labels he chose.
+
+**`wins:` lines (Dec 22, 2026).** The Wins tab also lists Brain Dump captures tagged `wins:` that have no entry yet: none came from the
+capture (`bd`) and none holds its words. They can't be edited there. The consolidator gives each its entry, and then only that shows.
 
 - The editor keeps earlier field values in `edits: [{ at, from: { field: old } }]`. A category change records the
   previous `facets` array (or `null` if absent) and any affected `win` or `kind` values. Undo appends a restoring edit.
@@ -445,7 +454,9 @@ The NW Inbox waits until a capture is 5 minutes old (`BD_APP_WAIT_MINUTES`) and 
 5–20 minutes when the timer and services are available. The app uses a Firestore transaction through `window.storage.updateCapture`
 for delivery transitions; the NW Inbox uses an update-time precondition. Both pin the same authoritative receipt before writing.
 The app's transaction also handles a split capture list by reading its manifest and pieces, validating them, and writing a new
-piece generation and manifest atomically. The NW Inbox leaves split or otherwise unwritable capture lists for the app, with a
+piece generation and manifest atomically. Since Dec 22, 2026 the NW Inbox reads and writes a split capture list the same way (Sort.gs,
+`nwiFsCommitSplit_`: new pieces and manifest in one commit, only while the list is still the version read; the old pieces go after the
+new list was read back). A list it cannot read whole or write is left for the app, with a
 reason in the log; it never writes an app capture without first saving its receipt. Offline app saves still use the normal queue.
 
 Both writers use hidden named ranges `nw-app:<id>` for the main entry and `nw-app-paste:<id>` for its full paste. The marker is
@@ -545,6 +556,11 @@ repeat all tags on each paragraph, with one stamp on the last paragraph. Mark DO
 A grouped capture stays in one editable paragraph with soft breaks, even beyond the normal paste limit. It has one
 stamp and one Mark DONE button. Editing the grouping and Undo use the same Doc updates as text edits. The `done:`
 and `wins:` tags alone still split by line.
+
+**Mix (Dec 22, 2026).** One entry in the box can hold several tasks or worries. "New task", "next task", "separate" or a row of dashes
+starts the next one: on its own line, at the start of a line ("new task: …") or between two sentences. An empty line does the same once
+"Mix" is picked (`nwDumpGroups`). Send saves one capture per group, each with its own ID and `happenedAt` a millisecond apart, and
+`taskSplit: "one"` when the group has several lines. The marker words are not kept. Nothing new is stored on a capture.
 
 The app and `tools/inbox/BdSend.gs` both check the grouping in the send signature. The separate NW Inbox Apps Script
 needs the updated `nwiBdsSig_` for automatic pickup of grouped worries. Until then, the originating app can send them.
@@ -959,6 +975,9 @@ Since Nov 30, 2026 (Phase 0) the System tab sets an entry's status (New, Done, W
 entry itself stays as it was written. **The status now is the last revision that has a `status`, else the entry's own
 `status`** (`nwFeedbackLatest`: apply every revision's fields in order). `wontdo` is new; `planned` may still appear on old
 entries. Undo from the Saved bar appends another revision with the previous status.
+
+A build session closes an entry with a revision `{ status, answer, at }` (Dec 22, 2026). `answer` is one short, plain sentence: where the
+change is, the answer to a question, or why it was skipped. The System tab shows it under the entry.
 
 ## One-time seeds (practice:seeds)
 

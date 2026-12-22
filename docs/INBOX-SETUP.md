@@ -1014,6 +1014,14 @@ replies are his. A pasted chat headed `<Weekday>, <Mon> <d>, <yyyy>, Claude chat
 **Voice runs take less time (Dec 22, 2026).** New recordings are looked for in every run. The walk through every older Recly folder, for a
 recording that uploads days late, runs once an hour instead of every 15 minutes; it had used most of Google's 90 minutes a day.
 
+**A long month (Dec 22, 2026).** A month's capture list over 900,000 bytes is kept in pieces, the way the app keeps it
+(`docs/DATA-FORMAT.md`, "Split values"). Until then the Inbox left such a list for the app, so voice memos and phone entries would have
+waited for the app to be opened. Only capture lists go in pieces; the private backup of a list in pieces holds the joined text.
+
+**Fewer rows to check (Dec 22, 2026).** Logged as ignored instead of held for him: an event with no date and no time in its words, Google
+Calendar's own mail sent in his name ("Updated video conference: …"), and an automatic notice with nobody to follow up with. `Correct_To`
+still files any of them. Wins, joys and challenges can also get the labels `humor` and `improvement`.
+
 **Predictions keep evolving.** An outcome for a prediction that already has one is a later update (`updates` on the entry, see
 `docs/DATA-FORMAT.md`): what happened since, his fear now, each consequence with how bad it was, and his explicit corrections. Every
 source that can find outcomes can add updates (the voice route too, for predictions that already have their first outcome). The

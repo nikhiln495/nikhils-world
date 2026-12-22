@@ -38,6 +38,10 @@
 //     kept for every later run of the day, a request in old mail whose date has passed is not a task
 // 27. dec22-repeats-test.js — Dec 22 build (NW Inbox): one recording is filed once (Recly's own transcripts, a copy by hand or in another
 //     format), an answer that is cut off does not stop a run, the zone of the day read, the walk through old folders once an hour
+// 28. dec22-split-test.js — Dec 22 build (NW Inbox): a month's capture list over 900,000 bytes is kept in pieces, the way the app keeps it.
+// 29. dec22-tags-test.js — Dec 22 build (NW Inbox): humor and improvement tags; fewer rows held for him.
+// 30. dec22-app-test.js — Dec 22 build (app): humor and improvement labels, wins: lines on the Wins tab, waiting predictions first with one tap
+//     for the result, several tasks in one Brain Dump entry, answers on feedback.
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
 //                             in the Brain Dump are not written twice, the app writes to the newest part ("… part 2"), the waiting words
 // 20. babel-split-test.js — no Babel script past 500,000 characters; the second Practice part has no object-rest pattern
@@ -90,6 +94,9 @@ const steps = [
   ['Dec 22 build: new Ledger rows at the end, his own mail, digests, questions to an AI (NW Inbox)', ['dec22-mail-ledger-test.js']],
   ['Dec 22 build: what is new comes first (NW Inbox)', ['dec22-new-first-test.js']],
   ['Dec 22 build: no repeats, answers cut off, time zone by date (NW Inbox)', ['dec22-repeats-test.js']],
+  ['Dec 22 build: long capture lists in pieces (NW Inbox)', ['dec22-split-test.js']],
+  ['Dec 22 build: humor and improvement tags, fewer rows held (NW Inbox)', ['dec22-tags-test.js']],
+  ['Dec 22 build: labels, wins: lines, one-tap results, several tasks in one entry, feedback answers', ['dec22-app-test.js']],
   ['additional voice categories', ['voice-facets-test.js']],
   ['optional personal inputs', ['personal-inputs-test.js']],
   ['speaker attribution and actions', ['attribution-test.js']],
