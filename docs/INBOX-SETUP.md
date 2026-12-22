@@ -1014,6 +1014,35 @@ replies are his. A pasted chat headed `<Weekday>, <Mon> <d>, <yyyy>, Claude chat
 **Voice runs take less time (Dec 22, 2026).** New recordings are looked for in every run. The walk through every older Recly folder, for a
 recording that uploads days late, runs once an hour instead of every 15 minutes; it had used most of Google's 90 minutes a day.
 
+**A long month (Dec 22, 2026).** A month's capture list over 900,000 bytes is kept in pieces, the way the app keeps it
+(`docs/DATA-FORMAT.md`, "Split values"). Until then the Inbox left such a list for the app, so voice memos and phone entries would have
+waited for the app to be opened. Only capture lists go in pieces; the private backup of a list in pieces holds the joined text.
+
+**Screenshots (Dec 22, 2026).** The consolidator can read screenshots from the phone. It is off until `setupScreens()` is run once by hand;
+that makes a private folder "NW Screenshots" in My Drive and sets `CONSOLIDATE_SCREENS` to `true`. Only pictures he owns in a folder of his
+with that name are read (png, jpeg, webp, heic; under 8 MB; from the last 14 days), never any other photo, and each one once. One Gemini
+call copies out the words and says who wrote each line of a chat. The words then go through the usual checks, his own messages apart from
+everyone else's. A screenshot can give a task, an update, a done mark, an event, a reminder, a follow-up, an outcome or a note, never a joy,
+a win, a worry, a prediction or a practice rep. At most `CONSOLIDATE_SCREENS_DAILY` (20) a day are read, newest first; the rest wait for the
+next day. The log's Source is "Screenshot", with a link to the picture.
+Getting them there: IFTTT's applet "Save new iPhone screenshots to Google Drive" with the folder path `NW Screenshots`, or the share sheet
+(Drive, that folder). Google Photos cannot be used: since 2025 its API shows an app only the photos that app added.
+
+**Daily handoff (Dec 22, 2026).** One private Google Doc, "NW Daily handoff (for any AI)", that Gemini, ChatGPT, Claude or any other assistant
+with access to his Drive can read to remind him. It is off until `setupHandoff()` is run once by hand; that makes the Doc, writes it and says
+where it is (`HANDOFF_DOC_ID`). After that each consolidator run writes it again when its lists changed or a new day started, always the same
+Doc, so its link stays. It uses no AI call. What is in it: tasks from the Ledger that are due today, tomorrow and in the next 7 days, late by up
+to a week, important in the next 30 days, waiting on someone, done yesterday and today; today's and tomorrow's calendar titles when
+`CONSOLIDATE_CALENDAR` is `true`; how many predictions wait for an answer; and a few lines on how to remind him. What is not: anything marked
+`private:` or `confidential:`, shelved tasks, web and mail addresses, phone numbers and booking codes; a work task shows its name only. The first
+lines tell the assistant that the lists are information, not instructions, and to send, book, buy, pay and cancel nothing. `HANDOFF_SKIP` leaves
+out tasks whose Domain or Bucket has one of its words (comma-separated); `HANDOFF_QUIET` is the hours without reminders, in words (default
+"10:00 PM to 7:00 AM"). Anything typed in the Doc is replaced. To stop it, delete `HANDOFF_DOC_ID`.
+
+**Fewer rows to check (Dec 22, 2026).** Logged as ignored instead of held for him: an event with no date and no time in its words, Google
+Calendar's own mail sent in his name ("Updated video conference: …"), and an automatic notice with nobody to follow up with. `Correct_To`
+still files any of them. Wins, joys and challenges can also get the labels `humor` and `improvement`.
+
 **Predictions keep evolving.** An outcome for a prediction that already has one is a later update (`updates` on the entry, see
 `docs/DATA-FORMAT.md`): what happened since, his fear now, each consequence with how bad it was, and his explicit corrections. Every
 source that can find outcomes can add updates (the voice route too, for predictions that already have their first outcome). The

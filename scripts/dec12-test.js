@@ -710,7 +710,7 @@ const checks = {
     const { page } = ctx;
     const shown = async () => (await page.locator('[data-nw-win]').allInnerTexts()).map(t => (t.match(/TEST[^\n]*/) || [''])[0]).filter(Boolean);
     const kindBar = page.locator('[data-nw-wins-kinds]'), srcBar = page.locator('[data-nw-wins-sources]');
-    ok((await kindBar.locator('button').allInnerTexts()).join('|') === "All kinds|Joy|Done|Handled well|Progress|Relief|Didn't come true|Win", 'kind filter lists every kind');
+    ok((await kindBar.locator('button').allInnerTexts()).join('|') === "All kinds|Joy|Done|Handled well|Progress|Relief|Didn't come true|Win|Humor", 'kind filter lists every kind, and Humor for the joy that "made me laugh" (Dec 22)');
     ok((await srcBar.locator('button').allInnerTexts()).join('|') === 'All sources|app|voice|Brain Dump|mail|Drive|chat|Fireflies|Sheet', 'source filter lists every source');
     await btn(kindBar, 'Handled well').click();
     ok((await shown()).join('|') === 'TEST stayed calm in the call', 'kind: Handled well → one entry');
