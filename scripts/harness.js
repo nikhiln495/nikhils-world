@@ -32,6 +32,8 @@
 //     updates (fear now, consequences with how bad, corrections), spoken and typed worries, the replay preview and batches
 // 24. dec22-inbox-test.js — Dec 22 build (NW Inbox): Script Properties read once a run, paragraph text in one read, a share of the run
 //     for each source step and the replay with the time left given back, older Brain Dump lines held by CONSOLIDATE_BD_WAIT_BEFORE
+// 25. dec22-mail-ledger-test.js — Dec 22 build (NW Inbox): new Ledger rows after the last row and with a bucket, mail from his other
+//     address is his, digests and Calendar mail skip the model, a stranger's words are not his, a question asked in a chat is not a task
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
 //                             in the Brain Dump are not written twice, the app writes to the newest part ("… part 2"), the waiting words
 // 20. babel-split-test.js — no Babel script past 500,000 characters; the second Practice part has no object-rest pattern
@@ -81,6 +83,7 @@ const steps = [
   ['Dec 21 build: Mark as addressed for worries, later updates on predictions (app)', ['dec21-test.js', 'all']],
   ['Dec 21 build: evolving predictions, spoken and typed worries, replay preview and batches (NW Inbox)', ['dec21-inbox-test.js']],
   ['Dec 22 build: run time for new lines, mail and files (NW Inbox)', ['dec22-inbox-test.js']],
+  ['Dec 22 build: new Ledger rows at the end, his own mail, digests, questions to an AI (NW Inbox)', ['dec22-mail-ledger-test.js']],
   ['additional voice categories', ['voice-facets-test.js']],
   ['optional personal inputs', ['personal-inputs-test.js']],
   ['speaker attribution and actions', ['attribution-test.js']],

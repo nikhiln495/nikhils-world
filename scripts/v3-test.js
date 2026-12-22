@@ -438,6 +438,7 @@ async function part2() {
 
     // b. comment, c. add a step, d. add a task
     fake = newFake();
+    fake.sheets.Ledger.splice(4, 0, G.LEDGER_HEAD.map(() => '')); // an empty row in the middle, as his Ledger has
     ctx = await openLedger(fake); page = ctx.page;
     await page.waitForSelector('[data-pr-ledger-open]');
     await page.locator('[data-pr-ledger-open]').first().click();
@@ -455,6 +456,7 @@ async function part2() {
     await clickName(page, 'Add step');
     await wait(page, 800);
     ok(!(await page.locator('[data-pr-ledger-preview]').count()), 'adding a step is one tap: no preview, no Confirm (his Nov 9 note)');
+    ok(fake.sheets.Ledger[4].every(v => v === '') && fake.sheets.Ledger.length === G.ledgerValues().length + 2, 'the new step goes after the last row; the empty row in the middle stays empty and nothing moves down');
     const last = fake.sheets.Ledger[fake.sheets.Ledger.length - 1];
     ok(last[4] === 'File the tax form' && last[2] === G.SPARK && last[3] === 'Home' && last[5] === 'Step 3' && last[6] === 'Photograph the form' && last[0] === '' && last[12] === '', 'appended row: same Parent_Task, Bucket, Domain; Step_Num 3; other cells left alone');
     await clickName(page, 'Add task');

@@ -238,8 +238,10 @@ Review the whole queue before going live. The next live run can apply earlier pr
    "(consolidator, 1:30 PM)"), lines that already end in DONE, and lines that start `private:` or `confidential:`. Days before
    `CONSOLIDATE_FROM` (default 2026-11-16) are not read.
 2. **Gmail.** Every message newer than the cursor, oldest first. Newsletters and job alerts (any mail with a List-Unsubscribe header,
-   or a sender on the learned ignore list) and anything about the union are set aside before the model sees them and are logged
-   ("ignored: newsletter", "ignored: union rule"). Quoted replies and signatures are cut before the text goes to the model.
+   or a sender on the learned ignore list), digests ("Daily digest", "and 10 more from …" from an automated sender), Google
+   Calendar's own mail (his calendar already has those events) and anything about the union are set aside before the model sees
+   them and are logged ("ignored: newsletter", "ignored: digest", "ignored: union rule"). Mail he sent from an address in
+   `CONSOLIDATE_OWN_ADDRESSES` counts as his own, like mail from this account. Quoted replies and signatures are cut before the text goes to the model.
    Long messages are read in overlapping parts with one set of item IDs and a saved position for retries.
    Drafts stay out of the input scan. The optional [follow-up feature](#follow-ups-and-unsent-drafts) can create
    and read back unsent drafts. NW Inbox never sends, forwards, labels, archives or deletes mail.
@@ -428,6 +430,7 @@ and attribution corrections do not create those rules on their own.
 | `CONSOLIDATE_REPLAY_BATCH` | `40` | older dry-run rows filed a run after the dry run is switched off (oldest first) |
 | `CONSOLIDATE_BD_WAIT_BEFORE` | unset | optional `YYYY-MM-DD`: Brain Dump lines of days before it wait, unseen, and are read in the first run after it is cleared |
 | `CONSOLIDATE_WORK_DOMAINS` | `alaska.edu` | mail from these sender domains counts as work (never to Firestore) |
+| `CONSOLIDATE_OWN_ADDRESSES` | unset | his other email addresses, comma-separated (his UAF address, which bcc's his sent mail here). Mail from one of them is his own words once Gmail confirms the sender's domain (`dmarc=pass`); the Calendar rules stay with this account only |
 | `CONSOLIDATE_LEDGER_ID` | original Ledger verified by its ID hash | Set privately to the existing spreadsheet ID before upgrading, especially if its name changed. |
 | `CONSOLIDATE_PASTES_DOC_ID` | not set | a fallback id for the Pastes doc (it is found by its name, "Brain Dump Pastes <Mon yyyy>") |
 | kept by the script | | `CONSOLIDATE_LOG_SHEET_ID`, `CONSOLIDATE_CUR_GMAIL`, `CONSOLIDATE_GMAIL_TAIL`, `CONSOLIDATE_CUR_DRIVE`, `CONSOLIDATE_DRIVE_BASELINE`, `CONSOLIDATE_BASE_STARTED`, `CONSOLIDATE_BASE_CUR`, `CONSOLIDATE_USED`, `CONSOLIDATE_CALLS`, `CONSOLIDATE_CORRECTIONS` |
@@ -970,6 +973,21 @@ asks another AI. A typed Brain Dump line read now gets the replay's check too: w
 pasted from Claude: "your sleep is the problem…") wait as check rows, and Correct_To "my words" files them as his. His own chat turns and
 replies are his. A pasted chat headed `<Weekday>, <Mon> <d>, <yyyy>, Claude chat (…), …` or `<Weekday>, <Mon> <d>, <yyyy>, <time> — … (verbatim)`
 (88 in the December Brain Dump) is read as a chat, so the lines that go on with Claude's turn after `Claude:` are never taken for his.
+
+**What is his, and where new rows go (Dec 22, 2026).** From the first live runs:
+
+- New Ledger rows go after the last row of the sheet that holds anything (`appendCells`), and the log names the rows they are really in.
+  `values.append` had put them after the first block of rows, so an empty row in the middle of the Ledger took every new task and pushed
+  the rows below it down. The app adds its steps and tasks the same way now.
+- With no Inbox or Backlog bucket in the Ledger, a new task takes the bucket most open tasks with its Domain are in (never today, this
+  week, waiting, done or stale), else a work, VINE/ASMP, coursework or personal bucket by what it is.
+- "I" and "my" in mail from someone else are the writer. Words about someone else (`about: other`) that do not say you, your or his name
+  are kept in the log only, so a stranger's post in a forum digest is never his prediction. A note from automated mail stays in the log,
+  and a win, joy or fear in it is filed only when its words name him.
+- In a pasted chat, a question or an order to the AI ("why is it blocked?", "find out if we can…") is logged as "asked in that chat" and
+  not added; Correct_To "task" files it. His own item there ("I need to call the vet", "put it in the Ledger", "remind me…") and a request
+  for another AI are filed as before. His chat turns no longer make guessed calendar rows.
+- Correct_To ignore, not mine or cancelled on a note takes its Brain Dump line out again, while the line still reads as it was written.
 
 **Predictions keep evolving.** An outcome for a prediction that already has one is a later update (`updates` on the entry, see
 `docs/DATA-FORMAT.md`): what happened since, his fear now, each consequence with how bad it was, and his explicit corrections. Every

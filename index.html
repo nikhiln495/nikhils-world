@@ -14329,9 +14329,22 @@ async function nwLedgerAppendRows(id, parsed, rows) {
     if (!(c in parsed.idx)) throw Object.assign(new Error(`The Ledger has no ${c} column.`), { code: 'no-col' });
   });
   const width = Math.max(...Object.values(parsed.idx)) + 1;
-  // null = leave that cell alone (never an empty string over a formula or a checkbox)
-  const values = rows.map(r => { const line = new Array(width).fill(null); Object.keys(r).forEach(c => { line[parsed.idx[c]] = r[c]; }); return line; });
-  await nwGFetch(`https://sheets.googleapis.com/v4/spreadsheets/${id}/values/Ledger!A1:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`, { method: 'POST', body: JSON.stringify({ values }) });
+  // {} = leave that cell alone (never an empty string over a formula or a checkbox). appendCells puts the rows after the last row of
+  // the sheet that holds anything (Dec 22, 2026: values.append put them after the first block, so one empty row in the middle of the
+  // Ledger took every new step and pushed the rows below it down).
+  const cell = (v) => (v === null || v === undefined ? {} : { userEnteredValue: typeof v === 'boolean' ? { boolValue: v } : typeof v === 'number' && Number.isFinite(v) ? { numberValue: v } : { stringValue: String(v) } });
+  const lines = rows.map(r => { const line = new Array(width).fill(null); Object.keys(r).forEach(c => { line[parsed.idx[c]] = r[c]; }); return { values: line.map(cell) }; });
+  const sheetId = await nwLedgerTabId(id);
+  await nwGFetch(`https://sheets.googleapis.com/v4/spreadsheets/${id}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: [{ appendCells: { sheetId, rows: lines, fields: 'userEnteredValue' } }] }) });
+}
+// The Ledger tab's own id (appendCells needs it), read once per sheet.
+async function nwLedgerTabId(id) {
+  if (nwLSession.tabId != null && nwLSession.tabSheet === id) return nwLSession.tabId;
+  const res = await nwGFetch(`https://sheets.googleapis.com/v4/spreadsheets/${id}?fields=${encodeURIComponent('sheets.properties(sheetId,title)')}`);
+  const tab = (res.sheets || []).map(x => x.properties || {}).find(x => x.title === 'Ledger');
+  if (!tab) throw Object.assign(new Error('The Ledger tab was not found, so nothing was written.'), { code: 'no-tab' });
+  nwLSession.tabId = tab.sheetId; nwLSession.tabSheet = id;
+  return tab.sheetId;
 }
 // Runs one change. Throws with a plain message when it can't be done safely.
 async function nwLedgerApply(op) {
