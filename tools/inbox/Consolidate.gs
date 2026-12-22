@@ -706,6 +706,7 @@ var NWC_RULES = [
   '- done: an existing task was finished. It does not need the word "done": evidence counts (for example he pastes the conversation he said he would copy). Name the Ledger task in "match_tasks" and/or the Brain Dump task: line(s) it finishes in "task_lines" (ids from the list given). "step_hint": the words of the one step finished, whenever the task has more than one step (done or open). The quote comes from the evidence.',
   '- win: ANYTHING positive in the source: something done, handled well, a good moment, a smart workaround, progress, relief. File it whether or not he calls it a win, and also when he does. "what" is his words.',
   '- joy: a moment he names as a joy or plainly enjoyed (laughing with someone, something that felt good). "what" in his own words, "who".',
+  'For a win, joy or challenge also fill "moment_tags" with what clearly fits, else leave it out: "humor" (a joke, banter, laughing, something funny, silly or playful), "improvement" (he does something better than he used to, or he made something work better: a habit, a skill, a way of doing things).',
   '- prediction: look for every fear or expectation about how something will go, including casual or indirect wording, an imagined reaction, or something he did despite feeling scared. Check EACH entry independently, even inside a win, joy, note, worry, chat or longer story. Emit a separate prediction alongside any other kind that applies. Example: "I sent the demo even though it scares me that everyone can hear it" is both a win and a prediction. A plan alone does not imply a fear. Keep his own label (e.g. "fantasy") in "label".',
   'Copy the fear or expectation verbatim in "prediction" and "quote", keeping enough surrounding words to identify the situation. Use "who" for people involved and up to two "tags" from his list when possible. "before" is his explicit 0-10 fear score, otherwise null. Do not make another prediction from a later retelling of a waiting one.',
   '- outcome: compare later evidence to the waiting predictions by the situation, people and tags. His update, an actual reply he quotes in a chat, or a message he received may answer a prediction without repeating its words. Copy the actual words of the reply or update in "outcome" and a continuous supporting "quote". Keep punctuation and emoji. A reply is evidence of what happened, never his own prediction. No hypothetical replies, assistant suggestions, mere passage of time or guesses about what happened.',
@@ -745,6 +746,7 @@ var NWC_ITEM_PROPS = {
   consequences: { type: 'ARRAY', items: { type: 'OBJECT', properties: { text: { type: 'STRING' }, severity: { type: 'INTEGER', nullable: true } }, required: ['text'] } },
   correct_field: { type: 'STRING', enum: ['fear', 'severity', 'before', 'after', 'consequenceBad'], nullable: true }, correct_value: { type: 'INTEGER', nullable: true },
   // Dec 22, 2026: the quoted words a reply answers, and the AI a request is for.
+  moment_tags: { type: 'ARRAY', items: { type: 'STRING', enum: ['humor', 'improvement'] } },
   replied_to: { type: 'STRING', nullable: true }, ai: { type: 'STRING', enum: ['Claude', 'Gemini', 'Both'], nullable: true }
 };
 var NWC_SCHEMA = { type: 'OBJECT', properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', properties: NWC_ITEM_PROPS, required: ['kind', 'confidence', 'quote', 'summary'] } } }, required: ['items'] };
@@ -924,6 +926,7 @@ function nwcNormItem_(raw) {
   it.correct_field = NWI_PRED_UPD_FIELDS.indexOf(str(raw.correct_field)) >= 0 ? str(raw.correct_field) : '';
   it.correct_value = nwiSortScore_(raw.correct_value);
   it.replied_to = nwcClip_(raw.replied_to, 600);
+  it.momentTags = /^(joy|win|challenge)$/.test(it.kind) ? ['humor', 'improvement'].filter(function (t) { return arr(raw.moment_tags).join(' ').toLowerCase().split(' ').indexOf(t) >= 0; }) : [];
   it.ai = ({ claude: 'Claude', gemini: 'Gemini', both: 'Both' })[str(raw.ai).trim().toLowerCase()] || '';
   return it;
 }
@@ -1109,6 +1112,10 @@ function nwcDecide_(u, it, mode) {
     var auto = u.srcKey === 'email' && !u.own && (u.automated === undefined ? NWC_AUTO_SENDER.test(u.from || '') : u.automated);
     if (auto && (kind === 'note' || /^(win|joy|challenge|prediction|outcome|worry|went_wrong|rep)$/.test(kind) && !/\b(you|your|Nikhil)\b/i.test(it.quote)))
       return { status: 'ignored', went: 'automated mail: kept in this log only' };
+    // Dec 22, 2026: an event with no date and no time has nothing to schedule and nothing for him to check (five of the eight rows one run
+    // held for him). Correct_To "task" still files it as a task.
+    if (kind === 'event' && !it.when && !/\d{1,2}:\d\d|\b\d{1,2}\s*[ap]\.?m\b|\bnoon\b/i.test(it.quote))
+      return { status: 'ignored', went: 'no date or time in it, so nothing to schedule' };
     // Dec 22, 2026: older mail is read days or weeks after it came (nwcRunGmailOld_). A request in it whose date has passed, or from
     // someone he wrote back to later in that thread, is history, not a task. The plan is kept, so Correct_To "task" still files it.
     if (u.srcKey === 'email' && /^(task|reminder|event|follow_up)$/.test(kind) && Date.now() - Number(u.when) > NWC_GMAIL_NEW_MS) {
@@ -2137,6 +2144,7 @@ function nwcFollowupPlan_(u,it,live,mode) {
   if (mode === 'corrected' || mode === 'replay' && !nwcAgendaCurrent_(u,it))
     return {status:'check', went:'', note:'Check the original follow-up request'};
   var a = nwcFollowupSpec_(u,it);
+  if (!a && u.automated) return {status:'ignored', went:'an automatic notice, nobody to follow up with', note:''};
   if (!a) return {status:'check', went:'', note:'Check who should follow up and when'};
   if (mode === 'replay' && JSON.stringify(NWC.replayPlan.where.followup) !== JSON.stringify(a))
     return {status:'check', went:'', note:'Follow-up changed since preview'};
@@ -2745,8 +2753,15 @@ function nwcMomentEdited_(e) {
       x.from && typeof x.from === 'object' && ('facets' in x.from || 'kind' in x.from || 'win' in x.from));
   });
 }
+// Humor and improvement are extra labels (Dec 22, 2026; his "Humor should also be a tag for joy"): on a moment that already has its Win,
+// Joy or Challenge label they are added by themselves, never over a choice of labels he made.
+function nwcNewTags_(it, e) {
+  if (nwcMomentEdited_(e)) return [];
+  var has = nwcMomentLabels_(e);
+  return (it.momentTags || []).filter(function (t) { return has.indexOf(t) < 0; });
+}
 function nwcAddFacet_(u, it, key, twin, live) {
-  var label = it.kind, now = Date.now(), id = twin.id;
+  var label = nwcMomentLabels_(twin).indexOf(it.kind) >= 0 ? nwcNewTags_(it, twin)[0] || it.kind : it.kind, now = Date.now(), id = twin.id;
   var held = { status: 'check', went: '', note: 'the entry or its categories changed, no label added' };
   var applied = false;
   if (nwcMomentLabels_(twin).indexOf(label) >= 0)
@@ -2872,7 +2887,7 @@ function nwcApp_(u, it, live) {
     if (!twins.length && !originEntry) twins = existing.filter(function (e) { return e && !e.deleted && nwcSeenBefore_([e], quote); });
     if (twins.length > 1 || (!twins.length && (originEntry || nwcDupKind_(existing, quote) === 'fuzzy')))
       return nwcFuzzyCheck_('a joy, challenge or win already there', u, /^(?:joy|win|wins|challenge):/i);
-    if (twins.length && nwcMomentLabels_(twins[0]).indexOf(kind) >= 0)
+    if (twins.length && nwcMomentLabels_(twins[0]).indexOf(kind) >= 0 && !nwcNewTags_(it, twins[0]).length)
       return { status: 'ignored', went: 'already filed', note: 'this moment already has that label' };
     // A message can report a personal success. It cannot turn a sender's own
     // feelings into his. Keep the direct quote with its source for received mail.
@@ -3344,7 +3359,7 @@ function nwcHandleUnit_(u) {
       return /^(prediction|worry|task|event|reminder|went_wrong|rep)$/.test(other.kind) &&
         other.confidence >= 0.8 && !other.is_work && nwcSourceSpan_(item.quote, other.quote) &&
         (other.kind !== 'prediction' && other.kind !== 'worry' || u.own);
-    }).map(function (other) { return other.kind; });
+    }).map(function (other) { return other.kind; }).concat(item.momentTags || []);
   });
   if (!items.length && u.logEmpty && !NWC.ids[u.idBase + ':none']) nwcLogRow_(u, null, { kind: 'no_action', quote: u.subject || '', status: 'ignored', went: 'no action', id: u.idBase + ':none' });
   items.forEach(function (it) {
@@ -4111,8 +4126,14 @@ function nwcOwnMail_(msg, sender, me) {
 // bill, a policy notice): read as before, but a note from it stays in the log, and a feeling, win or prediction in it is filed only when
 // its words name him (nwcDecide_). '' for mail from a person.
 var NWC_AUTO_SENDER = /(?:^|[._+-])(?:no-?reply|do-?not-?reply|notifications?|notify|mailer(?:-daemon)?|newsletters?|digest|alerts?|updates?|marketing|promotions?)(?=[._+@-]|$)|@(?:email|e|em|news|newsletters?|notifications?|notify|updates?|marketing|bounces?)\./i;
+// Google Calendar also writes in his name, for an event he made ("Updated video conference: … @ Weekly from 19:00 to 20:00 …").
+function nwcCalendarMail_(msg, sender, subject, body) {
+  return /\bcalendar-notification@google\.com\b/i.test(sender + ' ' + nwcHeader_(msg, 'Sender')) ||
+    /^(?:updated |new )?(?:invitation|video conference|event|accepted|declined|tentatively accepted|cancell?ed(?: event)?)(?: \(with note\))?: .+ @ /i.test(String(subject || '')) &&
+    /\bcalendar\.google\.com\/calendar\/(?:u\/\d+\/)?(?:event|r\/eventedit)\?/i.test(String(body || ''));
+}
 function nwcAutoMail_(msg, sender, subject, body) {
-  if (/\bcalendar-notification@google\.com\b/i.test(sender + ' ' + nwcHeader_(msg, 'Sender'))) return 'calendar';
+  if (nwcCalendarMail_(msg, sender, subject, body)) return 'calendar';
   var auto = NWC_AUTO_SENDER.test(sender) || !!(nwcHeader_(msg, 'Feedback-ID') || nwcHeader_(msg, 'X-Feedback-Id')) ||
     /\b(?:bulk|junk)\b/i.test(nwcHeader_(msg, 'Precedence')) || /^\s*auto-(?:generated|replied)\b/i.test(nwcHeader_(msg, 'Auto-Submitted')) ||
     /\bbounces?\b/i.test(nwcHeader_(msg, 'Return-Path'));
@@ -4264,7 +4285,7 @@ function nwcMail_(msg, at, me, quiet) {
         plan: mail.blocked ? null : { rule: 'List-Unsubscribe header' }, id: id0 + ':ignored' });
       nwcFlush_(); return true;
     }
-    var auto = own ? '' : nwcAutoMail_(msg, sender, subject, mail.body);
+    var auto = own ? (nwcCalendarMail_(msg, sender, subject, mail.body) ? 'calendar' : '') : nwcAutoMail_(msg, sender, subject, mail.body);
     if (auto === 'calendar' || auto === 'digest') {
       if (quiet) return true;
       nwcLogRow_(u, null, { kind: 'no_action', quote: u.subject, status: 'ignored',

@@ -200,6 +200,7 @@ function makeEnv(opts = {}) {
       formatDate: (d, z, p) => fmt(d, z, p), parseDate: (s, z) => parseLocal(s, z), sleep: (ms) => log.sleeps.push(ms),
       base64Encode: (b) => Buffer.from(b).toString('base64'),
       newBlob: (t) => ({ getBytes: () => Array.from(Buffer.from(String(t))) }),
+      getUuid: () => require('crypto').randomUUID(),
       computeDigest: (alg, s) => Array.from(require('crypto').createHash('sha256').update(String(s)).digest()).map(b => (b > 127 ? b - 256 : b)),
       DigestAlgorithm: { SHA_256: 'SHA_256' }, Charset: { UTF_8: 'UTF_8' },
     },
@@ -393,10 +394,11 @@ function part1() {
 // ── Sorting what a memo says into Nikhil's World (Sort.gs, Nov 27) ──
 // A fake Firestore (appdata docs with updateTime preconditions) and a fake Gemini that answers with env.sortAnswer.
 const FS_RE = /^https:\/\/firestore\.googleapis\.com\/v1\/projects\/nikhils-world\/databases\/\(default\)\/documents\/appdata\/([^?]+)(\?(.*))?$/;
+const FS_COMMIT_RE = /^https:\/\/firestore\.googleapis\.com\/v1\/projects\/nikhils-world\/databases\/\(default\)\/documents:commit$/;
 const GEM_RE = /^https:\/\/aiplatform\.googleapis\.com\/v1\/projects\/nikhils-world\/locations\/global\/publishers\/google\/models\/([^:]+):generateContent$/;
 function sortEnv(opts = {}) {
   const env = cloudEnv({ setTextVoid: opts.setTextVoid, now: opts.now || '2026-11-27T02:00:00Z', props: opts.props });
-  env.fs = {}; env.fsWrites = []; env.gemCalls = []; env.fsTick = 0;
+  env.fs = {}; env.fsWrites = []; env.fsDeletes = []; env.gemCalls = []; env.fsTick = 0;
   env.fsPut = (id, value, extra = {}) => { env.fs[id] = { fields: Object.assign({ key: { stringValue: id }, value: { stringValue: JSON.stringify(value) }, updatedAt: { timestampValue: '2026-11-20T00:00:00Z' } }, extra), updateTime: 't' + (++env.fsTick) }; };
   env.fsVal = (id) => env.fs[id] && JSON.parse(env.fs[id].fields.value.stringValue);
   const cloud = env.route;
@@ -410,9 +412,28 @@ function sortEnv(opts = {}) {
         if (q.get('currentDocument.exists') === 'false' && doc) return { code: 409, body: { error: { status: 'ALREADY_EXISTS' } } };
         if (q.get('currentDocument.updateTime') && (!doc || doc.updateTime !== q.get('currentDocument.updateTime'))) return { code: 400, body: { error: { status: 'FAILED_PRECONDITION' } } };
         env.fs[id] = { fields: Object.assign({}, doc ? doc.fields : {}, c.body.fields), updateTime: 't' + (++env.fsTick) };
+        q.getAll('updateMask.fieldPaths').forEach(k => { if (!(k in c.body.fields)) delete env.fs[id].fields[k]; }); // a field in the mask without a value is removed
         env.fsWrites.push({ id, mask: q.getAll('updateMask.fieldPaths'), auth: c.headers.Authorization });
         return { code: 200, body: { name: id, updateTime: env.fs[id].updateTime } };
       }
+      if (c.method === 'delete') { delete env.fs[id]; env.fsDeletes.push(id); return { code: 200, body: {} }; }
+    }
+    // Several docs in one commit: every precondition is checked first, then all of it lands or none of it.
+    if (FS_COMMIT_RE.test(c.url) && c.method === 'post') {
+      const writes = c.body.writes.map(w => ({ ...w, id: w.update.name.replace(/^projects\/nikhils-world\/databases\/\(default\)\/documents\/appdata\//, '') }));
+      const refused = env.fsCommitFail && env.fsCommitFail(writes, c);
+      if (refused) return refused;
+      for (const w of writes) {
+        const doc = env.fs[w.id], need = w.currentDocument || {};
+        if (need.exists === false && doc) return { code: 409, body: { error: { status: 'ALREADY_EXISTS' } } };
+        if (need.updateTime && (!doc || doc.updateTime !== need.updateTime)) return { code: 400, body: { error: { status: 'FAILED_PRECONDITION' } } };
+      }
+      writes.forEach(w => {
+        const fields = w.updateMask ? Object.assign({}, env.fs[w.id] ? env.fs[w.id].fields : {}, w.update.fields) : w.update.fields;
+        env.fs[w.id] = { fields, updateTime: 't' + (++env.fsTick) };
+        env.fsWrites.push({ id: w.id, mask: w.updateMask ? w.updateMask.fieldPaths : null, auth: c.headers.Authorization, commit: true });
+      });
+      return { code: 200, body: { writeResults: writes.map(() => ({})) } };
     }
     if ((m = GEM_RE.exec(c.url))) {
       env.gemCalls.push(Object.assign({ model: m[1] }, c));

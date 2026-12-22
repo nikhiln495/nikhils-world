@@ -1963,14 +1963,61 @@ function nwiFsValue_(key) {
   if (!d || !d.fields) return null;
   var f = d.fields, text;
   if (f.split) {
-    var split = nwiFsPlain_(f.split) || {}, pieces = split.pieces || [];
-    text = pieces.map(function (pid) { var p = nwiFsGet_(pid); return p && p.fields && p.fields.value ? p.fields.value.stringValue : ''; }).join('');
+    // The app may replace the pieces while they are read: read once more from the start, then give up (null, as before).
+    for (var i = 0; i < 2 && text == null; i++) {
+      try { text = nwiFsJoined_(key, id, i ? ((nwiFsGet_(id) || {}).fields || {}) : f); } catch (e) { if (!e.permanent) throw e; }
+    }
   } else text = f.value ? f.value.stringValue : null;
   if (text == null) return null;
   try { return JSON.parse(text); } catch (e) { return null; }
 }
 // An error that trying again will not fix (the doc is not plain, or too big).
 function nwiFsStop_(msg) { var e = new Error(msg); e.permanent = true; return e; }
+// Dec 22, 2026: a month's capture list over 900,000 bytes. The app cuts it into pieces (docs/DATA-FORMAT.md, "Split values"); until now
+// the Inbox left such a list alone, so voice memos and captures would have stopped reaching the Brain Dump on their own for the rest of the month.
+// It reads and writes the same format, with the app's own checks, and only for capture lists.
+var NWI_FS_SAFE = 900000, NWI_FS_PIECE = 700000, NWI_FS_SPLIT_KEY = /^dump:captures:\d{4}_\d\d$/;
+// The whole text of a value in pieces. A piece that is missing or belongs to another save is a permanent error with `piece`, never a shorter text.
+function nwiFsJoined_(key, id, fields) {
+  var sp = fields.split ? nwiFsPlain_(fields.split) || {} : {}, ids = sp.pieces, stop = function (why) { return nwiFsStop_(key + ' ' + why + '; nothing written'); };
+  if (!Array.isArray(ids) || !ids.length || ids.length !== sp.count || typeof sp.gen !== 'string' || !sp.gen ||
+      ids.some(function (p, i) { return typeof p !== 'string' || p.indexOf(id + '__split_') !== 0 || ids.indexOf(p) !== i; })) throw stop('has a list of pieces that does not add up');
+  var text = ids.map(function (pid, i) {
+    var d = nwiFsGet_(pid), f = (d && d.fields) || {}, v = nwiFsPlain_(f.value);
+    if (nwiFsPlain_(f.splitOf) !== id || nwiFsPlain_(f.gen) !== sp.gen || nwiFsPlain_(f.index) !== i || nwiFsPlain_(f.count) !== sp.count || typeof v !== 'string') {
+      var e = stop('has a missing piece'); e.piece = true; throw e;
+    }
+    return v;
+  }).join('');
+  if (sp.bytes != null && sp.bytes !== nwiBytes_(text)) { var x = stop('has pieces that do not add up'); x.piece = true; throw x; }
+  return text;
+}
+// Saves a long list: its new pieces and the main doc that names them go in one commit, all or nothing, and only while the main doc is
+// still the version that was read. The earlier pieces are deleted after the new list was read back. Returns the response.
+function nwiFsCommitSplit_(key, id, d, text) {
+  var root = 'projects/' + nwiCfg_('GCP_PROJECT') + '/databases/(default)/documents', name = function (x) { return root + '/appdata/' + x; };
+  var gen = Date.now().toString(36) + String(Utilities.getUuid()).replace(/-/g, '').slice(0, 8) + '_n', cut = [], rest = text;
+  while (rest) { var take = nwiFitBytes_(rest, NWI_FS_PIECE); cut.push(rest.slice(0, take)); rest = rest.slice(take); }
+  var ids = cut.map(function (_, i) { return id + '__split_' + gen + '_' + i; }), str = function (x) { return { stringValue: x }; }, int = function (x) { return { integerValue: String(x) }; };
+  var writes = cut.map(function (part, i) {
+    return { update: { name: name(ids[i]), fields: { key: str(key), splitOf: str(id), gen: str(gen), index: int(i), count: int(cut.length), value: str(part) } }, currentDocument: { exists: false } };
+  });
+  writes.push({
+    update: { name: name(id), fields: { key: str(key), value: { nullValue: null }, updatedAt: { timestampValue: new Date().toISOString() },
+      split: { mapValue: { fields: { gen: str(gen), count: int(cut.length), pieces: { arrayValue: { values: ids.map(str) } }, bytes: int(nwiBytes_(text)) } } } } },
+    updateMask: { fieldPaths: ['key', 'value', 'split', 'updatedAt'] }, currentDocument: d ? { updateTime: d.updateTime } : { exists: false }
+  });
+  return UrlFetchApp.fetch('https://firestore.googleapis.com/v1/' + root.replace(/^projects\/[^\/]+/, 'projects/' + encodeURIComponent(nwiCfg_('GCP_PROJECT'))) + ':commit', {
+    method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() }, payload: JSON.stringify({ writes: writes })
+  });
+}
+// The pieces of the save before this one, once nothing names them any more. One that stays behind is harmless (the app does the same).
+function nwiFsDropPieces_(id, fields, keep) {
+  ((nwiFsPlain_((fields || {}).split) || {}).pieces || []).forEach(function (pid) {
+    if (typeof pid !== 'string' || pid.indexOf(id + '__split_') !== 0 || keep.indexOf(pid) >= 0) return;
+    try { UrlFetchApp.fetch(nwiFsUrl_(pid), { method: 'delete', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() } }); } catch (e) { /* stays */ }
+  });
+}
 // An append callback must never start over with an empty list because an existing list is unreadable.
 function nwiFsCheckList_(key, value) {
   var field = /^notes:/.test(key) ? 'notes' : 'entries';
@@ -2004,22 +2051,25 @@ function nwiFsBackup_(id, doc) {
   if (file.getBlob().getDataAsString('UTF-8') !== data) throw new Error('The Inbox backup could not be verified');
 }
 // Read, change, write back only if the doc is still the version read (else read again, up to 3 tries). `change(value)`
-// returns how many items it changed; 0 writes nothing. Only plain docs are written: a doc with parts, split pieces or
-// deleted markers is written only by the app (docs/DATA-FORMAT.md). `skeleton` null: a missing doc is left alone.
+// returns how many items it changed; 0 writes nothing. Only plain docs are written, and capture lists in pieces: any other doc with
+// parts, split pieces or deleted markers is written only by the app (docs/DATA-FORMAT.md). `skeleton` null: a missing doc is left alone.
 function nwiFsUpdate_(key, skeleton, change) {
   var id = nwiFsId_(key);
   if (/__part_|__split_|__conflict_/.test(id)) throw nwiFsStop_(key + ' is not a plain doc; nothing written');
+  var canSplit = NWI_FS_SPLIT_KEY.test(key), whole = canSplit ? NWI_FS_PLAIN.concat('split') : NWI_FS_PLAIN;
   for (var tries = 0; tries < 3; tries++) {
-    var d = nwiFsGet_(id), value, pre;
+    var d = nwiFsGet_(id), value, pre, joined = null;
     if (!d) {
       if (!skeleton) return 0;
       value = JSON.parse(JSON.stringify(skeleton));
       pre = 'currentDocument.exists=false';
     } else {
       var fields = d.fields || {};
-      var odd = Object.keys(fields).filter(function (k) { return NWI_FS_PLAIN.indexOf(k) < 0; });
-      if (odd.length || !fields.value) throw nwiFsStop_(key + ' is not a plain doc (' + (odd.join(', ') || 'no value') + '); add these in the app');
-      try { value = JSON.parse(fields.value.stringValue); } catch (e) { throw nwiFsStop_(key + ' could not be read; nothing written'); }
+      var odd = Object.keys(fields).filter(function (k) { return whole.indexOf(k) < 0; });
+      if (odd.length || !fields.value && !fields.split) throw nwiFsStop_(key + ' is not a plain doc (' + (odd.join(', ') || 'no value') + '); add these in the app');
+      // The app may replace the pieces while they are read: then the list is read again from the start.
+      if (fields.split) { try { joined = nwiFsJoined_(key, id, fields); } catch (e) { if (e.piece && tries < 2) continue; throw e; } }
+      try { value = JSON.parse(fields.split ? joined : fields.value.stringValue); } catch (e) { throw nwiFsStop_(key + ' could not be read; nothing written'); }
       pre = 'currentDocument.updateTime=' + encodeURIComponent(d.updateTime);
     }
     nwiFsCheckList_(key, value);
@@ -2027,23 +2077,25 @@ function nwiFsUpdate_(key, skeleton, change) {
     if (!n) return 0;
     nwiFsCheckList_(key, value);
     var text = JSON.stringify(value);
-    if (Utilities.newBlob(text).getBytes().length > 900000) throw nwiFsStop_(key + ' would pass 900,000 bytes; add these in the app');
+    var bytes = nwiBytes_(text), long = canSplit && bytes > NWI_FS_SAFE - 1000; // 1,000 bytes for the doc's own fields
+    if (!long && bytes > NWI_FS_SAFE) throw nwiFsStop_(key + ' would pass 900,000 bytes; add these in the app');
     // Every Inbox caller uses this path, including voice, corrections, linked lines and delivery receipts.
     // A conflicting save starts over and backs up the newly read version before the next conditional PATCH.
     if (d) {
       if (!d.updateTime) throw nwiFsStop_(key + ' has no updateTime');
-      nwiFsBackup_(id, d);
+      nwiFsBackup_(id, joined == null ? d : { name: d.name, fields: d.fields, updateTime: d.updateTime, joined: joined });
     }
-    var url = nwiFsUrl_(id) + '?updateMask.fieldPaths=key&updateMask.fieldPaths=value&updateMask.fieldPaths=updatedAt&' + pre;
-    var r = UrlFetchApp.fetch(url, {
+    var url = nwiFsUrl_(id) + '?updateMask.fieldPaths=key&updateMask.fieldPaths=value&updateMask.fieldPaths=updatedAt&' + (joined == null ? '' : 'updateMask.fieldPaths=split&') + pre;
+    var r = long ? nwiFsCommitSplit_(key, id, d, text) : UrlFetchApp.fetch(url, {
       method: 'patch', contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() },
       payload: JSON.stringify({ fields: { key: { stringValue: key }, value: { stringValue: text }, updatedAt: { timestampValue: new Date().toISOString() } } })
     });
     var code = r.getResponseCode();
     if (code < 300) {
-      var back = nwiFsGet_(id), stored = back && back.fields;
-      if (!stored || !stored.key || stored.key.stringValue !== key || !stored.value || stored.value.stringValue !== text)
-        throw new Error('Inbox save could not be verified for ' + key + '. Check again before retrying.');
+      var back = nwiFsGet_(id), stored = back && back.fields, now = null;
+      try { now = stored && stored.key && stored.key.stringValue === key ? (stored.split ? nwiFsJoined_(key, id, stored) : stored.value && stored.value.stringValue) : null; } catch (e) { if (!e.permanent) throw e; }
+      if (now !== text) throw new Error('Inbox save could not be verified for ' + key + '. Check again before retrying.');
+      if (joined != null) nwiFsDropPieces_(id, d.fields, (nwiFsPlain_(stored.split) || {}).pieces || []);
       return n;
     }
     if ((code === 400 || code === 409 || code === 412) && /FAILED_PRECONDITION|ALREADY_EXISTS|NOT_FOUND/.test(r.getContentText())) continue;

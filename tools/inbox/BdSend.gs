@@ -52,7 +52,10 @@ function nwiBdSendRun_() {
   months.forEach(function (mk) {
     if (NWI_DEADLINE && Date.now() > NWI_DEADLINE) return;
     var key = 'dump:captures:' + mk, v;
-    try { v = nwiFsValue_(key); } catch (e) { out.problems.push(key + ': ' + e.message); return; }
+    try {
+      v = nwiFsValue_(key);
+      if (!v) { var raw = nwiFsGet_(nwiFsId_(key)); if (raw && raw.fields && raw.fields.split) throw new Error('its pieces could not be read; its entries wait for the app'); }
+    } catch (e) { out.problems.push(key + ': ' + e.message); return; }
     var todo = ((v && v.entries) || []).filter(function (c) {
       return c && c.id && !c.deleted && c.status === 'device' && !c.madeOn && !c.delivery && (!c.dev || c.dev === NWI_BDS_DEV) && !/(^|\s)confidential:/i.test(String(c.tag || ''));
     });
@@ -166,7 +169,8 @@ function nwiBdsWrite_(doc, c, para) {
 //      its send remain pending, with the delivered snapshot as the baseline for the next run. No newer edit is discarded.
 // If a write fails, the claim is given back but the immutable pending receipt stays for the next try. A capture without a usable send
 // is never newly written; only a same-id marker plus its exact current paragraph can prove an older delivery. A manual text match
-// alone cannot. A split/unwritable capture list is left for the app, with a log message: the Inbox cannot safely save its receipt.
+// alone cannot. A capture list in pieces is written the app's way (Sort.gs, nwiFsCommitSplit_); one that cannot be read or written is left
+// for the app, with a log message: the Inbox cannot safely save its receipt.
 var NWI_BDS_APP_WAIT_MIN = 5;
 // The same string as index.html's nwCapSendSig.
 function nwiBdsSig_(c) {
@@ -241,7 +245,7 @@ function nwiBdsFindMarkedDoc_(c, now, tz, mark, paste) {
   return found;
 }
 
-// Sends one app capture. A split/unwritable list is left for the app: writing without a durable receipt could lose edits or duplicate.
+// Sends one app capture. An unwritable list is left for the app: writing without a durable receipt could lose edits or duplicate.
 function nwiBdsAppOne_(key, c, why) {
   if (why === 'look') return nwiBdsAppLook_(key, c);
   if (why === 'giveback') { nwiBdsUnclaim_(key, c.id, c.madeOn); return false; }

@@ -307,14 +307,14 @@ function partApp() {
     ok(g.status === 'device' && g.dev === 'iPhone Safari k3f9' && !g.madeOn && !env2.bdTexts().some(x => /TEST changed/.test(x)), 'its device sends the new words → ' + JSON.stringify(g));
   }
   {
-    console.log('\n[40j. The month\'s entry list is split (over 900,000 bytes): leave it for the app rather than write without a receipt]');
+    console.log('\n[40j. The month\'s entry list is in pieces that do not add up: leave it for the app rather than write without a receipt]');
     const env = appEnv([]);
     const value = { month: '2026_11', entries: [appCap()] };
     env.fs.dump_captures_2026_11 = { fields: { key: { stringValue: 'dump:captures:2026_11' }, split: { mapValue: { fields: { pieces: { arrayValue: { values: [{ stringValue: 'dump_captures_2026_11__piece0' }] } } } } }, updatedAt: { timestampValue: '2026-11-29T22:10:00Z' } }, updateTime: 't900' };
     env.fs.dump_captures_2026_11__piece0 = { fields: { value: { stringValue: JSON.stringify(value) } }, updateTime: 't901' };
     send(env); send(env);
-    ok(!env.bdTexts().includes(LINE) && env.logRows().some(row => /cannot save a delivery receipt/.test(row[5])), 'left pending over two runs, with an explicit log reason → ' + JSON.stringify(env.bdTexts()));
-    ok(env.fs.dump_captures_2026_11.updateTime === 't900' && !env.fsWrites.some(w => /dump_captures/.test(w.id)), 'the split list is never written (only the app writes split docs)');
+    ok(!env.bdTexts().includes(LINE) && env.logRows().some(row => /its pieces could not be read; its entries wait for the app/.test(row[5])), 'left pending over two runs, with an explicit log reason → ' + JSON.stringify(env.bdTexts()));
+    ok(env.fs.dump_captures_2026_11.updateTime === 't900' && !env.fsWrites.some(w => /dump_captures/.test(w.id)), 'a list that cannot be read whole is never written');
   }
 }
 
