@@ -1018,6 +1018,16 @@ recording that uploads days late, runs once an hour instead of every 15 minutes;
 (`docs/DATA-FORMAT.md`, "Split values"). Until then the Inbox left such a list for the app, so voice memos and phone entries would have
 waited for the app to be opened. Only capture lists go in pieces; the private backup of a list in pieces holds the joined text.
 
+**Screenshots (Dec 22, 2026).** The consolidator can read screenshots from the phone. It is off until `setupScreens()` is run once by hand;
+that makes a private folder "NW Screenshots" in My Drive and sets `CONSOLIDATE_SCREENS` to `true`. Only pictures he owns in a folder of his
+with that name are read (png, jpeg, webp, heic; under 8 MB; from the last 14 days), never any other photo, and each one once. One Gemini
+call copies out the words and says who wrote each line of a chat. The words then go through the usual checks, his own messages apart from
+everyone else's. A screenshot can give a task, an update, a done mark, an event, a reminder, a follow-up, an outcome or a note, never a joy,
+a win, a worry, a prediction or a practice rep. At most `CONSOLIDATE_SCREENS_DAILY` (20) a day are read, newest first; the rest wait for the
+next day. The log's Source is "Screenshot", with a link to the picture.
+Getting them there: IFTTT's applet "Save new iPhone screenshots to Google Drive" with the folder path `NW Screenshots`, or the share sheet
+(Drive, that folder). Google Photos cannot be used: since 2025 its API shows an app only the photos that app added.
+
 **Fewer rows to check (Dec 22, 2026).** Logged as ignored instead of held for him: an event with no date and no time in its words, Google
 Calendar's own mail sent in his name ("Updated video conference: …"), and an automatic notice with nobody to follow up with. `Correct_To`
 still files any of them. Wins, joys and challenges can also get the labels `humor` and `improvement`.

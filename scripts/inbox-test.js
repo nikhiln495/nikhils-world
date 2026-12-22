@@ -54,13 +54,16 @@ function makeEnv(opts = {}) {
   function folderObj(rec) {
     return {
       ...access(rec),
-      getId: () => rec.id, getName: () => rec.name, isTrashed: () => false,
+      getId: () => rec.id, getName: () => rec.name, isTrashed: () => false, getUrl: () => 'https://drive.example/folders/' + rec.id,
       getParents: () => mkIter(rec.parent && drive.folders[rec.parent] ? [folderObj(drive.folders[rec.parent])] : []),
       getFiles: () => mkIter(Object.values(drive.files).filter(f => f.parent === rec.id).map(fileObj)),
       getFilesByName: nm => mkIter(Object.values(drive.files).filter(f => f.parent === rec.id && f.name === nm).map(fileObj)),
       createFile: (name, text, mime) => fileObj(addFile({ parent: rec.id, name, text, mime, size: Buffer.byteLength(text) })),
       getFolders: () => { drive.walks = (drive.walks || 0) + 1; return mkIter(Object.values(drive.folders).filter(f => f.parent === rec.id).map(folderObj)); },
       searchFolders: (q) => mkIter(Object.values(drive.folders).filter(f => f.parent === rec.id && [...q.matchAll(/title contains '([^']+)'/g)].some(m => f.name.includes(m[1]))).map(folderObj)),
+      // Only the picture search the screenshot step makes: kind and change date, in this folder.
+      searchFiles: (q) => { const since = (/modifiedDate > '([^']+)'/.exec(q) || [])[1]; if (!/mimeType contains 'image\/'/.test(q)) throw new Error('Unsupported by the fake: ' + q);
+        return mkIter(Object.values(drive.files).filter(f => f.parent === rec.id && /^image\//.test(f.mime) && (!since || new Date(f.updated) > new Date(since))).map(fileObj)); },
       getFoldersByName: (nm) => mkIter(Object.values(drive.folders).filter(f => f.parent === rec.id && f.name === nm).map(folderObj)),
       createFolder: (nm) => { const r = { id: 'fo' + n++, name: nm, parent: rec.id }; drive.folders[r.id] = r; return folderObj(r); },
     };
