@@ -27,8 +27,27 @@ var NWI_SHOBHA_LINK = 'sqs-iyvc-zvp';
 var NWI_FF_DAILY_LIMIT = 500;
 var NWI_FF_STOP_AT = 400; // 80% of the free plan, even during the 14-day trial
 
+// Dec 22, 2026: one read of a Script Property took 36 to 53 ms in the live script (timed that day), and one scan of the December Brain
+// Dump read CONSOLIDATE_SUGGESTIONS about 2,700 times: about 145 of the 190 seconds the scan took, so a run had no time left to file
+// anything. While a run holds them (nwiPropsHold_, the consolidator's runs), every property is read once, in one call, and every write
+// below (nwiPropPut_, nwiPropDrop_) changes the store and that copy together. Without a hold, every read goes to the store, as before.
+// getProperties() calls elsewhere read the store itself, which every write here reaches first.
+var NWI_HELD_PROPS = null;
+function nwiPropsHold_(on) { NWI_HELD_PROPS = on ? PropertiesService.getScriptProperties().getProperties() : null; }
+function nwiPropRaw_(name) {
+  if (NWI_HELD_PROPS) return Object.prototype.hasOwnProperty.call(NWI_HELD_PROPS, name) ? NWI_HELD_PROPS[name] : null;
+  return PropertiesService.getScriptProperties().getProperty(name);
+}
+function nwiPropPut_(name, value) {
+  PropertiesService.getScriptProperties().setProperty(name, value);
+  if (NWI_HELD_PROPS) NWI_HELD_PROPS[name] = String(value);
+}
+function nwiPropDrop_(name) {
+  PropertiesService.getScriptProperties().deleteProperty(name);
+  if (NWI_HELD_PROPS) delete NWI_HELD_PROPS[name];
+}
 function nwiProp_(name) {
-  var v = PropertiesService.getScriptProperties().getProperty(name);
+  var v = nwiPropRaw_(name);
   // Both the voice reader and the unchanged consolidator expect a comma-separated list.
   if (name === 'TRANSCRIPTS_DOC_IDS' && v === '@pieces') {
     v = nwiGetText_(name + '_BIG');
@@ -74,11 +93,11 @@ function nwiSet_(name, value) {
   var bytes = nwiBytes_(value);
   if (name === 'TRANSCRIPTS_DOC_IDS' && bytes > NWI_PIECE_BYTES) {
     nwiSetText_(name + '_BIG', value);
-    PropertiesService.getScriptProperties().setProperty(name, '@pieces');
+    nwiPropPut_(name, '@pieces');
     return;
   }
   if (bytes > NWI_PROP_MAX_BYTES) throw new Error('Script Property ' + name + ' would hold ' + bytes + ' bytes; the limit is ' + NWI_PROP_MAX_BYTES + '. Nothing was stored.');
-  PropertiesService.getScriptProperties().setProperty(name, value);
+  nwiPropPut_(name, value);
 }
 function nwiCfg_(name) {
   var v = nwiProp_(name);
@@ -106,20 +125,20 @@ function nwiJson_(name, fallback) {
 // list as it was (until then the pieces were overwritten in place, so a stop could leave pieces from two versions). A list saved
 // the old way (<name>_0, <name>_1, …, no <name>_GEN) is still read, and is removed at its next save.
 function nwiGetText_(name) {
-  var props = PropertiesService.getScriptProperties(), gen = props.getProperty(name + '_GEN');
+  var gen = nwiPropRaw_(name + '_GEN');
   var prefix = gen ? name + '_' + gen + '_' : name + '_', text = '', i = 0, v;
-  while ((v = props.getProperty(prefix + i)) !== null && v !== undefined) { text += v; i++; }
+  while ((v = nwiPropRaw_(prefix + i)) !== null && v !== undefined) { text += v; i++; }
   return text;
 }
 function nwiSetText_(name, text) {
-  var props = PropertiesService.getScriptProperties(), old = props.getProperty(name + '_GEN');
-  var drop = function (prefix) { for (var j = 0; props.getProperty(prefix + j) !== null && props.getProperty(prefix + j) !== undefined; j++) props.deleteProperty(prefix + j); };
+  var old = nwiPropRaw_(name + '_GEN');
+  var drop = function (prefix) { for (var j = 0; nwiPropRaw_(prefix + j) !== null && nwiPropRaw_(prefix + j) !== undefined; j++) nwiPropDrop_(prefix + j); };
   text = String(text);
-  if (!text) { drop(old ? name + '_' + old + '_' : name + '_'); props.deleteProperty(name + '_GEN'); return; }
+  if (!text) { drop(old ? name + '_' + old + '_' : name + '_'); nwiPropDrop_(name + '_GEN'); return; }
   var gen = old === 'a' ? 'b' : 'a', prefix = name + '_' + gen + '_';
   drop(prefix); // left over from a save that was stopped
-  for (var i = 0; text.length > 0; i++) { var take = nwiFitBytes_(text, NWI_PIECE_BYTES); props.setProperty(prefix + i, text.slice(0, take)); text = text.slice(take); } // pieces of at most 8,000 BYTES
-  props.setProperty(name + '_GEN', gen);
+  for (var i = 0; text.length > 0; i++) { var take = nwiFitBytes_(text, NWI_PIECE_BYTES); nwiPropPut_(prefix + i, text.slice(0, take)); text = text.slice(take); } // pieces of at most 8,000 BYTES
+  nwiPropPut_(name + '_GEN', gen);
   drop(old ? name + '_' + old + '_' : name + '_');
 }
 // Dec 13, 2026 (Codex's second review of PR 47): a JSON value that can grow past one Script Property (9 KB). VOICE_RECOVER overflowed at
@@ -135,10 +154,10 @@ function nwiBigJson_(name, fallback) {
   return o;
 }
 function nwiSetBigJson_(name, value) {
-  var s = JSON.stringify(value), props = PropertiesService.getScriptProperties();
+  var s = JSON.stringify(value);
   if (nwiBytes_(s) <= NWI_PIECE_BYTES) {
     nwiSet_(name, s);
-    if (props.getProperty(name + '_BIG_GEN') !== null && props.getProperty(name + '_BIG_GEN') !== undefined) nwiSetText_(name + '_BIG', '');
+    if (nwiPropRaw_(name + '_BIG_GEN') !== null && nwiPropRaw_(name + '_BIG_GEN') !== undefined) nwiSetText_(name + '_BIG', '');
     return;
   }
   nwiSetText_(name + '_BIG', s);
@@ -337,7 +356,7 @@ function nwiArchiveLog_() {
       var still = log.getLastRow() >= pend.n + 1 ? log.getRange(2, 1, pend.n, W).getValues() : [];
       if (still.length && nwiLogRowsSig_(still) === pend.sig) log.deleteRows(2, pend.n);
     }
-    PropertiesService.getScriptProperties().deleteProperty('NWI_LOG_ARCHIVE_PENDING');
+    nwiPropDrop_('NWI_LOG_ARCHIVE_PENDING');
   }
   var last = log.getLastRow();
   if (last < 2) { nwiSet_('NWI_LOG_ARCHIVE_DAY', day); return; }
@@ -349,13 +368,13 @@ function nwiArchiveLog_() {
   nwiSet_('NWI_LOG_ARCHIVE_PENDING', JSON.stringify({ at: at, n: k, sig: sig }));
   arch.getRange(at + 1, 1, k, W).setValues(vals);
   if (nwiLogRowsSig_(arch.getRange(at + 1, 1, k, W).getValues()) !== sig) {
-    PropertiesService.getScriptProperties().deleteProperty('NWI_LOG_ARCHIVE_PENDING');
+    nwiPropDrop_('NWI_LOG_ARCHIVE_PENDING');
     nwiSet_('NWI_LOG_ARCHIVE_DAY', day);
     nwiLog_('log archive', '', '', '', 'the copy to ' + NWI_LOG_ARCHIVE_TITLE + ' did not read back the same; nothing was taken out of the log (tried again tomorrow)');
     return;
   }
   log.deleteRows(2, k);
-  PropertiesService.getScriptProperties().deleteProperty('NWI_LOG_ARCHIVE_PENDING');
+  nwiPropDrop_('NWI_LOG_ARCHIVE_PENDING');
   if (k < NWI_LOG_ARCHIVE_MAX) nwiSet_('NWI_LOG_ARCHIVE_DAY', day);
   nwiLog_('log archive', '', '', '', 'moved ' + k + ' row' + (k === 1 ? '' : 's') + ' older than ' + NWI_LOG_KEEP_DAYS + ' days to ' + NWI_LOG_ARCHIVE_TITLE);
 }

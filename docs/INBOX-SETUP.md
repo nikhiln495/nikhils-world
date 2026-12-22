@@ -425,6 +425,8 @@ and attribution corrections do not create those rules on their own.
 | `CONSOLIDATE_MODEL` | `SORT_MODEL` (the model `Sort.gs` uses) | the Gemini model |
 | `CONSOLIDATE_DAILY_MAX` | `300` | model calls a day |
 | `CONSOLIDATE_BUDGET_MINUTES` | `45` | minutes of consolidator run time a day before runs are skipped |
+| `CONSOLIDATE_REPLAY_BATCH` | `40` | older dry-run rows filed a run after the dry run is switched off (oldest first) |
+| `CONSOLIDATE_BD_WAIT_BEFORE` | unset | optional `YYYY-MM-DD`: Brain Dump lines of days before it wait, unseen, and are read in the first run after it is cleared |
 | `CONSOLIDATE_WORK_DOMAINS` | `alaska.edu` | mail from these sender domains counts as work (never to Firestore) |
 | `CONSOLIDATE_LEDGER_ID` | original Ledger verified by its ID hash | Set privately to the existing spreadsheet ID before upgrading, especially if its name changed. |
 | `CONSOLIDATE_PASTES_DOC_ID` | not set | a fallback id for the Pastes doc (it is found by its name, "Brain Dump Pastes <Mon yyyy>") |
@@ -946,6 +948,15 @@ the 4.5-minute mark and a row's doc is not read yet in this run, that row waits 
 so a late read never runs past the 6 minutes. The rows after it go on when their doc is already read; the next part takes up the rows
 that waited first (`skip` in the parts' state). The preview reads Correct_To from the log as it was loaded (not one read per
 row), and any Sheets request that gets Google's "60 reads a minute" answer (429) is sent again after 20 seconds, twice at most.
+
+**Run time (Dec 22, 2026).** The first live runs spent about 190 of their 270 seconds reading the December Brain Dump, so new lines,
+mail and Drive files were never reached. In the live script one read of a Script Property took 36 to 53 ms, and one scan read
+`CONSOLIDATE_SUGGESTIONS` about 2,700 times. Now a run reads all Script Properties in one call and keeps that copy for the run
+(`nwiPropsHold_` in Code.gs; every write goes to the store and the copy together), and a Brain Dump's paragraph text comes from one
+read of its body (a sample of paragraphs is compared, and a mismatch reads them one by one as before). The replay of older dry-run
+rows may use half of the run; each source step (Brain Dump, app entries, voice memos, Gmail, Drive, Fireflies, personal sheets) may
+use half of the time left when it starts while steps come after it, and the time the later steps leave goes back to the source steps
+that stopped at their share, in order. Each step that takes a second or more prints its time in the execution log.
 
 **Predictions keep evolving.** An outcome for a prediction that already has one is a later update (`updates` on the entry, see
 `docs/DATA-FORMAT.md`): what happened since, his fear now, each consequence with how bad it was, and his explicit corrections. Every
