@@ -15446,9 +15446,9 @@ async function nwCapLoadAll() {
     } catch (_) {}
   }
 }
-function useCaptures() {
+function useCaptures(on = true) { // on: false reads nothing yet (a tab that is not open)
   const [l, setL] = useState(nwCaptures());
-  useEffect(() => { NWC.subs.add(setL); nwCapReady(true).then(nwCapLoadAll).then(nwCapEmit).catch(() => {}); return () => NWC.subs.delete(setL); }, []);
+  useEffect(() => { if (!on) return undefined; NWC.subs.add(setL); nwCapReady(true).then(nwCapLoadAll).then(nwCapEmit).catch(() => {}); return () => NWC.subs.delete(setL); }, [on]);
   return l;
 }
 // Changes a capture where it is kept (this device for a confidential: capture, else the month's doc).
@@ -18710,6 +18710,7 @@ function JoyRow({ j, onChanged, startOpen = false }) {
   const [err, setErr] = useState('');
   const mk = j.mk || pMonthKey(new Date(j.at || `${j.iso}T12:00:00`));
   const f = form || {};
+  const labelsNow = nwWinFacets(j), hadAlso = { humor: labelsNow.includes('humor'), improvement: labelsNow.includes('improvement') };
   const update = (patch) => pUpdate(P_KEYS.joy(mk), null, d => {
     const hit = (d.entries || []).find(e => e.id === j.id);
     if (!hit) throw new Error('That joy is no longer there.');
@@ -18724,13 +18725,16 @@ function JoyRow({ j, onChanged, startOpen = false }) {
     const when = moved ? new Date(f.when) : null;
     // A note (Nov 30): kept on the joy as myNote; written only when it changed.
     const noteNow = String(f.note ?? (j.myNote || '')).trim(), noteChanged = noteNow !== (j.myNote || '');
-    const next = { what: f.what.trim(), who: String(f.who || '').split(',').map(w => w.trim()).filter(Boolean), ...(moved ? { happenedAt: when.toISOString(), time: pTimeHM(when) } : {}), ...(noteChanged ? { myNote: noteNow } : {}) };
+    // Humor and Improvement (Dec 22, 2026): written only when he tapped one of them.
+    const also = { ...hadAlso, ...(f.also || {}) }, labels = also.humor !== hadAlso.humor || also.improvement !== hadAlso.improvement;
+    const facetsOf = (on) => ['joy', ...['humor', 'improvement'].filter(id => on[id])];
+    const next = { what: f.what.trim(), who: String(f.who || '').split(',').map(w => w.trim()).filter(Boolean), ...(moved ? { happenedAt: when.toISOString(), time: pTimeHM(when) } : {}), ...(noteChanged ? { myNote: noteNow } : {}), ...(labels ? { facets: facetsOf(also) } : {}) };
     try {
       const d = await update(next);
       const capBefore = j.bd ? nwDumpLineSnap(j.bd) : null;
       if (j.bd) nwDumpLineEdit(j.bd, 'joy:', nwJoyLine(next), moved ? pLocalISO(when) : j.iso, next.happenedAt);
       window.nwShowBar({ tab: 'practice', mode: 'saved', what: 'Joy edited', where: pWhere.get(d), ref: { id: j.id, what: 'Joy' }, undo: async () => {
-        const restored = await update({ what: j.what, who: j.who || [], ...(moved ? { happenedAt: j.happenedAt, time: j.time } : {}), ...(noteChanged ? { myNote: j.myNote ?? null } : {}) });
+        const restored = await update({ what: j.what, who: j.who || [], ...(moved ? { happenedAt: j.happenedAt, time: j.time } : {}), ...(noteChanged ? { myNote: j.myNote ?? null } : {}), ...(labels ? { facets: j.facets || facetsOf(hadAlso) } : {}) });
         if (j.bd) await nwDumpLineUndo(j.bd, capBefore, 'joy:', nwJoyLine(j), j.iso, j.happenedAt || j.at);
         onChanged();
         return pWhere.get(restored);
@@ -18749,7 +18753,9 @@ function JoyRow({ j, onChanged, startOpen = false }) {
       onChanged();
     } catch (e) { setErr(e.message); }
   });
-  if (open && nwHasFacets(j)) return <WinRow j={j} onChanged={() => { clearOpen(); onChanged(); }} onClose={() => clearOpen()} />;
+  // A joy from the Joy button that only has Humor or Improvement next to it keeps the joy form (words, who was there, note, date).
+  const joyForm = !nwHasFacets(j) || !j.source && !j.consolidator && Array.isArray(j.facets) && j.facets.length && j.facets.every(id => /^(?:joy|humor|improvement)$/.test(id));
+  if (open && !joyForm) return <WinRow j={j} onChanged={() => { clearOpen(); onChanged(); }} onClose={() => clearOpen()} />;
   return (
     <div style={{ marginTop: 6 }}>
       {!open ? (
@@ -18763,6 +18769,7 @@ function JoyRow({ j, onChanged, startOpen = false }) {
           <textarea aria-label="Edit joy" rows={2} value={f.what || ''} onChange={ev => setForm({ ...f, what: ev.target.value })} style={{ ...pInput, minHeight: 56, marginBottom: 6 }} />
           <input aria-label="Edit who was there" value={f.who || ''} onChange={ev => setForm({ ...f, who: ev.target.value })} style={pInput} />
           <textarea aria-label="Edit joy note" rows={2} value={f.note ?? (j.myNote || '')} onChange={ev => setForm({ ...f, note: ev.target.value })} placeholder="Note (optional)" style={{ ...pInput, minHeight: 48 }} />
+          <NwAlso value={{ ...hadAlso, ...(f.also || {}) }} text={f.what || ''} onChange={also => setForm({ ...f, also })} btn={pBtn('ghost', { minHeight: 34, padding: '2px 10px', fontSize: 13 })} btnOn={pBtn('solid', { minHeight: 34, padding: '2px 10px', fontSize: 13 })} />
           <EntryDateTime label="Edit joy date and time" value={f.when || ''} onChange={when => setForm({ ...f, when })} />
           <div style={{ display: 'flex', gap: 6 }}>
             <button style={pBtn('solid', { flex: 1 })} disabled={busy || !(f.what || '').trim()} onClick={saveEdit}>Save edit</button>
@@ -19114,7 +19121,7 @@ function WinCapture({ j }) {
 }
 
 function WinsApp({ active }) {
-  const caps = useCaptures();
+  const caps = useCaptures(!!active);
   const [wins, setWins] = useState(null);
   const [tick, setTick] = useState(0);
   const [kindF, setKindF] = useState('all');

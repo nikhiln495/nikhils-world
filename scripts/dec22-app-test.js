@@ -90,6 +90,21 @@ const parts = {
     list = (await cloud(page, 'practice_joy_2026_12')).entries;
     const saved = list.find(e => /parrot/.test(e.what));
     ok(JSON.stringify(saved.facets) === '["joy","humor"]', 'saved with it → ' + JSON.stringify(saved.facets));
+    // Editing it on the Joys screen: still the joy form (who was there, note, date), with the two labels in it.
+    const mine = async () => (await cloud(page, 'practice_joy_2026_12')).entries.find(e => e.id === saved.id);
+    await page.getByRole('tab', { name: 'Joys', exact: true }).click();
+    const row = page.locator('[data-pr-joy]').filter({ hasText: 'parrot' });
+    await btn(row, 'Edit').click(); await wait(page);
+    await row.getByLabel('Edit who was there').fill('Pat');
+    const rowAlso = row.locator('[data-nw-also]');
+    ok(await btn(rowAlso, 'Humor').getAttribute('aria-pressed') === 'true' && await btn(rowAlso, 'Improvement').getAttribute('aria-pressed') === 'false', 'a funny joy keeps its own edit form, with its labels');
+    await btn(rowAlso, 'Humor').click(); await btn(rowAlso, 'Improvement').click();
+    await btn(row, 'Save edit').click(); await wait(page, 1500);
+    let e = await mine();
+    ok(JSON.stringify([e.who, e.facets]) === '[["Pat"],["joy","improvement"]]', 'the person and the labels he tapped are saved → ' + JSON.stringify([e.who, e.facets]));
+    await btn(page.locator('[data-nw-savedbar]'), 'Undo').click(); await wait(page, 1500);
+    e = await mine();
+    ok(JSON.stringify([e.who, e.facets]) === '[[],["joy","humor"]]', 'Undo puts both back → ' + JSON.stringify([e.who, e.facets]));
     await finish(ctx, 'forms');
   },
   async predictions() {

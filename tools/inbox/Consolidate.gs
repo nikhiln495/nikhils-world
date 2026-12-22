@@ -1113,8 +1113,8 @@ function nwcDecide_(u, it, mode) {
     if (auto && (kind === 'note' || /^(win|joy|challenge|prediction|outcome|worry|went_wrong|rep)$/.test(kind) && !/\b(you|your|Nikhil)\b/i.test(it.quote)))
       return { status: 'ignored', went: 'automated mail: kept in this log only' };
     // Dec 22, 2026: an event with no date and no time has nothing to schedule and nothing for him to check (five of the eight rows one run
-    // held for him). Correct_To "task" still files it as a task.
-    if (kind === 'event' && !it.when && !/\d{1,2}:\d\d|\b\d{1,2}\s*[ap]\.?m\b|\bnoon\b/i.test(it.quote))
+    // held for him). Correct_To "task" still files it as a task. Words such as "tomorrow" or "on Friday" are a date: those still wait for him.
+    if (kind === 'event' && !it.when && !/\d{1,2}:\d\d|\b\d{1,2}\s*[ap]\.?m\b|\bnoon\b|\b(?:today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\.? \d{1,2}|\d{1,2}\/\d{1,2})\b/i.test(it.quote))
       return { status: 'ignored', went: 'no date or time in it, so nothing to schedule' };
     // Dec 22, 2026: older mail is read days or weeks after it came (nwcRunGmailOld_). A request in it whose date has passed, or from
     // someone he wrote back to later in that thread, is history, not a task. The plan is kept, so Correct_To "task" still files it.
