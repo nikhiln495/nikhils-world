@@ -386,7 +386,8 @@ t('D5. a new task: one row per step, written by header name, mirroring the last 
   env.go();
   const objs = env.ledgerObjs().filter(r => r.Parent_Task === 'Call the plumber');
   eq(objs.map(r => r.Step_Num), ['Step 1', 'Step 2'], 'Step_Num follows the sheet\'s own format ("Step 1")');
-  eq(objs.map(r => r.Hands_On_Mins), ['3 mins', '10 mins'], 'Hands_On_Mins follows the sheet\'s format ("N mins")');
+  // Changed on purpose (Dec 22, 2026): the mail names no minutes, so they are marked as a guess.
+  eq(objs.map(r => r.Hands_On_Mins), ['~3 mins', '~10 mins'], 'Hands_On_Mins follows the sheet\'s format ("N mins"), with ~ for a guess');
   eq([objs[0].Bucket, objs[0].Domain, objs[0].Priority_Labels, objs[0].Done], [INBOX_BUCKET, 'Home', 'Medium', ''], 'Bucket is the list value with "Inbox"; Domain and Priority_Labels as given');
   ok(objs[0].First_Physical_Step === 'Find the plumber number' && objs[1].First_Physical_Step === '', 'First_Physical_Step on step 1 only');
   ok(objs[0].Deadline === '2026-12-05', 'a stated deadline is kept');

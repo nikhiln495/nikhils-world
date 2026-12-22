@@ -86,7 +86,7 @@ function nwiBackfillKey_(id, name) {
 }
 function nwiBackfillName_(id) { try { return DriveApp.getFileById(id).getName() || ''; } catch (e) { return ''; } }
 function nwiBackfillAt_(day, hhmm) {
-  return Utilities.parseDate(day + ' ' + hhmm + ':00', nwiTz_(), 'yyyy-MM-dd HH:mm:ss').toISOString();
+  return Utilities.parseDate(day + ' ' + hhmm + ':00', nwiTz_(day), 'yyyy-MM-dd HH:mm:ss').toISOString();
 }
 // { list: [{ k: key, at: ISO recorded, ids: [file ids, in order] }, …] oldest first, docs, work, priv, empty }
 function nwiBackfillScan_(from) {

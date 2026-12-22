@@ -240,6 +240,38 @@ function nwiCloudSweepUnavailable_(rows) {
   return out;
 }
 
+// ── The same recording twice (Dec 22, 2026) ──
+// A memo can reach Drive twice: through Recly and by hand. The first copy is transcribed and filed. A second file with the same bytes
+// is marked as already transcribed and left alone. VOICE_PRINTS holds [md5, file ID] of the recordings started, newest last. A copy
+// saved in another format has other bytes: Sort.gs compares the words of the two (nwiSortTwin_).
+var NWI_PRINTS_KEEP = 400;
+function nwiVoiceMd5_(id) {
+  var r = UrlFetchApp.fetch('https://www.googleapis.com/drive/v3/files/' + encodeURIComponent(id) + '?fields=md5Checksum&supportsAllDrives=true', { headers: { Authorization: 'Bearer ' + nwiToken_() }, muteHttpExceptions: true });
+  if (r.getResponseCode() !== 200) return '';
+  var m = String(JSON.parse(r.getContentText()).md5Checksum || '');
+  return /^[0-9a-f]{32}$/.test(m) ? m.slice(0, 16) : '';
+}
+// '' (not a copy), 'wait' (the first copy is still being transcribed) or the first copy's file ID.
+function nwiVoiceTwin_(f) {
+  if (f.keepInPlace && !/_p0*1_/.test(f.name)) return ''; // a later part of a Recly recording is never a copy on its own
+  var md5 = '';
+  try { md5 = nwiVoiceMd5_(f.id); } catch (e) { md5 = ''; }
+  if (!md5) return '';
+  var list = nwiBigJson_('VOICE_PRINTS', []), hit = list.filter(function (x) { return x[0] === md5 && x[1] !== f.id; })[0];
+  if (hit) {
+    if (nwiVoiceWritten_().indexOf(hit[1]) >= 0) return hit[1];
+    var s = nwiJson_('NWI_CLOUD_' + hit[1], null);
+    if (s && s.phase !== 'held' && s.phase !== 'cleared') return 'wait';
+    list = list.filter(function (x) { return x !== hit; }); // the first copy failed: this one is transcribed instead
+  }
+  if (!list.some(function (x) { return x[1] === f.id; })) { list.push([md5, f.id]); nwiSetBigJson_('VOICE_PRINTS', list.slice(-NWI_PRINTS_KEEP)); }
+  return '';
+}
+function nwiVoiceTwinDone_(f, folders) {
+  f.file.setDescription('NW Inbox processed: the same recording was already transcribed and filed. Nothing was filed again. Source retained.');
+  if (!f.keepInPlace) f.file.moveTo(folders.done);
+  nwiLog_(f.name, '', '', '', 'the same recording as one already transcribed; not filed again');
+}
 function nwiCloudVoiceOne_(f, folders, docRef) {
   nwiCloudPreflight_();
   var prop = 'NWI_CLOUD_' + f.id, state = nwiJson_(prop, null);
@@ -266,6 +298,9 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
       try { var s = JSON.parse(active[key]); return s.phase !== 'held' && s.phase !== 'source-waiting' && s.phase !== 'cleared' && !s.waitSince && !s.finishTries && !(s.retryAt > Date.now()); } catch (e) { return false; } // a part waiting for part 1 does not hold a slot
     }).length;
     if (pending >= 2) return 'pending'; // keep cloud work bounded; existing jobs are still polled
+    var twin = nwiVoiceTwin_(f); // Dec 22, 2026: the same recording, by hand and through Recly, is transcribed once
+    if (twin === 'wait') return 'pending';
+    if (twin) { nwiVoiceTwinDone_(f, folders); return 'done'; }
     var cap = Number(nwiCfg_('DAILY_CAP_MINUTES')), kbps = Number(nwiCfg_('AUDIO_KBPS_ESTIMATE'));
     if (!(cap > 0) || !isFinite(cap) || !(kbps > 0) || !isFinite(kbps)) throw new Error('Invalid daily allowance/bitrate estimate');
     var est = f.size / (kbps * 125) / 60, day = nwiFmt_(new Date(), 'yyyy-MM-dd');

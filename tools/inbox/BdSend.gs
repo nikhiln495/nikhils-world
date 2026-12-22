@@ -109,7 +109,8 @@ function nwiBdsSendOne_(key, c, para, doc) {
     return 1;
   });
   if (!mine) return false;
-  try { nwiBdsWrite_(doc, c, para); }
+  // A Doc handle is closed by its own save, so each line gets a fresh one (Dec 22, 2026: a second waiting line failed as "Document is closed").
+  try { nwiBdsWrite_(DocumentApp.openById(doc.getId()), c, para); }
   catch (e) {
     // Give the claim back, so the app (or the next run) can send it.
     try { nwiFsUpdate_(key, null, function (v) { var hit = ((v && v.entries) || []).filter(function (x) { return x && x.id === c.id; })[0]; if (!hit || hit.dev !== NWI_BDS_DEV || hit.status !== 'device') return 0; delete hit.dev; delete hit.claimedAt; hit.u = Date.now(); return 1; }); } catch (x) { /* it stays claimed; the next run finishes it */ }

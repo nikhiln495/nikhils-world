@@ -53,7 +53,7 @@ function nwiFfFrom_() {
   var last = nwiProp_('FF_LAST_CHECK');
   if (last) return new Date(new Date(last).getTime() - 86400000); // 1-day overlap
   var start = nwiProp_('FIREFLIES_START_DATE') || nwiFmt_(new Date(), 'yyyy-MM-dd');
-  return Utilities.parseDate(start, nwiTz_(), 'yyyy-MM-dd');
+  return Utilities.parseDate(start, nwiTz_(start), 'yyyy-MM-dd');
 }
 
 function nwiFfListAll_(from) {

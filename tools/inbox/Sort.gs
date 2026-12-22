@@ -654,6 +654,13 @@ function nwiSortOne_(key, it, manual, strict) {
     skip = nwiIsWorkMemo_(opening) ? 'work' : nwiSpokenTag_(opening) === 'private' ? 'private' : '';
   }
   if (skip) { note('(not sorted into Nikhil\'s World: ' + skip + ' memo)'); nwiLog_(key, '', '', '', 'sort: not sorted (' + skip + ' memo)'); return { done: true, found: got }; }
+  // Dec 22, 2026: the same recording can come twice in different files (by hand and through Recly). The second one is not filed again.
+  var whole = text, twin = late.length ? '' : nwiSortTwin_(key, whole);
+  if (twin) {
+    note('(not sorted again: the same words as the memo of ' + twin + ')');
+    nwiLog_(key, '', '', '', 'sort: the same words as the memo of ' + twin + '; not filed again');
+    return { done: true, found: got };
+  }
   // Stage before filing so a failed queue save keeps the original sort pending. During
   // paste, don't enable the separated review channel before its consumer is installed.
   if (typeof NWC_VOICE_FACETS !== 'undefined' && NWC_VOICE_FACETS && !it.ready && !missing &&
@@ -687,6 +694,7 @@ function nwiSortOne_(key, it, manual, strict) {
   var line = nwiSortSummary_(filed);
   if (late.length) line = lateLine(line.slice('(sorted into Nikhil\'s World: '.length, -1).replace(/^nothing to file/, 'nothing new to file'));
   note(line);
+  if (!late.length) nwiSortPrintSave_(key, whole, it.at);
   var u = asked.usage || {};
   if (!/^\(sorted into Nikhil's World: nothing to file\)$/.test(line)) nwiLog_(key, '', u.promptTokenCount || '', u.candidatesTokenCount || '', 'sort: ' + line);
   return { done: true, found: got };
@@ -959,7 +967,7 @@ function nwiSortSpeakers_(text) {
 // Re-read those dates so corrections and deletions are honored. Only dates go in the index.
 function nwiPredDays_(when, dates) {
   var day = nwiFmt_(when, 'yyyy_MM_dd'), noon = when;
-  try { noon = Utilities.parseDate(day.replace(/_/g, '-') + ' 12:00:00', nwiTz_(), 'yyyy-MM-dd HH:mm:ss'); } catch (e) { /* use the source time */ }
+  try { noon = Utilities.parseDate(day.replace(/_/g, '-') + ' 12:00:00', nwiTz_(day.replace(/_/g, '-')), 'yyyy-MM-dd HH:mm:ss'); } catch (e) { /* use the source time */ }
   var days = [];
   for (var k = 0; k < 14; k++) days.push(nwiFmt_(new Date(noon.getTime() - k * 86400000), 'yyyy_MM_dd'));
   return days.concat((dates || []).filter(function (d) { return /^\d{4}_\d{2}_\d{2}$/.test(d) && d < days[13]; }).slice(0, 24));
@@ -1156,7 +1164,7 @@ function nwiEntryMs_(x, dayIso) {
   var t = Date.parse(x.happenedAt || x.at || '');
   if (isFinite(t)) return t;
   if (/^\d{1,2}:\d{2}$/.test(String(x.time || ''))) {
-    try { return Utilities.parseDate(dayIso + ' ' + ('0' + x.time).slice(-5) + ':00', nwiTz_(), 'yyyy-MM-dd HH:mm:ss').getTime(); } catch (e) { return NaN; }
+    try { return Utilities.parseDate(dayIso + ' ' + ('0' + x.time).slice(-5) + ':00', nwiTz_(dayIso), 'yyyy-MM-dd HH:mm:ss').getTime(); } catch (e) { return NaN; }
   }
   return NaN;
 }
@@ -1569,6 +1577,46 @@ function nwiPredCorrection_(entry, list, c, mine) {
   return out;
 }
 // ── End of shared prediction helpers ──
+// ── The words of a memo in short (Dec 22, 2026) ──
+// The 16 smallest hashes of its 4-word runs. Two memos with half of them in common are the same recording; unrelated ones share none.
+// VOICE_WORDS keeps [recording, time, words, hashes] of the last 120 memos of 25 words or more. No text is kept.
+var NWI_TWIN_KEEP = 120, NWI_TWIN_WORDS = 25, NWI_TWIN_HASHES = 16;
+function nwiWordHashes_(text) {
+  var w = nwiSortWords_(String(text || '').replace(/^\s*Speaker (?:\d+|unsure|unknown):/gim, ' ')).split(' ').filter(Boolean), seen = Object.create(null), all = [];
+  for (var i = 0; i + 4 <= w.length; i++) {
+    var s = w.slice(i, i + 4).join(' '), h = 2166136261;
+    for (var j = 0; j < s.length; j++) { h ^= s.charCodeAt(j); h = Math.imul(h, 16777619); }
+    h = h >>> 0;
+    if (!seen[h]) { seen[h] = 1; all.push(h); }
+  }
+  return { words: w.length, seen: seen, low: all.sort(function (a, b) { return a - b; }).slice(0, NWI_TWIN_HASHES) };
+}
+function nwiSortTwin_(key, text) {
+  var p = nwiWordHashes_(text), id = nwiSortHash_(key).slice(0, 12);
+  if (p.words < NWI_TWIN_WORDS) return '';
+  var hit = nwiBigJson_('VOICE_WORDS', []).filter(function (x) {
+    if (x[0] === id || p.words < x[2] * 0.7 || p.words > x[2] * 1.4) return false;
+    var both = Object.create(null); x[3].concat(p.low).forEach(function (h) { both[h] = (both[h] || 0) + 1; });
+    var low = Object.keys(both).map(Number).sort(function (a, b) { return a - b; }).slice(0, NWI_TWIN_HASHES);
+    return low.length >= 12 && low.filter(function (h) { return both[h] > 1; }).length >= low.length / 2;
+  })[0];
+  return hit ? nwiFmt_(new Date(hit[1]), 'MMM d, h:mm a') : '';
+}
+function nwiSortPrintSave_(key, text, at) {
+  try {
+    var p = nwiWordHashes_(text), id = nwiSortHash_(key).slice(0, 12);
+    if (p.words < NWI_TWIN_WORDS) return;
+    var list = nwiBigJson_('VOICE_WORDS', []).filter(function (x) { return x[0] !== id; });
+    list.push([id, new Date(at).toISOString(), p.words, p.low]);
+    nwiSetBigJson_('VOICE_WORDS', list.slice(-NWI_TWIN_KEEP));
+  } catch (e) { nwiLog_(key, '', '', '', 'sort: its words were not kept for comparing'); }
+}
+// True when a paragraph from somewhere else (a Doc, a pasted transcript) is or contains the words of a memo that is already filed.
+function nwiMemoWords_(text, memos) {
+  var p = nwiWordHashes_(text);
+  if (p.words < NWI_TWIN_WORDS) return false;
+  return (memos || nwiBigJson_('VOICE_WORDS', [])).some(function (x) { return x[3].length >= 12 && x[3].filter(function (h) { return p.seen[h]; }).length >= x[3].length * 0.6; });
+}
 function nwiSortHash_(s) {
   return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(s), Utilities.Charset.UTF_8)
     .map(function (b) { return ('0' + ((b + 256) % 256).toString(16)).slice(-2); }).join('');

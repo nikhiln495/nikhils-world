@@ -238,13 +238,18 @@ var NWI_LIST_KEEP = 1000;
 // Time zone by date (Nov 15): Script Property TZ_SCHEDULE, e.g.
 // [{"from":"2026-12-16","tz":"Asia/Kolkata"},{"from":"2027-03-06","tz":"America/Anchorage"}].
 // The latest entry whose date is not after today wins; with none (or an unreadable list) it is TIME_ZONE.
-function nwiTz_() {
+// Dec 22, 2026: `at` (a Date, or a day as yyyy-MM-dd) asks for the zone he was in then, so a line from Alaska read after he landed in
+// India keeps its Alaska time, and a memo recorded in India is never stamped with an Alaska day. An entry starts at midnight in its
+// own zone. Without `at` it is now.
+function nwiTz_(at) {
   var base = nwiCfg_('TIME_ZONE');
   var sched = nwiJson_('TZ_SCHEDULE', null);
   if (!sched || !sched.length) return base;
-  var today = Utilities.formatDate(new Date(), base, 'yyyy-MM-dd'), pick = null;
+  var day = /^\d{4}-\d{2}-\d{2}$/.test(String(at || '')) ? String(at) : '';
+  var ms = day ? NaN : at && isFinite(+new Date(at)) ? +new Date(at) : Date.now(), pick = null;
   sched.forEach(function (s) {
-    if (s && s.tz && /^\d{4}-\d{2}-\d{2}$/.test(s.from || '') && s.from <= today && (!pick || s.from >= pick.from)) pick = s;
+    if (!s || !s.tz || !/^\d{4}-\d{2}-\d{2}$/.test(s.from || '') || (pick && s.from < pick.from)) return;
+    try { if (day ? s.from <= day : Utilities.parseDate(s.from + ' 00:00:00', s.tz, 'yyyy-MM-dd HH:mm:ss').getTime() <= ms) pick = s; } catch (e) { /* an unknown zone name is skipped */ }
   });
   return pick ? pick.tz : base;
 }
@@ -260,7 +265,7 @@ function nwiVoiceSecondsToday_() {
   var used = nwiJson_('NWI_VOICE_SECONDS', {});
   return used.day === Utilities.formatDate(new Date(), nwiTz_(), 'yyyy-MM-dd') ? Number(used.seconds) || 0 : 0;
 }
-function nwiFmt_(date, pattern) { return Utilities.formatDate(date, nwiTz_(), pattern); }
+function nwiFmt_(date, pattern) { return Utilities.formatDate(date, nwiTz_(date), pattern); }
 function nwiToken_() { return ScriptApp.getOAuthToken(); }
 
 function nwiFolderByName_(name, parent) {
@@ -343,7 +348,7 @@ function nwiLogRowTime_(v) {
   if (nwiIsDate_(v)) return v.getTime();
   var s = String(v || '');
   if (!/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/.test(s)) return NaN;
-  try { return Utilities.parseDate(s, nwiTz_(), 'yyyy-MM-dd HH:mm:ss').getTime(); } catch (e) { return NaN; }
+  try { return Utilities.parseDate(s, nwiTz_(String(s).slice(0, 10)), 'yyyy-MM-dd HH:mm:ss').getTime(); } catch (e) { return NaN; }
 }
 function nwiArchiveLog_() {
   var day = nwiFmt_(new Date(), 'yyyy-MM-dd'), pend = nwiJson_('NWI_LOG_ARCHIVE_PENDING', null);

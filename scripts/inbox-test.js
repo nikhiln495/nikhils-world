@@ -59,7 +59,8 @@ function makeEnv(opts = {}) {
       getFiles: () => mkIter(Object.values(drive.files).filter(f => f.parent === rec.id).map(fileObj)),
       getFilesByName: nm => mkIter(Object.values(drive.files).filter(f => f.parent === rec.id && f.name === nm).map(fileObj)),
       createFile: (name, text, mime) => fileObj(addFile({ parent: rec.id, name, text, mime, size: Buffer.byteLength(text) })),
-      getFolders: () => mkIter(Object.values(drive.folders).filter(f => f.parent === rec.id).map(folderObj)),
+      getFolders: () => { drive.walks = (drive.walks || 0) + 1; return mkIter(Object.values(drive.folders).filter(f => f.parent === rec.id).map(folderObj)); },
+      searchFolders: (q) => mkIter(Object.values(drive.folders).filter(f => f.parent === rec.id && [...q.matchAll(/title contains '([^']+)'/g)].some(m => f.name.includes(m[1]))).map(folderObj)),
       getFoldersByName: (nm) => mkIter(Object.values(drive.folders).filter(f => f.parent === rec.id && f.name === nm).map(folderObj)),
       createFolder: (nm) => { const r = { id: 'fo' + n++, name: nm, parent: rec.id }; drive.folders[r.id] = r; return folderObj(r); },
     };
@@ -119,7 +120,9 @@ function makeEnv(opts = {}) {
     d.named = d.named || [];
     const live = () => { d.named = d.named.filter(n => d.children.includes(n.r)); return d.named; };
     const named = (n) => ({ getName: () => n.name, getRange: () => ({ getRangeElements: () => [{ getElement: () => wrap(n.r) }] }), remove: () => { d.named = d.named.filter(x => x !== n); } });
-    return { getId: () => d.id, getName: () => d.name, getBody: () => body, saveAndClose: () => {}, _d: d,
+    // A handle is closed by its own save, as in Apps Script (Dec 22, 2026).
+    let closed = false;
+    return { getId: () => d.id, getName: () => d.name, getBody: () => { if (closed) throw new Error('Document is closed, its contents cannot be updated.'); return body; }, saveAndClose: () => { closed = true; }, _d: d,
       newRange: () => { const els = []; const b = { addElement: (el) => { els.push(el._r); return b; }, build: () => ({ _els: els }) }; return b; },
       addNamedRange: (name, range) => { const n = { name, r: range._els[0] }; d.named.push(n); return named(n); },
       getNamedRanges: (name) => live().filter(n => name === undefined || n.name === name).map(named) };
