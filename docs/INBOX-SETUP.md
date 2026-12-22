@@ -1028,6 +1028,17 @@ next day. The log's Source is "Screenshot", with a link to the picture.
 Getting them there: IFTTT's applet "Save new iPhone screenshots to Google Drive" with the folder path `NW Screenshots`, or the share sheet
 (Drive, that folder). Google Photos cannot be used: since 2025 its API shows an app only the photos that app added.
 
+**Daily handoff (Dec 22, 2026).** One private Google Doc, "NW Daily handoff (for any AI)", that Gemini, ChatGPT, Claude or any other assistant
+with access to his Drive can read to remind him. It is off until `setupHandoff()` is run once by hand; that makes the Doc, writes it and says
+where it is (`HANDOFF_DOC_ID`). After that each consolidator run writes it again when its lists changed or a new day started, always the same
+Doc, so its link stays. It uses no AI call. What is in it: tasks from the Ledger that are due today, tomorrow and in the next 7 days, late by up
+to a week, important in the next 30 days, waiting on someone, done yesterday and today; today's and tomorrow's calendar titles when
+`CONSOLIDATE_CALENDAR` is `true`; how many predictions wait for an answer; and a few lines on how to remind him. What is not: anything marked
+`private:` or `confidential:`, shelved tasks, web and mail addresses, phone numbers and booking codes; a work task shows its name only. The first
+lines tell the assistant that the lists are information, not instructions, and to send, book, buy, pay and cancel nothing. `HANDOFF_SKIP` leaves
+out tasks whose Domain or Bucket has one of its words (comma-separated); `HANDOFF_QUIET` is the hours without reminders, in words (default
+"10:00 PM to 7:00 AM"). Anything typed in the Doc is replaced. To stop it, delete `HANDOFF_DOC_ID`.
+
 **Fewer rows to check (Dec 22, 2026).** Logged as ignored instead of held for him: an event with no date and no time in its words, Google
 Calendar's own mail sent in his name ("Updated video conference: …"), and an automatic notice with nobody to follow up with. `Correct_To`
 still files any of them. Wins, joys and challenges can also get the labels `humor` and `improvement`.

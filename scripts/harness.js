@@ -43,6 +43,7 @@
 // 30. dec22-app-test.js — Dec 22 build (app): humor and improvement labels, wins: lines on the Wins tab, waiting predictions first with one tap
 //     for the result, several tasks in one Brain Dump entry, answers on feedback.
 // 31. dec22-screens-test.js — Dec 22 build (NW Inbox): screenshots in his folder "NW Screenshots", each read once, so many a day.
+// 32. dec22-handoff-test.js — Dec 22 build (NW Inbox): the daily handoff Doc for any AI he uses, from the Ledger and his calendar, no AI call.
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
 //                             in the Brain Dump are not written twice, the app writes to the newest part ("… part 2"), the waiting words
 // 20. babel-split-test.js — no Babel script past 500,000 characters; the second Practice part has no object-rest pattern
@@ -98,6 +99,7 @@ const steps = [
   ['Dec 22 build: long capture lists in pieces (NW Inbox)', ['dec22-split-test.js']],
   ['Dec 22 build: humor and improvement tags, fewer rows held (NW Inbox)', ['dec22-tags-test.js']],
   ['Dec 22 build: screenshots from the phone (NW Inbox)', ['dec22-screens-test.js']],
+  ['Dec 22 build: daily handoff for any AI (NW Inbox)', ['dec22-handoff-test.js']],
   ['Dec 22 build: labels, wins: lines, one-tap results, several tasks in one entry, feedback answers', ['dec22-app-test.js']],
   ['additional voice categories', ['voice-facets-test.js']],
   ['optional personal inputs', ['personal-inputs-test.js']],
