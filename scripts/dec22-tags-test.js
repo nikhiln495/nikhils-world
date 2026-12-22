@@ -73,8 +73,7 @@ test('an automatic notice with no date is not a follow-up; the same from a perso
 });
 test('a row he marked "my words" is filed even when the log kept only the start of its source; a private one never is', () => {
   const env = start();
-  env.say(/kettle/, [item({ kind: 'win', confidence: 0.3, quote: 'I fixed the kettle on my own', what: 'I fixed the kettle on my own' })]);
-  env.say(/lantern/, [item({ kind: 'win', confidence: 0.3, quote: 'I mended the lantern', what: 'I mended the lantern' })]);
+  env.say(/kettle/, ['I fixed the kettle on my own', 'I mended the lantern'].map(quote => item({ kind: 'win', confidence: 0.3, quote, what: quote })));
   env.newDoc('Brain Dump Dec 2026', [h('Thursday, Dec 10, 2026'), 'TEST I fixed the kettle on my own', 'TEST I mended the lantern']);
   env.go(); env.go();
   const log = env.gs[env.logId()].tabs.Log, col = (n) => log[0].indexOf(n);
