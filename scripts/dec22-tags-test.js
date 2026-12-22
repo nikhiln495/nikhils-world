@@ -71,5 +71,19 @@ test('an automatic notice with no date is not a follow-up; the same from a perso
     assert.deepEqual(env.rows().filter(r => r.Kind === 'follow_up').map(r => r.Status), [want], from);
   }
 });
+test('a row he marked "my words" is filed even when the log kept only the start of its source; a private one never is', () => {
+  const env = start();
+  env.say(/kettle/, [item({ kind: 'win', confidence: 0.3, quote: 'I fixed the kettle on my own', what: 'I fixed the kettle on my own' })]);
+  env.say(/lantern/, [item({ kind: 'win', confidence: 0.3, quote: 'I mended the lantern', what: 'I mended the lantern' })]);
+  env.newDoc('Brain Dump Dec 2026', [h('Thursday, Dec 10, 2026'), 'TEST I fixed the kettle on my own', 'TEST I mended the lantern']);
+  env.go(); env.go();
+  const log = env.gs[env.logId()].tabs.Log, col = (n) => log[0].indexOf(n);
+  const cut = (re, text) => { const r = log.find(x => re.test(String(x[col('Quote')]))), plan = JSON.parse(r[col('Plan')]); assert.equal(r[col('Status')], 'check'); plan.u.text = text; r[col('Plan')] = JSON.stringify(plan); r[col('Correct_To')] = 'my words'; return r; };
+  const kettle = cut(/kettle/, 'TEST the start of a long note'), lantern = cut(/lantern/, 'private: the start of a long note');
+  env.go(); env.go();
+  assert.deepEqual(joys(env).map(e => e.what), ['I fixed the kettle on my own']);
+  assert.equal(kettle[col('Status')], 'corrected');
+  assert.notEqual(lantern[col('Status')], 'corrected');
+});
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

@@ -5552,6 +5552,9 @@ function nwcFileAs_(plan, kind, keyFrom) {
     if (!/^(task|prediction|joy|win|challenge|went_wrong|worry)$/.test(kind))
       return nwcAgendaIssue_('Attribution saved. Check the action separately.',true);
     it.suggested = it.attribution !== 'mine';
+    // Dec 22, 2026: an older row kept only the start of its source, so its words were "not found" and it was tried again on every run,
+    // never filed (16 of his wins from Dec 2 to 5). He said whose words they are: the quote itself is the evidence.
+    if (it.quote && !nwcSourceSpan_(u.text, it.quote) && !nwcPrivateLine_(u.text + '\n' + it.quote)) u.text = it.quote;
   }
   if (it.origConfidence === undefined) it.origConfidence = it.confidence; it.kind = kind; it.confidence = 1;
   NWC.keyPlan = keyFrom || plan;
