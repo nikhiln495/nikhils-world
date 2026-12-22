@@ -4,7 +4,7 @@
 //   Sources (each has a cursor, so a run reads only what is new since the last run):
 //     1. the Brain Dump (this month's "Brain Dump <Mon yyyy>" doc, and its parts "… part 2", "… part 3" since Dec 18, 2026): paragraphs added or changed since the last run; in a section headed
 //        "… from Claude Duet (nightly, verbatim)" his words and, with suggestions enabled, attributed peer turns. Exclude assistant text and summaries.
-//     2. Gmail: every message newer than the cursor (Gmail REST API)
+//     2. Gmail: every message newer than the cursor (Gmail REST API); since Dec 22, 2026 new mail first, a long backlog later
 //     3. Google Drive: Google Docs, text files and PDFs he owns or that are shared with him, new or changed paragraphs only
 //        (the first pass over Drive is a baseline: it records what is there and files nothing). Sheets: "sheet changed" + a link.
 //     4. Personal app entries including notes, practice logs, joys and manually recorded forecasts.
@@ -1100,6 +1100,14 @@ function nwcDecide_(u, it, mode) {
     var auto = u.srcKey === 'email' && !u.own && (u.automated === undefined ? NWC_AUTO_SENDER.test(u.from || '') : u.automated);
     if (auto && (kind === 'note' || /^(win|joy|challenge|prediction|outcome|worry|went_wrong|rep)$/.test(kind) && !/\b(you|your|Nikhil)\b/i.test(it.quote)))
       return { status: 'ignored', went: 'automated mail: kept in this log only' };
+    // Dec 22, 2026: older mail is read days or weeks after it came (nwcRunGmailOld_). A request in it whose date has passed, or from
+    // someone he wrote back to later in that thread, is history, not a task. The plan is kept, so Correct_To "task" still files it.
+    if (u.srcKey === 'email' && /^(task|reminder|event|follow_up)$/.test(kind) && Date.now() - Number(u.when) > NWC_GMAIL_NEW_MS) {
+      if (/^\d{4}-\d{2}-\d{2}/.test(it.deadline || '') && it.deadline.slice(0, 10) < nwcDay_(new Date()))
+        return { status: 'ignored', went: 'its date (' + it.deadline.slice(0, 10) + ') had passed when this mail was read' };
+      var wrote = u.own ? '' : nwcAnsweredLater_(u);
+      if (wrote) return { status: 'ignored', went: 'he wrote in this thread later (' + wrote + ')' };
+    }
     if (kind === 'calendar_correction') {
       if (!nwcSuggestions_() || mode === 'replay' && !nwcAgendaCurrent_(u,it))
         return nwcAgendaIssue_('Recheck the original correction');
@@ -3386,20 +3394,39 @@ function nwcPasteText_(day, stamp) {
   // The pointer's minute alone cannot identify one of two simultaneous captures.
   return matches === 1 ? out.join('\n').trim() : '';
 }
-function nwcRunBrainDump_() {
-  var done = {}, selected = nwiProp_('CONSOLIDATE_PREDICTION_DAY');
-  if (selected) NWC.checkedToday = {};
+// Dec 22, 2026: what is new comes first. Until then every older unseen line was read before today's, so with about 1,500 December lines
+// waiting, a line he wrote today would have waited for days. nwcRunBrainDump_ reads the newest part of the month's Brain Dump (new lines
+// go there): all its unseen lines when few are older, else only today's and yesterday's. nwcRunBrainDumpOld_ reads the rest, every part,
+// with the time a run has left. Lines are always read in the order they were written, because a prediction has to be filed before its
+// outcome and a task before its done mark. Each doc is opened once a run (NWC.bdLater keeps what the first pass left).
+var NWC_BD_CATCH_UP = 40; // up to this many older lines are read together with the new ones
+function nwcBdMonths_() {
+  if (NWC.bdMonths) return NWC.bdMonths;
+  var done = {}, out = [];
   [new Date(), new Date(Date.now() - 5 * 86400000)].forEach(function (d) {
     var m = nwiFmt_(d, 'MMM yyyy');
-    if (done[m] || NWC.stop || nwcOut_()) return;
-    done[m] = 1;
-    // Dec 19, 2026: read every part, including an older part never scanned or left incomplete during an outage. nwcBdDoc_ keeps
-    // paragraph hashes, so only unseen or changed text reaches the model; a file's age cannot prove that its text was processed.
-    var parts = nwiBrainDumpParts_(d);
+    if (done[m]) return;
+    done[m] = 1; out.push(nwiBrainDumpParts_(d));
+  });
+  return NWC.bdMonths = out;
+}
+function nwcRunBrainDumpOld_() {
+  // Dec 19, 2026: read every part, including an older part never scanned or left incomplete during an outage. nwcBdDoc_ keeps
+  // paragraph hashes, so only unseen or changed text reaches the model; a file's age cannot prove that its text was processed.
+  nwcBdMonths_().forEach(function (parts) {
     parts.forEach(function (p) {
       if (NWC.stop || nwcOut_()) return;
-      nwcBdDoc_(DocumentApp.openById(p.file.getId()));
+      var id = p.file.getId(), later = (NWC.bdLater || {})[id];
+      nwcBdDoc_(later ? later.doc : DocumentApp.openById(id), null, 'old');
     });
+  });
+}
+function nwcRunBrainDump_() {
+  var selected = nwiProp_('CONSOLIDATE_PREDICTION_DAY');
+  if (selected) NWC.checkedToday = {};
+  nwcBdMonths_().forEach(function (parts) {
+    if (!parts.length || NWC.stop || nwcOut_()) return;
+    nwcBdDoc_(DocumentApp.openById(parts[parts.length - 1].file.getId()), null, 'new');
   });
   // A day he selects explicitly may already be marked read or be in an older month.
   // Never rewind the normal cursor or re-run task/win extraction for those paragraphs.
@@ -3819,15 +3846,20 @@ function nwcBdSave_(id, name, seen) {
   }
   seen.saved = seen.list.length;
 }
-function nwcBdDoc_(doc, scan) {
-  var id = doc.getId(), paras = doc.getBody().getParagraphs();
+// part (Dec 22, 2026): 'new' reads the unseen lines, or with many older ones only those of today and yesterday, and keeps the rest for
+// 'old', which reads them later in the run.
+function nwcBdDoc_(doc, scan, part) {
+  var id = doc.getId(), kept = part === 'old' && NWC.bdLater ? NWC.bdLater[id] : null;
+  if (kept) delete NWC.bdLater[id];
+  var paras = kept ? kept.paras : doc.getBody().getParagraphs();
   var state = scan ? 'pred-day:' + scan.day + ':' + id : id;
-  var seen = nwcSeen_(nwcBdHistory_(state)); seen.saved = seen.list.length;
+  var seen = kept ? kept.seen : nwcSeen_(nwcBdHistory_(state));
+  if (!kept) seen.saved = seen.list.length;
   NWC.bdSeen = NWC.bdSeen || {};
   if (!scan) NWC.bdSeen[id] = seen;
-  var fromKey = nwcDay_(nwcFromStart_()), day = null, fresh = [], openLines = [], link = 'https://docs.google.com/document/d/' + id + '/edit';
+  var fromKey = nwcDay_(nwcFromStart_()), day = null, fresh = kept ? kept.fresh : [], openLines = kept ? kept.openLines : [], link = 'https://docs.google.com/document/d/' + id + '/edit';
   // Dec 2: lines the NW Inbox wrote for an entry it already filed (BdSend.gs, marked "nw-cap:<id>") are never read back.
-  nwcBdScan_(doc, paras, function (raw, h, day, text, at, mark) {
+  if (!kept) nwcBdScan_(doc, paras, function (raw, h, day, text, at, mark) {
     if (scan && (day !== scan.day || mark.work || nwcWorkText_(raw) || nwcPrivateLine_(raw) || nwcPrivateLine_(text))) return;
     if (scan && NWC.checkedToday && NWC.checkedToday[id + ':' + h]) { seen.add(h); return; }
     if (mark.ours || mark.blocked) { seen.add(h); return; }
@@ -3839,8 +3871,17 @@ function nwcBdDoc_(doc, scan) {
     if (/^task:/i.test(t) && !finished && !nwcPrivateLine_(t) && day && day >= fromKey && openLines.length < 40) openLines.push({ id: h, day: day, text: text, docId: id });
     if (!seen.map[h]) fresh.push({ h: h, text: text, day: day, work: mark.work, origin: mark.origin, stamp: mark.stamp });
   });
-  if (NWC.timing) console.log('Scanned ' + paras.length + ' paragraphs, ' + fresh.length + ' unseen, ' + (Date.now()-NWC.timing) + ' ms');
-  fresh.reverse(); // oldest first, so a stop part way leaves the newest for the next run
+  if (NWC.timing && !kept) console.log('Scanned ' + paras.length + ' paragraphs, ' + fresh.length + ' unseen, ' + (Date.now()-NWC.timing) + ' ms');
+  if (!kept) {
+    fresh.reverse(); // oldest first
+    if (part === 'new') {
+      var since = nwcDay_(new Date(Date.now() - 86400000)), isNew = function (p) { return !!p.day && p.day >= since; };
+      var older = fresh.filter(function (p) { return !isNew(p); });
+      if (older.length > NWC_BD_CATCH_UP) fresh = fresh.filter(isNew); else older = [];
+      NWC.bdLater = NWC.bdLater || {};
+      NWC.bdLater[id] = { doc: doc, paras: paras, seen: seen, openLines: openLines, fresh: older };
+    }
+  }
   var batch = [], chars = 0;
   var handle = function (u) {
     if (scan) {
@@ -3925,7 +3966,7 @@ function nwcBdDoc_(doc, scan) {
   if (!NWC.stop && !nwcOut_()) flush();
   if (seen.dirty) { nwcFlush_(); nwcBdSave_(state, doc.getName(), seen); seen.dirty = false; }
   if (waiting) NWC.notes.push(doc.getName() + ': ' + waiting + ' line(s) from before ' + waitBefore + ' wait (CONSOLIDATE_BD_WAIT_BEFORE)');
-  if (!scan && nwcSuggestions_()) nwcOtherChats_(doc, paras);
+  if (!scan && !kept && nwcSuggestions_()) nwcOtherChats_(doc, paras);
 }
 function nwcBdUnit_(group, openLines, link) {
   var last = group[group.length - 1], whens = group.map(function (p) {
@@ -4089,8 +4130,8 @@ function nwcUseMailPart_(u, mail, index) {
 // new message id). Gmail lists newest first, so the listing is paged to the end (at most NWC_GMAIL_PAGES pages of 100): until
 // Nov 30, 2026 it stopped after 5 pages, so mail older than the newest 500 was skipped for good. capped: there were more.
 var NWC_GMAIL_PAGES = 50;
-function nwcGmailList_(afterSec, beforeSec) {
-  var ids = [], page = '', n = 0, q = 'after:' + afterSec + (beforeSec ? ' before:' + beforeSec : '') + ' -in:drafts';
+function nwcGmailList_(afterSec, beforeSec, more) {
+  var ids = [], page = '', n = 0, q = 'after:' + afterSec + (beforeSec ? ' before:' + beforeSec : '') + ' -in:drafts' + (more || '');
   do {
     var res = nwcFetch_('https://gmail.googleapis.com/gmail/v1/users/me/messages?maxResults=100&q=' + encodeURIComponent(q) + (page ? '&pageToken=' + encodeURIComponent(page) : ''));
     (res.messages || []).forEach(function (m) { ids.push(m.id); });
@@ -4098,54 +4139,108 @@ function nwcGmailList_(afterSec, beforeSec) {
   } while (page && n < NWC_GMAIL_PAGES && !nwcOut_());
   return { ids: ids, capped: !!page };
 }
+// Dec 22, 2026: new mail first. The cursor goes forward through new mail, oldest first, as before. When it is more than two days behind
+// (on Dec 22 it stood at Nov 5, so an appointment moved to that day and a timesheet due that day were weeks from being read), the mail
+// between it and two days ago becomes a gap, and the cursor starts again at two days ago. nwcRunGmailOld_ reads the gaps with the time a
+// run has left, also in the order it came (a request before the mail that settles it). A gap: { from, ids, to }: the time of the last
+// message handled in it, the ids handled at exactly that time, and where it ends.
+var NWC_GMAIL_NEW_MS = 2 * 86400000;
+// Old newsletters, promotions and social mail are not worth a look weeks later; new ones still are logged as ignored.
+var NWC_GMAIL_OLD_QUERY = ' -category:promotions -category:social -category:forums';
+function nwcGmailSplit_() {
+  var cur = Number(nwcGet_('CONSOLIDATE_CUR_GMAIL')) || nwcFromStart_().getTime(), to = Date.now() - NWC_GMAIL_NEW_MS;
+  if (cur >= to) return;
+  var gaps = nwcGetJson_('CONSOLIDATE_GMAIL_GAPS', []).filter(function (g) { return g.from !== cur; }); // a run that stopped here before the cursor moved: once, not twice
+  gaps.push({ from: cur, ids: nwcGetJson_('CONSOLIDATE_GMAIL_TAIL', []), to: to - 1 });
+  nwcPut_('CONSOLIDATE_GMAIL_GAPS', JSON.stringify(gaps));
+  nwcPut_('CONSOLIDATE_CUR_GMAIL', to); nwcPut_('CONSOLIDATE_GMAIL_TAIL', '[]');
+  NWC.notes.push('Gmail: new mail first from now on; mail from ' + nwcDay_(new Date(cur)) + ' to ' + nwcDay_(new Date(to)) + ' is read later');
+}
+function nwcRunGmailOld_() {
+  var gaps = nwcGetJson_('CONSOLIDATE_GMAIL_GAPS', []);
+  while (gaps.length && !NWC.stop && !nwcOut_()) {
+    var g = gaps[0], done = nwcGmailFrom_(g.from, g.ids, g.to, function (at, ids) {
+      g.from = at; g.ids = ids; nwcPut_('CONSOLIDATE_GMAIL_GAPS', JSON.stringify(gaps));
+    });
+    if (!done) return;
+    gaps.shift(); nwcPut_('CONSOLIDATE_GMAIL_GAPS', JSON.stringify(gaps));
+    NWC.notes.push('Gmail: older mail to ' + nwcDay_(new Date(g.to)) + ' is read');
+  }
+}
+// Did he write in this thread after this message? Then a request in it is settled, or his own reply says what is left.
+function nwcAnsweredLater_(u) {
+  if (!u.threadId) return '';
+  var me = String(Session.getEffectiveUser().getEmail() || '').toLowerCase(), at = Number(u.when), day = '';
+  var t = nwcFetch_('https://gmail.googleapis.com/gmail/v1/users/me/threads/' + encodeURIComponent(u.threadId) + '?format=metadata&metadataHeaders=From&metadataHeaders=Authentication-Results');
+  (t.messages || []).forEach(function (m) {
+    if (Number(m.internalDate) > at && (m.labelIds || []).indexOf('DRAFT') < 0 && nwcOwnMail_(m, nwcSender_(nwcHeader_(m, 'From')), me)) day = nwcDay_(new Date(Number(m.internalDate)));
+  });
+  return day;
+}
 function nwcRunGmail_() {
-  var cur = Number(nwcGet_('CONSOLIDATE_CUR_GMAIL')) || nwcFromStart_().getTime(), tail = nwcGetJson_('CONSOLIDATE_GMAIL_TAIL', []), ids = [];
-  // The cursor is the time of the last message handled; the ids handled at exactly that time are kept, so two messages
-  // that arrived in the same millisecond are neither skipped nor read twice.
-  var advance = function (id, at) {
+  nwcGmailSplit_();
+  nwcGmailFrom_(Number(nwcGet_('CONSOLIDATE_CUR_GMAIL')) || nwcFromStart_().getTime(), nwcGetJson_('CONSOLIDATE_GMAIL_TAIL', []), 0, function (at, ids) {
+    nwcPut_('CONSOLIDATE_CUR_GMAIL', at); nwcPut_('CONSOLIDATE_GMAIL_TAIL', JSON.stringify(ids));
+  });
+}
+// Reads the mail from a time on, oldest first, up to end (0: to the newest), and saves where it is after every message. True when all of
+// it was read. The cursor is the time of the last message handled; the ids handled at exactly that time are kept, so two messages that
+// arrived in the same millisecond are neither skipped nor read twice.
+function nwcGmailFrom_(cur, tail, end, save) {
+  var old = end > 0, ids = [], advance = function (id, at) {
     if (at > cur) { cur = at; tail = [id]; } else if (tail.indexOf(id) < 0) tail.push(id);
-    nwcPut_('CONSOLIDATE_CUR_GMAIL', cur); nwcPut_('CONSOLIDATE_GMAIL_TAIL', JSON.stringify(tail.slice(-50)));
+    save(cur, tail.slice(-50));
   };
   // Too many to list: the listing is narrowed to the oldest ones (before the oldest message listed), so the cursor only moves past
   // mail that was read. A run that cannot narrow it enough reads nothing and says so.
-  var before = 0, list = null;
+  var before = old ? Math.floor(end / 1000) + 1 : 0, list = null, whole = true;
   for (var k = 0; k < 12; k++) {
-    if (nwcOut_()) return;
-    list = nwcGmailList_(Math.floor(cur / 1000), before);
+    if (nwcOut_()) return false;
+    list = nwcGmailList_(Math.floor(cur / 1000), before, old ? NWC_GMAIL_OLD_QUERY : '');
     if (!list.capped || !list.ids.length) break;
+    whole = false;
     var oldest = nwcFetch_('https://gmail.googleapis.com/gmail/v1/users/me/messages/' + encodeURIComponent(list.ids[list.ids.length - 1]) + '?format=minimal');
     var nb = Math.floor(Number(oldest.internalDate) / 1000) + 1;
     if (before && nb >= before) break;
     before = nb;
   }
-  if (!list || list.capped) { NWC.notes.push('Gmail: too many messages to list at once; nothing read this run'); return; }
-  ids = list.ids;
-  ids = ids.filter(function (x) { return tail.indexOf(x) < 0; }); // already handled at the cursor's own time
+  if (!list || list.capped) { NWC.notes.push('Gmail: too many messages to list at once; nothing read this run'); return false; }
+  ids = list.ids.filter(function (x) { return tail.indexOf(x) < 0; }); // already handled at the cursor's own time
   ids.reverse(); // the list is newest first; mail is handled oldest first so the cursor only moves forward
   var me = String(Session.getEffectiveUser().getEmail() || '').toLowerCase();
   for (var i = 0; i < ids.length; i++) {
-    if (NWC.stop || nwcOut_()) break;
+    if (NWC.stop || nwcOut_()) return false;
     var msg = nwcFetch_('https://gmail.googleapis.com/gmail/v1/users/me/messages/' + encodeURIComponent(ids[i]) + '?format=full'), at = Number(msg.internalDate);
-    if (at < cur || (at === cur && tail.indexOf(msg.id) >= 0)) continue;
+    if (at < cur || (at === cur && tail.indexOf(msg.id) >= 0) || (old && at > end)) continue;
+    if (!nwcMail_(msg, at, me, old)) return false;
+    advance(msg.id, at);
+  }
+  return whole;
+}
+// One message: true when all of it was handled (the cursor may go past it), false when the run has to stop first. quiet: old mail, whose
+// newsletters, private mail and digests are passed over without a log row.
+function nwcMail_(msg, at, me, quiet) {
     var from = nwcHeader_(msg, 'From'), subject = nwcHeader_(msg, 'Subject'), sender = nwcSender_(from), domain = sender.indexOf('@') >= 0 ? sender.split('@')[1] : '';
     var own = nwcOwnMail_(msg, sender, me);
     var u = { label: 'email', from_label: 'email', srcKey: 'email', link: 'https://mail.google.com/mail/u/0/#all/' + (msg.threadId || msg.id), idBase: 'gmail:' + msg.id, srcId: 'gmail:' + msg.id, threadId: msg.threadId || '', from: sender, domain: domain,
       agendaMail: nwcAgendaMail_(msg, sender, me), subject: nwcClip_(subject, 120), desc: sender === me ? 'an email he sent' : own ? 'an email he sent from another address of his (a copy came to this inbox)' : 'an email to him (the sender and subject are at the top of the content)', when: new Date(at), own: own,
       openLines: [] };
     var id0 = u.idBase;
-    if (NWC.ids[id0 + ':ignored']) { advance(msg.id, at); continue; }
+    if (NWC.ids[id0 + ':ignored']) return true;
     var mail = nwcMailParts_(msg, from, subject, domain);
     if (mail.blocked || nwcHeader_(msg, 'List-Unsubscribe')) {
+      if (quiet) return true;
       nwcLogRow_(u, null, { kind: 'no_action', quote: mail.blocked ? '' : u.subject, status: 'ignored',
         went: mail.blocked ? 'ignored: private email' : 'ignored: newsletter',
         plan: mail.blocked ? null : { rule: 'List-Unsubscribe header' }, id: id0 + ':ignored' });
-      nwcFlush_(); advance(msg.id, at); continue;
+      nwcFlush_(); return true;
     }
     var auto = own ? '' : nwcAutoMail_(msg, sender, subject, mail.body);
     if (auto === 'calendar' || auto === 'digest') {
+      if (quiet) return true;
       nwcLogRow_(u, null, { kind: 'no_action', quote: u.subject, status: 'ignored',
         went: auto === 'calendar' ? 'ignored: Google Calendar mail (his calendar has it)' : 'ignored: digest', plan: { rule: auto + ' mail' }, id: id0 + ':ignored' });
-      nwcFlush_(); advance(msg.id, at); continue;
+      nwcFlush_(); return true;
     }
     u.automated = auto === 'auto';
     // A cap or failure in the middle of a message leaves the Gmail cursor before that message.
@@ -4155,19 +4250,18 @@ function nwcRunGmail_() {
     var start = resume ? Number(pos[1]) : 0, any = resume && pos[3] === '1';
     u.mailWrites = resume ? Number(pos[2]) || 0 : 0;
     for (var j = start; j < mail.parts.length; j++) {
-      if (NWC.stop || nwcOut_()) return;
+      if (NWC.stop || nwcOut_()) return false;
       nwcUseMailPart_(u, mail, j);
       u.logEmpty = !any && j + 1 === mail.parts.length;
       var prior = NWC.made;
-      if (!nwcHandleUnit_(u)) return;
+      if (!nwcHandleUnit_(u)) return false;
       nwcFlush_();
       if (NWC.ids[id0 + ':ignored']) break;
       any = any || NWC.made > prior;
       u.mailWrites = u.writes;
       if (mail.sig) nwcStateWrite_(key, 'Gmail part progress', [mail.sig, String(j + 1), String(u.writes), any ? '1' : '0']);
     }
-    advance(msg.id, at);
-  }
+    return true;
 }
 
 // ── Source 3: Google Drive ──
@@ -5547,6 +5641,11 @@ function nwcShare_() {
   var now = Date.now(), left = NWC_DEADLINE - now;
   NWC_STEP_DEADLINE = left > 0 ? Math.min(NWC_DEADLINE, now + Math.max(NWC_SHARE_MIN_MS, Math.round(left / 2))) : 0;
 }
+// Dec 22, 2026: part of the day's budget is kept for what is new. Until then the backlog used all of it in the first ten runs or so, and
+// for the rest of the day nothing he wrote was read. Every later run of the day (the trigger is hourly) keeps NWC_NEW_RUN_S seconds, and
+// the older things (the dry-run rows, older Brain Dump days, older mail) stop where that begins.
+var NWC_NEW_RUN_S = 60;
+function nwcKeptForNew_() { return Math.max(0, 23 - Number(nwiFmt_(new Date(), 'HH'))) * NWC_NEW_RUN_S; }
 function nwcRun_(fromTrigger) {
   if (fromTrigger && nwcCfg_('CONSOLIDATE_ENABLED') === 'false') return;
   var lock = LockService.getScriptLock();
@@ -5558,34 +5657,49 @@ function nwcRun_(fromTrigger) {
     if (fromTrigger && !nwcBudgetOk_()) { nwcInboxLog_('', 'skipped: daily time budget (' + nwcCfg_('CONSOLIDATE_BUDGET_MINUTES') + ' minutes used today, voice runs included)'); return; }
     if (!nwcLogId_()) { nwiLog_('consolidator', '', '', '', 'not set up: run setupConsolidator() first'); return; }
     // The smaller of 4.5 minutes and what is left of the day's budget (a run by hand is not held to the day's budget).
-    NWC_DEADLINE = t0 + (fromTrigger ? Math.max(0, Math.min(NWC_RUN_MS, nwcBudgetLeft_() * 1000)) : NWC_RUN_MS);
+    var budget = fromTrigger ? nwcBudgetLeft_() : Infinity;
+    NWC_DEADLINE = t0 + Math.max(0, Math.min(NWC_RUN_MS, budget * 1000));
+    var olderEnd = t0 + Math.max(0, Math.min(NWC_RUN_MS, (budget - nwcKeptForNew_()) * 1000)); // a run by hand keeps nothing back
     nwcLoadLog_(); nwcLoadRules_(); nwcReadLedger_();
     nwcJournalRecover_(); // Dec 13: a Ledger write whose log status was not saved is recorded first
     nwcApplyCorrections_();
-    if (nwcIsLive_()) { nwcShare_(); try { nwcReplay_(); } finally { NWC_STEP_DEADLINE = 0; } }
     console.log('Ready to scan at ' + (Date.now()-t0) + ' ms');
+    // Dec 22, 2026: what is new first, then what is waiting from before. 1: a source step. 2: an older backlog.
     var steps = [['Calendar feedback', nwcAgendaFeedback_], ['Prediction dates', nwcIndexPredictionDates_], ['Brain Dump', nwcRunBrainDump_, 1], ['App entries', nwcAppPredictions_, 1],
       ['Voice memos', nwiConsolidateVoice_, 1], ['Gmail', nwcRunGmail_, 1], ['Drive', nwcRunDrive_, 1],
       ['Fireflies', nwcRunFireflies_, 1], ['Personal sheets', nwcRunSheetInputs_, 1],
       // Check incoming reports before deciding whether there is still a wait.
       ['Due follow-ups', nwcRunFollowups_], ['Prediction review', nwcFillPredictions_]];
+    var older = [['Dry-run rows', function () { if (nwcIsLive_()) nwcReplay_(); }, 2], ['Older Brain Dump days', nwcRunBrainDumpOld_, 2], ['Older mail', nwcRunGmailOld_, 2]];
     // Dec 22, 2026: a step with a backlog (2,214 unseen December Brain Dump lines after go-live) ran until the run's time limit, so the
-    // steps after it never ran. A source step (third value 1) now stops at its share of the time left (nwcShare_) while a step comes
+    // steps after it never ran. A source step (third value 1 or 2) now stops at its share of the time left (nwcShare_) while a step comes
     // after it; the time the later steps leave goes back to the source steps that stopped at their share, in order (second pass).
-    var stopped = [], runStep = function (s, shared, again) {
-      if ((NWC.stop && s[1] !== nwcRunFollowups_) || nwcOut_()) return;
+    // end: when this step has to stop, whatever its share is (0: the run's own limit).
+    var stopped = [], runStep = function (s, shared, again, end) {
+      if ((NWC.stop && s[1] !== nwcRunFollowups_) || nwcOut_() || (end && Date.now() >= end)) return;
       if (shared) nwcShare_();
+      if (end) NWC_STEP_DEADLINE = NWC_STEP_DEADLINE ? Math.min(NWC_STEP_DEADLINE, end) : end;
       var at = Date.now();
       try { s[1](); } catch (e) { if (e.retry || e.cap) NWC.notes.push(e.message); else NWC.notes.push(s[0] + ': ' + e.message); }
       finally {
-        if (shared && NWC_STEP_DEADLINE && Date.now() >= NWC_STEP_DEADLINE && !(NWC_DEADLINE && Date.now() >= NWC_DEADLINE)) stopped.push(s);
+        if (NWC_STEP_DEADLINE && Date.now() >= NWC_STEP_DEADLINE && !(NWC_DEADLINE && Date.now() >= NWC_DEADLINE)) stopped.push(s);
         NWC_STEP_DEADLINE = 0;
       }
       if (Date.now() - at >= 1000) console.log(s[0] + (again ? ' (second pass)' : '') + ': ' + (Date.now() - at) + ' ms');
       try { nwcFlush_(); } catch (e) { NWC.notes.push('log: ' + e.message); }
     };
     steps.forEach(function (s, i) { runStep(s, !!s[2] && i < steps.length - 1, false); });
-    stopped.forEach(function (s) { runStep(s, false, true); });
+    // The second pass of the new things leaves a third of the time for the older ones, when they may run; what the older ones leave goes
+    // to the new things again (third pass).
+    var again = stopped, now = Date.now(), left = NWC_DEADLINE - now; stopped = [];
+    again.forEach(function (s) { runStep(s, false, true, olderEnd > now && left > 0 ? now + Math.round(left * 2 / 3) : 0); });
+    var third = stopped; stopped = [];
+    if (Date.now() < olderEnd) {
+      older.forEach(function (s, i) { runStep(s, i < older.length - 1, false, olderEnd); });
+      var rest = stopped; stopped = [];
+      rest.forEach(function (s) { runStep(s, false, true, olderEnd); });
+    } else if (olderEnd < NWC_DEADLINE) NWC.notes.push('older mail, Brain Dump days and dry-run rows wait: the rest of today\'s run time is kept for what is new');
+    third.forEach(function (s) { runStep(s, false, true); });
     if (nwcOut_()) NWC.notes.unshift('stopped at the time limit; the next run carries on from the cursors');
     nwcFlush_();
     // Dec 2: its Brain Dump lines go into the Brain Dump now (BdSend.gs), not when a device opens the app.
