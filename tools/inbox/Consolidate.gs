@@ -145,7 +145,7 @@ var NWC_PIECE = 5000;   // the most of one paragraph in one model call (under NW
 function nwcQuoteWords_(q, n) { var w = String(q || '').replace(/\s+/g, ' ').trim().split(' '); return w.length > n ? w.slice(0, n).join(' ') + '…' : w.join(' '); }
 function nwcFromStart_() {
   var from = nwcCfg_('CONSOLIDATE_FROM');
-  try { return Utilities.parseDate(from + ' 00:00:00', nwiTz_(), 'yyyy-MM-dd HH:mm:ss'); } catch (e) { return new Date(Date.parse(from + 'T00:00:00Z')); }
+  try { return Utilities.parseDate(from + ' 00:00:00', nwiTz_(from), 'yyyy-MM-dd HH:mm:ss'); } catch (e) { return new Date(Date.parse(from + 'T00:00:00Z')); }
 }
 // How alike two short texts are: shared words / the fewer words (stop words left out).
 var NWC_STOP = { the: 1, a: 1, an: 1, to: 1, of: 1, and: 1, for: 1, with: 1, on: 1, in: 1, at: 1, my: 1, me: 1, i: 1, is: 1, it: 1, task: 1, from: 1, about: 1 };
@@ -701,7 +701,7 @@ var NWC_RULES = [
   '- challenge: a difficulty, obstacle or struggle he experienced, including one he overcame. It need not be a mistake. A separate went_wrong requires actual evidence of something going wrong. A struggle can also be a win and a joy.',
   '- worry: his concrete concern or fear, even inside a longer note or a win. Copy his words. If it concerns how something will go, also emit a prediction. A concern by itself does not create a task.',
   'Kinds:',
-  '- task: a new thing he needs or promised to do. "title" (the Parent_Task, a plain short name), "steps" (1 to 5, each "action" a small physical action, "minutes" only if stated or obvious, "waiting" only if a wait is named). "deadline" (YYYY-MM-DD) and "deadline_quote" (the words that state it) ONLY if the source states one; never invent a date. "domain" and "priority" only from the allowed lists given. If it clearly matches an open Ledger task, put that task\'s exact Parent_Task in "match_tasks" (never make a duplicate: the Rules tab says so). If two open tasks could match, list both.',
+  '- task: a new thing he needs or promised to do. "title" (the Parent_Task, a plain short name), "steps" (1 to 5, each "action" one small step; "first": the first physical movement that starts it, under 12 words, starting with a verb and different from "action", for example "Pick up the teacups"; "minutes": hands-on minutes, your best guess when he does not say; "waiting" only if a wait is named). Small chores he lists together (the same room, errand or person) are ONE task with a step for each, never a task for each. "deadline" (YYYY-MM-DD) and "deadline_quote" (the words that state it) ONLY if the source states one; never invent a date. "domain" and "priority" only from the allowed lists given. If it clearly matches an open Ledger task, put that task\'s exact Parent_Task in "match_tasks" (never make a duplicate: the Rules tab says so). If two open tasks could match, list both.',
   '- task_update: news about an existing open task (a date moved, a reply came). "match_tasks" names it; "summary" is the news in one line. "step_hint": the words of the step it is about, if the task has more than one step.',
   '- done: an existing task was finished. It does not need the word "done": evidence counts (for example he pastes the conversation he said he would copy). Name the Ledger task in "match_tasks" and/or the Brain Dump task: line(s) it finishes in "task_lines" (ids from the list given). "step_hint": the words of the one step finished, whenever the task has more than one step (done or open). The quote comes from the evidence.',
   '- win: ANYTHING positive in the source: something done, handled well, a good moment, a smart workaround, progress, relief. File it whether or not he calls it a win, and also when he does. "what" is his words.',
@@ -732,7 +732,7 @@ var NWC_ITEM_PROPS = {
   about: { type:'STRING', enum:['me','shared','other','uncertain'], nullable:true },
   kind: { type: 'STRING', enum: NWC_KINDS }, confidence: { type: 'NUMBER' }, quote: { type: 'STRING' }, summary: { type: 'STRING' }, is_work: { type: 'BOOLEAN' },
   title: { type: 'STRING', nullable: true },
-  steps: { type: 'ARRAY', items: { type: 'OBJECT', properties: { action: { type: 'STRING' }, minutes: { type: 'INTEGER', nullable: true }, waiting: { type: 'STRING', nullable: true } }, required: ['action'] } },
+  steps: { type: 'ARRAY', items: { type: 'OBJECT', properties: { action: { type: 'STRING' }, first: { type: 'STRING', nullable: true }, minutes: { type: 'INTEGER', nullable: true }, waiting: { type: 'STRING', nullable: true } }, required: ['action'] } },
   deadline: { type: 'STRING', nullable: true }, deadline_quote: { type: 'STRING', nullable: true }, domain: { type: 'STRING', nullable: true }, priority: { type: 'STRING', nullable: true },
   match_tasks: { type: 'ARRAY', items: { type: 'STRING' } }, step_hint: { type: 'STRING', nullable: true }, task_lines: { type: 'ARRAY', items: { type: 'STRING' } },
   what: { type: 'STRING', nullable: true }, who: { type: 'ARRAY', items: { type: 'STRING' } }, did: { type: 'STRING', nullable: true }, label: { type: 'STRING', nullable: true },
@@ -755,7 +755,16 @@ function nwcGeminiUrl_() {
   return 'https://' + host + '/v1/projects/' + encodeURIComponent(nwiCfg_('GCP_PROJECT')) + '/locations/' + encodeURIComponent(region) + '/publishers/google/models/' + encodeURIComponent(model) + ':generateContent';
 }
 // One model call, counted against the day's cap. Throws { retry } when the model is busy (the unit is read again next run).
+// Dec 22, 2026: an answer that is cut off or not JSON is asked for once more, with room for a longer answer. If that one cannot be read
+// either it throws { garbled }: only that piece is left for him to look at, and the run goes on (one such answer had stopped whole runs).
 function nwcCall_(parts, system, schema) {
+  var first = nwcAsk_(parts, system, schema, 8192, 0);
+  if (first.ok) return first.value;
+  var again = nwcAsk_(parts, system, schema, 32768, 0.3);
+  if (again.ok) return again.value;
+  var g = new Error('Gemini\'s answer could not be read (twice)'); g.garbled = true; throw g;
+}
+function nwcAsk_(parts, system, schema, room, temperature) {
   // No new model call once the run's time is up (Nov 30, 2026: a call could start after a slow fetch had used the last of it).
   if (nwcOut_()) { var o = new Error('time limit reached; carried on next run'); o.retry = true; throw o; }
   var day = nwcDay_(new Date()), calls = nwcGetJson_('CONSOLIDATE_CALLS', {});
@@ -765,15 +774,15 @@ function nwcCall_(parts, system, schema) {
   var r = UrlFetchApp.fetch(nwcGeminiUrl_(), {
     method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() },
     payload: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: parts }],
-      generationConfig: { temperature: 0, responseMimeType: 'application/json', responseSchema: schema, maxOutputTokens: 8192 } })
+      generationConfig: { temperature: temperature, responseMimeType: 'application/json', responseSchema: schema, maxOutputTokens: room } })
   });
   var code = r.getResponseCode();
   if (code === 429 || code >= 500) { var b = new Error('Gemini busy (' + code + '); tried again next run'); b.retry = true; throw b; }
   if (code >= 300) { var f = new Error('Gemini ' + code + ': ' + r.getContentText().slice(0, 200)); f.retry = true; throw f; }
   var d = JSON.parse(r.getContentText()), cand = d.candidates && d.candidates[0];
   var text = ((cand && cand.content && cand.content.parts) || []).map(function (p) { return p.text || ''; }).join('');
-  if (!text) { var n = new Error('Gemini gave no answer'); n.retry = true; throw n; }
-  try { return JSON.parse(text); } catch (x) { var j = new Error('Gemini\'s answer was not JSON'); j.retry = true; throw j; }
+  if (!text && !(cand && cand.finishReason === 'MAX_TOKENS')) { var n = new Error('Gemini gave no answer'); n.retry = true; throw n; }
+  try { return { ok: true, value: JSON.parse(text) }; } catch (x) { return { ok: false }; }
 }
 function nwcContext_() {
   if (!NWC.ctx) { try { NWC.ctx = nwiSortContext_(new Date(), '', nwcFsGet_); } catch (e) { NWC.ctx = { practices: [], waiting: [], tags: [], names: NWI_JOY_WHO.slice() }; } }
@@ -897,7 +906,7 @@ function nwcNormItem_(raw) {
   it.quote = str(raw.quote).trim(); it.summary = nwcClip_(raw.summary, 300); it.is_work = raw.is_work === true;
   it.title = nwcClip_(raw.title, 120); it.deadline = str(raw.deadline).trim(); it.deadline_quote = str(raw.deadline_quote).trim();
   it.domain = str(raw.domain).trim(); it.priority = str(raw.priority).trim();
-  it.steps = (Array.isArray(raw.steps) ? raw.steps : []).slice(0, 5).map(function (s) { return { action: nwcClip_(s && s.action, 200), minutes: s && Number(s.minutes) > 0 ? Math.round(Number(s.minutes)) : null, waiting: nwcClip_(s && s.waiting, 120) }; }).filter(function (s) { return s.action; });
+  it.steps = (Array.isArray(raw.steps) ? raw.steps : []).slice(0, 5).map(function (s) { return { action: nwcClip_(s && s.action, 200), first: nwcClip_(s && s.first, 120), minutes: s && Number(s.minutes) > 0 ? Math.round(Number(s.minutes)) : null, waiting: nwcClip_(s && s.waiting, 120) }; }).filter(function (s) { return s.action; });
   it.match_tasks = arr(raw.match_tasks); it.step_hint = str(raw.step_hint).trim(); it.task_lines = arr(raw.task_lines);
   it.what = nwcClip_(raw.what, 1500); it.who = nwiSortNames_(raw.who); it.did = nwcClip_(raw.did, 600); it.label = nwcClip_(raw.label, 60);
   it.prediction = str(raw.prediction).trim().slice(0, 1500); it.before = nwiSortScore_(raw.before); it.tags = nwiSortNames_(raw.tags).slice(0, 2);
@@ -1524,7 +1533,7 @@ function nwcAgendaSave_(u, it, slot, live) {
     return nwcAgendaIssue_('The Calendar plan changed since the preview. Nothing was added.');
   if (seen[a.source] && seen[a.source] !== a.id) return nwcAgendaIssue_('This source has another Calendar plan.');
   if (seen[a.id] && !live) return nwcAgendaIssue_('Already in this Calendar preview.', true);
-  var when = nwcStamp_(slot.start) + ' ' + nwiTz_(), label = a.kind + ' on Calendar for ' + when;
+  var when = nwcStamp_(slot.start) + ' ' + nwiTz_(slot.start), label = a.kind + ' on Calendar for ' + when;
   var ev, conflict, failure, posted = false;
   try {
     ev = nwcAgendaRead_(a.id);
@@ -2131,7 +2140,7 @@ function nwcFollowupPlan_(u,it,live,mode) {
   if (!a) return {status:'check', went:'', note:'Check who should follow up and when'};
   if (mode === 'replay' && JSON.stringify(NWC.replayPlan.where.followup) !== JSON.stringify(a))
     return {status:'check', went:'', note:'Follow-up changed since preview'};
-  var label = 'Follow-up due ' + a.due + ' · ' + nwcStamp_(new Date(a.due)) + ' ' + nwiTz_() +
+  var label = 'Follow-up due ' + a.due + ' · ' + nwcStamp_(new Date(a.due)) + ' ' + nwiTz_(new Date(a.due)) +
     (a.defaultTime ? ' (time guessed)' : '') + (a.conditional ? ' · check for a reply first' : '') +
     (a.draft && nwcCfg_('CONSOLIDATE_DRAFTS') === 'true' ? ' · prepare a draft only' : '');
   // A straightforward request to be reminded does not depend on a reply.
@@ -2372,12 +2381,20 @@ function nwcTask_(u, it, live) {
   var home = into ? '' : nwcHomeBucket_(L, dom, nwcIsWork_(u, it), title);
   if (tmpl) { pri = tmpl.Priority_Labels || pri; dom = tmpl.Domain || dom; deadline = ''; }
   var steps = !suggestion && it.steps.length ? it.steps : [{ action: title, minutes: null, waiting: '' }];
+  // Dec 22, 2026: the first movement of each step, and minutes he did not say are marked as a guess (~10 mins), so he can fix them.
+  var move = function (s) { return s.first && nwcNorm_(s.first) !== nwcNorm_(s.action) ? s.first : ''; };
+  var mins = function (s) {
+    if (!s.minutes) return '';
+    if (!st.minsWord) return s.minutes;
+    return (new RegExp('(^|[^\\d.])' + s.minutes + '\\s*(?:-\\s*)?m(?:in|\\b)', 'i').test(u.text) ? '' : '~') + s.minutes + ' mins';
+  };
   var cols = { Parent_Task: 1, Step_Num: 1, Step_Action: 1 };
   var rows = steps.map(function (s, i) {
-    var r = { Parent_Task: title, Step_Num: nwcStepValue_(st, from + i + 1), Step_Action: s.action, Hands_On_Mins: s.minutes ? (st.minsWord ? s.minutes + ' mins' : s.minutes) : '', Waiting_Time: s.waiting,
+    var r = { Parent_Task: title, Step_Num: nwcStepValue_(st, from + i + 1), Step_Action: s.action, Hands_On_Mins: mins(s), Waiting_Time: s.waiting,
       Deadline: deadline, Domain: dom, Priority_Labels: pri, Bucket: tmpl && tmpl.Bucket ? tmpl.Bucket : home };
     if (ai) { r.AI_Queue = ai; r.__ai = true; }
-    if (i === 0) { if (!into) r.First_Physical_Step = s.action; r.Comments = suggestion ? suggestion.comment : nwcCommentLine_(u, it.quote, it); }
+    if (!into) r.First_Physical_Step = move(s) || (i === 0 ? s.action : '');
+    if (i === 0) { r.Comments = suggestion ? suggestion.comment : nwcCommentLine_(u, it.quote, it); }
     return r;
   });
   var skipped = {};
@@ -2573,7 +2590,13 @@ function nwcDupKind_(entries, quote) {
   return kind;
 }
 function nwcSeenBefore_(entries, quote) { return nwcDupKind_(entries, quote) === 'exact'; }
-function nwcFuzzyCheck_(what) { return { status: 'check', went: '', note: 'Nikhil\'s World has nearly the same words as ' + what + ' (not exactly); nothing filed, nothing skipped: look at both' }; }
+// Dec 22, 2026: the app writes a "wrong:", "joy:" or "predict:" line for its own entry. Nearly the same words there are that entry (they
+// were held for him to check). `tag` is how such a line starts; any other near match is still his to look at.
+function nwcFuzzyCheck_(what, u, tag) {
+  var line = String((u && u.text) || '').trim();
+  if (u && u.own && tag && tag.test(line) && NWC_BD_STAMP.test(line) && !/[\n\r]/.test(line)) return { status: 'ignored', went: 'already filed', note: 'the app wrote this line, and has ' + what };
+  return { status: 'check', went: '', note: 'Nikhil\'s World has nearly the same words as ' + what + ' (not exactly); nothing filed, nothing skipped: look at both' };
+}
 function nwcSameWords_(a, b) {
   var x = {}, y = {}, c = 0;
   a.split(' ').forEach(function (w) { x[w] = 1; }); b.split(' ').forEach(function (w) { y[w] = 1; });
@@ -2774,6 +2797,8 @@ function nwcRemoveFacet_(hit, w, at) {
 function nwcWorry_(u, it, live, mode) {
   var quote = nwcSourceSpan_(u.text, it.quote), raw = String(u.text || '').trim();
   var tagged = !!u.taggedWorry || /^(?:\w+:\s*)*worry:/i.test(raw);
+  // Dec 22, 2026: before any check. A worry he typed in the app is there already, also when it is about work (four of them were held).
+  if (tagged && (u.appOrigin || (u.own && NWC_BD_STAMP.test(raw)))) return { status: 'ignored', went: 'already filed', note: 'this worry came from the app' };
   if (!quote || u.ambiguousQuote || nwcPrivateLine_(u.text) || nwcIsWork_(u, it) ||
       (mode !== 'corrected' && !it.suggested && (!u.own || nwiPredReported_(u.text, quote))))
     return { status: 'check', went: '', note: 'check the concern and whose words these are' };
@@ -2786,7 +2811,6 @@ function nwcWorry_(u, it, live, mode) {
   var same = function (c) {
     return c && (c.id === id || c.day === day && /(^|\s)worry:/.test(c.tag) && (nwcNorm_(c.text) === nwcNorm_(quote) || !!body && nwcNorm_(c.text) === nwcNorm_(body)));
   };
-  if (tagged && u.appOrigin) return { status: 'ignored', went: 'already filed', note: 'this worry came from the app' };
   if (((nwcFsGet_(key) || {}).entries || []).some(same))
     return { status: 'ignored', went: 'already filed', note: 'this worry is in Brain Dump' };
   var docId = /^bd:([\w-]+)$/.exec(u.srcId || ''), stamped = NWC_BD_STAMP.test(raw) || /\((?:voice|consolidator), \d{1,2}:\d{2} [AP]M/i.test(raw);
@@ -2847,7 +2871,7 @@ function nwcApp_(u, it, live) {
     });
     if (!twins.length && !originEntry) twins = existing.filter(function (e) { return e && !e.deleted && nwcSeenBefore_([e], quote); });
     if (twins.length > 1 || (!twins.length && (originEntry || nwcDupKind_(existing, quote) === 'fuzzy')))
-      return nwcFuzzyCheck_('a joy, challenge or win already there');
+      return nwcFuzzyCheck_('a joy, challenge or win already there', u, /^(?:joy|win|wins|challenge):/i);
     if (twins.length && nwcMomentLabels_(twins[0]).indexOf(kind) >= 0)
       return { status: 'ignored', went: 'already filed', note: 'this moment already has that label' };
     // A message can report a personal success. It cannot turn a sender's own
@@ -2869,7 +2893,7 @@ function nwcApp_(u, it, live) {
     if (it.suggested) it.did = nwcSourceSpan_(it.quote, it.did);
     var wdup = nwcDupKind_(((nwcFsGet_(key) || {}).entries) || [], it.quote);
     if (wdup === 'exact') return { status: 'ignored', went: 'already filed', note: 'Nikhil\'s World already has these words as a Went wrong entry' };
-    if (wdup === 'fuzzy') return nwcFuzzyCheck_('a Went wrong entry');
+    if (wdup === 'fuzzy') return nwcFuzzyCheck_('a Went wrong entry', u, /^wrong:/i);
     var wid = nwcFsItemId_('w_', nwcItemId_(u, it));
     entry = { id: wid, at: atIso, time: time, what: what, did: it.did, who: it.who, part: '', source: u.srcKey, consolidator: src, device: NWC_DEVICE, u: now };
     if (withCap) { capLine = cap('wrong:', what + (it.did ? ' · did: ' + it.did : '') + (it.who.length ? ' · with: ' + it.who.join(', ') : ''), wid); entry.bd = capLine.id; }
@@ -2917,7 +2941,7 @@ function nwcApp_(u, it, live) {
       return id.indexOf(markerKey) >= 0 && id.indexOf(markerKey + dayIso + ':') < 0 &&
         id.indexOf(':prediction:') >= 0 && /^(filed|corrected)$/.test(NWC.ids[id].Status);
     }))) return { status: 'check', went: '', note: 'This capture was edited after a prediction was filed. Check whether this is a different fear.' };
-    if (pk.indexOf('exact') < 0 && pk.indexOf('fuzzy') >= 0) return nwcFuzzyCheck_('a prediction already there');
+    if (pk.indexOf('exact') < 0 && pk.indexOf('fuzzy') >= 0) return nwcFuzzyCheck_('a prediction already there', u, /^(?:edit:\s*)?predict(?:ion)?:/i);
     if (pk.indexOf('exact') >= 0) return { status: 'ignored', went: 'already filed', note: 'the same prediction is already in Nikhil\'s World (the app, a voice memo or an earlier run)' };
     if (it.label && !it.suggested) entry.note = 'His label: ' + it.label;
     if (withCap) { capLine = cap('predict:', nwiPredLine_(entry), pid); entry.bd = capLine.id; }
@@ -3270,6 +3294,11 @@ function nwcHandleUnit_(u) {
   catch (e) {
     if (e.cap) { NWC.stop = true; NWC.notes.push('stopped: daily model cap reached'); return false; }
     if (e.retry) { NWC.stop = true; NWC.notes.push('stopped: ' + e.message); return false; }
+    if (e.garbled) {
+      nwcLogRow_(u, null, { kind: 'note', quote: nwcClip_(u.text, 300), status: 'check', went: '', note: 'check: this part could not be read (twice). Read it yourself, or paste it in the Brain Dump again.', id: u.idBase + ':unread' });
+      NWC.notes.push('one part could not be read; it is in the check list');
+      return true;
+    }
     throw e;
   }
   var items = (Array.isArray(raw && raw.items) ? raw.items : []).map(nwcNormItem_);
@@ -3363,7 +3392,7 @@ function nwcSeen_(list) {
 function nwcBdWhen_(day, text) { // the day heading and the stamp at the end of the line ("(from Nikhil's World, 1:18 PM)")
   var m = /\((?:from Nikhil's World|voice|consolidator), (\d{1,2}):(\d{2}) ([AP]M)/i.exec(text), hh = 12, mm = 0;
   if (m) { hh = Number(m[1]) % 12 + (/PM/i.test(m[3]) ? 12 : 0); mm = Number(m[2]); }
-  try { return Utilities.parseDate(day + ' ' + ('0' + hh).slice(-2) + ':' + ('0' + mm).slice(-2) + ':00', nwiTz_(), 'yyyy-MM-dd HH:mm:ss'); } catch (e) { return new Date(); }
+  try { return Utilities.parseDate(day + ' ' + ('0' + hh).slice(-2) + ':' + ('0' + mm).slice(-2) + ':00', nwiTz_(day), 'yyyy-MM-dd HH:mm:ss'); } catch (e) { return new Date(); }
 }
 var NWC_PASTE_RE = /^(?:(?:note|life|work|class|geog|stagecraft):\s*)*paste:\s*(\d[\d,]*) lines?,\s*([\d,]+) characters?,\s*starts '[\s\S]*'.*\(from Nikhil's World, (\d{1,2}:\d{2} [AP]M)[^)]*\)\s*$/i;
 function nwcDocByName_(name) {
@@ -3544,7 +3573,7 @@ function nwcOtherChatUnits_(doc, paras, emit) {
         var bits = turn.time.split(':'), h = +bits[0], m = +bits[1];
         if (m < 60 && (turn.ap ? h > 0 && h <= 12 : h < 24)) {
           if (turn.ap) h = h % 12 + (/p/i.test(turn.ap) ? 12 : 0);
-          when = Utilities.parseDate(sourceDay + ' ' + ('0'+h).slice(-2) + ':' + bits[1] + ':00', nwiTz_(), 'yyyy-MM-dd HH:mm:ss');
+          when = Utilities.parseDate(sourceDay + ' ' + ('0'+h).slice(-2) + ':' + bits[1] + ':00', nwiTz_(sourceDay), 'yyyy-MM-dd HH:mm:ss');
           timed = true;
         }
       }
@@ -3970,7 +3999,7 @@ function nwcBdDoc_(doc, scan, part) {
 }
 function nwcBdUnit_(group, openLines, link) {
   var last = group[group.length - 1], whens = group.map(function (p) {
-    if (p.duetAt) { try { return Utilities.parseDate(p.day + ' ' + ('0' + p.duetAt.hh).slice(-2) + ':' + ('0' + p.duetAt.mm).slice(-2) + ':00', nwiTz_(), 'yyyy-MM-dd HH:mm:ss'); } catch (e) { /* the day's noon */ } }
+    if (p.duetAt) { try { return Utilities.parseDate(p.day + ' ' + ('0' + p.duetAt.hh).slice(-2) + ':' + ('0' + p.duetAt.mm).slice(-2) + ':00', nwiTz_(p.day), 'yyyy-MM-dd HH:mm:ss'); } catch (e) { /* the day's noon */ } }
     return nwcBdWhen_(p.day, p.stamp || p.text);
   });
   var duetOnly = group.every(function (p) { return p.duetAt; }), someDuet = !duetOnly && group.some(function (p) { return p.duetAt; });
@@ -4268,7 +4297,7 @@ function nwcMail_(msg, at, me, quiet) {
 // Google Docs, text files and PDFs he owns or that are shared with him, in any folder. The first pass is a baseline (the paragraph
 // hashes of every file are recorded and nothing is filed); after that only paragraphs that are new or changed are read. Files this
 // project writes (transcript docs, the Brain Dumps, the Ledger, the log sheets, "Nikhil's World Backups", Fireflies, the Voice Inbox)
-// are skipped, and so are audio, images and video (voice memos have their own pipeline). A Google Sheet is logged as "sheet changed".
+// and Recly's folder (Dec 22, 2026: it saves its own transcript next to each recording, and those words are already filed) are skipped, and so are audio, images and video (voice memos have their own pipeline). A Google Sheet is logged as "sheet changed".
 var NWC_MIME_DOC = 'application/vnd.google-apps.document', NWC_MIME_SHEET = 'application/vnd.google-apps.spreadsheet';
 // Keep excluding both existing mirror folders even if the private property is empty.
 // Their full SHA-256 hashes let us match Drive parents without publishing folder IDs.
@@ -4276,7 +4305,7 @@ var NWC_MIRROR_FOLDER_HASHES = [
   '0d7d68e3cb9df206ece2fdf62eecf2b0606294d92fd321c9a3818bc504d0b83e',
   'fe916868905610feab193ef33efa8875f7f321928480127f53a946e8db02210b'
 ];
-var NWC_SKIP_NAME = /^(NW Live Mirror INDEX\.txt$|NW Chunk [a-zA-Z0-9_-]{43}\.txt$|NW Record — |NW Bridge — Test$|NW Inbox|NW Consolidator|Brain Dump|Nikhil's World|⚡ Universal Spark Ledger|Fireflies Transcript)/i;
+var NWC_SKIP_NAME = /^(NW Live Mirror INDEX\.txt$|NW Chunk [a-zA-Z0-9_-]{43}\.txt$|NW Record — |NW Bridge — Test$|NW Inbox|NW Consolidator|\d{8}T\d{6}Z_|Transcripts? of Voice Recording|Brain Dump|Nikhil's World|⚡ Universal Spark Ledger|Fireflies Transcript)/i;
 var NWC_SKIP_FOLDERS = ['nw inbox prediction backups', "nikhil's world backups", 'fireflies meetings', "nikhil's world voice inbox"];
 function nwcOwnIds_() {
   var o = {}; o[nwcLedgerId_()] = 1; if (nwcLogId_()) o[nwcLogId_()] = 1;
@@ -4537,9 +4566,9 @@ function nwcAppPredictions_() {
 function nwcDriveSkip_(f, own, extraMirrors) {
   var name = f.getName();
   if (own[f.getId()] || NWC_SKIP_NAME.test(name) || nwiSortHash_(f.getId()) === NWC_LEDGER_HASH) return 'this project\'s own file';
-  var folders = nwcFolders_(f), voice = nwiProp_('VOICE_INBOX_FOLDER_ID'), ff = nwiProp_('FIREFLIES_FOLDER_ID');
+  var folders = nwcFolders_(f), voice = nwiProp_('VOICE_INBOX_FOLDER_ID'), ff = nwiProp_('FIREFLIES_FOLDER_ID'), recly = nwiProp_('RECLY_ROOT_FOLDER_ID');
   if (folders.some(function (x) {
-    return NWC_SKIP_FOLDERS.indexOf(String(x.name).toLowerCase()) >= 0 || x.id === voice || x.id === ff ||
+    return NWC_SKIP_FOLDERS.indexOf(String(x.name).toLowerCase()) >= 0 || x.id === voice || x.id === ff || (recly && x.id === recly) ||
       extraMirrors.indexOf(x.id) >= 0 || NWC_MIRROR_FOLDER_HASHES.indexOf(nwiSortHash_(x.id)) >= 0;
   })) return 'a folder this project writes';
   return '';
@@ -4655,7 +4684,11 @@ function nwcDriveFile_(d, doneAt, link) {
     nwcStateWrite_(d.id, d.name, pdf ? [nwcPdfSig_(d)] : nwcDriveParas_(d).map(function (t) { return nwcHash_(t); }));
     return true;
   }
-  var paras = pdf ? nwcPdfParas_(d) : nwcDriveParas_(d), fileWork = nwcWorkText_(d.name + '\n' + paras.join('\n')), seen = nwcSeen_(pdf ? st.list.filter(function (h) { return !/^pdf/.test(h); }) : st.list), fresh = paras.filter(function (t) { return !seen.map[nwcHash_(t)]; });
+  var paras = pdf ? nwcPdfParas_(d) : nwcDriveParas_(d), fileWork = nwcWorkText_(d.name + '\n' + paras.join('\n')), seen = nwcSeen_(pdf ? st.list.filter(function (h) { return !/^pdf/.test(h); }) : st.list), fresh = paras.filter(function (t) {
+    if (seen.map[nwcHash_(t)]) return false;
+    if (typeof nwiMemoWords_ !== 'function' || !nwiMemoWords_(t, NWC.memoWords || (NWC.memoWords = nwiBigJson_('VOICE_WORDS', [])))) return true;
+    seen.add(nwcHash_(t)); return false; // Dec 22, 2026: the transcript of a memo that is already filed, saved in another file
+  });
   if (nwcPrivateLine_(d.name + '\n' + paras.join('\n'))) return true;
   var unsafeFile = NWC_INJECT_RE.test(d.name + '\n' + paras.join('\n'));
   var chunks = [], cur = [], size = 0;

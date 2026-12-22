@@ -36,6 +36,8 @@
 //     address is his, digests and Calendar mail skip the model, a stranger's words are not his, a question asked in a chat is not a task
 // 26. dec22-new-first-test.js — Dec 22 build (NW Inbox): today's Brain Dump lines and new mail are read before the older ones, run time is
 //     kept for every later run of the day, a request in old mail whose date has passed is not a task
+// 27. dec22-repeats-test.js — Dec 22 build (NW Inbox): one recording is filed once (Recly's own transcripts, a copy by hand or in another
+//     format), an answer that is cut off does not stop a run, the zone of the day read, the walk through old folders once an hour
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
 //                             in the Brain Dump are not written twice, the app writes to the newest part ("… part 2"), the waiting words
 // 20. babel-split-test.js — no Babel script past 500,000 characters; the second Practice part has no object-rest pattern
@@ -87,6 +89,7 @@ const steps = [
   ['Dec 22 build: run time for new lines, mail and files (NW Inbox)', ['dec22-inbox-test.js']],
   ['Dec 22 build: new Ledger rows at the end, his own mail, digests, questions to an AI (NW Inbox)', ['dec22-mail-ledger-test.js']],
   ['Dec 22 build: what is new comes first (NW Inbox)', ['dec22-new-first-test.js']],
+  ['Dec 22 build: no repeats, answers cut off, time zone by date (NW Inbox)', ['dec22-repeats-test.js']],
   ['additional voice categories', ['voice-facets-test.js']],
   ['optional personal inputs', ['personal-inputs-test.js']],
   ['speaker attribution and actions', ['attribution-test.js']],

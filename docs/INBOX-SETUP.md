@@ -27,7 +27,7 @@ Project Settings → **Script Properties** → **Add script property**. Names mu
 | `FIREFLIES_API_KEY` | For Fireflies | Make it in Fireflies: **Settings → Developer Settings → API key**. Copy it straight into this box. Never paste it in a chat or the repo. |
 | `FIREFLIES_DOC_NAME` | Optional | Name template for new Fireflies docs. `{date}` = meeting date `YYYY-MM-DD`, `{context}` = "Session with Dr. Shobha" or the Fireflies title. Default: `Fireflies Transcript {date} {context}`. To change it, edit this value; it only affects docs made afterwards. Old docs are never renamed. |
 | `TIME_ZONE` | Optional | Default `America/Anchorage`. Used when `TZ_SCHEDULE` is not set or has no entry yet. |
-| `TZ_SCHEDULE` | Optional | Time zone by date, e.g. `[{"from":"2026-12-16","tz":"Asia/Kolkata"},{"from":"2027-03-06","tz":"America/Anchorage"}]`. The latest entry whose date is not after today is used, so nothing needs changing by hand on the day. |
+| `TZ_SCHEDULE` | Optional | Time zone by date, e.g. `[{"from":"2026-12-16","tz":"Asia/Kolkata"},{"from":"2027-03-06","tz":"America/Anchorage"}]`. The latest entry whose date is not after today is used, and a line, memo or mail from another day gets the zone of its own day (Dec 22, 2026), so nothing needs changing by hand on the day. |
 | `VERTEX_MODEL` | Optional | Default `gemini-2.5-flash` (Flash tier, takes audio). Newer Flash ids (for example `gemini-3.5-flash`) can be put here. |
 | `VERTEX_REGION` | Optional | Default `us-central1`. `global` also works. |
 | `GCP_PROJECT` | Optional | Use the project selected in step 2. Keep the existing value on upgrades. |
@@ -999,6 +999,20 @@ replies are his. A pasted chat headed `<Weekday>, <Mon> <d>, <yyyy>, Claude chat
 - What is new comes first: with a backlog, today's and yesterday's Brain Dump lines and new mail are read at the start of every run, then
   the dry-run rows, older days and older mail in the order they came. Before this the oldest came first (Gmail stood at Nov 5), so a line
   written today waited behind about 1,500 older ones.
+- A task has the first physical movement of each step, and minutes you did not say are a guess, marked `~10 mins`. Small chores listed
+  together are one task with a step for each.
+- An answer from Gemini that is cut off is asked for once more. If that one cannot be read either, that part is one row in the check list
+  and the run goes on (one such answer used to stop the whole run).
+
+**One recording, filed once (Dec 22, 2026).** Each memo is transcribed and sorted once, by its file. These copies are left out too:
+- the same file saved by hand and through Recly (same checksum; `VOICE_PRINTS`): the second is marked "already transcribed";
+- the same memo in another file or format: its words are compared with the last 120 memos of 25 words or more (`VOICE_WORDS` keeps
+  numbers, never words). It is transcribed, and its line says "not sorted again: the same words as the memo of …";
+- Recly's own transcript next to each recording (`….transcript.txt`): Recly's folder is skipped, and so are its files anywhere else;
+- the transcript of a filed memo pasted into another Doc: that paragraph is skipped, the rest of the Doc is read.
+
+**Voice runs take less time (Dec 22, 2026).** New recordings are looked for in every run. The walk through every older Recly folder, for a
+recording that uploads days late, runs once an hour instead of every 15 minutes; it had used most of Google's 90 minutes a day.
 
 **Predictions keep evolving.** An outcome for a prediction that already has one is a later update (`updates` on the entry, see
 `docs/DATA-FORMAT.md`): what happened since, his fear now, each consequence with how bad it was, and his explicit corrections. Every

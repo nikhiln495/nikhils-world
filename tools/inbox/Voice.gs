@@ -219,6 +219,7 @@ function nwiListAudio_(inbox) {
   }
   return out;
 }
+var NWI_RECLY_WALK_MS = 55 * 60000;
 // Recly owns these folders. Scan recursively, process only new settled audio,
 // and leave originals in place so the phone app can still find them.
 function nwiListReclyAudio_() {
@@ -282,13 +283,15 @@ function nwiListReclyAudio_() {
         }
       }
     });
-    recent.sort(function (a,b) { return b.name.localeCompare(a.name); }).slice(0,6).forEach(function (x) {
+    recent.sort(function (a,b) { return b.name.localeCompare(a.name); }).slice(0,20).forEach(function (x) {
       if (Date.now() < extra) visit(x.id,true);
     });
   } catch (e) { nwiLog_('Recly','','','','recent folder scan skipped. Normal scan continues.'); }
   for (var j=0; j<6 && queue.length && Date.now()<extra; j++) visit(queue.shift(),false);
-  var limit = Math.max(30, out.length + 10), scanned = 0;
-  while (pending.length && scanned++ < 100 && out.length < limit && Date.now() < end) {
+  // Dec 22, 2026: the walk through every folder is for a recording that reaches Drive days late. It ran 45 s in each 15-minute run and
+  // used most of the project's 90 minutes a day, so now one stretch of it runs an hour. New recordings are found above, every run.
+  var limit = Math.max(30, out.length + 10), scanned = 0, walk = !(Number(nwiProp_('RECLY_WALK_AT')) > now - NWI_RECLY_WALK_MS);
+  while (walk && pending.length && scanned++ < 100 && out.length < limit && Date.now() < end) {
     var next = pending.shift(), folder;
     try {
       folder = DriveApp.getFolderById(next.id);
@@ -300,7 +303,7 @@ function nwiListReclyAudio_() {
   again.forEach(function (id) { if (queue.length < 64 && queue.indexOf(id)<0) queue.push(id); });
   var value = JSON.stringify({root:root,after:after,ids:queue});
   if (value.length <= 8000 && value !== nwiProp_(key)) nwiSet_(key,value);
-  nwiSaveReclyQueue_(pending);
+  if (walk) { nwiSaveReclyQueue_(pending); nwiSet_('RECLY_WALK_AT', String(now)); }
   return out;
 }
 function nwiVoiceWithin_(folder, root) {
@@ -336,7 +339,7 @@ function nwiRecordedDate_(name, updated) {
   if (recly) return new Date(recly[1] + '-' + recly[2] + '-' + recly[3] + 'T' + recly[4] + ':' + recly[5] + ':' + recly[6] + 'Z');
   var m = /(\d{4})(\d{2})(\d{2})[ _-](\d{2})(\d{2})(\d{2})/.exec(name);
   if (m) {
-    try { return Utilities.parseDate(m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5] + ':' + m[6], nwiTz_(), 'yyyy-MM-dd HH:mm:ss'); } catch (e) { /* fall through */ }
+    try { return Utilities.parseDate(m[1] + '-' + m[2] + '-' + m[3] + ' ' + m[4] + ':' + m[5] + ':' + m[6], nwiTz_(m[1] + '-' + m[2] + '-' + m[3]), 'yyyy-MM-dd HH:mm:ss'); } catch (e) { /* fall through */ }
   }
   return updated;
 }
@@ -813,7 +816,7 @@ function nwiBrainDumpDoc_(when, tz) {
   var parts = nwiBrainDumpParts_(when, tz);
   return parts.length ? DocumentApp.openById(parts[parts.length - 1].file.getId()) : null;
 }
-function nwiBdBase_(when, tz) { return 'Brain Dump ' + Utilities.formatDate(when, tz || nwiTz_(), 'MMM yyyy'); }
+function nwiBdBase_(when, tz) { return 'Brain Dump ' + Utilities.formatDate(when, tz || nwiTz_(when), 'MMM yyyy'); }
 // The month's Brain Dump files, part 1 first: [{ file, part, name }]. Only Google Docs he owns, not in the trash. Part 1 has no
 // "part" in its name; the list stops at the first part number that is missing.
 var NWI_BD_PARTS_MAX = 60;
@@ -852,7 +855,7 @@ function nwiToBrainDump_(f, tag, lines, later, docId, prevIds) {
   if (!doc) { nwiLog_(f.name, '', '', '', 'Brain Dump not updated: no doc named "' + nwiBdBase_(f.recorded) + '"'); return; }
   if (nwiBdMarked_(doc, f.id)) { nwiBdWritten_([f.id]); return; } // written before; the run stopped before VOICE_BD_WRITTEN was saved
   var text = nwiBrainDumpText_(f.recorded, tag, lines, later, docId || nwiProp_('TRANSCRIPTS_DOC_ID'));
-  var heading = Utilities.formatDate(f.recorded, nwiTz_(), 'EEEE, MMM d, yyyy');
+  var heading = Utilities.formatDate(f.recorded, nwiTz_(f.recorded), 'EEEE, MMM d, yyyy');
   var body = doc.getBody(), paras = body.getParagraphs(), at = -1;
   for (var k = (prevIds || []).length - 1; k >= 0 && at < 0; k--) { var prev = nwiBdMarkedPara_(doc, prevIds[k]); if (prev) at = body.getChildIndex(prev) + 1; }
   for (var i = 0; at < 0 && i < paras.length; i++) if (nwiIsH1_(paras[i]) && paras[i].getText().trim() === heading) { at = body.getChildIndex(paras[i]) + 1; break; }
