@@ -17,6 +17,7 @@ const SHEET_ID = 'FAKE_SHEET_ID_0123456789abcdef';
 const DOC_ID = 'FAKE_DOC_ID_0123456789';
 
 const colIndex = (letters) => letters.split('').reduce((n, ch) => n * 26 + (ch.charCodeAt(0) - 64), 0) - 1;
+const blankRow = (r) => !(r || []).some(v => v !== '' && v !== null && v !== undefined);
 const asText = (v) => (v === true ? 'TRUE' : v === false ? 'FALSE' : v == null ? '' : String(v));
 
 function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null, extraDocs = [], sheetId = SHEET_ID, docId = DOC_ID } = {}) {
@@ -58,11 +59,13 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
   async function sheets(route, url, req) {
     if (F.apiDisabled === 'sheets') return err(route, 403, 'Google Sheets API has not been used in project 55888993304 before or it is disabled. Enable it by visiting https://console.developers.google.com/apis/api/sheets.googleapis.com', { status: 'PERMISSION_DENIED', errors: [{ reason: 'accessNotConfigured' }] });
     const u = new URL(url);
-    const m = u.pathname.match(/^\/v4\/spreadsheets\/([^/]+)(\/.*)?$/);
+    const m = u.pathname.match(/^\/v4\/spreadsheets\/([^/:]+)([:/].*)?$/);
     if (!m) return err(route, 404, 'Not found');
     if (m[1] !== F.SHEET_ID) return err(route, 404, 'Requested entity was not found.');
     const rest = m[2] || '';
     const render = u.searchParams.get('valueRenderOption') || 'FORMATTED_VALUE';
+    if (req.method() === 'GET' && rest === '' && /sheets\.properties\(sheetId,title\)/.test(u.searchParams.get('fields') || ''))
+      return json(route, 200, { sheets: Object.keys(F.sheets).map((title, i) => ({ properties: { sheetId: i + 1, title } })) });
     if (req.method() === 'GET' && rest === '/values:batchGet') {
       const ranges = u.searchParams.getAll('ranges');
       const valueRanges = ranges.map(r => { const t = rangeOf(r).tab; const v = view(t, render); return { range: r, values: v ? trimmed(v) : undefined }; });
@@ -92,10 +95,27 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
       return json(route, 200, { totalUpdatedCells: body.data.length });
     }
     if (req.method() === 'POST' && /^\/values\/[^:]+:append$/.test(rest)) {
+      // Like Sheets: after the table that starts at the range, which ends at the first empty row; new rows are inserted there.
       const body = req.postDataJSON();
       const t = F.sheets[decodeURIComponent(rest.slice('/values/'.length)).split('!')[0]];
-      body.values.forEach(line => { t.push(line.map(v => (v === null ? '' : v))); F.writes.push({ api: 'sheets', kind: 'append', values: line }); });
+      let end = 0; while (end < t.length && !blankRow(t[end])) end++;
+      body.values.forEach((line, k) => { t.splice(end + k, 0, line.map(v => (v === null ? '' : v))); F.writes.push({ api: 'sheets', kind: 'append', values: line }); });
       return json(route, 200, { updates: { updatedRows: body.values.length } });
+    }
+    if (req.method() === 'POST' && rest === ':batchUpdate') {
+      const body = req.postDataJSON();
+      for (const r of body.requests || []) {
+        if (!r.appendCells) return err(route, 400, 'Unsupported by the fake: ' + Object.keys(r).join());
+        const t = F.sheets[Object.keys(F.sheets)[r.appendCells.sheetId - 1]]; // after the last row that holds anything
+        let last = t.length; while (last > 0 && blankRow(t[last - 1])) last--;
+        (r.appendCells.rows || []).forEach((line, k) => {
+          const values = (line.values || []).map(x => { const e = x.userEnteredValue; return !e ? null : 'boolValue' in e ? e.boolValue : 'numberValue' in e ? e.numberValue : e.stringValue; });
+          while (t.length <= last + k) t.push([]);
+          t[last + k] = values.map(v => (v === null ? '' : v));
+          F.writes.push({ api: 'sheets', kind: 'append', row: last + k + 1, values });
+        });
+      }
+      return json(route, 200, { replies: (body.requests || []).map(() => ({})) });
     }
     return err(route, 400, 'Unsupported by the fake: ' + rest);
   }

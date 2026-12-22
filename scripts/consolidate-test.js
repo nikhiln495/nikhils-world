@@ -51,6 +51,7 @@ function installSheets(env) {
     else if (r.c1) rows = rows.map(row => row.slice(r.c1));
     return trim(rows.map(row => row.map(c => view(c, render))));
   };
+  const emptyRow = (r) => !(r || []).some(c => (c && typeof c === 'object' ? c.f || c.v : c) !== '' && c !== null && c !== undefined);
   const head = (ss, tab) => ((ss.tabs[tab] && ss.tabs[tab][0]) || []).map(c => view(c, 'FORMATTED_VALUE'));
   const put = (ss, id, tab, row, col, value, kind) => {
     const t = ss.tabs[tab];
@@ -82,6 +83,8 @@ function installSheets(env) {
     const ss = env.gs[id];
     if (!ss) return { code: 404, body: { error: { message: 'Requested entity was not found.' } } };
     const render = q.get('valueRenderOption') || 'FORMATTED_VALUE';
+    if (c.method === 'get' && rest === '' && /sheets\.properties\(sheetId,title\)/.test(q.get('fields') || '')) // tab ids (index + 1, as in a new file)
+      return { code: 200, body: { sheets: Object.keys(ss.tabs).map((t, i) => ({ properties: { sheetId: i + 1, title: t } })) } };
     if (c.method === 'get' && rest === '' && /sheets\.properties\.title/.test(q.get('fields') || '') && !q.get('ranges')) // the tab titles
       return { code: 200, body: { sheets: Object.keys(ss.tabs).map(t => ({ properties: { title: t } })) } };
     if (c.method === 'get' && rest === '') { // grid data: the data validation list of the Bucket column
@@ -98,8 +101,10 @@ function installSheets(env) {
       return { code: 200, body: { range: mm[1], values: v } };
     }
     if (c.method === 'post' && (mm = /^\/values\/(.+):append$/.exec(rest))) {
-      const tab = a1(mm[1]).tab, t = ss.tabs[tab];
-      c.body.values.forEach(line => { t.push(line.map(v => (v === null ? '' : v))); const row = t.length; line.forEach((v, j) => { if (v !== null && v !== '') env.sheetWrites.push({ id, tab, kind: 'append', row, col: String(head(ss, tab)[j] || ''), value: v }); }); });
+      const at = a1(mm[1]), tab = at.tab, t = ss.tabs[tab];
+      let end = Math.max(0, at.r1 - 1);
+      while (end < t.length && !emptyRow(t[end])) end++;
+      c.body.values.forEach((line, k) => { t.splice(end + k, 0, line.map(v => (v === null ? '' : v))); line.forEach((v, j) => { if (v !== null && v !== '') env.sheetWrites.push({ id, tab, kind: 'append', row: end + k + 1, col: String(head(ss, tab)[j] || ''), value: v }); }); });
       return { code: 200, body: { updates: { updatedRows: c.body.values.length } } };
     }
     if (c.method === 'post' && /:clear$/.test(rest)) { env.sheetClears++; return { code: 200, body: {} }; }
@@ -108,13 +113,29 @@ function installSheets(env) {
       return { code: 200, body: { totalUpdatedCells: c.body.data.length } };
     }
     if (c.method === 'post' && rest === ':batchUpdate') {
-      (c.body.requests || []).forEach(r => { if (r.setDataValidation) ss.validations.push(r.setDataValidation); if (r.addSheet) ss.tabs[r.addSheet.properties.title] = []; });
+      (c.body.requests || []).forEach(r => {
+        if (r.setDataValidation) ss.validations.push(r.setDataValidation);
+        if (r.addSheet) ss.tabs[r.addSheet.properties.title] = [];
+        if (r.appendCells) { // after the last row that holds anything (a formula counts), from column A
+          const tab = Object.keys(ss.tabs)[r.appendCells.sheetId - 1], t = ss.tabs[tab];
+          let last = t.length; while (last > 0 && emptyRow(t[last - 1])) last--;
+          (r.appendCells.rows || []).forEach((line, k) => {
+            const vals = (line.values || []).map(x => { const e = x.userEnteredValue; return !e ? '' : 'boolValue' in e ? e.boolValue : 'numberValue' in e ? e.numberValue : e.stringValue; });
+            while (t.length <= last + k) t.push([]);
+            t[last + k] = vals;
+            vals.forEach((v, j) => { if (v !== '') env.sheetWrites.push({ id, tab, kind: 'append', row: last + k + 1, col: String(head(ss, tab)[j] || ''), value: v }); });
+          });
+        }
+      });
       return { code: 200, body: {} };
     }
     return { code: 400, body: { error: { message: 'Unsupported by the fake: ' + c.method + ' ' + rest } } };
   };
   return route;
 }
+
+// new Ledger rows (appendCells, since Dec 22, 2026)
+const isAddRows = (c) => c.method === 'post' && /:batchUpdate$/.test(c.url.split('?')[0]) && ((c.body && c.body.requests) || []).some(r => r.appendCells);
 
 // ── the fake Gmail REST API (read-only) ──
 function installGmail(env) {
@@ -1470,7 +1491,7 @@ t('RX10. a dry run writes only its own log: cursors, counts and time go to its S
   e2.addMail({ id: 'dx2', body: 'Maybe look at the gutters before winter.' });
   e2.say(/gutters/, [taskItem({ title: 'Check the gutters', steps: [{ action: 'Look at the gutters' }], quote: 'look at the gutters before winter', confidence: 0.5 })]);
   e2.go(); setCorrect(e2, () => true, 'task');
-  let fail = true; e2.sheetBreak = (c) => fail && /Ledger!A1.*:append/.test(decodeURIComponent(c.url));
+  let fail = true; e2.sheetBreak = (c) => fail && isAddRows(c);
   e2.go(); fail = false;
   ok(e2.rows()[0].Status !== 'corrected' && /not applied/.test(e2.rows()[0].Went_To), 'a correction whose write failed stays pending → ' + e2.rows()[0].Status + ': ' + e2.rows()[0].Went_To);
   e2.go();
@@ -2127,7 +2148,7 @@ t('PB5 (item 7). Trello is retired: a Trello column with blank or doubled ids ne
 });
 t('PB6 (item 8). the journal is not proof: a task someone else made with the same words is not taken for the script\'s addition; written and proven is recorded; nothing there is dropped', () => {
   const mk = () => { const e = cEnv().setup(); e.addMail({ id: 'pl1', from: 'Nikhil <me@x.com>', body: 'Note to self: call the plumber about the sink.' }); e.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]);
-    e.sheetBreak = (c) => c.method === 'post' && /Ledger!A1.*:append|Ledger%21A1.*:append/.test(c.url); e.go(); e.sheetBreak = null; return e; };
+    e.sheetBreak = isAddRows; e.go(); e.sheetBreak = null; return e; };
   // (a) the append failed; later he added the same task by hand (same title, step and action): found, but not proven to be the script's
   let e = mk();
   ok(!e.ledgerObjs().some(r => r.Parent_Task === 'Call the plumber') && /Call the plumber/.test(journalText(e)), 'the append failed; the journal holds the intent');

@@ -25,7 +25,8 @@
 // Script Properties (all optional; defaults in NWC_DEFAULTS): CONSOLIDATE_ENABLED, CONSOLIDATE_DRY_RUN (true until he reads the first
 // log), CONSOLIDATE_FROM, CONSOLIDATE_MODEL, CONSOLIDATE_DAILY_MAX, CONSOLIDATE_BUDGET_MINUTES, CONSOLIDATE_WORK_DOMAINS,
 // CONSOLIDATE_LEDGER_ID, CONSOLIDATE_PASTES_DOC_ID, CONSOLIDATE_CALENDAR, CONSOLIDATE_CALENDAR_SENDERS, CONSOLIDATE_SUGGESTIONS, CONSOLIDATE_DRAFTS,
-// CONSOLIDATE_SHEET_INPUTS, CONSOLIDATE_FIREFLIES_SPEAKER, CONSOLIDATE_REPLAY_BATCH, CONSOLIDATE_BD_WAIT_BEFORE (Dec 22, 2026). Kept by the script: NWC_JOURNAL, CONSOLIDATE_LOG_SHEET_ID, CONSOLIDATE_CUR_GMAIL,
+// CONSOLIDATE_SHEET_INPUTS, CONSOLIDATE_FIREFLIES_SPEAKER, CONSOLIDATE_REPLAY_BATCH, CONSOLIDATE_BD_WAIT_BEFORE, CONSOLIDATE_OWN_ADDRESSES
+// (Dec 22, 2026). Kept by the script: NWC_JOURNAL, CONSOLIDATE_LOG_SHEET_ID, CONSOLIDATE_CUR_GMAIL,
 // CONSOLIDATE_CUR_DRIVE, CONSOLIDATE_DRIVE_BASELINE, CONSOLIDATE_BASE_CUR, CONSOLIDATE_USED, CONSOLIDATE_CALLS, CONSOLIDATE_CORRECTIONS_LIST (in pieces).
 // Run by hand in the editor: checkConsolidator(), setupConsolidator(), consolidateNow(). The hourly trigger runs runConsolidator().
 
@@ -410,6 +411,21 @@ function nwcBucketList_(L) {
     done: list.filter(function (b) { return /done log/i.test(b); })[0] || '' };
   return NWC.bucket;
 }
+// Dec 22, 2026: his Ledger has no Inbox bucket, so a new task had no Bucket and showed in none of his bucket views. It goes to the
+// bucket most open tasks with its Domain are in (never a planning bucket: today, this week, waiting, done, stale), else by what it is:
+// a VINE/ASMP or work bucket for work, the coursework bucket for classes, the personal bucket for the rest. '' when none fits.
+function nwcHomeBucket_(L, dom, work, title) {
+  var b = nwcBucketList_(L);
+  if (b.inbox) return b.inbox;
+  var plan = /today|this week|waiting|done|dropped|stale/i, count = {};
+  if (dom) L.rows.forEach(function (r) { if (nwcNorm_(r.Domain) === nwcNorm_(dom) && r.Bucket && !plan.test(r.Bucket) && !nwcIsDone_(r)) count[r.Bucket] = (count[r.Bucket] || 0) + 1; });
+  var best = Object.keys(count).sort(function (x, y) { return count[y] - count[x]; })[0];
+  if (best) return best;
+  var pick = function (re) { return b.list.filter(function (x) { return re.test(x) && !plan.test(x); })[0] || ''; }, text = dom + ' ' + title;
+  if (work) return /\b(?:VINE|STARR|ASMP)\b/i.test(text) && pick(/\b(?:VINE|STARR|ASMP)\b/i) || pick(/\bwork\b/i);
+  if (/\b(?:GEOG|GEOS|geography|stagecraft|coursework|midterm|final exam)\b/i.test(text) && pick(/course/i)) return pick(/course/i);
+  return pick(/\b(?:personal|life)\b/i);
+}
 // Never write a column that is not on the list, holds formulas, or is a My_ column or Pin.
 function nwcWritable_(L, col) { return NWC_WRITE_COLS.indexOf(col) >= 0 && !NWC.formulaCols[col] && !/^My_/i.test(col) && !/^Pin$/i.test(col) && col in L.idx; }
 function nwcAiWritable_(L, r, col) { return col === 'AI_Queue' && r.__ai === true && 'AI_Queue' in L.idx && !NWC.formulaCols.AI_Queue && /claude|gemini|^\W*both\W*$/i.test(String(r.AI_Queue || '')); }
@@ -417,15 +433,43 @@ function nwcStepValue_(style, n) { return style.stepWord ? 'Step ' + n : n; }
 // Rows are sent with null for every cell not named, so formulas and checkboxes are left alone.
 // Dec 13, 2026 (Codex's second review): the Correct_To check (nwcBeforeWrite_) is run by the caller before its last read of the sheet,
 // so nothing else goes over the network between that read and this write.
+// Dec 22, 2026: the rows go after the last row of the sheet that holds anything (appendCells). Until then they were appended to the
+// table that starts at A1 (values.append), which ends at the first empty row: one empty row in the middle of the Ledger put every new
+// task there (rows 507 to 512) and pushed everything below it down, while the log named rows at the end.
 function nwcAppendRows_(L, rows) {
   var width = 0;
   Object.keys(L.idx).forEach(function (h) { width = Math.max(width, L.idx[h] + 1); });
-  var values = rows.map(function (r) {
-    var line = []; for (var i = 0; i < width; i++) line.push(null);
-    Object.keys(r).forEach(function (c) { if ((nwcWritable_(L, c) || nwcAiWritable_(L, r, c)) && r[c] !== '' && r[c] !== null && r[c] !== undefined) line[L.idx[c]] = r[c]; });
-    return line;
+  var lines = rows.map(function (r) {
+    var cells = []; for (var i = 0; i < width; i++) cells.push({});
+    Object.keys(r).forEach(function (c) { if ((nwcWritable_(L, c) || nwcAiWritable_(L, r, c)) && r[c] !== '' && r[c] !== null && r[c] !== undefined) cells[L.idx[c]] = { userEnteredValue: nwcCellValue_(r[c]) }; });
+    return { values: cells };
   });
-  nwcPost_(nwcSheetUrl_(L.id, '/values/' + encodeURIComponent('Ledger!A1') + ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS'), { values: values });
+  nwcPost_(nwcSheetUrl_(L.id, ':batchUpdate'), { requests: [{ appendCells: { sheetId: nwcTabId_(L.id, 'Ledger'), rows: lines, fields: 'userEnteredValue' } }] });
+}
+// A value as the Sheets API stores it (what valueInputOption=RAW did: a string stays a string).
+function nwcCellValue_(v) { return typeof v === 'boolean' ? { boolValue: v } : typeof v === 'number' && isFinite(v) ? { numberValue: v } : { stringValue: String(v) }; }
+var NWC_TAB_IDS = {};
+function nwcTabId_(id, title) {
+  var key = id + '|' + title;
+  if (NWC_TAB_IDS[key] === undefined) {
+    var tab = (nwcFetch_(nwcSheetUrl_(id, '?fields=' + encodeURIComponent('sheets.properties(sheetId,title)'))).sheets || []).filter(function (x) { return x.properties && x.properties.title === title; })[0];
+    if (!tab) throw new Error('the "' + title + '" tab was not found; nothing was written');
+    NWC_TAB_IDS[key] = tab.properties.sheetId;
+  }
+  return NWC_TAB_IDS[key];
+}
+// Where the rows just added are: read again from `first` down and found by task, step and action. null when they are not there as one
+// block (the log row then names no rows). A failed read is not an error: the rows are already written.
+function nwcAddedRows_(L, keys, first) {
+  try {
+    var cols = ['Parent_Task', 'Step_Num', 'Step_Action'].map(function (c) { return L.idx[c]; });
+    if (cols.some(function (c) { return c === undefined; })) return null;
+    var lo = Math.min.apply(null, cols), hi = Math.max.apply(null, cols);
+    var vals = nwcValues_(L.id, 'Ledger!' + nwcColLetter_(lo) + first + ':' + nwcColLetter_(hi));
+    var same = function (cells, k) { return cols.every(function (c, i) { return String((cells || [])[c - lo] == null ? '' : cells[c - lo]).trim() === String([k.task, k.step, k.action][i]).trim(); }); };
+    for (var i = vals.length - keys.length; i >= 0; i--) if (keys.every(function (k, j) { return same(vals[i + j], k); })) return keys.map(function (k, j) { return first + i + j; });
+  } catch (e) { console.log('added rows not read back: ' + e.message); }
+  return null;
 }
 // Dec 13, 2026 (Codex review of PR 47): right before a write, every target row is read again from the sheet. The row must still be
 // the one that was chosen (its Trello card id when it has one, else its Parent_Task, Step_Num and Step_Action), and every cell about
@@ -943,7 +987,10 @@ function nwcAttribution_(u, it) {
   var forced = nwcClearOwner_(u, it, q);
   if (forced) it.about = forced;
   if (u.own && /\b(?:I|we) (?:have to|need to|will|must|should)\b/i.test(q) && forced !== 'other') it.about='me';
-  if (it.about === 'other' && (forced || it.confidence >= 0.97 && !/\b(I|my|we|us|you|your|our|me|Nikhil)\b/i.test(q))) {
+  // Dec 22, 2026: in words someone else wrote, "I" and "my" are the writer, so only you, your, his name (or we, us, our, when a person
+  // wrote them) can make them about him. A forum digest's "Hi, I am starting a new job" was filed as his prediction before.
+  var him = u.own ? /\b(I|my|we|us|you|your|our|me|Nikhil)\b/i : u.automated ? /\b(you|your|Nikhil)\b/i : /\b(you|your|we|us|our|Nikhil)\b/i;
+  if (it.about === 'other' && (forced || it.confidence >= (u.own ? 0.97 : 0.7) && !him.test(q))) {
     it.otherOnly = true;
     return;
   }
@@ -1048,6 +1095,11 @@ function nwcDecide_(u, it, mode) {
     if (u.inject) return { status: 'check', went: '', note: 'text tried to give instructions; nothing written' };
     var bar = kind === 'done' ? 0.85 : kind === 'outcome' || kind === 'rep' ? 0.8 : 0.7; // Dec 12: a rep below 0.8 is a check row
     if (it.otherOnly) return { status:'ignored', went:'Someone else only. Kept in the log.', note:'Use Correct_To if this also involves you' };
+    // Dec 22, 2026: automated mail is not a person talking to him: a note from it stays in this log, and a feeling, win or prediction is
+    // filed only when its words name him. A plan saved before that date is judged by its sender.
+    var auto = u.srcKey === 'email' && !u.own && (u.automated === undefined ? NWC_AUTO_SENDER.test(u.from || '') : u.automated);
+    if (auto && (kind === 'note' || /^(win|joy|challenge|prediction|outcome|worry|went_wrong|rep)$/.test(kind) && !/\b(you|your|Nikhil)\b/i.test(it.quote)))
+      return { status: 'ignored', went: 'automated mail: kept in this log only' };
     if (kind === 'calendar_correction') {
       if (!nwcSuggestions_() || mode === 'replay' && !nwcAgendaCurrent_(u,it))
         return nwcAgendaIssue_('Recheck the original correction');
@@ -1110,9 +1162,7 @@ function nwcAgendaMail_(msg, sender, me) {
   if (!one('to', me)) return '';
   if (!/^[^@,\s]+@[^@,\s]+$/.test(sender) || sender === me) return '';
   var trusted = nwcCfg_('CONSOLIDATE_CALENDAR_SENDERS').toLowerCase().split(',').some(function (s) { return s.trim() === sender; });
-  var auth = nwcHeader_(msg, 'Authentication-Results').toLowerCase();
-  var domain = /\bdmarc=pass\b[^;]*?\bheader\.from=([a-z0-9.-]+)/.exec(auth);
-  if (!/^\s*mx\.google\.com\s*;/.test(auth) || !domain || domain[1] !== sender.split('@')[1]) return '';
+  if (!nwcDmarcPass_(msg, sender.split('@')[1])) return '';
   return trusted ? 'booking' : nwcSuggestions_() ? 'direct' : '';
 }
 function nwcAgendaProof_(u) {
@@ -2311,12 +2361,13 @@ function nwcTask_(u, it, live) {
   if (suggestion) pri = dom = deadline = '';
   // Steps added to a task that is there continue its numbering and take its Domain, Priority and Bucket.
   var tmpl = into ? into.rows[into.rows.length - 1] || into.all[into.all.length - 1] : null, from = into ? nwcLastStepNum_(into) : 0;
+  var home = into ? '' : nwcHomeBucket_(L, dom, nwcIsWork_(u, it), title);
   if (tmpl) { pri = tmpl.Priority_Labels || pri; dom = tmpl.Domain || dom; deadline = ''; }
   var steps = !suggestion && it.steps.length ? it.steps : [{ action: title, minutes: null, waiting: '' }];
   var cols = { Parent_Task: 1, Step_Num: 1, Step_Action: 1 };
   var rows = steps.map(function (s, i) {
     var r = { Parent_Task: title, Step_Num: nwcStepValue_(st, from + i + 1), Step_Action: s.action, Hands_On_Mins: s.minutes ? (st.minsWord ? s.minutes + ' mins' : s.minutes) : '', Waiting_Time: s.waiting,
-      Deadline: deadline, Domain: dom, Priority_Labels: pri, Bucket: tmpl && tmpl.Bucket ? tmpl.Bucket : bucket.inbox };
+      Deadline: deadline, Domain: dom, Priority_Labels: pri, Bucket: tmpl && tmpl.Bucket ? tmpl.Bucket : home };
     if (ai) { r.AI_Queue = ai; r.__ai = true; }
     if (i === 0) { if (!into) r.First_Physical_Step = s.action; r.Comments = suggestion ? suggestion.comment : nwcCommentLine_(u, it.quote, it); }
     return r;
@@ -2327,8 +2378,8 @@ function nwcTask_(u, it, live) {
   if (suggestion && (skipped.Parent_Task || skipped.Step_Num || skipped.Step_Action))
     return { status: 'check', went: '', note: 'A task identity column holds formulas or is missing.' };
   if (Object.keys(skipped).length) notes.push('not written (formulas or no such column): ' + Object.keys(skipped).join(', '));
-  if (!bucket.inbox) notes.push('Bucket left blank: the Bucket list has no Inbox or Backlog value');
-  var first = L.lastRow + 1, keys = rows.map(function (r) { return { task: title, step: String(r.Step_Num), action: String(r.Step_Action || '') }; });
+  if (!into && !home) notes.push('Bucket left blank: the Bucket list has no Inbox or Backlog value and none that fits');
+  var first = L.lastRow + 1, at = null, keys = rows.map(function (r) { return { task: title, step: String(r.Step_Num), action: String(r.Step_Action || '') }; });
   if (live) {
     // Dec 13: read again right before the write; a task of that name that appeared meanwhile gets nothing (a check row). Dec 13
     // (Codex's second review): the Correct_To check runs before that read, so nothing else goes over the network between the two.
@@ -2345,9 +2396,11 @@ function nwcTask_(u, it, live) {
     if (named(L2) !== before) { nwcJournalDropOwn_(jw); NWC.ledger = null; NWC.lastMoved = 'a task named "' + title + '" was added meanwhile'; return nwcMovedCheck_(); }
     first = L2.lastRow + 1;
     nwcAppendRows_(L2, rows);
+    at = nwcAddedRows_(L2, keys, first);
+    if (!at) notes.push('row numbers not confirmed; find it by its name');
   }
   NWC.ledger = null;
-  var rowNums = rows.map(function (r, i) { return first + i; }), span = rowNums[0] + (rowNums.length > 1 ? '–' + rowNums[rowNums.length - 1] : ''), forAi = ai ? ' (AI_Queue ' + ai + ')' : '';
+  var rowNums = at || rows.map(function (r, i) { return first + i; }), span = rowNums[0] + (rowNums.length > 1 ? '–' + rowNums[rowNums.length - 1] : ''), forAi = ai ? ' (AI_Queue ' + ai + ')' : '';
   return nwcResult_(live, 'Ledger: ' + (into ? 'step' + (rows.length > 1 ? 's' : '') + ' added to "' + title + '", row' + (rows.length > 1 ? 's ' : ' ') : 'new task "' + title + '", rows ') + span + forAi,
     'add ' + rows.length + ' row' + (rows.length > 1 ? 's' : '') + ' to the Ledger for "' + title + '"' + forAi, { ledger: { task: title, rows: rowNums, keys: keys, added: true, comment: String(rows[0].Comments || '') } }, notes.join('; '));
 }
@@ -3009,7 +3062,7 @@ function nwcCapture_(mk, caps) {
 // u: { label, from_label, srcKey, link, desc, text, when, idBase, from?, domain?, folder?, head, work, openLines, paras? }
 function nwcUnitPlan_(v) {
   return { speakerChecked: !!v.paras, mixedChat: !!v.mixedChat, label: v.label, from_label: v.from_label, srcKey: v.srcKey, link: v.link, idBase: v.idBase, from: v.from || '', domain: v.domain || '', folder: v.folder || '', folderId: v.folderId || '',
-    work: !!v.work, own: !!v.own, srcId: v.srcId || '', appOrigin: v.appOrigin, voiceOrigin: v.voiceOrigin,
+    work: !!v.work, own: !!v.own, automated: !!v.automated, chatTurn: !!v.chatTurn, srcId: v.srcId || '', appOrigin: v.appOrigin, voiceOrigin: v.voiceOrigin,
     speaker: v.speaker, speakerUncertain: v.speakerUncertain, otherChat: v.otherChat, reviewOnly: !!v.reviewOnly, pasted: !!v.pasted,
     threadId: v.threadId, sheetOrigin: v.sheetOrigin, ffOrigin: v.ffOrigin, mailPart: v.mailPart, undated: !!v.undated, when: v.when.toISOString(), text: nwcClip_(v.text, 600) };
 }
@@ -3049,12 +3102,27 @@ function nwcSettleOne_(v, it, id, mode) {
   nwcLogRow_(v, it, o);
   return res;
 }
+// Dec 22, 2026: his words to an AI in a conversation with it. True when every sentence asks it something or tells it what to do ("why is
+// it blocked?", "find out if we can…", "draft it for me"). "Put it in the Ledger", "remind me" and a request for another AI are not:
+// those are his own item or a step for that AI. A sentence about himself ("I still didn't send it") keeps the item.
+var NWC_CHAT_LEAD = /^(?:(?:so|ok|okay|and|also|but|now|then|yes|yeah|no|hey|hi|please|pls|well|hmm|actually|maybe|claude|tomo|gemini|chatgpt|gpt|duet)\b[\s,:;.!?-]*)+/i;
+var NWC_CHAT_QUESTION = /^(?:can|could|would|will|do|does|did|is|are|am|was|were|should|shall|may|might|have|has|had|what|whats|what['’]s|why|how|hows|how['’]s|when|where|who|whos|who['’]s|which|whose)\b/i;
+var NWC_CHAT_ORDER = /^(?:you|find|look|check|read|see|tell|show|give|make|draft|write|build|create|add|update|fix|explain|help|figure|search|compare|list|summari[sz]e|research|use|try|let['’]?s|let me know|lmk|review|rewrite|edit|change|redo|continue|go ahead|keep going|think|recommend|suggest|pull up|dig|walk me|do (?:it|that|this)|factor|remember|run)\b|\b(?:lmk|let me know)\b/i;
+function nwcAskedThere_(quote) {
+  var parts = String(quote || '').replace(/([.!?…])(?=\s|$)/g, '$1\n').split(/\n+/).map(function (x) { return x.trim(); }).filter(Boolean);
+  return parts.length > 0 && parts.every(function (part) {
+    var s = part.replace(NWC_CHAT_LEAD, '').trim();
+    if (!s) return true;
+    if (/\b(?:put|add|log|note|record|save|file)\b[^.?!]{0,80}\b(?:ledger|lists?|spark|tasks?|to-?do|calendar|brain dump|nikhil['’]s world)\b|\bremind me\b|\b(?:claude|gemini|chatgpt|tomo|duet|codex|copilot)\b/i.test(s)) return false;
+    return NWC_CHAT_QUESTION.test(s) || /\?\s*$/.test(s) || NWC_CHAT_ORDER.test(s);
+  });
+}
 // Returns false when the run must stop (the model is busy or the day's cap is reached): the unit is read again next run.
 // Fallback for an omitted label. A cue in someone else's words or an uncertain plan is useful to
 // check. Apply the normal privacy and attribution checks. Keep literal excerpts, no generated text.
 function nwcRecall_(u, items) {
   var source = u.text || '', out = [];
-  if (!source || u.inject || u.work || u.private || u.confidential || u.mixedChat ||
+  if (!source || u.inject || u.work || u.private || u.confidential || u.mixedChat || u.automated ||
       u.predictionsOnly || u.outcomesOnly || u.predictionScan || NWC_INJECT_RE.test(source)) return out;
   var known = items.map(function (i) {
     return { kind: i.kind, work: i.is_work, words: nwiSortWords_(i.quote) };
@@ -3074,9 +3142,15 @@ function nwcRecall_(u, items) {
     out.push(it);
     known.push({ kind: kind, words: words });
   }
+  var chat = false; // Dec 22, 2026: in his turns of a chat, "should I leave at noon?" is a question to the AI, not a plan
   function sentence(q) {
     q = q.trim();
     if (!q || out.length >= 6 || q.length > 400) return;
+    if (!chat || /\b(?:remind me|set (?:me )?a reminder)\b/i.test(q)) appointments(q);
+    var cue, labels = /\b(?:((?:joy|win|challenge)s?)\s*[:+]|(?:a|my|that|this|felt|found|big|small|little|huge|real|pure) (joy|win|challenge)\b)/ig;
+    while ((cue = labels.exec(q))) offer((cue[1] || cue[2]).toLowerCase().replace(/s$/, ''), q);
+  }
+  function appointments(q) {
     var clock = /\b(?:\d{1,2}(?::\d\d)?\s*[ap]\.?m|\d{1,2}:\d\d|noon|midnight|in \d+ (?:min(?:ute)?s?|hours?|hrs?)|at \d\d?)\b/i.test(q);
     var day = /\b(?:today|tomorrow|tonight|this (?:evening|weekend)|next week|(?:mon|tue|wed|thu|fri|sat|sun)(?:day|sday|nesday|rsday)?|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d+|\d{1,4}[/-]\d\d?(?:[/-]\d\d?)?)\b/i.test(q);
     var meeting = /\b(?:meet(?:ing|up)?|appointment|appt|booking|reservation|interview|session|lesson|class|flight|consultation|lunch|brunch|dinner|breakfast|coffee|concert|party|event|call|webinar|zoom)\b/i.test(q);
@@ -3087,11 +3161,10 @@ function nwcRecall_(u, items) {
       offer('event', q);
     else if ((clock || day) && /\b(?:due|deadline|by|before)\b/i.test(q) &&
         /\b(?:pay|send|submit|bring|return|email|renew|file|finish|reply|deliver|register|pick up)\b/i.test(q)) offer('reminder', q);
-    var cue, labels = /\b(?:((?:joy|win|challenge)s?)\s*[:+]|(?:a|my|that|this|felt|found|big|small|little|huge|real|pure) (joy|win|challenge)\b)/ig;
-    while ((cue = labels.exec(q))) offer((cue[1] || cue[2]).toLowerCase().replace(/s$/, ''), q);
   }
   (u.paras || [{ text: source }]).some(function (p) {
     var body = p.text || '';
+    chat = !!p.duetAt;
     if (p.work || nwcWorkText_(body) || nwcPrivateLine_(body) || /\b(?:work|private|confidential)\s*:/i.test(body)) return false;
     if (/^(?:From:|File name:)/i.test(body)) body = body.replace(/^[\s\S]*?\r?\n\r?\n/, '');
     var hidden = false;
@@ -3242,6 +3315,12 @@ function nwcHandleUnit_(u) {
     if (it.quotedOnly) {
       var oid = nwcItemId_(v, it);
       if (!NWC.ids[oid]) nwcLogRow_(v, it, { status: 'ignored', went: 'not his words', note: 'these are the words he replied to (Claude\'s or another assistant\'s); nothing filed', id: oid });
+      return;
+    }
+    // Dec 22, 2026 (his rule, Rules tab): a request the AI already handled in that same chat isn't added.
+    if (v.chatTurn && /^(task|event|reminder)$/.test(it.kind) && !it.replyTo && nwcAskedThere_(it.quote)) {
+      var cid = nwcItemId_(v, it);
+      if (!NWC.ids[cid]) nwcLogRow_(v, it, { status: 'ignored', went: 'asked in that chat', note: 'a question or request to the assistant, handled there' + (it.kind === 'task' ? '; Correct_To "task" files it' : ''), id: cid, plan: { it: it, u: nwcUnitPlan_(v), where: null } });
       return;
     }
     // Dec 22, 2026: the check the replay makes (nwcAddressedToHim_) also holds for a typed Brain Dump line read now: about 240 older
@@ -3943,6 +4022,33 @@ function nwcStripMail_(text) {
   return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
 }
 function nwcSender_(from) { var m = /<([^>]+)>/.exec(from); return String(m ? m[1] : from).trim().toLowerCase(); }
+// Gmail's own check of the sender's domain (its Authentication-Results header, dmarc=pass). A From line alone proves nothing.
+function nwcDmarcPass_(msg, domain) {
+  var auth = nwcHeader_(msg, 'Authentication-Results').toLowerCase(), hit = /\bdmarc=pass\b[^;]*?\bheader\.from=([a-z0-9.-]+)/.exec(auth);
+  return /^\s*mx\.google\.com\s*;/.test(auth) && !!hit && hit[1] === domain;
+}
+// Dec 22, 2026: mail he sent from another address of his (CONSOLIDATE_OWN_ADDRESSES, comma-separated) is his own words, like mail sent
+// from this account: he bcc's his UAF mail here. Until then it read as someone else's, so his own "Renewed." could not finish a task.
+// The Calendar rules (nwcAgendaMail_) stay with this account only.
+function nwcOwnMail_(msg, sender, me) {
+  if (!sender || sender.indexOf('@') < 0) return false;
+  if (sender === me) return true;
+  return nwcCfg_('CONSOLIDATE_OWN_ADDRESSES').toLowerCase().split(',').some(function (a) { return a.trim() === sender; }) && nwcDmarcPass_(msg, sender.split('@')[1]);
+}
+// Dec 22, 2026: mail a service sent, not a person. 'calendar': Google Calendar's own mail (the daily agenda, reminders, invitations):
+// the calendar already holds those events. 'digest': a list of other people's posts or a service's summary ("Daily digest", "and 10
+// more from …"). Both are only logged, like a newsletter, before the model is asked. 'auto': any other automated mail (a booking, a
+// bill, a policy notice): read as before, but a note from it stays in the log, and a feeling, win or prediction in it is filed only when
+// its words name him (nwcDecide_). '' for mail from a person.
+var NWC_AUTO_SENDER = /(?:^|[._+-])(?:no-?reply|do-?not-?reply|notifications?|notify|mailer(?:-daemon)?|newsletters?|digest|alerts?|updates?|marketing|promotions?)(?=[._+@-]|$)|@(?:email|e|em|news|newsletters?|notifications?|notify|updates?|marketing|bounces?)\./i;
+function nwcAutoMail_(msg, sender, subject, body) {
+  if (/\bcalendar-notification@google\.com\b/i.test(sender + ' ' + nwcHeader_(msg, 'Sender'))) return 'calendar';
+  var auto = NWC_AUTO_SENDER.test(sender) || !!(nwcHeader_(msg, 'Feedback-ID') || nwcHeader_(msg, 'X-Feedback-Id')) ||
+    /\b(?:bulk|junk)\b/i.test(nwcHeader_(msg, 'Precedence')) || /^\s*auto-(?:generated|replied)\b/i.test(nwcHeader_(msg, 'Auto-Submitted')) ||
+    /\bbounces?\b/i.test(nwcHeader_(msg, 'Return-Path'));
+  if (!auto) return '';
+  return /\b(?:(?:daily|weekly|monthly|morning|evening|your) (?:[\w-]+ )?digest|digest for|and \d+ more (?:from|posts?|updates?|notifications?|messages?))\b/i.test(subject + '\n' + String(body || '').slice(0, 300)) ? 'digest' : 'auto';
+}
 // Filter the whole message before dividing its authored body. Keep the same whitespace, sender
 // and subject as short messages, and leave enough space for the header in every model request.
 function nwcMailParts_(msg, from, subject, domain) {
@@ -4022,8 +4128,9 @@ function nwcRunGmail_() {
     var msg = nwcFetch_('https://gmail.googleapis.com/gmail/v1/users/me/messages/' + encodeURIComponent(ids[i]) + '?format=full'), at = Number(msg.internalDate);
     if (at < cur || (at === cur && tail.indexOf(msg.id) >= 0)) continue;
     var from = nwcHeader_(msg, 'From'), subject = nwcHeader_(msg, 'Subject'), sender = nwcSender_(from), domain = sender.indexOf('@') >= 0 ? sender.split('@')[1] : '';
+    var own = nwcOwnMail_(msg, sender, me);
     var u = { label: 'email', from_label: 'email', srcKey: 'email', link: 'https://mail.google.com/mail/u/0/#all/' + (msg.threadId || msg.id), idBase: 'gmail:' + msg.id, srcId: 'gmail:' + msg.id, threadId: msg.threadId || '', from: sender, domain: domain,
-      agendaMail: nwcAgendaMail_(msg, sender, me), subject: nwcClip_(subject, 120), desc: sender === me ? 'an email he sent' : 'an email to him (the sender and subject are at the top of the content)', when: new Date(at), own: sender === me,
+      agendaMail: nwcAgendaMail_(msg, sender, me), subject: nwcClip_(subject, 120), desc: sender === me ? 'an email he sent' : own ? 'an email he sent from another address of his (a copy came to this inbox)' : 'an email to him (the sender and subject are at the top of the content)', when: new Date(at), own: own,
       openLines: [] };
     var id0 = u.idBase;
     if (NWC.ids[id0 + ':ignored']) { advance(msg.id, at); continue; }
@@ -4034,6 +4141,13 @@ function nwcRunGmail_() {
         plan: mail.blocked ? null : { rule: 'List-Unsubscribe header' }, id: id0 + ':ignored' });
       nwcFlush_(); advance(msg.id, at); continue;
     }
+    var auto = own ? '' : nwcAutoMail_(msg, sender, subject, mail.body);
+    if (auto === 'calendar' || auto === 'digest') {
+      nwcLogRow_(u, null, { kind: 'no_action', quote: u.subject, status: 'ignored',
+        went: auto === 'calendar' ? 'ignored: Google Calendar mail (his calendar has it)' : 'ignored: digest', plan: { rule: auto + ' mail' }, id: id0 + ':ignored' });
+      nwcFlush_(); advance(msg.id, at); continue;
+    }
+    u.automated = auto === 'auto';
     // A cap or failure in the middle of a message leaves the Gmail cursor before that message.
     // Save only the fingerprint, next part and counts after the corresponding rows are durable.
     var key = 'mail-parts:' + msg.id, pos = mail.sig ? nwcStateRead_(key).list : [];
@@ -5140,6 +5254,8 @@ function nwcCorrectFiled_(plan, value, row, takeBack) {
     });
     return out + (changed ? ' (attribution updated)' : ' (existing choice kept)');
   }
+  // Dec 22, 2026: a note line it wrote in the Brain Dump is removed on ignore, not mine or cancelled, while it still reads as written.
+  if (w.bd && w.bd.docId && w.bd.text && !w.fs && !w.ledger && !w.agenda) return out + (ignore ? nwcDropNoteLine_(w.bd, row) : ' (Brain Dump line kept)');
   if (w.worry) return out + ' (worry kept. Edit or remove it directly in Brain Dump.)';
   // Dec 21, 2026: a later update on a prediction is taken back by marking just that update removed (the app can restore it).
   if (w.fs && w.fs.kind === 'prediction_update' && w.fs.updateId) {
@@ -5246,6 +5362,22 @@ function nwcCorrectFiled_(plan, value, row, takeBack) {
     out += n ? ' (Nikhil\'s World entry ' + what + ')' : ' (the entry was not found)';
   }
   return out;
+}
+function nwcDropNoteLine_(bd, row) {
+  nwcBeforeWrite_();
+  var doc = DocumentApp.openById(bd.docId), body = doc.getBody(), hit = null, named = [];
+  try { named = row ? doc.getNamedRanges('nw-cons:' + nwcHash_(row.Item_Id, 16)) : []; } catch (e) { named = []; }
+  if (named.length === 1) {
+    var els = named[0].getRange().getRangeElements();
+    if (els.length === 1) { var el = els[0].getElement(); hit = typeof el.getHeading === 'function' ? el : el.getParent().asParagraph(); }
+  }
+  if (!hit) hit = body.getParagraphs().filter(function (p) { return p.getText() === bd.text; })[0] || null;
+  if (!hit) return ' (its Brain Dump line was already gone)';
+  if (hit.getText() !== bd.text) return ' (its Brain Dump line was changed since, so it stays)';
+  if (body.getNumChildren() < 2) return ' (its Brain Dump line is the only line in the doc, so it stays)';
+  try { hit.removeFromParent(); } catch (e) { return ' (its Brain Dump line could not be removed; delete it in the doc)'; }
+  doc.saveAndClose();
+  return ' (its Brain Dump line was removed)';
 }
 // The dry run is off now: what the dry runs planned is filed (a row he corrected is handled by nwcApplyCorrections_).
 // Dec 14, 2026: a plan whose Ledger target is not certain (no whole key, made again from one, or flagged) is never filed, now or later:
