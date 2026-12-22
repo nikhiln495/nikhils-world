@@ -827,7 +827,9 @@ app. Keep work, private and confidential material out of personal inputs.
 
 With `CONSOLIDATE_SUGGESTIONS=true`, ownership and speaker are separate. The private plan can store
 `it.about` (me, shared, other, uncertain) and `it.attribution` (mine, to_me, other, uncertain).
-App entries can carry `suggested: true` and `consolidator.attribution`. A Ledger suggestion adds a separate
+App entries can carry `suggested: true` and `consolidator.attribution`. Since Dec 22, 2026 an entry made from his reply to a quoted
+line also carries `consolidator.replyTo` (the quoted words, 300 characters at most), and the `what` of a joy, win, challenge or Went
+wrong entry ends ` — re: "<quoted words>"`. Words of the quoted line alone are never filed (the log says "not his words"). A Ledger suggestion adds a separate
 row marked in Comments. Changing attribution uses the existing item ID and keeps the previous value in edits.
 A prediction marked **Someone else** supplies only a fixed source and attribution hint. Those predictions and
 unconfirmed suggestions stay out of personal score estimates. Ownership corrections never create sender exclusions.
@@ -886,8 +888,14 @@ column's list that contains "Inbox" (else "Backlog"; else blank). `Comments` is 
 "<quote, 20 words at most>" (consolidator)`. A done item sets `Done` TRUE and `Completed_At` (`YYYY-MM-DD HH:mm`, local time) and adds that
 comment (since Nov 30, 2026 only with one open row for the task; a finished `task:` line with no Ledger row waits in the check list).
 Only his own sources can mark a task done or add an update. A column that holds formulas (in
-any row, the heading row too), `My_*`, `Pin`, `AI_Queue`,
+any row, the heading row too), `My_*`, `Pin`, `AI_Queue` (except as below),
 `Flow_Order`, `Actual_Mins`, the Trello columns and any column not named here are never written; nothing is deleted or cleared.
+Since Dec 22, 2026 (his decision) a request he makes to an AI ("Gemini, find …", "Claude, write …") is added as steps for that AI:
+under the open task it serves (its next `Step_Num`, with that task's `Domain`, `Priority_Labels` and `Bucket`), else as a new task. Only
+those added rows get `AI_Queue`, spelled the way his own rows spell that AI (the most used value with "Claude", "Gemini" or "Both";
+else `🤖Claude`, `✨Gemini`, `Both`). A request in his own lines from a chat is filed only when he asks for it later or asks another AI
+(the assistant he was talking to saw it). A reply to a quoted line (`Re the quote "<Claude's words>": <his reply>`) is filed on what the
+quoted words name, and its comment ends `(re: "<quoted words, 140 characters at most>")` unless the quoted words are already in it.
 
 **The log sheet "NW Consolidator log"** (private, in the root of My Drive since Nov 30, 2026; not the Ledger spreadsheet):
 - `Log`: `Time, Source, Source_Link, Kind, Quote, Went_To, Confidence, Status, Correct_To, Note, Item_Id, Plan`. `Status` is `filed`, `check`

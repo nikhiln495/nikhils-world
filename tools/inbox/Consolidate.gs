@@ -52,6 +52,8 @@ var NWC_DEVICE = 'NW Consolidator';
 // The Ledger columns this script may write. Everything else (My_ columns, Pin, AI_Queue, Flow_Order, Actual_Mins, the Trello
 // columns, Auto_Status and any column not listed) is never written. Done and Completed_At only for a done item.
 var NWC_WRITE_COLS = ['Parent_Task', 'Step_Num', 'Step_Action', 'First_Physical_Step', 'Hands_On_Mins', 'Waiting_Time', 'Deadline', 'Domain', 'Priority_Labels', 'Bucket', 'Comments', 'Done', 'Completed_At'];
+// Dec 22, 2026 (his decision): AI_Queue is written only on a row added for a request to an AI (nwcTask_, item.ai; the row carries
+// __ai: true), with the value his own rows use for that AI (nwcAiValue_). Never in a cell of a row that is there (nwcSetCells_).
 // Work words: a source that has one is work. Work never goes to Firestore (appdata is publicly readable).
 var NWC_WORK_RE = /\b(VINE|ASMP|STARR|RTI|IRB)\b|\bstudy data\b|\bparticipants?\b|\bstudents?\b|\bteachers?\b|\bmentors?\b|\bmentees?\b|\bconsent forms?\b/i;
 // "union" is the labor union; these are other kinds of union. Since Nov 30, 2026 those words are taken out first and the rest is checked,
@@ -287,6 +289,7 @@ function nwcLogRow_(u, it, o) {
     went = (went ? went + ' · ' : '') + (it.suggested ? 'Suggested · ' : '') + nwcAttributionLabel_(it.attribution) + who;
   }
   if (o.note) went = went ? went + ' — ' + o.note : (o.status === 'check' ? 'check: ' : '') + o.note;
+  if (it && it.replyTo) went = (went ? went + ' · ' : '') + nwcReplyNote_(it); // Dec 22, 2026
   var plan = o.plan ? nwcPlanCell_(o.id, o.plan) : '';
   var row = [nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm:ss'), u.label, u.link || '', o.kind || (it && it.kind) || '', nwcClip_((it && it.quote) || o.quote || '', 300), went,
     it && it.confidence !== undefined ? Math.round(Number(it.confidence) * 100) / 100 : '', o.status, o.correct || '', '', o.id, plan];
@@ -409,6 +412,7 @@ function nwcBucketList_(L) {
 }
 // Never write a column that is not on the list, holds formulas, or is a My_ column or Pin.
 function nwcWritable_(L, col) { return NWC_WRITE_COLS.indexOf(col) >= 0 && !NWC.formulaCols[col] && !/^My_/i.test(col) && !/^Pin$/i.test(col) && col in L.idx; }
+function nwcAiWritable_(L, r, col) { return col === 'AI_Queue' && r.__ai === true && 'AI_Queue' in L.idx && !NWC.formulaCols.AI_Queue && /claude|gemini|^\W*both\W*$/i.test(String(r.AI_Queue || '')); }
 function nwcStepValue_(style, n) { return style.stepWord ? 'Step ' + n : n; }
 // Rows are sent with null for every cell not named, so formulas and checkboxes are left alone.
 // Dec 13, 2026 (Codex's second review): the Correct_To check (nwcBeforeWrite_) is run by the caller before its last read of the sheet,
@@ -418,7 +422,7 @@ function nwcAppendRows_(L, rows) {
   Object.keys(L.idx).forEach(function (h) { width = Math.max(width, L.idx[h] + 1); });
   var values = rows.map(function (r) {
     var line = []; for (var i = 0; i < width; i++) line.push(null);
-    Object.keys(r).forEach(function (c) { if (nwcWritable_(L, c) && r[c] !== '' && r[c] !== null && r[c] !== undefined) line[L.idx[c]] = r[c]; });
+    Object.keys(r).forEach(function (c) { if ((nwcWritable_(L, c) || nwcAiWritable_(L, r, c)) && r[c] !== '' && r[c] !== null && r[c] !== undefined) line[L.idx[c]] = r[c]; });
     return line;
   });
   nwcPost_(nwcSheetUrl_(L.id, '/values/' + encodeURIComponent('Ledger!A1') + ':append?valueInputOption=RAW&insertDataOption=INSERT_ROWS'), { values: values });
@@ -477,7 +481,10 @@ function nwcBeforeWrite_() {
 // A comment line goes after what the cell holds; nothing is replaced.
 function nwcCommentCell_(row, line) { return { col: 'Comments', row: row.row, value: row.Comments ? row.Comments + '\n' + line : line }; }
 function nwcQuoteMark_(quote) { return '"' + nwcQuoteWords_(quote, 20) + '" (consolidator)'; }
-function nwcCommentLine_(u, quote) { return 'From ' + u.from_label + ', ' + nwiFmt_(u.when, 'MMM d, h:mm a') + ': ' + nwcQuoteMark_(quote); }
+function nwcCommentLine_(u, quote, it) { // Dec 22, 2026: a reply keeps the words it answers (unless its quote holds them already)
+  var re = it && it.replyTo && nwcNorm_(quote).indexOf(nwcNorm_(it.replyTo)) < 0 ? ' (' + nwcReplyNote_(it) + ')' : '';
+  return 'From ' + u.from_label + ', ' + nwiFmt_(u.when, 'MMM d, h:mm a') + ': ' + nwcQuoteMark_(quote) + re;
+}
 // True when a row of that task already carries this item's comment (a rerun after a crash must not add it twice).
 function nwcHasMark_(task, quote) {
   var mark = nwcQuoteMark_(quote);
@@ -515,9 +522,11 @@ function nwcPickRow_(L, t, it, kind) {
   if (keyed) {
     row = nwcFindByKey_(L, keyed);
     if (!row) return { res: { status: 'check', went: '', moved: true, note: 'the planned Ledger row (' + nwcKeyName_(keyed) + ') is not in the Ledger now; nothing written' } };
-  } else if (it.step_hint) {
-    var hits = t.all.filter(function (r) { return nwcSim_(it.step_hint, r.Step_Action) >= 0.8; });
-    if (hits.length !== 1) return { res: { status: 'check', went: '', note: hits.length ? 'two steps of "' + t.task + '" fit "' + nwcClip_(it.step_hint, 80) + '"' : '"' + t.task + '" has no step like "' + nwcClip_(it.step_hint, 80) + '"' } };
+  } else if (it.step_hint || (it.replyTo && t.all.length > 1)) {
+    var hint = it.step_hint || it.replyTo, hits = it.step_hint ? t.all.filter(function (r) { return nwcSim_(it.step_hint, r.Step_Action) >= 0.8; }) : [];
+    // Dec 22, 2026: a reply's quoted words often hold the step with more around it ("10 min: in the app, add …").
+    if (!hits.length && it.replyTo) hits = t.all.filter(function (r) { return r.Step_Action && nwcTied_(r.Step_Action, it.replyTo); });
+    if (hits.length !== 1) return { res: { status: 'check', went: '', note: hits.length ? 'two steps of "' + t.task + '" fit "' + nwcClip_(hint, 80) + '"' : '"' + t.task + '" has no step like "' + nwcClip_(hint, 80) + '"' } };
     row = hits[0];
   } else if (t.all.length === 1) row = t.all[0];
   else return { res: { status: 'check', went: '', note: '"' + t.task + '" has ' + t.all.length + ' steps and the source names none of them' } };
@@ -666,6 +675,8 @@ var NWC_RULES = [
   '- reminder: his explicit request to remind him at a concrete time. Also return a task when there is a to-do. For an alert before a specific event, return ONE event with remind_minutes equal to the exact stated lead in minutes. Otherwise omit remind_minutes.',
   'For event and reminder copy one continuous quote with the whole commitment, time, and any alert request. Copy the short title literally from that quote, and copy the complete date and time phrase into "when" verbatim, including ranges, duration and zones. No inferred dates, times or intent. Include uncertain timing for review at low confidence.',
   '- note: worth keeping but not a task. "summary" is one short line.',
+  'Replies: a line "Re the quote "…": …" is his reply to the quoted words, which Claude or another assistant wrote (several replies can share one paragraph). The quoted words are only context: never his words, plan, feelings or experience, and never an item on their own. Read his reply together with them: it is about what the quoted words name (a task or one of its steps, a plan, a question he was asked). File the reply on that, with every kind that fits: done ("match_tasks" names the task, "step_hint" the step) when he says he did it; task_update for news, an answer or a detail; win when it went well or got done; joy, worry, prediction or went_wrong when they fit; a new task only when his reply asks for something new. Set "replied_to" to the quoted words, copied exactly. "quote" comes from his reply; when his reply has under 3 words, quote the whole line from "Re the quote" to the end of his reply.',
+  'Requests to an AI: when he asks Claude, Gemini, ChatGPT, Duet or another assistant to do something, it is a task for that AI, attached to the task it serves: kind task, "match_tasks" names that open task (else "title" names the goal), one step per request worded as what the AI will do, and "ai" is who does it: Claude, Gemini or Both (ChatGPT or Duet: Claude). In his own lines from a conversation with an assistant, that assistant saw the request and usually did it then: file it only when he asks for it later or asks another AI. A request to record something for him (put it in the Ledger, add it to the list) is his own item: file what is to be recorded, without "ai".',
   '- no_action: nothing to do.',
   'Whose words: his own fears, actions and feelings belong to him. Received mail can evidence a win or challenge about him, or joy he explicitly expressed, only with clear direct evidence about him in the quote. Keep the sender wording and attribution. Never turn the sender’s feelings, fears, first-person claims or actions into his.',
   'Wording: keep his words and order in "what", "prediction", "outcome". "summary" is plain and short; no praise, no metaphors, no interpretation.',
@@ -688,7 +699,9 @@ var NWC_ITEM_PROPS = {
   note: { type: 'STRING', nullable: true }, when: { type: 'STRING', nullable: true }, remind_minutes: { type: 'INTEGER', nullable: true },
   // Dec 21, 2026: later updates on a prediction (each consequence with how bad it was, and his explicit corrections of a number).
   consequences: { type: 'ARRAY', items: { type: 'OBJECT', properties: { text: { type: 'STRING' }, severity: { type: 'INTEGER', nullable: true } }, required: ['text'] } },
-  correct_field: { type: 'STRING', enum: ['fear', 'severity', 'before', 'after', 'consequenceBad'], nullable: true }, correct_value: { type: 'INTEGER', nullable: true }
+  correct_field: { type: 'STRING', enum: ['fear', 'severity', 'before', 'after', 'consequenceBad'], nullable: true }, correct_value: { type: 'INTEGER', nullable: true },
+  // Dec 22, 2026: the quoted words a reply answers, and the AI a request is for.
+  replied_to: { type: 'STRING', nullable: true }, ai: { type: 'STRING', enum: ['Claude', 'Gemini', 'Both'], nullable: true }
 };
 var NWC_SCHEMA = { type: 'OBJECT', properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', properties: NWC_ITEM_PROPS, required: ['kind', 'confidence', 'quote', 'summary'] } } }, required: ['items'] };
 
@@ -751,7 +764,8 @@ function nwcPrompt_(u) {
     'Open Ledger tasks (Parent_Task, open row ids): ' + JSON.stringify(tasks),
     'Open task lines in the Brain Dump (id, day, text): ' + JSON.stringify((u.openLines || []).map(function (l) { return [l.id, l.day, nwcClip_(l.text, 200)]; })),
     predictions
-  ].concat(nwiPracticeLines_(ctx.practices, u.text)).concat([ // Dec 12: with "when" and "now"; a big playbook shortlisted (Sort.gs)
+  ].concat(nwcReplies_(u.text).length ? ['Replies to quoted lines in the content, in order ("Re the quote" 1, 2, …), each with the open Ledger rows its quoted words may name (Parent_Task, Step_Num, Step_Action, row id): ' +
+    JSON.stringify(nwcReplies_(u.text).slice(0, 12).map(function (r, i) { return [i + 1, nwcReplyRows_(L, r.quoted)]; }))] : []).concat(nwiPracticeLines_(ctx.practices, u.text)).concat([ // Dec 12: with "when" and "now"; a big playbook shortlisted (Sort.gs)
     'Names he uses: ' + JSON.stringify(ctx.names) + '. His prediction tags: ' + JSON.stringify(ctx.tags),
     'Allowed Priority_Labels: ' + JSON.stringify(st.priorities) + '. Allowed Domain names: ' + JSON.stringify(st.domains),
     'Learned rules: ' + JSON.stringify(hints.concat(nwcSuggestions_() ? nwcAgendaHints_().concat(Object.keys(NWC.attributionHints || {})) : [])),
@@ -856,6 +870,8 @@ function nwcNormItem_(raw) {
     it.consequences = [{ text: nwcClip_(raw.consequence, 600), severity: nwiSortScore_(raw.consequence_bad) }];
   it.correct_field = NWI_PRED_UPD_FIELDS.indexOf(str(raw.correct_field)) >= 0 ? str(raw.correct_field) : '';
   it.correct_value = nwiSortScore_(raw.correct_value);
+  it.replied_to = nwcClip_(raw.replied_to, 600);
+  it.ai = ({ claude: 'Claude', gemini: 'Gemini', both: 'Both' })[str(raw.ai).trim().toLowerCase()] || '';
   return it;
 }
 function nwcItemId_(u, it) { return u.idBase + ':' + it.kind + ':' + nwcHash_(nwcNorm_(it.quote), 8); }
@@ -2268,13 +2284,19 @@ function nwcTask_(u, it, live) {
   if (!cands.length) cands = nwcOpenTasks_(L).filter(function (t) { return nwcNorm_(t.task) === nwcNorm_(title); });
   if (kd) cands = [kd.t];
   if (cands.length > 1) return { status: 'check', went: '', note: 'two open tasks could match: ' + cands.map(function (t) { return t.task; }).join('; ') };
-  if (cands.length === 1) { // never duplicate: a comment on the task that is there
+  // Dec 22, 2026: a request to an AI goes in as steps for that AI (AI_Queue), under the open task it serves, else as a new task.
+  var ai = suggestion ? '' : nwcAiValue_(L, it.ai), into = ai && cands.length === 1 ? cands[0] : null;
+  if (into) {
+    if (nwcHasMark_(into, it.quote)) return { status: 'ignored', went: 'already filed', note: 'this request is already on "' + into.task + '"' };
+    title = into.task;
+  }
+  if (cands.length === 1 && !into) { // never duplicate: a comment on the task that is there
     var t = cands[0];
     if (nwcHasMark_(t, it.quote)) return { status: 'ignored', went: 'already filed', note: 'this comment is already on "' + t.task + '"' };
     if (NWC.formulaCols.Comments) return { status: 'check', went: '', note: 'the Comments column holds formulas, so nothing was written' };
     var pick = nwcPickRow_(L, t, it, 'task');
     if (pick.res) return pick.res;
-    var row = pick.row, cl = nwcCommentLine_(u, it.quote), tw = { task: t.task, rows: [row.row], keys: [nwcRowKey_(L, row)], added: false, comment: cl };
+    var row = pick.row, cl = nwcCommentLine_(u, it.quote, it), tw = { task: t.task, rows: [row.row], keys: [nwcRowKey_(L, row)], added: false, comment: cl };
     if (live) { NWC.intent = tw; if (nwcSetCells_(L, [nwcCommentCell_(row, cl)]) < 0) { NWC.ledger = null; return nwcMovedCheck_(); } }
     NWC.ledger = null;
     return nwcResult_(live, 'Ledger: comment on "' + t.task + '" (row ' + row.row + ')', 'add a comment to the Ledger task "' + t.task + '" instead of a new task', { ledger: tw });
@@ -2287,16 +2309,20 @@ function nwcTask_(u, it, live) {
   var deadline = '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(it.deadline) && it.deadline_quote && nwcNorm_(u.text).indexOf(nwcNorm_(it.deadline_quote)) >= 0) deadline = it.deadline;
   if (suggestion) pri = dom = deadline = '';
+  // Steps added to a task that is there continue its numbering and take its Domain, Priority and Bucket.
+  var tmpl = into ? into.rows[into.rows.length - 1] || into.all[into.all.length - 1] : null, from = into ? nwcLastStepNum_(into) : 0;
+  if (tmpl) { pri = tmpl.Priority_Labels || pri; dom = tmpl.Domain || dom; deadline = ''; }
   var steps = !suggestion && it.steps.length ? it.steps : [{ action: title, minutes: null, waiting: '' }];
   var cols = { Parent_Task: 1, Step_Num: 1, Step_Action: 1 };
   var rows = steps.map(function (s, i) {
-    var r = { Parent_Task: title, Step_Num: nwcStepValue_(st, i + 1), Step_Action: s.action, Hands_On_Mins: s.minutes ? (st.minsWord ? s.minutes + ' mins' : s.minutes) : '', Waiting_Time: s.waiting,
-      Deadline: deadline, Domain: dom, Priority_Labels: pri, Bucket: bucket.inbox };
-    if (i === 0) { r.First_Physical_Step = s.action; r.Comments = suggestion ? suggestion.comment : nwcCommentLine_(u, it.quote); }
+    var r = { Parent_Task: title, Step_Num: nwcStepValue_(st, from + i + 1), Step_Action: s.action, Hands_On_Mins: s.minutes ? (st.minsWord ? s.minutes + ' mins' : s.minutes) : '', Waiting_Time: s.waiting,
+      Deadline: deadline, Domain: dom, Priority_Labels: pri, Bucket: tmpl && tmpl.Bucket ? tmpl.Bucket : bucket.inbox };
+    if (ai) { r.AI_Queue = ai; r.__ai = true; }
+    if (i === 0) { if (!into) r.First_Physical_Step = s.action; r.Comments = suggestion ? suggestion.comment : nwcCommentLine_(u, it.quote, it); }
     return r;
   });
   var skipped = {};
-  rows.forEach(function (r) { Object.keys(r).forEach(function (c) { if (r[c] !== '' && !nwcWritable_(L, c)) skipped[c] = 1; }); });
+  rows.forEach(function (r) { Object.keys(r).forEach(function (c) { if (c !== '__ai' && r[c] !== '' && !nwcWritable_(L, c) && !nwcAiWritable_(L, r, c)) skipped[c] = 1; }); });
   if (skipped.Comments) return { status: 'check', went: '', note: 'the Comments column holds formulas or is missing, so nothing was written' };
   if (suggestion && (skipped.Parent_Task || skipped.Step_Num || skipped.Step_Action))
     return { status: 'check', went: '', note: 'A task identity column holds formulas or is missing.' };
@@ -2321,10 +2347,21 @@ function nwcTask_(u, it, live) {
     nwcAppendRows_(L2, rows);
   }
   NWC.ledger = null;
-  var rowNums = rows.map(function (r, i) { return first + i; });
-  return nwcResult_(live, 'Ledger: new task "' + title + '", rows ' + rowNums[0] + (rowNums.length > 1 ? '–' + rowNums[rowNums.length - 1] : ''),
-    'add ' + rows.length + ' row' + (rows.length > 1 ? 's' : '') + ' to the Ledger for "' + title + '"', { ledger: { task: title, rows: rowNums, keys: keys, added: true, comment: String(rows[0].Comments || '') } }, notes.join('; '));
+  var rowNums = rows.map(function (r, i) { return first + i; }), span = rowNums[0] + (rowNums.length > 1 ? '–' + rowNums[rowNums.length - 1] : ''), forAi = ai ? ' (AI_Queue ' + ai + ')' : '';
+  return nwcResult_(live, 'Ledger: ' + (into ? 'step' + (rows.length > 1 ? 's' : '') + ' added to "' + title + '", row' + (rows.length > 1 ? 's ' : ' ') : 'new task "' + title + '", rows ') + span + forAi,
+    'add ' + rows.length + ' row' + (rows.length > 1 ? 's' : '') + ' to the Ledger for "' + title + '"' + forAi, { ledger: { task: title, rows: rowNums, keys: keys, added: true, comment: String(rows[0].Comments || '') } }, notes.join('; '));
 }
+
+// Dec 22, 2026: the AI_Queue value for a request to an AI: the spelling his own rows use for that AI (most used), else the default.
+// '' when there is no AI, no AI_Queue column, or the column holds formulas.
+function nwcAiValue_(L, ai) {
+  if (!/^(Claude|Gemini|Both)$/.test(ai || '') || !('AI_Queue' in L.idx) || NWC.formulaCols.AI_Queue) return '';
+  var re = ai === 'Claude' ? /claude/i : ai === 'Gemini' ? /gemini/i : /^\W*both\W*$/i, seen = {};
+  L.rows.forEach(function (r) { var v = String(r.AI_Queue || '').trim(); if (v && re.test(v) && !(ai !== 'Both' && /both/i.test(v))) seen[v] = (seen[v] || 0) + 1; });
+  return Object.keys(seen).sort(function (a, b) { return seen[b] - seen[a]; })[0] || ({ Claude: '🤖Claude', Gemini: '✨Gemini', Both: 'Both' })[ai];
+}
+// The highest step number of a task (Step_Num "Step 3" or 3), 0 when none has one.
+function nwcLastStepNum_(t) { return t.all.reduce(function (n, r) { var k = parseInt(String(r.Step_Num || '').replace(/\D+/g, ''), 10); return isFinite(k) && k > n ? k : n; }, 0); }
 
 // ── task_update ──
 function nwcTaskUpdate_(u, it, live) {
@@ -2337,11 +2374,11 @@ function nwcTaskUpdate_(u, it, live) {
   if (cands.length !== 1) return { status: 'check', went: '', note: cands.length ? 'two open tasks could match: ' + cands.map(function (t) { return t.task; }).join('; ') : 'no open Ledger task matches this update' };
   var t = cands[0];
   if (nwcHasMark_(t, it.quote)) return { status: 'ignored', went: 'already filed', note: 'this update is already on "' + t.task + '"' };
-  if (!kr && !nwcTied_(t.task, u.text)) return { status: 'check', went: '', note: 'the source does not name "' + t.task + '"' };
+  if (!kr && !nwcTied_(t.task, u.text) && !nwcReplyTied_(t, it)) return { status: 'check', went: '', note: 'the source does not name "' + t.task + '"' };
   if (NWC.formulaCols.Comments) return { status: 'check', went: '', note: 'the Comments column holds formulas, so nothing was written' };
   var pick = nwcPickRow_(L, t, it, 'task_update');
   if (pick.res) return pick.res;
-  var row = pick.row, cl = nwcCommentLine_(u, it.quote), tw = { task: t.task, rows: [row.row], keys: [nwcRowKey_(L, row)], added: false, comment: cl };
+  var row = pick.row, cl = nwcCommentLine_(u, it.quote, it), tw = { task: t.task, rows: [row.row], keys: [nwcRowKey_(L, row)], added: false, comment: cl };
   if (live) { NWC.intent = tw; if (nwcSetCells_(L, [nwcCommentCell_(row, cl)]) < 0) { NWC.ledger = null; return nwcMovedCheck_(); } }
   NWC.ledger = null;
   return nwcResult_(live, 'Ledger: update added to "' + t.task + '" (row ' + row.row + ')', 'add this update to the Comments of "' + t.task + '"', { ledger: tw });
@@ -2374,12 +2411,12 @@ function nwcDone_(u, it, live) {
   if (cands.length === 1) {
     var t = cands[0];
     if (nwcHasMark_(t, it.quote)) return { status: 'ignored', went: 'already filed', note: 'this task is already marked done' };
-    if (!kr && !line && !nwcTied_(t.task, u.text)) return { status: 'check', went: '', note: 'the source does not name "' + t.task + '" (and no task line was named)' };
+    if (!kr && !line && !nwcTied_(t.task, u.text) && !nwcReplyTied_(t, it)) return { status: 'check', went: '', note: 'the source does not name "' + t.task + '" (and no task line was named)' };
     // Dec 13: the step it names (step_hint), the planned row, or the task's only row; never "the only open step".
     var pick = nwcPickRow_(L, t, it, 'done');
     if (pick.res) return pick.res;
     var row = pick.row;
-    var stamp = nwcStamp_(new Date()), dcl = nwcCommentLine_(u, it.quote);
+    var stamp = nwcStamp_(new Date()), dcl = nwcCommentLine_(u, it.quote, it);
     cells = [{ col: 'Done', row: row.row, value: true }, { col: 'Completed_At', row: row.row, value: stamp }];
     if (!NWC.formulaCols.Comments) cells.push(nwcCommentCell_(row, dcl));
     went = 'Ledger: "' + t.task + '" row ' + row.row + ' marked done'; would = 'mark the Ledger task "' + t.task + '" (row ' + row.row + ') done';
@@ -2712,6 +2749,7 @@ function nwcApp_(u, it, live) {
   var kind = it.kind, when = u.when, dayKey = nwiFmt_(when, 'yyyy_MM_dd'), dayIso = nwiFmt_(when, 'yyyy-MM-dd'), mk = nwiFmt_(when, 'yyyy_MM');
   var atIso = when.toISOString(), time = nwiFmt_(when, 'HH:mm'), now = Date.now();
   var src = { source: u.from_label, link: u.link || '', quote: nwcClip_(it.quote, 400) };
+  if (it.replyTo) src.replyTo = nwcClip_(it.replyTo, 300); // Dec 22, 2026: the words he replied to
   // Work goes to the private log only (appdata is publicly readable). A work win goes to the Wins tab.
   if (nwcIsWork_(u, it)) {
     if (kind === 'win') {
@@ -2732,6 +2770,7 @@ function nwcApp_(u, it, live) {
     var quote = nwcSourceSpan_(u.text, it.quote);
     if (!quote || nwcPrivateLine_(u.text)) return { status: 'check', went: '', note: 'check the original words' };
     what = win || challenge || it.suggested || !u.own || it.sharedMoment ? quote : (it.what || quote);
+    if (it.replyTo) what = (it.replyWords || what) + ' — ' + nwcReplyNote_(it); // Dec 22, 2026: his reply, with what it answers
     var jid = nwcFsItemId_('joy_', win ? 'win:' + nwcNorm_(quote) : nwcItemId_(u, it));
     var existing = (nwcFsGet_(key) || {}).entries || [];
     if (existing.some(function (e) { return e && e.deleted && (e.id === jid ||
@@ -2765,6 +2804,7 @@ function nwcApp_(u, it, live) {
     if (!u.own && !it.userConfirmed && !it.suggested) return { status: 'check', went: '', note: 'check whose experience this was' };
     key = 'practice:wrong:' + mk; skeleton = { month: mk, entries: [] };
     what = nwcClip_(it.suggested ? it.quote : it.what || it.quote, 1500);
+    if (it.replyTo) what = nwcClip_((it.replyWords || what) + ' — ' + nwcReplyNote_(it), 1500);
     if (it.suggested) it.did = nwcSourceSpan_(it.quote, it.did);
     var wdup = nwcDupKind_(((nwcFsGet_(key) || {}).entries) || [], it.quote);
     if (wdup === 'exact') return { status: 'ignored', went: 'already filed', note: 'Nikhil\'s World already has these words as a Went wrong entry' };
@@ -3072,6 +3112,67 @@ function nwcRecall_(u, items) {
   return out;
 }
 
+// ── Dec 22, 2026: replies to a quoted line ("Re the quote "…": …") ──
+// In the Claude app he quotes a line of Claude's answer and replies to it; the Brain Dump keeps the line as
+// 'Re the quote "<Claude's words>": <his reply>', several in one paragraph at times. The quoted words are context, never his own: an
+// item made from them alone is not filed. An item from his reply keeps the quoted words (replyTo) wherever it goes: the Ledger comment,
+// the app entry's words and its consolidator note, and the log.
+var NWC_RUN_ADDRESSED_CHECK = true; // false only in tests that make dry-run rows the way runs before Dec 22, 2026 did
+var NWC_REPLY_RE = /Re the quote\s+["“]([\s\S]*?)["”]\s*:\s*/gi;
+function nwcReplies_(text) {
+  var t = String(text || ''), out = [], m;
+  NWC_REPLY_RE.lastIndex = 0;
+  while ((m = NWC_REPLY_RE.exec(t))) out.push({ start: m.index, quoted: m[1].trim(), from: m.index + m[0].length });
+  out.forEach(function (r, i) {
+    var end = i + 1 < out.length ? out[i + 1].start : t.length, nl = t.slice(r.from, end).search(/\n\s*\n/);
+    if (nl >= 0) end = r.from + nl; // a reply ends at the end of its paragraph (its time stamp is not part of it)
+    var stamp = /\s*\((?:from Nikhil's World|voice|consolidator), \d{1,2}:\d{2} [AP]M[^)]*\)\s*$/i;
+    r.reply = t.slice(r.from, end).replace(stamp, '').trim(); r.line = t.slice(r.start, end).replace(stamp, '').trim();
+  });
+  return out.filter(function (r) { return r.quoted; });
+}
+// Marks an item from a reply (it.replyTo; it.replyWords when its quote takes in the quoted words too) or from the quoted words alone
+// (it.quotedOnly). A done, task_update or outcome quoting only the quoted words, with a reply after them, is read as the reply: its
+// quote becomes the whole line. The reply is his own turn, so its speaker is him.
+function nwcReplyOf_(replies, it) {
+  if (!it || !it.quote || it.kind === 'no_action') return;
+  var q = nwcNorm_(it.quote), words = q.split(' ');
+  if (!q) return;
+  replies.some(function (r) {
+    var nr = nwcNorm_(r.reply), nq = nwcNorm_(r.quoted), nl = nwcNorm_(r.line);
+    var head = nr.split(' ').slice(0, Math.min(3, nr.split(' ').length)).join(' ');
+    var inReply = !!nr && (nr.indexOf(q) >= 0 || (q.indexOf(head) >= 0 && nl.indexOf(q) >= 0));
+    var inQuoted = !!nq && nq.indexOf(q) >= 0;
+    if (!inReply && !inQuoted && !(it.replied_to && nwcNorm_(it.replied_to) === nq && nl.indexOf(q) >= 0)) return false;
+    it.replyTo = r.quoted;
+    if (inReply || !inQuoted) {
+      if (nl.indexOf(q) >= 0 && q.indexOf(head) >= 0 && nr) it.replyWords = r.reply;
+      it.speakerRole = 'mine';
+      return true;
+    }
+    if (nr && /^(done|task_update|outcome)$/.test(it.kind) && words.length <= 80) {
+      it.quote = r.line; it.replyWords = r.reply; it.speakerRole = 'mine'; // his reply, read with the words it answers
+      return true;
+    }
+    it.quotedOnly = true;
+    return true;
+  });
+}
+function nwcReplyNote_(it) { return it && it.replyTo ? 're: "' + nwcClip_(it.replyTo, 140) + '"' : ''; }
+// A reply names a task when its quoted words name the task or one of its steps.
+function nwcReplyTied_(t, it) {
+  if (!it || !it.replyTo) return false;
+  return nwcTied_(t.task, it.replyTo) || t.all.some(function (r) { return r.Step_Action && nwcTied_(r.Step_Action, it.replyTo); });
+}
+// The open Ledger rows each quoted line may be about (up to 3, the closest first): [Parent_Task, Step_Num, Step_Action, row].
+function nwcReplyRows_(L, quoted) {
+  return nwcOpenTasks_(L).reduce(function (all, t) { return all.concat(t.rows); }, []).map(function (r) {
+    var s = Math.max(nwcTied_(r.Step_Action || '', quoted) ? nwcSim_(r.Step_Action, quoted) + 0.5 : 0, nwcTied_(r.Parent_Task || '', quoted) ? nwcSim_(r.Parent_Task, quoted) + 0.4 : 0);
+    return { r: r, s: s };
+  }).filter(function (x) { return x.s > 0; }).sort(function (a, b) { return b.s - a.s; }).slice(0, 3).map(function (x) {
+    return [x.r.Parent_Task, String(x.r.Step_Num || ''), nwcClip_(x.r.Step_Action, 120), x.r.row];
+  });
+}
 function nwcHandleUnit_(u) {
   u.writes = u.mailWrites || 0;
   var hit = nwcRuleHit_(u);
@@ -3108,6 +3209,8 @@ function nwcHandleUnit_(u) {
   });
   // Splitting assignments can shorten the literal quote. Do it before deriving
   // the item ID, so preview, filing and replay all use the same evidence.
+  var replies = nwcReplies_(u.text);
+  if (replies.length) items.forEach(function (it) { nwcReplyOf_(replies, it); });
   items.forEach(function (it) { nwcAttribution_(u.view ? u.view(it) : u, it); });
   // Reject competing targets before the first one can claim this quote's source ID.
   var claims = Object.create(null);
@@ -3136,6 +3239,18 @@ function nwcHandleUnit_(u) {
   if (!items.length && u.logEmpty && !NWC.ids[u.idBase + ':none']) nwcLogRow_(u, null, { kind: 'no_action', quote: u.subject || '', status: 'ignored', went: 'no action', id: u.idBase + ':none' });
   items.forEach(function (it) {
     var v = u.view ? u.view(it) : u;
+    if (it.quotedOnly) {
+      var oid = nwcItemId_(v, it);
+      if (!NWC.ids[oid]) nwcLogRow_(v, it, { status: 'ignored', went: 'not his words', note: 'these are the words he replied to (Claude\'s or another assistant\'s); nothing filed', id: oid });
+      return;
+    }
+    // Dec 22, 2026: the check the replay makes (nwcAddressedToHim_) also holds for a typed Brain Dump line read now: about 240 older
+    // typed lines are answers he pasted from Claude ("your sleep is the problem…"). His own turns in a chat and his replies are his.
+    if (NWC_RUN_ADDRESSED_CHECK && v.srcKey === 'braindump' && !v.otherChat && !v.chatTurn && !it.replyTo && nwcAddressedToHim_(it)) {
+      var aid = nwcItemId_(v, it);
+      if (!NWC.ids[aid]) nwcLogRow_(v, it, { status: 'check', went: '', note: 'these words read as someone talking to you (a pasted reply?); Correct_To "my words" files them as yours', id: aid, plan: { it: it, u: nwcUnitPlan_(v), where: null } });
+      return;
+    }
     var shortEvidence = /^(prediction|outcome|worry|event|reminder|challenge|joy|win|calendar_correction|follow_up)$/.test(it.kind) && nwiSortWords_(it.quote).split(' ').length >= 2 && nwcSourceSpan_(u.text, it.quote);
     if (it.kind !== 'no_action' && !shortEvidence && !nwiSortQuoted_(it.quote, u.text)) { // the quote must be the source's own words
       var qid = nwcItemId_(v, it);
@@ -3220,7 +3335,10 @@ function nwcRunBrainDump_() {
   });
 }
 // A whole imported chat can be formatted as headings. Use source markers and explicit speakers.
-var NWC_DUET_HEAD = /from Claude Duet \(nightly, verbatim\)\s*[.:]?\s*$|^Chat with Claude(?:,| in .+verbatim)|^paste \(from (?:ChatGPT|Claude)[,)]|^CHATGPT CONVERSATION [—-]|^CONTINUATION [—-].+recovered transcript/i;
+// Dec 22, 2026: also a pasted chat headed "<Weekday>, <Mon> <d>, <yyyy>, Claude chat (Personal Support), 8:47 AM …: … Both sides verbatim" or
+// "Sunday, Dec 13, 2026, 12:58 PM — … (verbatim)" (88 of them in the December Brain Dump). Read as a chat, the lines that go on with
+// Claude's turn after "Claude:" are his no more (on Dec 22 a run filed two tasks and a practice rep from them).
+var NWC_DUET_HEAD = /from Claude Duet \(nightly, verbatim\)\s*[.:]?\s*$|^Chat with Claude(?:,| in .+verbatim)|^paste \(from (?:ChatGPT|Claude)[,)]|^CHATGPT CONVERSATION [—-]|^CONTINUATION [—-].+recovered transcript|^[A-Za-z]+, [A-Za-z]{3,9} \d{1,2}, \d{4},.*\b(?:verbatim|Claude chat)\b/i;
 var NWC_SPEAKER = /^\s*(?:\[?(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap]\.?m\.?)?\]?\s*[-–—,]?\s*)?(?:\*\*)?(Nikhil|Claude|ChatGPT|Codex|Gemini|Assistant|User|Me|You said)(?: said)?(?:,\s*(\d{1,2}):(\d{2}) ([AP]M))?(?:\s*\(.*?\))?\s*(?::(?:\*\*)?\s*|\s*·\s*progress\s*$|$)/i;
 var NWC_OWN_SPEAKER = /^(Nikhil|User|Me|You said)$/i;
 var NWC_BD_STAMP = /\(from Nikhil's World, \d{1,2}:\d{2} [AP]M(?:, ([^)]*))?\)/i;
@@ -3735,8 +3853,9 @@ function nwcBdUnit_(group, openLines, link) {
     if (p.duetAt) { try { return Utilities.parseDate(p.day + ' ' + ('0' + p.duetAt.hh).slice(-2) + ':' + ('0' + p.duetAt.mm).slice(-2) + ':00', nwiTz_(), 'yyyy-MM-dd HH:mm:ss'); } catch (e) { /* the day's noon */ } }
     return nwcBdWhen_(p.day, p.stamp || p.text);
   });
-  var duetOnly = group.every(function (p) { return p.duetAt; });
-  var u = { label: 'Brain Dump', from_label: 'Brain Dump', srcKey: 'braindump', link: link, desc: duetOnly ? 'his own lines from a conversation with an assistant in his Brain Dump (' + group[0].day + '; Claude\'s lines are left out)' : 'lines he typed into his Brain Dump (' + group[0].day + ')',
+  var duetOnly = group.every(function (p) { return p.duetAt; }), someDuet = !duetOnly && group.some(function (p) { return p.duetAt; });
+  var u = { label: 'Brain Dump', from_label: 'Brain Dump', srcKey: 'braindump', link: link, desc: duetOnly ? 'his own lines from a conversation with an assistant in his Brain Dump (' + group[0].day + '; Claude\'s lines are left out)' :
+      'lines he typed into his Brain Dump (' + group[0].day + ')' + (someDuet ? '; some are his own lines from a conversation with an assistant (Claude\'s lines are left out)' : ''),
     text: group.map(function (p) { return p.text; }).join('\n\n'), when: new Date(Math.max.apply(null, whens)), idBase: 'bd:' + last.h, head: '', work: false, own: true, srcId: 'bd:' + ((/\/document\/d\/([^/]+)/.exec(link) || [])[1] || ''), openLines: openLines, paras: group, logEmpty: false };
   // An item is placed with the paragraph that holds its quote: that gives its date, its id and its work check.
   u.view = function (it) {
@@ -3755,6 +3874,7 @@ function nwcBdUnit_(group, openLines, link) {
     if (prediction && p.origin) v.appOrigin = p.origin;
     if (it.kind === 'prediction' && p.origin) v.idBase += ':nw-app:' + p.origin.captureId + ':' + p.day;
     v.undated = p.duetAt ? !!p.duetAt.undated : !NWC_BD_STAMP.test(p.stamp || p.text);
+    v.chatTurn = !!p.duetAt; // his own turn in a conversation (Dec 22, 2026)
     return v;
   };
   u.times = whens;

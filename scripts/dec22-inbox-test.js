@@ -147,5 +147,129 @@ test('CONSOLIDATE_BD_WAIT_BEFORE: older lines wait unseen and are read once it i
   assert.equal(env.gemCalls.filter(c => /squeaky door/.test(JSON.stringify(c))).length, 1, 'and only once');
 });
 
+
+// ── Replies to a quoted line, and requests to an AI ──
+const { LROWS, LEDGER_ID } = require('./consolidate-test');
+const GIFT = [
+  { Done: false, Bucket: '2. 🔥 THIS WEEK', Domain: 'Home', Parent_Task: 'TEST Get the birthday gift', Step_Num: 'Step 1', Step_Action: 'In the shop app, add the memory card and a gift bag', Priority_Labels: 'High', AI_Queue: '' },
+  { Done: false, Bucket: '2. 🔥 THIS WEEK', Domain: 'Home', Parent_Task: 'TEST Get the birthday gift', Step_Num: 'Step 2', Step_Action: 'Pick up the order in town', Priority_Labels: 'High', AI_Queue: '' },
+  { Done: false, Bucket: '2. 🔥 THIS WEEK', Domain: 'Travel', Parent_Task: 'TEST Plan the coast trip', Step_Num: 'Step 1', Step_Action: 'Pick the dates', Priority_Labels: 'Medium', AI_Queue: '✨Gemini' },
+];
+const withGift = () => cEnv({ rows: LROWS.concat(GIFT) }).setup();
+const promptOf = (env, re) => { const c = env.gemCalls.find(x => re.test(JSON.stringify(x.body))); return c ? c.body.contents[0].parts.map(p => p.text || '').join('\n') : ''; };
+const logRow = (env, re) => env.rows().find(r => re.test(r.Quote) || re.test(r.Went_To));
+
+test('a reply to a quoted step marks that step done, and the log keeps the words it answered', () => {
+  const env = withGift();
+  const line = 'Re the quote "10 min: in the shop app, add the memory card and a gift bag, then check out.": done';
+  env.setBd([{ h: DAY }, line + " (from Nikhil's World, 9:00 AM)"]);
+  env.say(/memory card/, [item({ kind: 'done', confidence: 0.92, quote: 'in the shop app, add the memory card and a gift bag', match_tasks: ['TEST Get the birthday gift'], step_hint: '' })]);
+  env.go();
+  const rows = env.ledgerObjs().filter(r => r.Parent_Task === 'TEST Get the birthday gift');
+  assert.equal(String(rows[0].Done).toUpperCase(), 'TRUE', 'the step it quoted is done');
+  assert.notEqual(String(rows[1].Done).toUpperCase(), 'TRUE', 'the other step is not');
+  assert.ok(/Re the quote/.test(rows[0].Comments), 'the comment holds the whole reply line: ' + rows[0].Comments);
+  const r = logRow(env, /memory card/);
+  assert.ok(r && r.Status === 'filed' && /re: "10 min: in the shop app/.test(r.Went_To), 'the log names what it answered: ' + (r && r.Went_To));
+  const p = promptOf(env, /memory card/);
+  assert.ok(/Replies to quoted lines in the content/.test(p) && /In the shop app, add the memory card and a gift bag/.test(p.split('Replies to quoted lines')[1]), 'the prompt lists the Ledger row its quoted words name');
+});
+
+test('words of the quoted line alone are never filed as his', () => {
+  const env = withGift();
+  env.setBd([{ h: DAY }, 'Re the quote "Lab 6, Q1 beach drawing (about 10 min): side view like Figure 1.": i need exactly the reference' + " (from Nikhil's World, 9:00 AM)"]);
+  env.say(/beach drawing/, [item({ kind: 'task', confidence: 0.9, quote: 'Lab 6, Q1 beach drawing (about 10 min): side view like Figure 1', title: 'Lab 6 beach drawing', steps: [{ action: 'Draw the beach' }] }),
+    item({ kind: 'win', confidence: 0.9, quote: 'side view like Figure 1', what: 'side view like Figure 1' })]);
+  env.go();
+  assert.ok(!env.ledgerObjs().some(r => /beach drawing/i.test(r.Parent_Task)), 'no task from Claude\'s words');
+  assert.equal(env.firestoreWrites(), 0, 'no win from them either');
+  assert.ok(env.rows().filter(r => /not his words/.test(r.Went_To)).length === 2, 'both are in the log as not his words');
+});
+
+test('a win from his reply carries the words it answered into the app entry', () => {
+  const env = withGift();
+  env.setBd([{ h: DAY }, 'Re the quote "Before 3 PM step outside for ten minutes.": already done, walked to the mailbox and back' + " (from Nikhil's World, 9:00 AM)"]);
+  env.say(/mailbox/, [item({ kind: 'win', confidence: 0.9, quote: 'already done, walked to the mailbox and back', what: 'walked to the mailbox and back' })]);
+  env.go();
+  const e = env.fsVal('practice_joy_2026_11').entries.find(x => /mailbox/.test(x.what));
+  assert.ok(e, 'the win is in the app');
+  assert.equal(e.what, 'already done, walked to the mailbox and back — re: "Before 3 PM step outside for ten minutes."');
+  assert.equal(e.consolidator.replyTo, 'Before 3 PM step outside for ten minutes.');
+});
+
+test('a reply of a word or two is read with its line, and two replies in one paragraph each keep their own quoted words', () => {
+  const env = withGift();
+  const para = 'Re the quote "Pick up the order in town after lunch.": done. Re the quote "Is the memory card going in the gift bag?": yes, it goes in the bag';
+  env.setBd([{ h: DAY }, para + " (from Nikhil's World, 9:00 AM)"]);
+  env.say(/Pick up the order/, [item({ kind: 'done', confidence: 0.9, quote: 'Re the quote "Pick up the order in town after lunch.": done', match_tasks: ['TEST Get the birthday gift'], step_hint: 'Pick up the order in town' }),
+    item({ kind: 'task_update', confidence: 0.9, quote: 'yes, it goes in the bag', match_tasks: ['TEST Get the birthday gift'], summary: 'the card goes in the bag', step_hint: 'In the shop app, add the memory card and a gift bag' })]);
+  env.go();
+  const rows = env.ledgerObjs().filter(r => r.Parent_Task === 'TEST Get the birthday gift');
+  assert.equal(String(rows[1].Done).toUpperCase(), 'TRUE', 'the short reply marked its step done');
+  assert.ok(/yes, it goes in the bag/.test(rows[0].Comments) && /re: "Is the memory card going in the gift bag\?"/.test(rows[0].Comments), 'the update keeps its own quoted words: ' + rows[0].Comments);
+});
+
+test('a request to an AI becomes a step for that AI under the task it serves, with his spelling of the AI', () => {
+  const env = withGift();
+  env.setBd([{ h: DAY }, "task: Gemini, find three hostels near the coast station for the trip (from Nikhil's World, 9:00 AM)"]);
+  env.say(/hostels/, [item({ kind: 'task', confidence: 0.9, quote: 'Gemini, find three hostels near the coast station', match_tasks: ['TEST Plan the coast trip'], title: 'Find hostels', steps: [{ action: 'Find three hostels near the coast station' }], ai: 'Gemini', domain: 'Travel', priority: 'Medium' })]);
+  env.go();
+  const rows = env.ledgerObjs().filter(r => r.Parent_Task === 'TEST Plan the coast trip');
+  assert.equal(rows.length, 2, 'one step added to the task that is there, no new task');
+  assert.deepEqual([rows[1].Step_Num, rows[1].Step_Action, rows[1].AI_Queue, rows[1].Domain, rows[1].Bucket], ['Step 2', 'Find three hostels near the coast station', '✨Gemini', 'Travel', '2. 🔥 THIS WEEK']);
+  assert.ok(/Gemini, find three hostels/.test(rows[1].Comments), 'the step carries where it came from');
+  assert.ok(!env.ledgerObjs().some(r => r.Parent_Task === 'Find hostels'));
+  const writes = env.ledgerWrites().filter(w => w.col === 'AI_Queue');
+  assert.equal(writes.length, 1, 'AI_Queue written once, on the new row');
+  env.go();
+  assert.equal(env.ledgerObjs().filter(r => r.Parent_Task === 'TEST Plan the coast trip').length, 2, 'a second run adds nothing');
+});
+
+test('a request to an AI with no open task is a new task for that AI; without "ai" nothing goes in AI_Queue', () => {
+  const env = withGift();
+  env.setBd([{ h: DAY }, "Claude, write the packing list for the ski weekend (from Nikhil's World, 9:00 AM)", "buy new ski wax before the weekend (from Nikhil's World, 9:05 AM)"]);
+  env.say(/packing list/, [item({ kind: 'task', confidence: 0.9, quote: 'Claude, write the packing list for the ski weekend', title: 'Ski weekend packing list', steps: [{ action: 'Write the packing list for the ski weekend' }], ai: 'Claude' }),
+    item({ kind: 'task', confidence: 0.9, quote: 'buy new ski wax before the weekend', title: 'Buy ski wax', steps: [{ action: 'Buy new ski wax' }] })]);
+  env.go();
+  const ai = env.ledgerObjs().find(r => r.Parent_Task === 'Ski weekend packing list'), wax = env.ledgerObjs().find(r => r.Parent_Task === 'Buy ski wax');
+  assert.ok(ai && ai.AI_Queue === '🤖Claude' && ai.Step_Num === 'Step 1', 'new task for Claude: ' + JSON.stringify(ai));
+  assert.ok(wax && !wax.AI_Queue, 'his own task has no AI_Queue');
+});
+
+
+test('a typed line that reads as an answer pasted from an assistant waits as a check row; his own chat turn with "you" is his', () => {
+  const env = withGift();
+  env.setBd([{ h: DAY }, "TEST Your sleep is the problem, but your body is fine: your heart rate is right at your average (from Nikhil's World, 9:00 AM)",
+    "10:00 AM Nikhil: thank you, you were right, I slept better and felt great after the walk"]);
+  const both = [item({ kind: 'win', confidence: 0.9, quote: 'your body is fine: your heart rate is right at your average', what: 'body is fine' }),
+    item({ kind: 'win', confidence: 0.9, quote: 'I slept better and felt great after the walk', what: 'slept better and felt great after the walk' })];
+  env.say(/[\s\S]/, (user) => both.filter(i => (user.split('<<<CONTENT')[1] || user).includes(i.quote)));
+  env.go();
+  const joys = (env.fsVal('practice_joy_2026_11') || { entries: [] }).entries;
+  assert.ok(!joys.some(e => /heart rate/.test(e.what)), 'the pasted answer is not filed as his');
+  const r = env.rows().find(x => /heart rate/.test(x.Quote));
+  assert.ok(r && r.Status === 'check' && /someone talking to you/.test(r.Went_To), 'it waits in the check list: ' + (r && r.Went_To));
+  assert.ok(joys.some(e => /slept better/.test(e.what)), 'his own turn is filed');
+});
+
+
+test('a pasted chat headed "<date>, Claude chat (…), …: … Both sides verbatim" is read as a chat: Claude\'s lines after "Claude:" are not his', () => {
+  const env = withGift();
+  env.setBd([{ h: DAY }, 'Sunday, Nov 29, 2026, Claude chat (Personal Support), 8:47 AM to 9:14 AM: slept through alarms. Both sides verbatim (tool calls omitted).',
+    'Nikhil, 8:47 AM: TEST why did I sleep through every single alarm this morning',
+    'Claude: Your watch shows you asleep the whole time.',
+    'TEST The alarm problem is a separate item. We should fix it before tonight.',
+    "TEST It's already your first waking step; use it at the same time daily.",
+    'Nikhil, 8:48 AM: TEST ok I fixed the alarm volume and tested it twice',
+    'Sunday, Nov 29, 2026, 12:54 PM — follow-ups (verbatim)',
+    '12:54 PM Nikhil: TEST walked the dogs before lunch',
+    '12:54 PM Claude: TEST Good, keep the walk at noon.']);
+  env.say(/[\s\S]/, () => []);
+  env.go();
+  const sent = env.gemCalls.map(c => (c.body.contents[0].parts.map(p => p.text || '').join('\n').split('<<<CONTENT')[1] || '')).join('\n');
+  assert.ok(/sleep through every single alarm/.test(sent) && /fixed the alarm volume/.test(sent) && /walked the dogs/.test(sent), 'his turns are read');
+  assert.ok(!/separate item/.test(sent) && !/first waking step/.test(sent) && !/watch shows you asleep/.test(sent) && !/keep the walk at noon/.test(sent), 'none of Claude\'s lines are');
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;
