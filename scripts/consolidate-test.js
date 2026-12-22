@@ -149,11 +149,16 @@ function installGmail(env) {
     if ((mm = /^messages\?(.*)$/.exec(m[1]))) {
       // Like Gmail: newest first, maxResults a page (100 at most), a nextPageToken while more are left; after:/before: in seconds; -in:drafts.
       const q = new URLSearchParams(mm[1]), qs = q.get('q') || '', after = Number((/after:(\d+)/.exec(qs) || [0, 0])[1]), before = Number((/before:(\d+)/.exec(qs) || [0, 0])[1]);
-      const list = env.mail.filter(x => x.internalDate / 1000 >= after && (!before || x.internalDate / 1000 < before) && !(x.draft && /-in:drafts/.test(qs))).sort((a, b) => b.internalDate - a.internalDate);
+      const list = env.mail.filter(x => x.internalDate / 1000 >= after && (!before || x.internalDate / 1000 < before) && !(x.draft && /-in:drafts/.test(qs)) && !(x.category && qs.includes('-category:' + x.category))).sort((a, b) => b.internalDate - a.internalDate);
       const size = Math.min(100, Number(q.get('maxResults')) || 100), from = Number(q.get('pageToken') || 0), page = list.slice(from, from + size);
       const body = page.length ? { messages: page.map(x => ({ id: x.id, threadId: x.threadId || x.id })) } : {};
       if (from + size < list.length) body.nextPageToken = String(from + size);
       return { code: 200, body };
+    }
+    if ((mm = /^threads\/([^?]+)\?format=metadata/.exec(m[1]))) {
+      const list = env.mail.filter(x => (x.threadId || x.id) === mm[1]).sort((a, b) => a.internalDate - b.internalDate);
+      return { code: 200, body: { id: mm[1], messages: list.map(x => ({ id: x.id, threadId: mm[1], internalDate: String(x.internalDate), labelIds: x.draft ? ['DRAFT'] : ['INBOX'],
+        payload: { headers: [{ name: 'From', value: x.from }].concat(Object.keys(x.headers || {}).map(k => ({ name: k, value: x.headers[k] }))) } })) } };
     }
     if ((mm = /^messages\/([^?]+)\?(.*)$/.exec(m[1]))) {
       const x = env.mail.find(y => y.id === mm[1]);
@@ -1455,7 +1460,7 @@ t('RX7. a log write that fails loses nothing: the cursor moves only after the ro
   const env = cEnv({ dry: true }).setup();
   env.addMail({ id: 'fw1', body: 'Please call the plumber about the sink.' });
   env.say(/plumber/, [taskItem({ quote: 'call the plumber about the sink' })]);
-  let broke = 0; env.sheetBreak = (c) => /Log!A1.*:append/.test(decodeURIComponent(c.url)) && broke++ < 10; // every append of this run fails
+  let broke = 0; env.sheetBreak = (c) => /Log!A1.*:append/.test(decodeURIComponent(c.url)) && broke++ < 40; // every append of this run fails
   env.go(); env.sheetBreak = null;
   ok(!env.rows().some(r => /fw1/.test(r.Item_Id)), 'the plan row could not be written');
   env.props.CONSOLIDATE_DRY_RUN = 'false';

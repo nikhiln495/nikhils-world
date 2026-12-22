@@ -236,8 +236,14 @@ Review the whole queue before going live. The next live run can apply earlier pr
    paragraphs added or changed since the last run (it keeps a short fingerprint of every paragraph it has seen, in the log sheet's
    `State` tab). It skips the lines NW Inbox wrote (they end "(voice, 2:39 AM)"), the lines it wrote itself (they end
    "(consolidator, 1:30 PM)"), lines that already end in DONE, and lines that start `private:` or `confidential:`. Days before
-   `CONSOLIDATE_FROM` (default 2026-11-16) are not read.
-2. **Gmail.** Every message newer than the cursor, oldest first. Newsletters and job alerts (any mail with a List-Unsubscribe header,
+   `CONSOLIDATE_FROM` (default 2026-11-16) are not read. Since Dec 22, 2026 the newest part of the month's doc is read
+   first; when more than 40 older lines wait, only today's and yesterday's lines come first and the older ones (every part) are read
+   with the time a run has left. Lines are always read in the order they were written: a prediction before its outcome, a task before
+   its done mark.
+2. **Gmail.** New mail first, in the order it came. When the cursor is more than two days behind, the mail before that is kept as a gap
+   (`CONSOLIDATE_GMAIL_GAPS`) and read later, also in the order it came, without Gmail's Promotions, Social and Forums mail and without
+   log rows for old newsletters. A request in mail read more than two days after it came is logged as ignored when its date has already
+   passed, or when he wrote in that thread later (Correct_To "task" still files it). Newsletters and job alerts (any mail with a List-Unsubscribe header,
    or a sender on the learned ignore list), digests ("Daily digest", "and 10 more from …" from an automated sender), Google
    Calendar's own mail (his calendar already has those events) and anything about the union are set aside before the model sees
    them and are logged ("ignored: newsletter", "ignored: digest", "ignored: union rule"). Mail he sent from an address in
@@ -402,7 +408,9 @@ and attribution corrections do not create those rules on their own.
 
 - **Time.** One run stops at about 4.5 minutes and carries on from the cursors next run. The trigger is hourly and exits in seconds when
   nothing is new. Each run's length is written to "NW Inbox log" (file `consolidator`). Once the consolidator's own runs add up to 45
-  minutes in a day (`CONSOLIDATE_BUDGET_MINUTES`) the next hourly run is skipped ("skipped: daily time budget"). Since Nov 30 the
+  minutes in a day (`CONSOLIDATE_BUDGET_MINUTES`) the next hourly run is skipped ("skipped: daily time budget"). Since Dec 22 a minute
+  is kept for every later run of the day, so each hourly run reads what is new; older mail, older Brain Dump days and the dry-run rows
+  stop where that kept time begins ("kept for what is new"). Since Nov 30 the
   voice runs' seconds count toward it too (see "Nov 30, 2026: review fixes"); a consumer Google account gets about 90 minutes of trigger time a day for the whole project. The consolidator and the
   voice trigger share one lock, so a voice run that starts while the consolidator is working waits 10 seconds and then skips (it runs
   at the next 15-minute step).
@@ -506,7 +514,7 @@ Clearing the property removes only the extra exclusions. NW Read Bridge has sepa
 
 - **Corrections** are kept in pieces (the last 50), so many corrections no longer stop every run. A row is marked before it is learned,
   so it is never applied twice. A correction that fails, or one made in the dry run, waits as `pending` and is filed later.
-- **Gmail** is read to the end, oldest first, drafts left out; a very long listing is narrowed instead of skipping old mail. **Drive**
+- **Gmail** is read to the end, drafts left out (new mail first since Dec 22); a very long listing is narrowed instead of skipping old mail. **Drive**
   past 600 changed files is narrowed the same way; a file is read to the end before its cursor moves; a long paragraph is read in pieces.
 - **Instructions in a source** cannot close the content block (it has a random id), and the sender, subject and file name are inside it.
   **Only his own words change a Ledger task** (the Brain Dump, mail he sent, a file he owns): mail from others and files others own go
@@ -988,6 +996,9 @@ replies are his. A pasted chat headed `<Weekday>, <Mon> <d>, <yyyy>, Claude chat
   not added; Correct_To "task" files it. His own item there ("I need to call the vet", "put it in the Ledger", "remind me…") and a request
   for another AI are filed as before. His chat turns no longer make guessed calendar rows.
 - Correct_To ignore, not mine or cancelled on a note takes its Brain Dump line out again, while the line still reads as it was written.
+- What is new comes first: with a backlog, today's and yesterday's Brain Dump lines and new mail are read at the start of every run, then
+  the dry-run rows, older days and older mail in the order they came. Before this the oldest came first (Gmail stood at Nov 5), so a line
+  written today waited behind about 1,500 older ones.
 
 **Predictions keep evolving.** An outcome for a prediction that already has one is a later update (`updates` on the entry, see
 `docs/DATA-FORMAT.md`): what happened since, his fear now, each consequence with how bad it was, and his explicit corrections. Every
