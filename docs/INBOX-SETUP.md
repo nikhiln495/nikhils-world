@@ -1114,8 +1114,9 @@ named that step. Now:
   says all of it. Two rows for the same job close together when a second look by the model says they are the same job.
 - Everyday things count from 70% sure. Money, health, work, school, travel and legal things need his plain words, proof (a receipt or a booking
   from a sender Gmail vouches for, a mail he sent), or his yes: they wait in the brief as "Probably done?".
-- A plan, "started", "almost" and "I should" are not done.
-- `Completed_At` is when he did it. His words and how sure it is go to `Comments`.
+- A plan, "started", "almost" and "I should" are not done. Neither is a habit ("I only do it when …"), what he was in the middle of, or a step of
+  his waking routine (the app has that already). A chat with someone proves a message was sent, never a visit.
+- `Completed_At` is when he did it. "Yesterday" with no time is that day at noon, marked as a guess. His words and how sure it is go to `Comments`.
 - A task that repeats closes this round only: a done row with the date, and the task moves to its next date.
 - A task with nothing open left goes to the Done Log bucket with all its steps.
 - **Something that was never a task** gets a row that is already done: a short name, his words, no deadline. The same thing is looked for by meaning
@@ -1135,6 +1136,9 @@ AI never make a rule. The app shows the same brief (`docs/DATA-FORMAT.md`, "The 
 **Private things.** Before anything else reads his words: what he says he can't say or talk about stays where it is, with no guess, no question and
 no copy. Words about wanting to die or hurting himself reach no model, log, Ledger row, Doc or app document; the app shows a card by itself with
 the date and time and people to call. The word lists are in Code.gs (`nwiKeepOut_`); the app has the same second list.
+
+**A chat logged in the Brain Dump** under a heading of its own is read as a chat: the lines with his name in front are his. An answer after "Reply:"
+or after an assistant's name never is, also when it runs over several paragraphs, and what he asks the assistant to do there is not his task.
 
 **Someone else's words** he quotes are kept as theirs, with the name. In a memo with several numbered speakers and no name, the one who speaks first
 and at least half of the words can be read as him when the model is at least 90% sure and quotes the line that shows it (`VOICE_HIM`).

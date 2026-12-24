@@ -780,9 +780,9 @@ var NWC_RULES = [
   'Kinds:',
   '- task: a new thing he needs or promised to do. "title" (the Parent_Task, a plain short name), "steps" (1 to 5, each "action" one small step; "first": the first physical movement that starts it, under 12 words, starting with a verb and different from "action", for example "Pick up the teacups"; "minutes": hands-on minutes, your best guess when he does not say; "waiting" only if a wait is named). Small chores he lists together (the same room, errand or person) are ONE task with a step for each, never a task for each. "deadline" (YYYY-MM-DD) and "deadline_quote" (the words that state it) ONLY if the source states one; never invent a date. "domain" and "priority" only from the allowed lists given. If it clearly matches an open Ledger task, put that task\'s exact Parent_Task in "match_tasks" (never make a duplicate: the Rules tab says so). If two open tasks could match, list both.',
   '- task_update: news about an existing open task (a date moved, a reply came). "match_tasks" names it; "summary" is the news in one line. "step_hint": the words of the step it is about, if the task has more than one step.',
-  '- done: anything he FINISHED, big or small, also when it was never a task anywhere: a chore, a shower, a meal he made, a call, a message he sent, a payment, an appointment he went to, something he fixed, bought, booked, filled in, picked up or cleaned. One item for each finished thing: a list of eight finished things is eight items. It does not need the word "done": "cleaned my room", "at least I did some things, called the bank" and "I derma rolled" count, and so does evidence (he pastes the conversation he said he would copy, a mail he sent, a receipt, a confirmation). A task line in the Brain Dump that ends in "done" is finished too. The quote comes from the evidence.',
-  'For done fill: "what": the finished thing in a few plain words that start with a verb ("Call the bank"). "title": the job it belongs to, the same short name for every finished thing of one job (one room, errand or trip); else the same as "what". "match_tasks": the exact name of the open Ledger task it finishes, also when he used other words; two names only when both are the same job. When you are not sure which task it is, name the likeliest and lower the confidence. No name when none fits: it is still a done item. "done_steps": the words of the steps he finished, copied from the open steps given, only when he names a part of the task; empty when he did all of it. "step_hint": the same for a single step of a task whose steps are not given. "task_lines": the Brain Dump task: line(s) it finishes (ids from the list given). "when": his words for when he did it ("this morning", "yesterday at 4"), copied, and "done_at": that time as YYYY-MM-DD HH:mm; both empty when he does not say. "done_by": "me" when he did it (also together with someone), "other" when someone else did it, "ai" when an AI did it. "said": "plain" when the words say outright that it is finished ("paid the rent", "I sent it"), "proof" when a receipt, a confirmation or the message he sent shows it, "hint" when it only sounds likely. "important": true for money, health or medicine, work, school, travel or legal matters.',
-  'Not done: a plan or wish ("I should", "I need to", "going to"), "started", "almost", "half", "trying to", a habit he describes ("I clean my room every Sunday"), a thing he wishes he had done, a practice from the list (that is a rep) unless it is also an open task. When he says a task is NOT done after all ("I never sent it"), return task_update with "reopen": true and the task in "match_tasks".',
+  '- done: anything he FINISHED, big or small, also when it was never a task anywhere: a chore, a shower, a meal he made, a call, a message he sent, a payment, an appointment he went to, something he fixed, bought, booked, filled in, picked up or cleaned. One item for each finished thing: a list of eight finished things is eight items. It does not need the word "done": "cleaned the shed", "got a few things done, called the bank" and "I oiled the chain" count, and so does evidence (he pastes the conversation he said he would copy, a mail he sent, a receipt, a confirmation). A task line in the Brain Dump that ends in "done" is finished too. The quote comes from the evidence.',
+  'For done fill all of these, and never leave out "said", "done_by" and "match_tasks" (an empty list when none fits): "what": the finished thing in a few plain words that start with a verb ("Call the bank"). "title": the job it belongs to, the same short name for every finished thing of one job (one room, errand or trip); else the same as "what". "match_tasks": the exact name of the open Ledger task it finishes, also when he used other words; two names only when both are the same job. When you are not sure which task it is, name the likeliest and lower the confidence. No name when none fits: it is still a done item. "done_steps": the words of the steps he finished, copied from the open steps given, only when he names a part of the task; empty when he did all of it. "step_hint": the same for a single step of a task whose steps are not given. "task_lines": the Brain Dump task: line(s) it finishes (ids from the list given). "when": his words for when he did it ("this morning", "yesterday at 4"), copied, and "done_at": that time as YYYY-MM-DD HH:mm; both empty when he does not say. "done_by": "me" when he did it (also together with someone), "other" when someone else did it, "ai" when an AI did it. "said": "plain" when the words say outright that it is finished ("paid the rent", "I sent it"), "proof" when a receipt, a confirmation or the message he sent shows it, "hint" when it only sounds likely. "important": true for money, health or medicine, work, school, travel or legal matters.',
+  'Not done: a plan or wish ("I should", "I need to", "going to"), "started", "almost", "half", "trying to", a habit he describes ("I clean my room every Sunday"), a thing he wishes he had done, what he was in the middle of ("while cleaning"), a practice from the list (that is a rep) or a step of his waking routine (a line that starts with "waking:") unless it is also an open task, a snack, a craving or eating he regrets, a feeling or a moment (that is a win or a joy), and what he only does with an AI in a chat: asking, looking something up, comparing, deciding, sending a picture. "what" is the thing itself, without how it felt. When he says a task is NOT done after all ("I never sent it"), return task_update with "reopen": true and the task in "match_tasks".',
   '- win: ANYTHING positive in the source: something done, handled well, a good moment, a smart workaround, progress, relief. File it whether or not he calls it a win, and also when he does. "what" is his words.',
   '- joy: a moment he names as a joy or plainly enjoyed (laughing with someone, something that felt good). "what" in his own words, "who".',
   'For a win, joy or challenge also fill "moment_tags" with what clearly fits, else leave it out: "humor" (a joke, banter, laughing, something funny, silly or playful), "improvement" (he does something better than he used to, or he made something work better: a habit, a skill, a way of doing things).',
@@ -803,7 +803,7 @@ var NWC_RULES = [
   'Requests to an AI: when he asks Claude, Gemini, ChatGPT, Duet or another assistant to do something, it is a task for that AI, attached to the task it serves: kind task, "match_tasks" names that open task (else "title" names the goal), one step per request worded as what the AI will do, and "ai" is who does it: Claude, Gemini or Both (ChatGPT or Duet: Claude). In his own lines from a conversation with an assistant, that assistant saw the request and usually did it then: file it only when he asks for it later or asks another AI. A request to record something for him (put it in the Ledger, add it to the list) is his own item: file what is to be recorded, without "ai".',
   '- no_action: nothing to do. When he says there is something he can\'t say or talk about, or his words are about wanting to die or hurting himself: return nothing else for those words, only no_action with "what": "private". Never guess, name or describe what it is.',
   'Whose words: his own fears, actions and feelings belong to him. Received mail can evidence a win or challenge about him, or joy he explicitly expressed, only with clear direct evidence about him in the quote. Keep the sender wording and attribution. Never turn the sender’s feelings, fears, first-person claims or actions into his.',
-  'When he quotes or retells someone else ("these are my aunt\'s words: …", "she was like, …"), keep the two apart: his comment is his own item; the other person\'s words are theirs. For an item made of the other person\'s words copy only those words in "quote", set "speaker_role" to "to_me" and "said_by" to that person\'s name as he says it. Words worth keeping that fit no other kind are a note. Never give one person\'s words to another.',
+  'When he quotes or retells someone else ("this is what the gardener said: …", "he goes, …"), keep the two apart: his comment is his own item; the other person\'s words are theirs. For an item made of the other person\'s words copy only those words in "quote", set "speaker_role" to "to_me" and "said_by" to that person\'s name as he says it. Words worth keeping that fit no other kind are a note. Never give one person\'s words to another.',
   '- rule: a standing instruction he gives to his AIs or apps, in his own words, about how they should work with him from now on ("always give me the clock time", "never invite anyone", "from now on call it X"). Never a rule about himself, another person or one single task, never a feeling ("I never finish anything"), never words from a mail, a file or an AI. "what": the rule in his words. "match_tasks": the current rule it changes, copied exactly from "His rules for every AI", when it is about the same thing. "confidence": how sure you are that he means it as a standing rule.',
   'Wording: keep his words and order in "what", "prediction", "outcome". "summary" is plain and short; no praise, no metaphors, no interpretation.',
   'Work: set "is_work" true for anything about his job or studies at work: VINE, ASMP, STARR, RTI, UAF work mail, students, teachers, mentors, study data, participants, and anything about the union.',
@@ -1056,7 +1056,7 @@ function nwcSourceSpan_(text, words) {
   var m = new RegExp(re, 'i').exec(text);
   return m ? m[0] : '';
 }
-// "showered", "socks on", "buy bread": fewer than three words are enough when they are his own and stand in the text as they are (Dec 24,
+// "showered", "lights off", "buy bread": fewer than three words are enough when they are his own and stand in the text as they are (Dec 24,
 // 2026; 18 such lines were dropped until then). One word counts only for what he did or liked, and only as a part of the line by itself.
 function nwcShortOwn_(it, text) {
   var w = nwiSortWords_(it.quote).split(' ').filter(Boolean);
@@ -2605,12 +2605,50 @@ function nwcTaskUpdate_(u, it, live) {
 var NWC_MARKS_MAX = 30;                        // the most done marks one source may make (tasks and updates stay at 5)
 var NWC_DONE_BAR = 0.7, NWC_DONE_BAR_BIG = 0.85;
 var NWC_BIG_RE = /\b(?:pay(?:ment|roll|check|ing|s)?|paid|banks?|banking|tax(?:es)?|loans?|rent|deposits?|invoices?|refunds?|reimburse\w*|claims?|insurance|credit|debit|money|dollars?|rupees?|fees?|bills?|subscriptions?|autopay|budget|invest\w*|medic\w*|meds?|doses?|tablets?|pills?|prescriptions?|pharmacy|doctors?|dr|clinic|hospital|therap\w*|labs?|blood|scan|surgery|dentist|vaccine|symptoms?|work|job|timesheets?|vine|asmp|starr|rti|irb|class|course\w*|exams?|midterms?|homework|assignments?|grades?|transcripts?|professor|enrol\w*|geos|flpa|stagecraft|visa|passports?|oci|flights?|tickets?|boarding|itinerary|immigration|customs|legal|lawyer|attorney|court|contracts?|lease|licen[cs]e|notary|affidavit|dmv|pfd)\b|[$₹€£]\s?\d/i;
-var NWC_NOT_DONE_RE = /\b(?:should(?:['’]ve| have)?|need(?:s|ed)? to|have to|has to|had to|got to|gotta|must|want(?:s|ed)? to|wanna|going to|gonna|will|plan(?:s|ned|ning)? (?:to|on)|about to|hop(?:e|ing) to|try(?:ing)? to|tried to|almost|nearly|half(?:way)?|start(?:ed|ing)?|began|begun|not (?:yet|done|finished|completely)|never|unless|if (?:i|we|only)|still (?:have|need|haven['’]?t)|left to do|remind me|supposed to|forgot to)\b|\b(?:won|have?n|has?n|did|do|does|could|ca|is|was)n?['’]t\b|['’]ll\b/i;
-var NWC_FINISHED_RE = /\b(?:done|did|finished|completed|sent|paid|made|took|went|got|bought|wrote|ate|found|brought|told|met|ran|swam|gave|put|cut|set|read|drove|rode|spoke|built|sold|swept|hung|threw|fed|came|cooked|\w{2,}ed)\b|\b(?:is|are|was|were|all|['’]s) (?:complete|over|sorted|settled|through|here|in)\b/i;
-// His words say it is finished: at least one part of the sentence has no "should", "started", "almost" or "didn't" in it.
-function nwcFinishedPart_(quote) {
-  return String(quote || '').split(/[.!?;:,\n\r\v]+|\b(?:but|and|then|so|because|though)\b/i).filter(function (p) { return /[\p{L}\p{N}]/u.test(p) && !NWC_NOT_DONE_RE.test(p); });
+var NWC_NOT_DONE_RE = /\b(?:should(?:['’]ve| have)?|need(?:s|ed)? to|have to|has to|had to|got to|gotta|must|want(?:s|ed)? to|wanna|going to|gonna|will|plan(?:s|ned|ning)? (?:to|on)|about to|hop(?:e|ing) to|try(?:ing)? to|tried to|almost|nearly|half(?:way)?|start(?:ed|ing)?|began|begun|not (?:yet|done|finished|completely)|never|unless|if (?:i|we|only)|still (?:have|need|haven['’]?t)|left to do|remind me|supposed to|forgot to|done deal|while [a-z]+ing|in the middle of)\b|\b(?:won|have?n|has?n|did|do|does|could|ca|is|was)n?['’]t\b|['’]ll\b/i;
+var NWC_FINISHED_RE = /\b(?:done|did|finished|completed|sent|paid|made|took|went|got|bought|wrote|ate|found|brought|told|met|ran|swam|gave|put|cut|set|read|drove|rode|spoke|built|sold|swept|hung|threw|fed|came|cooked|(?!(?:need|shed|sled|feed|seed|weed|speed|indeed|hundred|bleed|breed|naked|sacred|tired|scared|excited|bored|stressed|worried|overwhelmed|interested|supposed|ashamed|embarrassed)\b)\w{2,}ed)\b|\b(?:is|are|was|were|all|['’]s) (?:complete|over|sorted|settled|through|here|in)\b/i;
+// His words, cut into parts at commas and at but, and, then, so, because, though: [{ t, open }]. open: a plan, something begun or not done. "and grab
+// it" after "I will check it" is the same plan: a part with no finished word of its own takes over the one before it.
+function nwcSaidParts_(quote) {
+  var out = [];
+  String(quote || '').replace(/\s+(?=(?:i|it|he|she|they|we|you)(?:['’](?:ll|m|d|ve|s|re))?\s)/gi, '\n').split(/[.!?;:,\n\r\v]+/).forEach(function (clause) {
+    var before = false;
+    clause.split(/\b(but|and|then|so|because|though)\b/i).forEach(function (p, i, all) {
+      if (i % 2 || !/[\p{L}\p{N}]/u.test(p)) return;
+      var open = NWC_NOT_DONE_RE.test(p) || (before && /^(?:and|then)$/i.test(all[i - 1] || '') && !NWC_FINISHED_RE.test(p));
+      out.push({ t: p, open: open }); before = open;
+    });
+  });
+  return out;
 }
+function nwcFinishedPart_(quote) { return nwcSaidParts_(quote).filter(function (p) { return !p.open; }).map(function (p) { return p.t; }); }
+// Do the words say that THIS is finished (names: the task, its step, what it is)? In a sentence that also has a plan or something begun, the
+// finished part has to be about it, or say nothing else ("i did, thanks"); the same in a pasted chat. With no finished word at all, only a bare
+// note that names it counts ("lights off"): a question, a greeting, a habit ("I only do it when …") or what he was in the middle of is not one.
+var NWC_CHAT_PASTE_RE = /^\s*(?:whatsapp|messenger|signal|imessage|dm)\b|\bNikhil: |^\s*\[\d/i;
+function nwcBareNote_(quote) {
+  var s = String(quote || '').trim();
+  return s.split(/\s+/).length <= 8 && s.indexOf('?') < 0 && !NWC_CHAT_PASTE_RE.test(s) &&
+    !/\b(?:i|you|he|she|it|we|they|who|what|when|whenever|where|why|how|which|always|usually|often|sometimes|normally|mostly|only|every|each|if|whether|once|hi|hey|hello|please)\b/i.test(s) &&
+    !/\b(?!(?:something|anything|nothing|everything|morning|evening|thing|string|ring|spring|king|wing)\b)[a-z]{3,}ing\b/i.test(s);
+}
+function nwcSaysThis_(quote, names, more) {
+  var parts = nwcSaidParts_(quote), fin = parts.filter(function (p) { return !p.open; }), said = fin.filter(function (p) { return NWC_FINISHED_RE.test(p.t); });
+  var about = function (t) { return names.some(function (n) { return !!n && (nwcCover_(n, t) > 0 || nwcCover_(t, n) > 0); }); };
+  if (!fin.length) return false;
+  if (!said.length) return fin.length === parts.length && nwcBareNote_(quote) && names.some(function (n) { return !!n && nwcCover_(n, quote + '\n' + (more || '')) >= 0.34; });
+  return (fin.length === parts.length && !NWC_CHAT_PASTE_RE.test(quote)) || said.some(function (p) { return about(p.t) || /\b(?:i|we|already)\b|^\s*(?:did|sent|paid|finished|submitted|booked|ordered|called|bought|fixed) (?:it|that|this|them)\b/i.test(p.t) && !Object.keys(nwcStems_(p.t.replace(/\b(?:done|did|finished|sent|made|got|went|put|yes|yep|yup|ok|okay|kk|thanks|thank you|already|just|it|that|this)\b/gi, ' '))).length; });
+}
+// Every finished part is about somebody else ("my brother fixed the gate", "she paid"), and none says I or we.
+function nwcOthersDoing_(quote) {
+  var fin = nwcFinishedPart_(quote).filter(function (p) { return NWC_FINISHED_RE.test(p); }), names = (nwcContext_().names || []).map(function (n) { return String(n).replace(/[^\p{L}' -]/gu, ''); }).filter(Boolean);
+  var who = new RegExp("^\\s*(?:and |so |then |also )?(?:he|she|they|my [a-z]+|mom|dad" + names.map(function (n) { return '|' + n; }).join('') + ")\\b", 'i');
+  return fin.length > 0 && fin.every(function (p) { return who.test(p) && !/\b(?:i|we|me and|and i)\b/i.test(p); });
+}
+// A message he sent is proof only of a task that is about sending, asking or telling ("Visit Pat" is not done by a chat with Pat).
+var NWC_MESSAGE_RE = /\b(?:messag\w*|text(?:ing)?|send|sending|e-?mail\w*|mail|reply|respond\w*|writ(?:e|ing)|ask\w*|tell\w*|contact\w*|reach(?:ing)? out|share|post|whatsapp|copy|paste|follow(?:ing)? up|check in|invite|thank|let \w+ know|update|report|submit|answer)\b/i;
+// The words have to be a message: a mail he sent, a pasted text, or a line that shows one ("whatsapp: …", "sent to the clinic: …").
+function nwcOwnProof_(u, it, names) { return !!u.own && (it.said === 'proof' || !it.said) && (u.srcKey === 'email' || !!u.paste || !!u.pasted || /^\s*(?:whatsapp|sent|e?mail(?:ed)?|text(?:ed)?|messaged?|dm|messenger|signal|imessage)\b|\bNikhil: |^\s*\[\d/i.test(it.quote)) && names.some(function (n) { return !!n && NWC_MESSAGE_RE.test(n); }); }
 function nwcSaysDone_(quote) { return nwcFinishedPart_(quote).some(function (p) { return NWC_FINISHED_RE.test(p); }); }
 // Money, health, work, school, travel, legal: by the task's name, the steps, its Domain, or what the model says.
 function nwcBig_(it, names) { return !!it.important || !!it.is_work || NWC_BIG_RE.test(names.concat([it.what, it.title]).join('\n')) || nwcWorkText_(names.join('\n')); }
@@ -2631,6 +2669,12 @@ function nwcDoneWhen_(u, it) {
       if (+at <= +base + 60000 && +at > +base - 60 * 86400000) return { at: at, stamp: nwcStamp_(at), guess: guess };
     } catch (e) { /* the entry's own time */ }
   }
+  // The model left the time out, and his words have it: a guess, and marked as one.
+  var ago = /\b(yesterday|last night)\b/i.exec(it.quote), early = /\bthis morning\b/i.test(it.quote);
+  if (ago || early) {
+    var hit = new Date(+base - (ago ? 86400000 : 0)), hm = ago ? (/night/i.test(ago[1]) || /\byesterday (?:evening|night)\b/i.test(it.quote) ? '21:00' : /\byesterday morning\b/i.test(it.quote) ? '09:00' : '12:00') : '09:00';
+    try { var then = Utilities.parseDate(nwcDay_(hit) + ' ' + hm + ':00', nwiTz_(nwcDay_(hit)), 'yyyy-MM-dd HH:mm:ss'); if (+then < +base) return { at: then, stamp: nwcStamp_(then), guess: true }; } catch (e) { /* the entry's own time */ }
+  }
   return { at: base, stamp: nwcStamp_(base), guess: !!u.undated && nwcDay_(base) !== nwcDay_(now) };
 }
 function nwcDoneLine_(u, it, conf, guess) { // his words, and how sure it is
@@ -2640,7 +2684,7 @@ function nwcDoneLine_(u, it, conf, guess) { // his words, and how sure it is
   return 'From ' + u.from_label + ', ' + nwiFmt_(u.when, 'MMM d, h:mm a') + ': "' + words + '" (from consolidator, ' + Math.round(Math.min(1, conf) * 100) + '% sure it happened)' +
     (it.replyTo && nwcNorm_(words).indexOf(nwcNorm_(it.replyTo)) < 0 ? ' (' + nwcReplyNote_(it) + ')' : '') + (guess ? ' (the time is a guess)' : '');
 }
-// A task that comes back: "DAILY", "Recurring Sundays 5:47 PM", "Recurring every 2 weeks", the 🔁 and 🔄 flags.
+// A task that comes back: "DAILY", "Recurring Tuesdays 8:00 AM", "Recurring every 2 weeks", the 🔁 and 🔄 flags.
 function nwcRepeats_(r) { return /\b(?:recurring|repeats?|repeating|daily|nightly|weekly|monthly|yearly|every (?:\w+ )?(?:day|night|week|weekday|month|year|morning|evening|(?:sun|mon|tues?|wednes|thurs?|fri|satur)day)s?)\b/i.test(String(r.Recurrence_Or_Dependency || '')) || /🔁|🔄/.test(String(r.Status_Flags || '')); }
 // The next round of a repeating step with a Deadline: "YYYY-MM-DD" (with its time when it has one), or '' when its rhythm is not clear.
 function nwcNextRound_(r, day) {
@@ -2685,6 +2729,7 @@ function nwcDoneTasks_(L, u, it, lines) {
   var words = [it.quote, it.what, it.title, it.replyTo].filter(Boolean).join('\n');
   // Two names: the same job under two rows, or two jobs his words could mean. Only the second look can tell (nwcSame_).
   var named = nwcTasksNamed_(L, it.match_tasks), two = named.length > 1;
+  if (!named.length) named = nwcOpenTasks_(L).filter(function (t) { return [it.what, it.title].some(function (n) { return !!n && nwcNorm_(n) === nwcNorm_(t.task); }); }).slice(0, 1);
   named.forEach(function (t) {
     var fits = two ? ((it.same || {}).open || []).some(function (x) { return nwcNorm_(x) === nwcNorm_(t.task); }) : nwcTied_(t.task, u.text) || nwcReplyTied_(t, it) || nwcCover_(t.task, words) >= 0.34 || t.rows.some(function (r) { return nwcCover_(r.Step_Action || '', words) >= 0.5; }) ||
       ((it.same || {}).open || []).some(function (x) { return nwcNorm_(x) === nwcNorm_(t.task); }) || lines.some(function (l) { return nwcCover_(t.task, nwcLineTitle_(l.text)) >= 0.5; });
@@ -2708,7 +2753,8 @@ function nwcDone_(u, it, live, mode) {
   // the row asked him "Probably done?", his yes is about exactly the tasks it named (it.asked).
   var conf = it.origConfidence !== undefined ? it.origConfidence : it.confidence, asked = mode === 'corrected' && it.asked === true;
   if (!asked && conf < NWC_DONE_BAR) return check('the match was ' + conf + ', below the bar of ' + NWC_DONE_BAR + ' for marking a task done; nothing written');
-  if (!asked && !nwcFinishedPart_(it.replyWords || it.quote).length && it.said !== 'proof') return check('his words sound like a plan or an unfinished thing; nothing written');
+  var shown = nwcProof_(u, it) || nwcOwnProof_(u, it, it.match_tasks.concat([it.what, it.title], lines.map(function (l) { return nwcLineTitle_(l.text); })));
+  if (!asked && !shown && !nwcFinishedPart_(it.replyWords || it.quote).length) return check('his words sound like a plan or an unfinished thing; nothing written');
   var when = nwcDoneWhen_(u, it), day = when.stamp.slice(0, 10);
   // Dec 13: a planned item finds its rows by the keys it saved, even if the task was renamed, and the checks run on those rows.
   var kd = nwcKeyedDone_(L, it), hits = [], later = 0;
@@ -2737,7 +2783,9 @@ function nwcDone_(u, it, live, mode) {
   var rows = hits.reduce(function (a, h) { return a.concat(h.rows); }, []), keys = rows.map(function (r) { return nwcRowKey_(L, r); });
   if (mode !== 'corrected' && nwcUndoneBefore_(it, keys, '')) return { status: 'ignored', went: 'left open', note: 'he reopened this after the same words' };
   var name = '"' + hits.map(function (h) { return h.t.task; }).join('" and "') + '"';
-  var big = nwcBig_(it, rows.reduce(function (a, r) { return a.concat([r.Parent_Task, r.Step_Action, r.Domain]); }, [])), proof = u.own && it.said === 'proof' || nwcProof_(u, it);
+  if (!asked && !shown && !nwcSaysThis_(it.replyWords || it.quote, rows.reduce(function (a, r) { return a.concat([r.Parent_Task, r.Step_Action]); }, [it.what, it.title]), it.replyTo))
+    return check('his words do not say that ' + name + ' is finished; nothing written');
+  var big = nwcBig_(it, rows.reduce(function (a, r) { return a.concat([r.Parent_Task, r.Step_Action, r.Domain]); }, [])), proof = shown;
   var wl = { task: hits[0].t.task, rows: rows.map(function (r) { return r.row; }), keys: keys, added: false };
   if (big && !asked && !proof && (conf < NWC_DONE_BAR_BIG || !nwcSaysDone_(it.replyWords || it.quote) || it.said === 'hint'))
     return check('Probably done? ' + name + ' (' + Math.round(conf * 100) + '% sure; it needs his plain words, proof or a yes)', { ask: name, where: { ledger: wl } });
@@ -2823,11 +2871,15 @@ function nwcDoneNew_(L, u, it, live, o) {
   })[0];
   if (hit) return { status: 'ignored', went: 'already done', note: '"' + hit.task + '" is already done in the Ledger; nothing written' };
   if (L.rows.some(function (r) { return nwcIsDone_(r) && nwcHolds_({ all: [r] }, it) && nwcCover_(r.Step_Action || r.Parent_Task, what) >= 0.5; })) return { status: 'ignored', went: 'already filed', note: 'a done row already says this' };
+  if (/^\s*waking:/i.test(u.para || u.text || '')) return { status: 'ignored', went: 'in the app already', note: 'a step of his waking routine' };
+  var proof = nwcProof_(u, it) || nwcOwnProof_(u, it, [what, job]);
+  if (!o.asked && !proof && !nwcSaysThis_(it.replyWords || it.quote, [what, job], it.replyTo)) return check('his words do not say that this is finished, and no task matches it');
+  if (!it.done_by && nwcOthersDoing_(it.quote)) it.done_by = 'other';
   if (it.done_by === 'other' || it.done_by === 'ai') return { status: 'ignored', went: it.done_by === 'ai' ? 'an AI did it' : 'someone else did it', note: 'it was no task of his, so no done row is added' };
   if (u.srcKey === 'drive' || !what || nwcNorm_(what).length < 3) return check('no open Ledger task matches this finished item' + (line ? '; the task line was left as it is' : ''));
   if (+u.when - +o.when.at > NWC_DONE_DAYS * 86400000) return { status: 'ignored', went: 'done long before he said it', note: 'finished ' + o.when.stamp + '; no open task matches, so nothing is added' };
   if (!o.corrected && nwcUndoneBefore_(it, [], what)) return { status: 'ignored', went: 'left out', note: 'he took this off the list after the same words' };
-  var big = nwcBig_(it, [what, job]), proof = (u.own && it.said === 'proof') || nwcProof_(u, it);
+  var big = nwcBig_(it, [what, job]);
   if (!o.asked && !proof && big && (o.conf < NWC_DONE_BAR_BIG || it.said === 'hint' || !nwcSaysDone_(it.replyWords || it.quote)))
     return check('Probably done? "' + what + '" (' + Math.round(o.conf * 100) + '% sure; no task matches it, it needs his plain words, proof or a yes)', { ask: what });
   u.jobs = u.jobs || {};
@@ -3784,7 +3836,7 @@ function nwcSettleOne_(v, it, id, mode) {
 // Dec 22, 2026: his words to an AI in a conversation with it. True when every sentence asks it something or tells it what to do ("why is
 // it blocked?", "find out if we can…", "draft it for me"). "Put it in the Ledger", "remind me" and a request for another AI are not:
 // those are his own item or a step for that AI. A sentence about himself ("I still didn't send it") keeps the item.
-var NWC_CHAT_LEAD = /^(?:(?:so|ok|okay|and|also|but|now|then|yes|yeah|no|hey|hi|please|pls|well|hmm|actually|maybe|claude|tomo|gemini|chatgpt|gpt|duet)\b[\s,:;.!?-]*)+/i;
+var NWC_CHAT_LEAD = /^(?:(?:thanks|thank you|ty|thx|kk|cool|great|perfect|sure|nope|yep|yup|lol|haha|so|ok|okay|and|also|but|now|then|yes|yeah|no|hey|hi|please|pls|well|hmm|actually|maybe|claude|tomo|gemini|chatgpt|gpt|duet)\b[\s,:;.!?-]*)+/i;
 var NWC_CHAT_QUESTION = /^(?:can|could|would|will|do|does|did|is|are|am|was|were|should|shall|may|might|have|has|had|what|whats|what['’]s|why|how|hows|how['’]s|when|where|who|whos|who['’]s|which|whose)\b/i;
 var NWC_CHAT_ORDER = /^(?:you|find|look|check|read|see|tell|show|give|make|draft|write|build|create|add|update|fix|explain|help|figure|search|compare|list|summari[sz]e|research|use|try|let['’]?s|let me know|lmk|review|rewrite|edit|change|redo|continue|go ahead|keep going|think|recommend|suggest|pull up|dig|walk me|do (?:it|that|this)|factor|remember|run)\b|\b(?:lmk|let me know)\b/i;
 function nwcAskedThere_(quote) {
@@ -3792,7 +3844,8 @@ function nwcAskedThere_(quote) {
   return parts.length > 0 && parts.every(function (part) {
     var s = part.replace(NWC_CHAT_LEAD, '').trim();
     if (!s) return true;
-    if (/\b(?:put|add|log|note|record|save|file)\b[^.?!]{0,80}\b(?:ledger|lists?|spark|tasks?|to-?do|calendar|brain dump|nikhil['’]s world)\b|\bremind me\b|\b(?:claude|gemini|chatgpt|tomo|duet|codex|copilot)\b/i.test(s)) return false;
+    if (/\b(?:put|add|log|note|record|save|file)\b[^.?!]{0,80}\b(?:ledger|lists?|spark|tasks?|to-?do|calendar|brain dump|nikhil['’]s world)\b|\bremind me\b(?! (?:again )?(?:what|which|who|how|why|when|where)\b)|\b(?:claude|gemini|chatgpt|tomo|duet|codex|copilot)\b/i.test(s)) return false;
+    if (/^remind me (?:again )?(?:what|which|who|how|why|when|where)\b/i.test(s) || /\b(?:please|pls|plz|thank you|for me)\b/i.test(s) && !/\b(?:i|we)(?:['’](?:ll|m|ve|d))? /i.test(s.replace(/\bfor me\b.*$/i, ''))) return true;
     return NWC_CHAT_QUESTION.test(s) || /\?\s*$/.test(s) || NWC_CHAT_ORDER.test(s);
   });
 }
@@ -4018,7 +4071,7 @@ function nwcHandleUnit_(u) {
       return;
     }
     // Dec 22, 2026 (his rule, Rules tab): a request the AI already handled in that same chat isn't added.
-    if (v.chatTurn && /^(task|event|reminder)$/.test(it.kind) && !it.replyTo && nwcAskedThere_(it.quote)) {
+    if (v.chatTurn && /^(task|event|reminder|follow_up)$/.test(it.kind) && (it.replyTo ? /\b(?:can|could|will|would) (?:you|u)\b|\bfor me\b/i.test(it.replyWords || it.quote) && nwcAskedThere_(it.replyWords || it.quote) : nwcAskedThere_(it.quote))) {
       var cid = nwcItemId_(v, it);
       if (!NWC.ids[cid]) nwcLogRow_(v, it, { status: 'ignored', went: 'asked in that chat', note: 'a question or request to the assistant, handled there' + (it.kind === 'task' ? '; Correct_To "task" files it' : ''), id: cid, plan: { it: it, u: nwcUnitPlan_(v), where: null } });
       return;
@@ -4360,7 +4413,7 @@ function nwcChatWords_(lines, turn) {
     }
     if (!turn.body || !line.trim()) return;
     if (!m && ((nwcSuggestions_() && nwcOtherLine_(line)) || /^\s*(?:summary|challenges|wins|process tweak|fears|conversation \(verbatim\))\s*:/i.test(line) ||
-        /^\s*(?:\d{1,2}:\d{2}\s*(?:[AP]M)?\s+)?[A-Z][\w'-]*(?: [A-Za-z][\w'-]*){0,2}:\s/.test(line))) {
+        NWC_AI_LINE.test(line) || /^\s*(?:\d{1,2}:\d{2}\s*(?:[AP]M)?\s+)?[A-Z][\w'-]*(?: [A-Za-z][\w'-]*){0,2}:\s/.test(line))) {
       turn.body = false;
       return;
     }
@@ -4371,6 +4424,22 @@ function nwcChatWords_(lines, turn) {
   });
   turn.mixedTimes = mixed;
   return his.join('\n');
+}
+// Dec 24, 2026: a chat can be logged in this Doc under a heading of its own ("Garden chat, 11:20 AM: … (verbatim)"), each answer under
+// "Reply:" and in several paragraphs. Only "Claude:" and a few exact headings were known, so 14 lines of an answer became his tasks that day.
+var NWC_AI_LINE = /^\s*(?:\*\*)?(?:reply|response|(?:the )?answer|thing 1|dot|duet|claude duet|tomo|ai|bot)(?:,? \(?(?:final|\d{1,2}:\d{2})[^:]{0,20})?\s*:(?:\*\*)?(?:\s|$)/i;
+var NWC_CHAT_TITLE = /\b(?:verbatim|word for word|(?:chat|conversation|transcript|thread)s?)\b/i;
+// Is there a conversation from this line on, before the next heading of a day or the next line of the app: his label and an assistant's?
+function nwcChatAhead_(lines, headings, from) {
+  var mine = false, theirs = false;
+  for (var i = from; i < lines.length && i < from + 400 && !(mine && theirs); i++) {
+    if (headings[i] || (i > from && NWC_BD_STAMP.test(lines[i]))) break;
+    lines[i].split(/[\n\r\v]+/).forEach(function (l) {
+      var m = NWC_SPEAKER.exec(l);
+      if (m && NWC_OWN_SPEAKER.test(m[4])) mine = true; else if (m || NWC_AI_LINE.test(l)) theirs = true;
+    });
+  }
+  return mine && theirs;
 }
 function nwcChatDate_(t) {
   var m = /^[a-z]+, ([a-z]{3,9}) (\d{1,2}), (\d{4})/i.exec(t);
@@ -4417,6 +4486,11 @@ function nwcBdScan_(doc, paras, emit) {
     if (chat && /^END OF (?:RECOVERED CONVERSATION|CONTINUATION(?: \d+)?)$/i.test(t)) { chat = null; return; }
     if (chat && (/^(?:Automatic draft —|(?:\(continued\) )?voice memo, )|\((voice|consolidator), \d{1,2}:\d{2} [AP]M[^)]*\)\s*$/i.test(t) || (!mark.origin && NWC_BD_STAMP.test(t)))) chat = null;
     if (chat && /^[A-Z]+, [A-Z]{3,9} \d{1,2}, \d{4}/.test(t)) { chat.day = nwcChatDate_(t) || chat.day; chat.body = false; return; }
+    // A heading of a logged chat opens it, and any other heading inside one ends it (asked only for lines that may be one).
+    if (!mark.origin && t.length <= 220 && !NWC_BD_STAMP.test(t) && !NWC_SPEAKER.test(t) && (chat ? !/[.!?,;]$/.test(t) : NWC_CHAT_TITLE.test(t)) && nwcIsHead_(p)) {
+      chat = nwcChatAhead_(linesByIndex, headings, i + 1) ? { day: nwcChatDate_(t) || (chat && chat.day) || day } : null;
+      return;
+    }
     // The old paragraph ID stays stable when a conversation has a more precise date.
     var fingerprint = function () { return nwcHash_((day || '') + '|' + raw); };
     var stamp = NWC_BD_STAMP.exec(t), pointer = NWC_PASTE_RE.test(t);
@@ -4429,7 +4503,7 @@ function nwcBdScan_(doc, paras, emit) {
       emit(raw, fingerprint(), day, raw, null, mark);
       return;
     }
-    if (!chat && mark.origin) chat = { day: day };
+    if (!chat && (mark.origin || (!stamp && nwcChatAhead_(linesByIndex, headings, i)))) chat = { day: day };
     var turn = chat || {}, his = nwcChatWords_(lines, turn);
     if (his && !nwcPrivateLine_(t) && !nwcPrivateLine_(his)) emit(raw, fingerprint(), turn.day || day, his, turn.mixedTimes ? {hh:12,mm:0,undated:true} : turn.at || (stamp ? null : {hh:12,mm:0, undated:true}), mark);
   });
@@ -4773,6 +4847,7 @@ function nwcBdUnit_(group, openLines, link) {
     if (it.kind === 'prediction' && p.origin) v.idBase += ':nw-app:' + p.origin.captureId + ':' + p.day;
     v.undated = p.duetAt ? !!p.duetAt.undated : !NWC_BD_STAMP.test(p.stamp || p.text);
     v.chatTurn = !!p.duetAt; // his own turn in a conversation (Dec 22, 2026)
+    v.para = p.text; v.paste = NWC_PASTE_RE.test(String(p.stamp || '').trim()); // the paragraph itself, and whether it is a pasted text (Dec 24, 2026)
     return v;
   };
   u.times = whens;
@@ -5683,7 +5758,7 @@ function nwcHandoffRules_(add) {
       lines.forEach(function (l) { var m = /^((?:Claude(?: Duet| Code)?|ChatGPT|Gemini|Tomo|Codex|Dot|Muse|Siri))\b\s*[,:]\s*([\s\S]*)$/i.exec(l); if (m && !/^none yet\.?$/i.test(m[2])) (one[m[1]] = one[m[1]] || []).push('- ' + l); });
       return;
     }
-    if (lines.length && !/^rules and frameworks$/i.test(x.h)) add('Nikhil\'s rules: ' + x.h, lines.map(function (l) { return '- ' + l; }));
+    if (lines.length && !/^rules and frameworks$/i.test(x.h)) add('Nikhil\'s rules: ' + x.h, lines.map(function (l) { return '- ' + l.replace(/^[-•*]\s+/, ''); }));
   });
   Object.keys(one).forEach(function (n) { add('Only for ' + n, one[n]); });
 }
@@ -5739,14 +5814,17 @@ function nwcRulesNow_() {
   return (NWC.rulesParts || nwiBigJson_('NWC_RULES_COPY', [])).filter(function (x) { return /^(?:rules that|frameworks|changes often)/i.test(x.h); })
     .reduce(function (a, x) { return a.concat(x.lines); }, []).filter(function (l) { return !nwcPrivateLine_(l); }).slice(0, 60);
 }
-var NWC_RULE_WORDS = /\b(?:always|never|from now on|going forward|don['’]?t ever|do not ever|every (?:single )?time|no more|stop \w+ing)\b/i;
+var NWC_RULE_WORDS = /\b(?:always|never|from now on|going forward|don['’]?t ever|do not ever|every (?:single )?time|no more|stop \w+ing|standing(?:,? permanent)? (?:rule|instruction)|permanent(?:ly)? (?:rule|instruction)|as a rule|remember (?:this|that) as)\b/i;
 var NWC_RULE_SELF = /\b(?:i|he|she|they|we|it|mom|dad|people|nobody|no one|everyone)(?:['’](?:ll|ve|m|s|d|re))?(?: (?:am|is|are|was|were|have|has|had|will|would|can|could|do|did|just|really|almost))? (?:always|never)\b/i;
 function nwcRule_(u, it, live, mode) {
-  var said = nwcDoneName_((it.what && nwcSourceSpan_(it.quote, it.what)) || it.quote), check = function (note, more) { return Object.assign({ status: 'check', went: '', note: note }, more || {}); };
+  // "Make that a standing rule" points at something said before: the rule itself is asked for as he would read it (it.what).
+  var points = nwcNorm_(it.quote).split(' ').length <= 14 && /\b(?:make|remember|keep) (?:that|this|it)\b/i.test(it.quote) && !!it.what && !nwcSourceSpan_(it.quote, it.what);
+  var long = nwcNorm_(it.quote).split(' ').length > 25, brief = long && !!it.what && nwcNorm_(it.what).split(' ').length <= 25;
+  var said = nwcDoneName_(points || brief ? it.what : ((it.what && nwcSourceSpan_(it.quote, it.what)) || it.quote).replace(/^\s*(?:please )?remember (?:this|that) as a (?:standing|permanent)[^:]{0,30}:\s*/i, '')), check = function (note, more) { return Object.assign({ status: 'check', went: '', note: note }, more || {}); };
   if (!u.own || u.otherChat || u.reviewOnly || !/^(braindump|voice|app)$/.test(u.srcKey) || u.pasted) return { status: 'ignored', went: 'not a rule', note: 'only his own words to his AIs make a rule' };
   if (nwcPrivateLine_(said) || nwcWorkText_(said) && /\bteachers?\b|\bstudents?\b/i.test(said)) return check('a rule with private or work words is his to add');
   if (nwcRulesNow_().some(function (l) { return nwcSameSaying_(l.replace(/^[A-Z][a-z]{2} \d{1,2}, \d{4}:\s*/, ''), said); })) return { status: 'ignored', went: 'already a rule', note: 'the rules Doc says this' };
-  var plain = mode === 'corrected' || (it.confidence >= 0.9 && NWC_RULE_WORDS.test(it.quote) && !NWC_RULE_SELF.test(it.quote) && !/\?/.test(it.quote));
+  var plain = mode === 'corrected' || (!points && !long && it.confidence >= 0.9 && NWC_RULE_WORDS.test(it.quote) && !NWC_RULE_SELF.test(it.quote) && !/\?/.test(it.quote));
   if (!plain) return it.confidence >= 0.7 ? check('New rule? "' + said + '"', { ask: said, askKind: 'rule' }) : check('this may be a rule for his AIs; nothing added');
   if (!live) return { status: 'dry-run', went: 'would add this rule to the rules Doc: ' + said };
   var old = '', want = it.match_tasks[0] || '';
@@ -5913,7 +5991,7 @@ function nwcBriefKind_(r) {
 function nwcBriefLine_(L, r, due, o) {
   var work = nwcWorkRow_(r), step = nwcHandoffClean_(String(r.Step_Action || '').replace(NWC_LEAD_DATE, '')), task = nwcHandoffClean_(r.Parent_Task), first = nwcHandoffClean_(r.First_Physical_Step), kind = nwcBriefKind_(r);
   var x = { k: kind, id: 'row:' + nwcKeyTag_(nwcRowKey_(L, r)), row: r.row, when: o.when || '' };
-  if (work) { x.t = 'a work task (Ledger row ' + r.row + ')'; x.work = 1; return x; }
+  if (work) { x.t = 'a work task (Ledger row ' + r.row + ')'; x.work = 1; x.doc = nwcWorkName_(r); return x; } // doc: its name for the Doc, when nothing in it can be a person's; never sent to the app
   x.t = nwcClip_(task || step, 80);
   var small = first && nwcNorm_(first) !== nwcNorm_(task) ? first : step, same = nwcNorm_(small) === nwcNorm_(task);
   if (kind !== 'Do' && step && nwcNorm_(step) !== nwcNorm_(task)) x.t += ': ' + nwcClip_(step, 110);
@@ -6010,7 +6088,7 @@ function nwcWorkDomain_(d) { d = String(d || '').toLowerCase(); return !!d && nw
 function nwcBriefText_(b, now) {
   var clock = nwcHandoffClock_(nwiFmt_(now, 'HH:mm')), out = [['h', 'Brief for ' + nwcHandoffLabel_(nwcDay_(now))]];
   b.lines.forEach(function (x) {
-    var t = x.k + (x.when ? ', ' + x.when : '') + ': ' + x.t;
+    var t = x.k + (x.when ? ', ' + x.when : '') + ': ' + (x.doc || x.t);
     if (x.k === 'Marked done since yesterday') t = x.k + ': ' + x.n + ' (the list is below)';
     if (x.k === 'Probably done?') t = x.k + ' ' + x.t + '. One tap for yes, in the app';
     if (x.first) t += (/[.!?…:]$/.test(t) ? ' ' : '. ') + 'First: ' + x.first;
@@ -6035,7 +6113,8 @@ function nwcBriefText_(b, now) {
 // The same brief in the app: brief:today, one small document, written only when it changed.
 function nwcBriefSend_(b, now) {
   if (!nwcIsLive_()) return false;
-  var body = { day: nwcDay_(now), tz: nwiTz_(now), lines: b.lines, marked: b.marked, maybe: b.maybe }, sig = nwcHash_(JSON.stringify([body, b.first]), 24);
+  var lines = b.lines.map(function (x) { var y = {}; Object.keys(x).forEach(function (k) { if (k !== 'doc') y[k] = x[k]; }); return y; });
+  var body = { day: nwcDay_(now), tz: nwiTz_(now), lines: lines, marked: b.marked, maybe: b.maybe }, sig = nwcHash_(JSON.stringify([body, b.first]), 24);
   if (b.first.length) body.first = b.first.map(function (x) { return { at: x.at, id: x.id }; });
   var last = nwcGetJson_('BRIEF_SIG', {});
   if (last.sig === sig && now.getTime() - last.at < 55 * 60000) return false; // unchanged: the time is brought up to date once an hour
