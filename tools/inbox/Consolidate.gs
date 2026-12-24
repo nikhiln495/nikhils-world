@@ -5440,7 +5440,7 @@ var NWA_FIELDS = {
     ['read', 'entries[]', 'stepNotes[].step stepNotes[].text wakeDone[].how inTheWay[] eyesOpen.at eyesOpen.minutesAgo minutesEyesToUp sleepAt'],
     ['read', 'entries[]', 'wake.startedAt wake.upAt wake.minutesBetween wake.backs wake.steps[].text wake.steps[].outcome wake.steps[].at wake.steps[].shownAt wake.steps[].n wake.steps[].trail[].k wake.steps[].trail[].t wake.sleeps[].at wake.sleeps[].backAt'],
     ['read', 'entries[]', 'counts[].n counts[].seconds counts[].position counts[].at counts[].happenedAt counts[].startedLate'],
-    ['use', 'entries[]', 'id time source by addedBy device u addedAt deleted seeded dateUnknown bd outcomeBd rampId wake.steps[].source wakeDone[].from eyesOpen.kind eyesOpen.plus counts[].seeded suggested confirmedMine count'],
+    ['use', 'entries[]', 'id time source by addedBy device u addedAt deleted deletedAt restoredAt seeded dateUnknown bd outcomeBd rampId wake.steps[].source wakeDone[].from eyesOpen.kind eyesOpen.plus counts[].seeded suggested confirmedMine count'],
     ['use', '', 'date', 'the day, which is in the key too'],
     ['use', 'entries[]', 'edits[]', 'which words he changed, and when, so an entry he edits is read again'],
     ['use', 'entries[]', 'est', 'guesses of this script, never his words'],
@@ -5466,7 +5466,7 @@ var NWA_FIELDS = {
     ['his', 'entries[]', 'what myNote'],
     ['read', 'entries[]', 'who[] at happenedAt approx kind facets[] win'],
     ['use', '', 'month'],
-    ['use', 'entries[]', 'id time source by device u deleted deletedAt seeded bd edits[] suggested confirmedMine addedAt pred'],
+    ['use', 'entries[]', 'id time source by device u deleted deletedAt restoredAt seeded bd edits[] suggested confirmedMine addedAt pred'],
     ['else', 'entries[]', 'voice consolidator consolidatorCorrection link', NWA_BY_SCRIPT],
   ],
   'practice:wrong:<month>': [
@@ -5474,14 +5474,14 @@ var NWA_FIELDS = {
     ['ai', 'entries[]', 'compare thread[].result'],
     ['read', 'entries[]', 'who[] at happenedAt thread[].kind thread[].at'],
     ['use', '', 'month'],
-    ['use', 'entries[]', 'id time thread[].mode source by device u deleted deletedAt bd edits[] suggested confirmedMine thread[].id addedAt'],
+    ['use', 'entries[]', 'id time thread[].mode source by device u deleted deletedAt restoredAt bd edits[] suggested confirmedMine thread[].id addedAt'],
     ['else', 'entries[]', 'voice consolidator consolidatorCorrection link', NWA_BY_SCRIPT],
   ],
   'practice:three:<month>': [
     ['his', 'entries[]', 'text myNote'],
     ['read', 'entries[]', 'kind slot date at happenedAt ledger.task'],
     ['use', '', 'month'],
-    ['use', 'entries[]', 'id device u deleted edits[] ledger.row ledger.stepNum ledger.stepAction time'],
+    ['use', 'entries[]', 'id device u deleted deletedAt restoredAt edits[] ledger.row ledger.stepNum ledger.stepAction time'],
   ],
   'practice:three-start': [['skip', '', 'start at', 'the day the 21 days began: a setting']],
   'practice:today:<day>': [
@@ -5534,7 +5534,7 @@ var NWA_FIELDS = {
     ['his', 'notes[]', 'text myNote'],
     ['use', '', 'date'],
     ['read', 'notes[]', 'at happenedAt tab screen practice step ref.what ref.time ref.tab'],
-    ['use', 'notes[]', 'id u bd ref.id device deleted edits[]'],
+    ['use', 'notes[]', 'id u bd ref.id device deleted deletedAt restoredAt edits[]'],
   ],
   'dump:captures:<month>': [
     ['else', 'entries[]', 'text', 'in the Brain Dump, where it is read; one that has not got there after a day is read here'],
@@ -5585,13 +5585,13 @@ var NWA_FIELDS = {
   'nikhil-food-log-v1': [
     ['his', '<day>', 'label meals[].label meals[].note'],
     ['read', '<day>', 'meals[].time meals[].items[].name'],
-    ['use', '<day>', 'meals[].id meals[].happenedAt'],
+    ['use', '<day>', 'meals[].id meals[].happenedAt meals[].at meals[].photoLink'],
     ['skip', '<day>', 'meals[].items[].kcal meals[].items[].notes meals[].protein_highlight health.steps health.active_kcal health.basal_kcal health.rhr health.sleep_hours health.sodium_mg health.sleep_note health.notes', 'numbers the Fuel tab adds up itself: nothing in them to do or to file'],
   ],
   'session-summaries': [
     ['his', '[]', 'key_insight raw_notes assignment key_themes[] body_sensations notable_quotes[]'],
     ['read', '[]', 'type title date happenedAt'],
-    ['use', '[]', 'id manual'],
+    ['use', '[]', 'id manual at'],
   ],
   'transition-log': [
     ['his', '[]', 'from to whatMoved'],
@@ -5600,7 +5600,7 @@ var NWA_FIELDS = {
     ['use', '[]', 'level paused id'],
   ],
   'trajectory-bigpicture': [['his', '', '', 'one text, read again when he changes it']],
-  'trajectory-foci': [['else', '', 'foci[] generated_at sessionCount error', 'patterns Claude found in his session notes; the notes themselves are read (session-summaries)']],
+  'trajectory-foci': [['else', '', 'foci[] cross_pattern nervous_system_note next_edge generated_at updated_at sessionCount error', 'patterns Claude found in his session notes; the notes themselves are read (session-summaries)']],
   'body-needs': [['skip', '[]', '', 'ticks of the last hours (water, toilet, food) that the app clears by itself']],
   'med-log-daily': [['skip', '<day>', '', 'one tick for each tablet and day, which the app counts itself: a finished row for each would bury the rest']],
   'apple-health-import': [['skip', '', '', 'numbers from Apple Health']],
@@ -6042,7 +6042,7 @@ function nwaFood_(key, period, v) {
 }
 function nwaSessions_(key, period, v) {
   return nwaArr_(v).filter(function (e) { return e && e.id; }).map(function (e) {
-    var day = String(e.date || '').slice(0, 10), ms = nwaMs_(e.happenedAt) || (/^manual-(\d{13})/.test(e.id) ? Number(e.id.slice(7, 20)) : 0) || (day ? nwaNoon_(day).getTime() : 0), at = { saved: ms, changed: ms }, by = e.manual ? 'me' : 'ai', seen = {};
+    var day = String(e.date || '').slice(0, 10), ms = nwaMs_(e.at) || nwaMs_(e.happenedAt) || (/^manual-(\d{13})/.test(e.id) ? Number(e.id.slice(7, 20)) : 0) || (day ? nwaNoon_(day).getTime() : 0), at = { saved: ms, changed: ms }, by = e.manual ? 'me' : 'ai', seen = {};
     var parts = [nwaPart_('app', 'the session', [e.type, e.title].filter(Boolean).join(' · '))];
     [['what he noted', e.raw_notes], ['the main thing', e.key_insight], ['what he takes from it to do', e.assignment], ['themes', nwaList_(e.key_themes)], ['his body', e.body_sensations], ['words worth keeping', nwaArr_(e.notable_quotes).join('\n')]].forEach(function (p) {
       var t = nwaStr_(p[1]); if (t && !seen[nwcNorm_(t)]) { seen[nwcNorm_(t)] = 1; parts.push(nwaPart_(by, by === 'me' ? p[0] : p[0] + ' (a summary)', t, at)); }

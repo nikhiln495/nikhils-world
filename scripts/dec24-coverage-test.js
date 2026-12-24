@@ -39,7 +39,7 @@ function lines(all) {
     });
     return JSON.stringify(out); })()`));
 }
-const nameOf = (key) => { const hit = run('JSON.stringify(nwaKey_(' + JSON.stringify(idOf(key)) + '))'); return hit && JSON.parse(hit).name; };
+const names = {}, nameOf = (key) => { if (!(key in names)) { const hit = JSON.parse(run('JSON.stringify(nwaKey_(' + JSON.stringify(idOf(key)) + '))')); names[key] = hit ? hit.name : null; } return names[key]; };
 const base = quiet(() => lines(docs)), whole = JSON.stringify(base);
 const isDay = (k) => /^\d{4}-\d\d-\d\d$/.test(k);
 // The places a path names in a value: [{ holder, key }]
@@ -111,7 +111,7 @@ if (dir && fs.existsSync(dir)) test('every key and field the app saved in this r
   const bad = {}, keys = new Set();
   for (const line of seen) {
     const [key, p] = line.split('\t');
-    if (/^(?:test|TEST|zz|x:|k\d)|__|:test/.test(key)) continue; // keys only a test makes up
+    if (/^(?:big|fold|grow|mystery|q|size|test|warn):/.test(key)) continue; // keys scripts/storage-test.js makes up for itself
     const name = nameOf(key.replace(/__(?:part|split|conflict)_.*/, ''));
     if (!name) { bad[key.replace(/\d{4}_\d\d(?:_\d\d)?/, '<day>')] = 'a key that is not in the list'; continue; }
     keys.add(name);
