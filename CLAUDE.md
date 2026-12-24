@@ -196,8 +196,11 @@ Every entry the app records can be edited later, including the date and time it 
 - **Today's three** (`practice:three:<YYYY_MM>`, `practice:three-start`; shape in `docs/DATA-FORMAT.md`). Every other tab that
   adds to the one-line context for Claude does it through `pContextLine`, which now includes the three (a Ledger step is not
   named there, because that line is saved with the answer).
-- **The brief** (`brief:today`, `brief:answers`; Dec 24, 2026; shapes in `docs/DATA-FORMAT.md`). The consolidator writes `brief:today`; the app only
-  reads it and saves each tap as an entry in `brief:answers`. Work names never go into either: the app takes them from its device copy of the
+- **Home is the first tab** (his Dec 24 feedback): Wake up, the brief, and a button to Pending (which has no tab of its own). The tab bar stays at eight.
+- **The brief** (`brief:today`, `brief:answers`, `brief:talk:<month>`, `brief:days:<month>`; Dec 24, 2026; shapes in `docs/DATA-FORMAT.md`). The consolidator writes
+  `brief:today` and keeps each day in `brief:days`; the app only reads them and saves each tap as an entry in `brief:answers`. Any line can be written about at any time
+  (`brief:talk`): Claude answers there from this device's Ledger copy, a change he asked for is a tap or is made by the consolidator, and a comment on a work line
+  stays on the device and goes straight into the Ledger. Work names never go into either: the app takes them from its device copy of the
   Ledger by the row's tag (`nwbTag` = `nwcKeyTag_`). The card with people to call (`NwCareCard`) shows by itself over every screen, with a date and time
   and numbers, never his words, and the person to call stays on the device. Its word lists are the same as `nwiCare_` in `tools/inbox/Code.gs`
   (`scripts/dec24-app-test.js` compares them): change both.

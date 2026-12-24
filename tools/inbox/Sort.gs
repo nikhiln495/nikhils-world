@@ -2091,10 +2091,11 @@ function nwiFsDropPieces_(id, fields, keep) {
   });
 }
 // An append callback must never start over with an empty list because an existing list is unreadable.
-// The daily brief (Dec 24, 2026) is made again from the Ledger on every run and holds nothing of its own: its list is `lines`, and no backup is kept.
-var NWI_FS_MADE = /^brief:today$/;
+// The daily brief (Dec 24, 2026) is made again from the Ledger on every run and holds nothing of its own: its list is `lines`. The kept days of it
+// (brief:days:<month>) are made by the script too. No backup is kept of either.
+var NWI_FS_MADE = /^brief:(?:today|days:\d{4}_\d\d)$/;
 function nwiFsCheckList_(key, value) {
-  var field = /^notes:/.test(key) ? 'notes' : NWI_FS_MADE.test(key) ? 'lines' : 'entries';
+  var field = /^notes:/.test(key) ? 'notes' : key === 'brief:today' ? 'lines' : 'entries';
   if (!value || !Array.isArray(value[field])) throw nwiFsStop_(key + ' has no readable ' + field);
 }
 // Save the exact Firestore document, including its updateTime, outside publicly readable

@@ -5608,6 +5608,13 @@ var NWA_FIELDS = {
   'nw:return': [['skip', '', 'on at card', 'a copy of the step he was in; the step itself is read where it is']],
   'brief:today': [['skip', '', 'day tz at u device lines[] marked[] maybe[] first[]', 'made by this script out of the Ledger on every run']],
   'brief:answers': [['else', 'entries[]', 'item answer value', 'his taps in the brief: carried out at the start of the same run (nwcAnswers_)'], ['use', 'entries[]', 'id at u device deleted applied result']],
+  'brief:talk:<month>': [
+    ['his', 'entries[]', 'text', 'his comments on a line of the brief; an answer of Claude (who: claude) is read next to them as context'],
+    ['read', 'entries[]', 'who t day happenedAt changes[].do changes[].value changes[].done'],
+    ['use', '', 'month'],
+    ['use', 'entries[]', 'id at item row to u device deleted deletedAt restoredAt edits[] quiet led changes[].asked changes[].go changes[].ans', 'which line it is on, and what this script has carried out (nwcTalk_)'],
+  ],
+  'brief:days:<month>': [['skip', '', 'month entries[]', 'made by this script: the brief of each day, kept']],
   'gatekeeper-name': [['skip', '', '', 'the name he gave the inner critic: a setting']],
   'device-timezone': [['use', '', 'zone', 'which day it is where he is'], ['skip', '', 'label offset at', NWA_ID]],
 };
@@ -6000,6 +6007,26 @@ function nwaFeedback_(key, period, v) {
       parts: [nwaPart_('app', 'where in the app, and how it stands', [e.screen, now.status].filter(Boolean).join(' · ')), nwaPart_('me', 'his feedback', now.text, { saved: now.saved, changed: now.saved }), nwaPart_('ai', 'what the build answered', now.answer)] });
   });
 }
+// His comments in the brief, one thread (a line, one day) at a time, with Claude's answers as context. They are in the Ledger row's Comments
+// already and what he asked for is done (nwcTalk_, nwcAnswers_), so an update of that task is not read out of them again.
+function nwaTalk_(key, period, v) {
+  var by = {}, order = [];
+  nwaLive_(v.entries).filter(function (e) { return e.id && e.item; }).sort(function (a, b) { return nwaMs_(a.happenedAt || a.at) - nwaMs_(b.happenedAt || b.at); }).forEach(function (e) {
+    var k = e.item + '|' + (e.day || ''); if (!by[k]) { by[k] = []; order.push(k); } by[k].push(e);
+  });
+  return order.map(function (k) {
+    var list = by[k], mine = list.filter(function (e) { return e.who === 'me'; }), did = [], drop = ['task_update', 'calendar_correction'];
+    if (!mine.length) return null;
+    list.forEach(function (e) { nwaArr_(e.changes).forEach(function (c) { if (c.go || c.ans) { did.push(c.do + (c.value ? ' ' + c.value : '') + (c.done ? ' (' + c.done + ')' : '')); drop = drop.concat(/^(done|not_done|drop|time)$/.test(c.do) ? ['done'] : /^(task|step)$/.test(c.do) ? ['task'] : []); } }); });
+    var last = list[list.length - 1], day = String(list[0].day || nwcDay_(new Date(nwaMs_(mine[0].at) || Date.now())));
+    var parts = [nwaPart_('app', 'the line of his brief he wrote on', [mine[0].t, 'brief of ' + day].filter(Boolean).join(' · ')), did.length ? nwaPart_('app', 'already carried out', did.join('; ')) : null];
+    list.forEach(function (e) {
+      var edits = nwaArr_(e.edits), at = nwaMs_(e.at);
+      parts.push(e.who === 'me' ? nwaPart_('me', 'his comment, ' + nwaTime_(e.happenedAt || e.at), e.text, { saved: at, changed: edits.length ? nwaMs_(edits[edits.length - 1].at) || at : at }) : nwaPart_('ai', 'the answer', e.text));
+    });
+    return nwaBlock_(key, { id: 'bt' + nwcHash_(k, 12), at: mine[0].at, happenedAt: mine[0].happenedAt }, '', day, { name: 'what he wrote on a line of his brief', chat: true, wait: nwaMs_(last.at) + 1800000, drop: drop, parts: parts });
+  }).filter(Boolean);
+}
 // Play: what he noticed, wrote or made. A line can be a lyric, a joke or a character, so only what he says about his own day counts.
 var NWA_PLAY = ['task', 'done', 'joy', 'win', 'event', 'reminder', 'follow_up'];
 function nwaCreative_(key, period, v) {
@@ -6065,7 +6092,7 @@ function nwaPicture_(key, period, v, at) {
 var NWA_READ = { 'practice:log:<day>': nwaLog_, 'practice:asks:<day>': nwaAsks_, 'practice:ramp:<day>': nwaRamp_, 'practice:joy:<month>': nwaJoy_, 'practice:wrong:<month>': nwaWrong_, 'practice:three:<month>': nwaThree_, 'practice:today:<day>': nwaToday_,
   'notes:<day>': nwaNotes_, 'practice:homework': nwaHomework_, 'practice:shobha-queue': nwaQueue_, 'practice:outside-map': nwaGaps_, 'practice:playbook': nwaPlaybook_, 'practice:stuck-map': nwaMap_, 'dump:captures:<month>': nwaCaptures_, 'feedback:app': nwaFeedback_,
   'creative-log-v2': nwaCreative_, 'creative-log': nwaCreative_, 'creative-catch': nwaCatch_, 'kaizen4:logs': nwaKaizen_, 'kaizen3:tasks': nwaKaizenTasks_, 'kaizen3:projects': nwaKaizenTasks_, 'nikhil-food-log-v1': nwaFood_, 'session-summaries': nwaSessions_,
-  'transition-log': nwaTransitions_, 'trajectory-bigpicture': nwaPicture_ };
+  'transition-log': nwaTransitions_, 'trajectory-bigpicture': nwaPicture_, 'brief:talk:<month>': nwaTalk_ };
 
 // ── What goes no further ──
 // The text without the parts a test finds (his work, the union, a private line): the sentence it is in, or, in a long run of words with no
@@ -6995,6 +7022,107 @@ function nwcTapDone_(L, r, e) {
   return res.status === 'filed' ? 'marked done' : res.note || res.went;
 }
 
+// ── What he writes on a line of the brief (Dec 24, 2026, his feedback) ──
+// brief:talk:<YYYY_MM> (docs/DATA-FORMAT.md) has his comments and Claude's answers, made in the app. Each run, right after his taps:
+//   - a comment on a Ledger line goes into that row's Comments once: "Dec 24, 9:40 PM: <his words>". One he changed or deleted in the app is
+//     changed or taken out there too, when the line is still as it was written. `led` on the comment says what is in the Ledger now.
+//   - a change he asked for or said yes to (`go` on the answer) is made: other words for the step, another first step, one more step, a new
+//     task. What came of it is noted next to it (`done`), and the app says it. Done, a new time and dropping are taps (nwcAnswers_).
+// What he says he can't say, and private words, stay where he wrote them. Work is never in these documents (the app keeps it on the device).
+function nwcTalkLine_(text, at) {
+  var ms = Date.parse(at), t = String(text || '').replace(/\s*[\n\r\v]+\s*/g, ' / ').trim();
+  return t ? nwiFmt_(new Date(ms || Date.now()), 'MMM d, h:mm a') + ': ' + t : '';
+}
+function nwcTalkQuiet_(t) { var k = nwiKeepOut_(String(t || '')); return !!(k.cant || k.care) || nwcPrivateLine_(t); }
+// The Ledger row a comment is about: by the tag of the line, else by its row number when the task there still has the name it had (the step can
+// have got other words since). A mark ("Marked done") stands for the first of its rows.
+function nwcTalkRow_(L, e) {
+  var tags = /^row:/.test(e.item) ? [e.item.slice(4)] : (nwcMarks_().filter(function (m) { return m.i === e.item; })[0] || { k: [] }).k;
+  for (var i = 0; i < tags.length; i++) { var hit = L.rows.filter(function (r) { return nwcKeyTag_(nwcRowKey_(L, r)) === tags[i]; }); if (hit.length === 1) return hit[0]; }
+  var at = /^row:/.test(e.item) && e.row ? L.rows.filter(function (r) { return r.row === e.row; })[0] : null, task = at ? nwcNorm_(at.Parent_Task).slice(0, 30) : '';
+  return task && nwcNorm_(e.t).indexOf(task) === 0 ? at : null;
+}
+function nwcTalkSay_(e) { // the new value of `led`, or undefined when there is nothing to note
+  var quiet = e.quiet || nwcTalkQuiet_(e.text), now = e.deleted || quiet ? '' : nwcTalkLine_(e.text, e.happenedAt || e.at), led = now ? nwcHash_(now, 10) : e.deleted ? 'gone' : 'kept';
+  if (e.led === led || e.led === 'none' || (!e.led && !now)) return undefined;
+  var L = nwcLedgerNow_(), row = nwcTalkRow_(L, e);
+  if (!row) return e.led ? undefined : 'none';
+  if (!nwcWritable_(L, 'Comments')) throw new Error('the Comments column cannot be written');
+  var cell = String(row.Comments || ''), lines = cell ? cell.split('\n') : [], was = nwaArr_(e.edits).map(function (x) { return nwcTalkLine_(x.text, x.happenedAt || e.at); });
+  if (e.deleted) was.push(nwcTalkLine_(e.text, e.happenedAt || e.at));
+  var old = was.filter(function (x) { return x && x !== now && lines.indexOf(x) >= 0; })[0];
+  if (old) lines = lines.map(function (x) { return x === old ? now : x; }).filter(function (x, i) { return x || cell.split('\n')[i] === ''; });
+  else if (now && lines.indexOf(now) < 0 && !e.led) lines.push(now); // it was there and is not any more: he took it out in the sheet
+  if (lines.join('\n') !== cell && nwcSetCells_(L, [{ col: 'Comments', row: row.row, value: lines.join('\n') }]) < 0) { NWC.ledger = null; throw new Error('the Ledger changed; tried again next run'); }
+  return led;
+}
+function nwcTalkDo_(e, c, i) { // what came of a change, in words
+  var v = String(c.value || '').trim(), L = nwcLedgerNow_(), row = c.do === 'task' ? null : nwcTalkRow_(L, e);
+  if (!v || nwcTalkQuiet_(v)) return 'left as it is';
+  if (c.do === 'task') return nwcTalkTask_(e, c, i);
+  if (!row) return 'that step is not in the Ledger any more';
+  if (c.do === 'reword' || c.do === 'first') {
+    var col = c.do === 'reword' ? 'Step_Action' : 'First_Physical_Step', was = String(row[col] || '').trim();
+    if (was === v) return 'changed';
+    if (nwcIsDone_(row)) return 'that step is done, so it stays as it is';
+    if (!nwcWritable_(L, col)) return 'the ' + col + ' column cannot be written';
+    var cells = [{ col: col, row: row.row, value: v }]; // the old words stay in Comments
+    if (was && nwcWritable_(L, 'Comments')) cells.push(nwcCommentCell_(row, nwcTalkLine_((c.do === 'reword' ? 'the step was' : 'the first step was') + ' "' + was + '"', c.go)));
+    if (nwcSetCells_(L, cells) < 0) { NWC.ledger = null; throw new Error('the Ledger changed; tried again next run'); }
+    return 'changed';
+  }
+  if (c.do !== 'step') return 'left as it is';
+  var t = nwcTaskOf_(L, row), there = t.all.filter(function (r) { return nwcNorm_(r.Step_Action) === nwcNorm_(v); })[0];
+  if (there) return 'added, row ' + there.row;
+  nwcBeforeWrite_(); NWC.ledger = null; L = nwcReadLedger_(); // read again right before the row is added
+  var again = nwcTalkRow_(L, e); if (!again) return 'that step is not in the Ledger any more';
+  t = nwcTaskOf_(L, again);
+  var base = t.rows[t.rows.length - 1] || again, add = { Parent_Task: again.Parent_Task, Step_Num: nwcStepValue_(nwcLedgerStyle_(L), nwcLastStepNum_(t) + 1), Step_Action: v, Domain: base.Domain, Priority_Labels: base.Priority_Labels, Bucket: base.Bucket, Comments: nwcTalkLine_('added in the brief', c.go) };
+  if (['Parent_Task', 'Step_Num', 'Step_Action'].some(function (x) { return !nwcWritable_(L, x); })) return 'a column of the Ledger cannot be written';
+  nwcAppendRows_(L, [add]);
+  var at = nwcAddedRows_(L, [{ task: add.Parent_Task, step: String(add.Step_Num), action: v }], L.lastRow + 1);
+  NWC.ledger = null;
+  return at ? 'added, row ' + at[0] : 'added';
+}
+// A new task goes the way every new task goes (nwcTask_): the same look for one that is there, and a row in the log that can be corrected.
+function nwcTalkTask_(e, c, i) {
+  var id = 'talk:' + e.id + ':' + i, v = String(c.value).trim();
+  if (NWC.ids[id]) return 'added';
+  var u = { label: "Nikhil's World", from_label: 'the brief', srcKey: 'app', link: '', idBase: id, own: true, work: nwcWorkText_(v), when: new Date(Date.parse(c.go) || Date.now()), text: v, openLines: [] };
+  var it = nwcNormItem_({ kind: 'task', quote: v, title: v, confidence: 1, speaker_role: 'mine', match_tasks: [], steps: [] }), plan = { it: it, u: nwcUnitPlan_(u), where: null }, res;
+  it.asked = true;
+  NWC.cur = { id: id, row: 0, mode: 'run', it: it, u: plan.u }; NWC.keyPlan = null;
+  try { res = nwcTask_(u, it, true); } finally { NWC.cur = null; }
+  nwcSaveWhere_(plan, res);
+  nwcLogRow_(u, it, { status: res.status, went: res.went, note: res.note, id: id, plan: plan });
+  return res.status === 'filed' ? 'added' : res.note || res.went;
+}
+function nwcTalk_() {
+  if (!nwcIsLive_()) return;
+  var day = nwcDay_(new Date()), months = [day.slice(0, 7).replace('-', '_')];
+  if (Number(day.slice(8)) <= 7) months.push(nwcDay_(new Date(Date.now() - 8 * 86400000)).slice(0, 7).replace('-', '_'));
+  months.forEach(function (mk) {
+    var key = 'brief:talk:' + mk, doc = nwcFsGet_(key), set = {}, any = false;
+    ((doc && doc.entries) || []).forEach(function (e) {
+      if (!e || !e.id || !e.item || nwcOut_()) return;
+      try {
+        if (e.who === 'me') { var led = nwcTalkSay_(e); if (led !== undefined) { set[e.id] = { led: led }; any = true; } }
+        else if (!e.deleted) nwaArr_(e.changes).forEach(function (c, i) { if (c.go && !c.done) { var r = nwcTalkDo_(e, c, i); (set[e.id] = set[e.id] || { done: {} }).done[i] = r; any = true; } });
+      } catch (x) { if (x.retry) throw x; NWC.notes.push('a comment in the brief waits: ' + x.message); }
+    });
+    if (any) nwcFsWrite_(key, null, function (v) {
+      var n = 0;
+      v.entries.forEach(function (e) {
+        var s = e && set[e.id]; if (!s) return;
+        if (s.led !== undefined) e.led = s.led;
+        Object.keys(s.done || {}).forEach(function (i) { if (e.changes && e.changes[i] && e.changes[i].go) e.changes[i].done = s.done[i]; });
+        e.u = Date.now(); n++;
+      });
+      return n;
+    });
+  });
+}
+
 // ── The brief (Dec 24, 2026) ──
 // On top of the handoff Doc and in the app (brief:today): at most 12 lines, the most urgent first, only what needs him. Made from the Ledger, his
 // drafts and what waits for his yes, with no AI call. Work lines carry no names (the AIs open this Doc, and the app's database can be read
@@ -7017,10 +7145,25 @@ function nwcBriefLine_(L, r, due, o) {
   var small = first && nwcNorm_(first) !== nwcNorm_(task) ? first : step, same = nwcNorm_(small) === nwcNorm_(task);
   if (kind !== 'Do' && step && nwcNorm_(step) !== nwcNorm_(task)) x.t += ': ' + nwcClip_(step, 110);
   if (small && !same) x.first = nwcClip_(small, 100);
+  // Dec 24, his feedback: the step itself, when the name and the first step don't say it already.
+  if (kind === 'Do' && step && nwcNorm_(step) !== nwcNorm_(task) && nwcNorm_(step) !== nwcNorm_(small)) x.s = nwcClip_(step, 160);
+  var up = nwcBriefUp_(r); if (up) x.up = up;
   if (/\d/.test(String(r.Hands_On_Mins || ''))) x.mins = String(r.Hands_On_Mins).trim().replace(/^(\d+)$/, '$1 min');
   if (kind === 'Answer') { var tip = /\b(?:suggest(?:ed|ion|s)?|recommend(?:ed|ation|s)?|my pick|best guess)\b[:,]?\s*([^.\n]{3,140})/i.exec(String(r.Comments || '')); if (tip) x.tip = nwcClip_(nwcHandoffClean_(tip[1]), 110); }
   if (/\((?:link|address|number|code) in the Ledger\)/.test(x.t + ' ' + (x.first || ''))) x.see = 1;
   return x;
+}
+// What this script put on the task since yesterday ("From Gmail, Dec 24, 9:10 AM: …"), the newest one: news he may not have seen.
+function nwcBriefUp_(r) {
+  var today = nwcDay_(new Date()), out = '';
+  String(r.Comments || '').split('\n').forEach(function (c) {
+    var m = /^From ([^,]{2,60}), ([A-Z][a-z]{2}) (\d{1,2}), (\d{1,2}:\d\d [AP]M): (.+)$/.exec(c.trim());
+    if (!m || nwcTalkQuiet_(m[5])) return;
+    var mo = 'JanFebMarAprMayJunJulAugSepOctNovDec'.indexOf(m[2]) / 3 + 1, year = Number(today.slice(0, 4)) - (mo > Number(today.slice(5, 7)) ? 1 : 0), ago = -nwcHandoffDays_(year + '-' + ('0' + mo).slice(-2) + '-' + ('0' + m[3]).slice(-2), today);
+    if (mo % 1 || ago < 0 || ago > 1) return;
+    out = m[1] + ', ' + m[2] + ' ' + m[3] + ', ' + m[4] + ': ' + nwcClip_(nwcHandoffClean_(m[5].replace(/ \((?:consolidator|from consolidator[^)]*)\).*$/, '').replace(/^"|"$/g, '')), 150);
+  });
+  return out;
 }
 // { lines: [...], marked: [...], first: [...] }: see "The brief" in docs/DATA-FORMAT.md.
 function nwcBrief_(L, now) {
@@ -7068,14 +7211,14 @@ function nwcBriefAge_(L, lines, today) {
     next[tag] = [at, sig];
     if (nwcHandoffDays_(at, today) <= -3) x.old = -nwcHandoffDays_(at, today);
   });
-  Object.keys(seen).forEach(function (t) { if (!next[t] && nwcHandoffDays_(seen[t][0], today) > -21) next[t] = seen[t]; }); // it may come back after a day off the list
+  Object.keys(seen).forEach(function (t) { if (!next[t] && nwcHandoffDays_(seen[t][0], today) > -60) next[t] = seen[t]; }); // it may come back after a day off the list, and lines of earlier days can still be answered
   if (JSON.stringify(next) !== was) nwiSetBigJson_('NWC_BRIEF_SEEN', next);
   var rows = JSON.stringify(lines.filter(function (x) { return x.id.indexOf('row:') === 0; }).map(function (x) { return x.id.slice(4); }));
   if (rows !== nwiProp_('NWC_BRIEF_ROWS')) nwiSet_('NWC_BRIEF_ROWS', rows);
 }
-function nwcBriefMarked_(now) { // the done marks this script made since the start of yesterday, the newest first
+function nwcBriefMarked_(now, only) { // the done marks this script made since the start of yesterday (only: on that day), the newest first
   var from = nwcDay_(new Date(now.getTime() - 86400000));
-  return nwcMarks_().filter(function (m) { return !m.x && nwcDay_(new Date(m.m)) >= from; }).sort(function (a, b) { return b.m - a.m; }).map(function (m) {
+  return nwcMarks_().filter(function (m) { var on = nwcDay_(new Date(m.m)); return !m.x && (only ? on === only : on >= from); }).sort(function (a, b) { return b.m - a.m; }).map(function (m) {
     var o = { id: m.i, t: m.w ? 'a work task' : nwcHandoffClean_(m.t), at: m.at, n: m.n };
     if (m.w) { o.work = 1; o.tag = m.k[0] || ''; } else { if (m.s) o.s = nwcHandoffClean_(m.s); o.q = nwcHandoffClean_(m.q); }
     if (m.a) o.never = 1;
@@ -7109,7 +7252,7 @@ function nwcWorkDomain_(d) { d = String(d || '').toLowerCase(); return !!d && nw
 function nwcBriefText_(b, now) {
   var clock = nwcHandoffClock_(nwiFmt_(now, 'HH:mm')), out = [['h', 'Brief for ' + nwcHandoffLabel_(nwcDay_(now))]];
   b.lines.forEach(function (x) {
-    var t = x.k + (x.when ? ', ' + x.when : '') + ': ' + (x.doc || x.t);
+    var t = x.k + (x.when ? ', ' + x.when : '') + ': ' + (x.doc || x.t) + (x.s ? (/[.!?…:]$/.test(x.t) ? ' ' : ': ') + x.s : '');
     if (x.k === 'Marked done since yesterday') t = x.k + ': ' + x.n + ' (the list is below)';
     if (x.k === 'Probably done?') t = x.k + ' ' + x.t + '. One tap for yes, in the app';
     if (x.first) t += (/[.!?…:]$/.test(t) ? ' ' : '. ') + 'First: ' + x.first;
@@ -7141,7 +7284,26 @@ function nwcBriefSend_(b, now) {
   if (last.sig === sig && now.getTime() - last.at < 55 * 60000) return false; // unchanged: the time is brought up to date once an hour
   nwcFsWrite_('brief:today', { lines: [] }, function (v) { Object.keys(v).forEach(function (k) { delete v[k]; }); Object.assign(v, body, { at: now.toISOString(), u: now.getTime(), device: NWC_DEVICE }); return 1; });
   nwcPut_('BRIEF_SIG', JSON.stringify({ sig: sig, at: now.getTime() }));
+  try { nwcBriefDay_(body, now); } catch (e) { NWC.notes.push('the brief of the day was not kept: ' + e.message); }
   return true;
+}
+// brief:days:<YYYY_MM> keeps every day: everything that was in its brief (what is done leaves the brief itself), and what was marked done on it.
+// Written only when something was added or changed.
+function nwcBriefDay_(body, now) {
+  var mk = body.day.slice(0, 7).replace('-', '_'), join = function (a, b) {
+    var by = {}, order = [];
+    nwaArr_(a).concat(nwaArr_(b)).forEach(function (x) { if (!x.id) return; if (!by[x.id]) { by[x.id] = {}; order.push(x.id); } Object.assign(by[x.id], x); });
+    return order.map(function (id) { return by[id]; });
+  };
+  var lines = body.lines.filter(function (x) { return x.id !== 'maybe' && x.id !== 'marked'; }), marked = nwcBriefMarked_(now, body.day);
+  nwcFsWrite_('brief:days:' + mk, { month: mk, entries: [] }, function (v) {
+    var e = v.entries.filter(function (x) { return x && x.id === body.day; })[0], was = e ? JSON.stringify([e.lines, e.marked, e.maybe]) : '';
+    if (!e) { e = { id: body.day, day: body.day }; v.entries.push(e); }
+    e.lines = join(e.lines, lines); e.marked = join(e.marked, marked); e.maybe = join(e.maybe, body.maybe);
+    if (JSON.stringify([e.lines, e.marked, e.maybe]) === was) return 0;
+    e.tz = body.tz; e.at = now.toISOString(); e.u = now.getTime(); e.device = NWC_DEVICE;
+    return 1;
+  });
 }
 
 // Writes the brief and the handoff when something in them changed or a new day started, and the same brief to the app. True when the Doc was
@@ -8225,6 +8387,7 @@ function nwcRun_(fromTrigger, maxMs) {
     // Dec 24, 2026: his taps in the app count first; then corrections; then what he unticked. The rules Doc is read before the model is asked.
     var safely = function (name, fn) { try { timed(name, fn); } catch (e) { NWC.notes.push(name + ': ' + e.message); } };
     safely('answers', nwcAnswers_);
+    safely('comments in the brief', nwcTalk_);
     timed('corrections', nwcApplyCorrections_);
     safely('unticked', nwcUnticked_);
     if (nwiProp_('HANDOFF_DOC_ID')) safely('rules Doc', nwcRulesRead_);

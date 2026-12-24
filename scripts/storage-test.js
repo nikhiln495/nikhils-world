@@ -13,7 +13,7 @@ const ok = (cond, label) => { if (cond) { passes++; console.log('  ✓', label);
 const NOW = '2026-10-04T12:00:00';
 const sanitise = (k) => k.replace(/[:/.#$[\]]/g, '_');
 const asDocs = (kv) => Object.fromEntries(Object.entries(kv).map(([k, v]) => [sanitise(k), { key: k, value: v }]));
-const NAV = ['Play', 'Kaizen', 'Fuel', 'Vitals', 'Practice', 'Pending', 'System'];
+const NAV = ['Home', 'Play', 'Kaizen', 'Fuel', 'Vitals', 'Practice', 'Pending', 'System'];
 
 // A page whose SEALED_LOG_KEYS also lists `keys` (test only: the real list is just kaizen4:logs), so the
 // sealing of arrays and { entries } docs can still be checked for a key added to the list later.
@@ -24,7 +24,8 @@ async function open(fake, opts = {}) {
   await ctx.page.waitForTimeout(3000); // let every pane finish its boot reads and writes
   return ctx;
 }
-const nav = (page, name) => page.getByRole('button', { name, exact: true }).click();
+// Pending has no tab of its own since Dec 24: it opens from Home.
+const nav = async (page, name) => { if (name === 'Pending') { await page.getByRole('button', { name: 'Home', exact: true }).click(); return page.locator('[data-nw-pending-open]').click(); } return page.getByRole('button', { name, exact: true }).click(); };
 const statusLine = (page) => page.locator('[data-nw-status]').innerText();
 const bannerTexts = (page, kind) => page.$$eval(`[data-nw-banner${kind ? `="${kind}"` : ''}]`, els => els.map(e => e.innerText.replace(/\s*OK$/, '').trim()));
 const waitFor = (page, fn, arg, timeout = 20000) => page.waitForFunction(fn, arg, { timeout }).then(() => true, () => false);

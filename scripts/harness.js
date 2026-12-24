@@ -53,6 +53,11 @@
 //     for, offline, and the card with people to call (never his words).
 // 36. dec24-reads-app-test.js — Dec 24 build, part 2 (NW Inbox): everything he saves in the app is read; exchanges with Claude with both sides, a
 //     morning as one wake-up, edited entries again, nothing lost at a limit, private things left where they are.
+// 38. dec24-brief-talk-test.js — Dec 24 build (app): Home is the first screen; a line of the brief says its step; any line can be written about at any time,
+//     Claude answers there from the Ledger, and what he asks for is a tap or a change; earlier days with the same buttons; work and private words
+//     stay on the device.
+// 39. dec24-brief-script-test.js — Dec 24 build (NW Inbox): his comments in the row's Comments once, following his edits; the changes he said yes to;
+//     each day's brief kept; his comments read like his other words.
 // 37. dec24-coverage-test.js — runs last: every key and field the browser tests saved (scripts/p1-check.js writes them down) is in the
 //     consolidator's list, and every field that is read reaches the text the model gets.
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
@@ -136,6 +141,8 @@ const steps = [
   ['Dec 24 build: finished things marked done from his words, taking it back, private things, the brief (NW Inbox)', ['dec24-done-test.js']],
   ['Dec 24 build: the brief in the app, its taps, people to call', ['dec24-app-test.js']],
   ['Dec 24 build: everything saved in the app is read (NW Inbox)', ['dec24-reads-app-test.js']],
+  ['Dec 24 build: Home, comments on a line of the brief with answers, earlier days', ['dec24-brief-talk-test.js']],
+  ['Dec 24 build: his comments and changes go into the Ledger, each day\'s brief is kept (NW Inbox)', ['dec24-brief-script-test.js']],
 ];
 // After all the others: it looks at what the pages saved while they ran.
 const LAST = ['Dec 24 build: every key and field the app saves is in the consolidator\'s list', ['dec24-coverage-test.js']];
@@ -146,7 +153,7 @@ const forced = (html.match(/(tool_choice|toolChoice)\s*:\s*\{\s*type\s*:\s*['"](
 
 // The files that take a minute or more, slowest first (seconds in CI). They start first, so none of them is left running alone at the end.
 const SLOW = { 'v3-test.js': 987, 'v5-test.js': 568, 'storage-test.js': 523, 'p1-test.js': 521, 'v4a-test.js': 427, 'notes-test.js': 386, 'review-fixes-test.js': 249, 'wake-log-test.js': 219,
-  'part2-test.js': 171, 'backup-test.js': 153, 'edit-entries-test.js': 143, 'sw-test.js': 136, 'dec22-app-test.js': 89, 'v6-test.js': 88, 'pred-dump-test.js': 88, 'v7-test.js': 84, 'delete-test.js': 74, 'dec24-app-test.js': 70, 'phase0-test.js': 61 };
+  'part2-test.js': 171, 'backup-test.js': 153, 'edit-entries-test.js': 143, 'sw-test.js': 136, 'dec22-app-test.js': 89, 'v6-test.js': 88, 'pred-dump-test.js': 88, 'v7-test.js': 84, 'delete-test.js': 74, 'dec24-app-test.js': 70, 'dec24-brief-talk-test.js': 75, 'phase0-test.js': 61 };
 
 const only = process.argv.slice(2);
 const picked = steps.filter(([, args]) => !only.length || only.some(w => args[0].includes(w)));

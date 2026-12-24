@@ -280,12 +280,12 @@ async function part4() {
   const ctx = await open({ ...base(), ...asDocs({ 'notes:2026_10_03': JSON.stringify(yesterday) }) });
   const { page } = ctx;
   let everywhere = true;
-  for (const name of ['Play', 'Kaizen', 'Fuel', 'Vitals', 'Practice', 'Pending', 'System']) {
-    await nav(page, name);
+  for (const name of ['Home', 'Play', 'Kaizen', 'Fuel', 'Vitals', 'Practice', 'Pending', 'System']) {
+    if (name === 'Pending') { await nav(page, 'Home'); await page.locator('[data-nw-pending-open]').click(); } else await nav(page, name); // Pending opens from Home (Dec 24)
     const box = await page.locator('[data-nw-notebtn]').boundingBox();
     if (!box || box.x > 2 || !(await page.locator('[data-nw-notebtn]').isVisible())) everywhere = false;
   }
-  ok(everywhere, 'the Note button is visible in the same place (left of the status line) on all 7 tabs');
+  ok(everywhere, 'the Note button is visible in the same place (left of the status line) on all 8 screens');
   await practice(page);
   await page.getByRole('tab', { name: 'Library' }).click();
   await page.getByRole('button', { name: /^Countdown 5-4-3-2-1/ }).first().click();
