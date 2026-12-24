@@ -267,8 +267,8 @@ const checks = {
     await page.reload();
     await wait(page, 2500);
     const connect = page.getByRole('button', { name: 'Connect Google', exact: true });
-    ok(await connect.count() === 0, 'Play, signed in: no Connect Google button');
-    // The token runs out while Play is open (4 s left before the 60 s safety margin).
+    ok(await connect.count() === 0, 'Home, signed in: no Connect Google button');
+    // The token runs out while Home is open (4 s left before the 60 s safety margin).
     // (No reload here: the page's fixed test clock starts again on each load.) A focus reads the new token's end time.
     await page.evaluate(() => { localStorage.setItem('gdrive_token_v1', JSON.stringify({ token: 'TEST-TOKEN', expiresAt: Date.now() + 64000 })); window.dispatchEvent(new Event('focus')); });
     await wait(page, 1500);
@@ -281,11 +281,11 @@ const checks = {
     await page.evaluate(() => localStorage.setItem('gdrive_token_v1', JSON.stringify({ token: 'TEST-TOKEN', expiresAt: Date.now() + 3600000 })));
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await wait(page, 400);
-    ok(await connect.count() === 0, 'a fresh token: the button goes away when Play comes back');
+    ok(await connect.count() === 0, 'a fresh token: the button goes away when the app comes back');
     await page.evaluate(() => localStorage.setItem('gdrive_token_v1', JSON.stringify({ token: 'TEST-TOKEN', expiresAt: Date.now() - 1000 })));
     await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
     await wait(page, 400);
-    ok(await connect.count() >= 1 && (await page.locator('body').innerText()).includes('Your Google sign-in ended.'), 'expired while in the background: Play coming back to the front shows the button and the line');
+    ok(await connect.count() >= 1 && (await page.locator('body').innerText()).includes('Your Google sign-in ended.'), 'expired while in the background: the app coming back to the front shows the button and the line');
     await page.getByRole('button', { name: 'Practice', exact: true }).click();
     await wait(page, 1200);
     ok(await page.locator('[data-pr-ledger] [data-nw-google-ended]').count() === 1 && await page.locator('[data-pr-ledger]').getByRole('button', { name: 'Connect Google', exact: true }).count() === 1, 'Practice: the Ledger strip shows the same line and Connect Google');

@@ -2941,7 +2941,7 @@ function nwRestoreNote(key, id) {
   return nwSerial(key, async () => {
     const doc = await nwReadNotes(key);
     if (!doc?.notes?.some(n => n?.id === id && n.deleted && n.text)) return false;
-    const notes = doc.notes.map(n => { if (n?.id !== id) return n; const { deleted, deletedAt, ...rest } = n; return { ...rest, restoredAt: new Date().toISOString(), u: Date.now() }; });
+    const notes = doc.notes.map(n => { if (n?.id !== id) return n; const back = { ...n, restoredAt: new Date().toISOString(), u: Date.now() }; delete back.deleted; delete back.deletedAt; return back; });
     try { return await window.storage.set(key, JSON.stringify(Object.assign({}, doc, { notes }))); } catch (_) { return false; }
   });
 }
@@ -20003,7 +20003,7 @@ async function nwbCarryUndo(x, mid, i) {
   const m = nwbTalkOf(nwbTalkId(x)).find(e => e.id === mid), c = m && (m.changes || [])[i];
   if (!c) return false;
   if (c.ans && !await nwbTakeBack(c.ans)) return false;
-  return nwbTalkPut({ ...m, changes: m.changes.map((q, k) => { if (k !== i) return q; const { go, ans, ...rest } = q; return { ...rest, asked: false }; }), u: Date.now() }, !!x.work);
+  return nwbTalkPut({ ...m, changes: m.changes.map((q, k) => { if (k !== i) return q; const back = { ...q, asked: false }; delete back.go; delete back.ans; return back; }), u: Date.now() }, !!x.work);
 }
 // Text with its links and phone numbers as links.
 function NwbLinks({ text }) {
@@ -21343,6 +21343,7 @@ function App() {
       <div style={paneStyle('home')} data-nw-first>
         <NwWakeUpTop />
         {window.NwBrief && <window.NwBrief active={activeTab === 'home'} />}
+        {window.NwPlayGoogle && <window.NwPlayGoogle />}
         <button data-nw-pending-open onClick={() => setActiveTab('pending')} style={{ display: 'flex', alignItems: 'center', gap: 10, width: 'calc(100% - 32px)', margin: '12px 16px 20px', minHeight: 48, padding: '10px 14px', background: '#1a1d27', border: '1px solid #2a2e3d', borderRadius: 12, color: '#e4e4e7', fontSize: 15, fontWeight: 600, fontFamily: "'DM Sans', system-ui, sans-serif", textAlign: 'left', cursor: 'pointer' }}>
           <Inbox size={18} /><span style={{ flex: 1 }}>Pending{glance.loaded ? `: ${(glance.pending || []).length}` : ''}</span><span aria-hidden="true">▸</span>
         </button>
