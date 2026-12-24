@@ -135,7 +135,7 @@ function makeEnv(opts = {}) {
   }
   const newDoc = (name, lines, extra = {}) => {
     const d = { id: 'doc' + n++, name, children: [] };
-    d.children = (lines && lines.length ? lines : ['']).map(l => (typeof l === 'string' ? { text: l, heading: 'NORMAL', attrs: {}, doc: d } : Object.assign({ attrs: {}, doc: d }, l)));
+    d.children = (lines && lines.length ? lines : ['']).map(l => (typeof l === 'string' ? { text: l, heading: 'NORMAL', attrs: {}, doc: d } : Object.assign({ heading: 'NORMAL', attrs: {}, doc: d }, l)));
     docs[d.id] = d;
     addFile(Object.assign({ id: d.id, name, mime: DOC }, extra));
     return d;

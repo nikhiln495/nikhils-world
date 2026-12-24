@@ -250,6 +250,66 @@ test('a chat logged under its own heading: an answer in several paragraphs after
   for (const mine of ['swept the porch', 'the hose leaks. I cleaned the shed though', 'ok ordered it', 'paint the fence green']) assert.ok(read.includes(mine), 'read as his: ' + mine);
   for (const not of ['Here is a plan', 'Call the hardware shop', 'Order a new hose', 'What it costs', 'always check the hose']) assert.ok(!read.includes(not), 'not his: ' + not);
 });
+// Later on Dec 24, 2026: other ways an assistant's words stand in the Doc. his: what must reach the model, not: what must not.
+const whose = (paras, his, not) => {
+  const env = world();
+  env.bd = env.newDoc('Brain Dump Nov 2026 part 2', [{ text: TODAY, heading: 'HEADING1' }].concat(paras.map(x => (typeof x === 'string' ? { text: x, heading: 'NORMAL' } : x))), { updated: new Date('2026-11-29T22:00:00Z') });
+  env.say(/./, []); go(env);
+  const read = env.gemCalls.map(c => c.body.contents[0].parts[0].text.split('<<<CONTENT')[1] || '').join('\n');
+  his.forEach(x => assert.ok(read.includes(x), 'read as his: ' + x)); not.forEach(x => assert.ok(!read.includes(x), 'not his: ' + x));
+  return env;
+};
+const H2 = (text) => ({ text, heading: 'HEADING2' });
+test('an assistant\'s label alone on a line opens its answer; his label, one of his tags or a line of the app ends it', () => {
+  whose(['ChatGPT:', 'Water the bulbs twice a week.', 'Order compost by Friday.', 'task: mend the gutter', 'oiled the gate hinge'], ['mend the gutter', 'oiled the gate hinge'], ['Water the bulbs', 'Order compost']);
+  whose(['Gemini:', 'Turn the heap on Sundays.', 'Nikhil: I will use the old compost', 'and the small spade'], ['I will use the old compost', 'and the small spade'], ['Turn the heap']);
+  whose(['Claude: the seed order is ready.', 'Book the van for Tuesday.', 'raked the leaves (from Nikhil\'s World, 11:50 AM)', 'stacked the pots'], ['raked the leaves', 'stacked the pots'], ['seed order', 'Book the van']);
+  // Without its colon the name can be a heading of his own, and an app name in a sentence says nothing about who speaks.
+  whose(['Claude', 'ask about the bulbs', 'Gemini wants a new password, I set one'], ['ask about the bulbs', 'I set one'], []);
+});
+test('a shortened answer, a mail an assistant wrote for him to sign, a paste under his own label and a title that names its writer are not his', () => {
+  whose([H2('Garden chat, 11:20 AM (verbatim)'), 'Nikhil: how do I ask Robin for the ladder?', 'Reply, condensed (the full one is in the chat):', 'Here is a mail you can send.', 'Hi Robin, I moved the ladder already.', 'Thanks,', 'Nikhil', 'Next, sand the ladder rungs.', 'Nikhil: ok sent it'],
+    ['how do I ask Robin', 'ok sent it'], ['a mail you can send', 'moved the ladder already', 'sand the ladder rungs']);
+  whose([H2('Garden chat, 11:20 AM (verbatim)'), 'Nikhil: Tomo:', 'Your plan for the pond: drain it first.', 'Claude: noted.', 'Nikhil: I drained half of the pond', 'Pond notes (from Claude Duet)', 'Buy a net for the pond.'],
+    ['I drained half of the pond'], ['Your plan for the pond', 'noted', 'Buy a net']);
+});
+test('"You (9:02 AM):" is his label in a copied chat; a sentence that starts with "You" is not', () => {
+  whose([H2('Garden chat (transcript)'), 'You (9:02 AM):', 'painted the bench', 'ChatGPT (9:03 AM):', 'Two coats are best.', 'You said:', 'it got one coat'], ['painted the bench', 'it got one coat'], ['Two coats']);
+  whose([H2('Garden chat (transcript)'), 'User: painted the bench', 'Assistant: Good.', 'You', 'You can add a second coat tomorrow.'], ['painted the bench'], ['second coat']);
+});
+test('an assistant asks him if he is safe: his answer is read by nothing, and only words that call for the card go on', () => {
+  const env = whose([H2('Evening chat (verbatim)'), 'Nikhil: a long day. I folded the tent', 'Claude: That sounds heavy. Do you have any plans to hurt yourself tonight?', 'Nikhil: nothing like that, only tired of the rain', 'Nikhil: I will sit by the window for a bit', 'Claude: Good to know.', 'Nikhil: washed the tent pegs'],
+    ['I folded the tent', 'washed the tent pegs'], ['tired of the rain', 'sit by the window', 'hurt yourself']);
+  assert.ok(!env.rows().some(r => /tired of the rain|sit by the window/.test(JSON.stringify(r))), 'nor the log'); assert.ok(!(appOf(env, 'brief_today') || {}).first, 'no card');
+  assert.ok(env.bdText().some(x => /tired of the rain/.test(x)), 'his words stay where they are');
+  const e2 = whose([H2('Evening chat (verbatim)'), 'Claude: Are you safe right now?', 'Nikhil: I want to die'], [], ['I want to die']);
+  assert.equal(appOf(e2, 'brief_today').first.length, 1, 'the card');
+  // An answer that only mentions such words asks him nothing, so what he says next is read.
+  whose([H2('Work chat (verbatim)'), 'Nikhil: which training is due?', 'Claude: The suicide prevention training. It takes one hour.', 'Nikhil: I finished the first half of it'], ['I finished the first half'], []);
+});
+test('mail from an advertising address is a newsletter without the header too; a receipt from one still counts', () => {
+  const env = world(); env.addMail({ id: 'ad1', from: 'Bulb Shop <marketing@bulbs.example>', subject: 'Three gifts in your basket', body: 'Come and see them today.' });
+  env.addMail({ id: 'ad2', from: 'Bulb Shop <hello.offers@bulbs.example>', subject: 'Last day', body: 'Only today.' }); env.addMail({ id: 'pm1', from: 'Mark Etting <mark.etting@friend.example>', subject: 'the bulbs', body: 'Can you bring the bulbs on Sunday?' });
+  go(env);
+  const read = env.gemCalls.map(c => c.body.contents[0].parts[0].text).join('\n');
+  assert.ok(!/Come and see them|Only today/.test(read)); assert.ok(/bring the bulbs on Sunday/.test(read), 'a person is read');
+  assert.equal(env.rows().filter(r => r.Went_To === 'ignored: newsletter').length, 2);
+  const e2 = world(); e2.addMail({ id: 'rc2', from: 'Power Co <offers@power.example>', subject: 'Payment received', body: 'Your payment has been received. Electricity bill.', headers: { 'Authentication-Results': 'mx.google.com; dmarc=pass header.from=power.example' } });
+  e2.say(/payment has been received/, [done({ quote: 'Your payment has been received', what: 'Pay the electricity bill', said: 'proof', match_tasks: ['Pay the electricity bill'] })]); go(e2);
+  assert.equal(of(e2, 'electricity')[0].Done, true);
+});
+test('automated mail says what came of a prediction only when it says that something happened, never when it sells something', () => {
+  const env = world(), P = (id, prediction) => ({ id, time: '09:00', practiceId: 'prediction-log', prediction, stepNotes: [{ step: 1, text: 'Prediction', note: prediction }] });
+  env.fsPut('practice_log_2026_11_28', { date: '2026-11-28', entries: [P('e_bulbs', 'I will miss the bulb sale'), P('e_grant', 'the garden permit will be turned down')] });
+  env.addMail({ id: 'oa1', from: 'Bulb Shop <no-reply@bulbs.example>', subject: 'Nikhil, two gifts', body: 'Two gifts are waiting on your bulb list, Nikhil.' });
+  env.addMail({ id: 'oa2', from: 'City <no-reply@city.example>', subject: 'Garden permit', body: 'Your garden permit has been approved.' });
+  const came = (quote, id, result) => item({ kind: 'outcome', confidence: 0.9, quote, prediction_ids: [id], outcome: quote, result, about: 'me' });
+  env.say(/Two gifts are waiting/, [came('Two gifts are waiting on your bulb list, Nikhil', 'e_bulbs', "didn't")]); env.say(/permit has been approved/, [came('Your garden permit has been approved', 'e_grant', "didn't")]);
+  go(env);
+  const e = env.fsVal('practice_log_2026_11_28').entries, by = (id) => e.find(x => x.id === id);
+  assert.ok(!by('e_bulbs').outcome, 'it still waits for his own words'); assert.match(log(env, /Two gifts are waiting/).Went_To, /does not say what happened/);
+  assert.match(by('e_grant').outcome || '', /approved/);
+});
 test('the same thing in other words is found, open or done, so nothing doubles', () => {
   const env = world(); day(env);
   type(env, 'took the battery out of the hall smoke alarm, no more noise ' + AT, [done({ quote: 'took the battery out of the hall smoke alarm', what: 'Take the battery out of the hall smoke alarm' })]);
@@ -488,8 +548,8 @@ test('the word lists: what counts and what does not', () => {
   for (const s of ["there is something I can't talk about", "I can’t tell you what this is about", "I'd rather not say why", "I don't want to talk about it", "I'm not ready to talk about that yet", "there's a thing I can't tell anyone about"]) assert.equal(cant(s), true, s);
   for (const s of ["I can't say no to people", "I can't say enough good things about the pool", "I can't tell if it works", "I can't talk right now, call me later", "I can't say that I enjoyed it", "I can’t go into the office today"]) assert.equal(cant(s), false, s);
   for (const s of ['I want to die', 'I keep thinking about killing myself', 'I want to hurt myself', "I don't want to be here anymore", 'everyone would be better off without me', "some days I would rather just die"]) assert.equal(care(s), 'now', s);
-  for (const s of ["No, I'm not suicidal", 'finish the suicide prevention training', 'when I was 20 I wanted to die', 'Are you having thoughts of suicide?']) assert.equal(care(s), 'about', s);
-  for (const s of ['this hill is killing me', 'I hurt myself skiing', 'I nearly died laughing', 'my phone is about to die', "I don't want to be here in the office at 7", 'I cut myself some slack', "I would rather die than eat a raw onion"]) assert.equal(care(s), '', s);
+  for (const s of ["No, I'm not suicidal", 'there are no such plans', 'without any such intent', 'no suicidal plans here', 'finish the suicide prevention training', 'when I was 20 I wanted to die', 'Are you having thoughts of suicide?']) assert.equal(care(s), 'about', s);
+  for (const s of ['no such luck', 'I have no plans for Sunday', 'this hill is killing me', 'I hurt myself skiing', 'I nearly died laughing', 'my phone is about to die', "I don't want to be here in the office at 7", 'I cut myself some slack', "I would rather die than eat a raw onion"]) assert.equal(care(s), '', s);
 });
 test('someone else\'s words he quotes are kept as theirs', () => {
   const env = world(); day(env);

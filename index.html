@@ -19963,9 +19963,11 @@ var NWI_CARE_RE = new RegExp([
 var NWI_CARE_NOT_RE = /\b(?:no|not|never|don['’]?t|do not|didn['’]?t|without|any|isn['’]?t|wasn['’]?t|aren['’]?t|denied|deny(?:ing)?)\b[^.!?\n]{0,40}\b(?:suicid(?:e|al)|kill(?:ing)? myself|(?:hurt|harm|cut)(?:ting|ing)? myself|self[- ]?harm\w*|(?:want|wanting|wish) to die)\b/i;
 // A training or a helpline, someone else, a question put to him, a rule about such words, or how it was in the past.
 var NWI_CARE_OTHER_RE = /\bsuicide (?:prevention|awareness|hotline|helpline|lifeline|training|squad|attempts?|risk (?:form|assessment|screen\w*))\b|\b(?:he|she|they|who|someone|people|a friend|his|her|their)\b[^.!?\n]{0,30}\bsuicid(?:e|al)\b|\b(?:are|were|do|did|have|if) (?:you|we)\b|\b(?:anything|something|things?|words?|lines?|questions?|talk|rules?) about\b|\b(?:used to|in the past|back then|years? ago|when i was|previously|at that time|(?:earlier|before|then),? i would)\b/i;
+// The answer "no" to such a question, with none of the words above in it ("no such plans"): private too, and no reason for the card.
+var NWI_CARE_ABOUT_RE = /\b(?:no|any|without) (?:such|suicidal) (?:thoughts?|plans?|intent(?:ions?)?)\b/i;
 function nwiCare_(s) {
   s = String(s || '');
-  if (!NWI_CARE_RE.test(s)) return '';
+  if (!NWI_CARE_RE.test(s)) return NWI_CARE_ABOUT_RE.test(s) ? 'about' : '';
   var now = (s.match(/[^.!?;\n\r\v]+[.!?;]?/g) || []).some(function (p) { return NWI_CARE_RE.test(p) && !NWI_CARE_NOT_RE.test(p) && !NWI_CARE_OTHER_RE.test(p) && !(/\?$/.test(p) && !/\bI\b/.test(p)); });
   return now ? 'now' : 'about';
 }

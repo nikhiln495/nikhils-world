@@ -244,7 +244,7 @@ Review the whole queue before going live. The next live run can apply earlier pr
    (`CONSOLIDATE_GMAIL_GAPS`) and read later, also in the order it came, without Gmail's Promotions, Social and Forums mail and without
    log rows for old newsletters. A request in mail read more than two days after it came is logged as ignored when its date has already
    passed, or when he wrote in that thread later (Correct_To "task" still files it). Newsletters and job alerts (any mail with a List-Unsubscribe header,
-   or a sender on the learned ignore list), digests ("Daily digest", "and 10 more from …" from an automated sender), Google
+   an advertising address such as `marketing@…` or `offers@…`, or a sender on the learned ignore list; a new receipt or booking sent like one is read), digests ("Daily digest", "and 10 more from …" from an automated sender), Google
    Calendar's own mail (his calendar already has those events) and anything about the union are set aside before the model sees
    them and are logged ("ignored: newsletter", "ignored: digest", "ignored: union rule"). Mail he sent from an address in
    `CONSOLIDATE_OWN_ADDRESSES` counts as his own, like mail from this account. Quoted replies and signatures are cut before the text goes to the model.
@@ -1077,7 +1077,7 @@ script's own log and a timing of each read in the live script:
 |---|---|---|
 | The first pass over Drive: it listed every file from the start in each run, never got to the end and saved nothing | 2 to 4 minutes an hour | Paused. It has never filed anything. `CONSOLIDATE_DRIVE_FIRST_PASS` = `on` lets it go on |
 | The voice check with nothing new: the same 20 recording folders opened every 15 minutes, and a walk through all 439 once an hour | about 65 minutes a day | A folder where everything is done is left alone: about 15 minutes a day |
-| "Brain Dump Dec 2026" (12,635 paragraphs) read again every hour for its unread lines, with no time left to read them | 22 to 79 s an hour | The unread lines are kept in the script's cache; the Doc is opened again only when it changed, or after 6 hours |
+| "Brain Dump Dec 2026" (12,635 paragraphs) read again every hour for its unread lines, with no time left to read them | 22 to 79 s an hour | The unread lines are kept in the script's cache; the Doc is opened again only when it changed, after 6 hours, or when an install changed the rules that say whose words a line is |
 | The dry-run rows: each row's plan read on its own, then no time for its Doc | 20 to 60 s an hour | One read for 50 rows; a row that has to wait costs nothing |
 
 **How the day is shared.** Each hour still to come keeps its own part, which nothing before it may use: 60 s for the consolidator (new Brain Dump
@@ -1139,6 +1139,16 @@ the date and time and people to call. The word lists are in Code.gs (`nwiKeepOut
 
 **A chat logged in the Brain Dump** under a heading of its own is read as a chat: the lines with his name in front are his. An answer after "Reply:"
 or after an assistant's name never is, also when it runs over several paragraphs, and what he asks the assistant to do there is not his task.
+The same goes for:
+
+- An assistant's label with no label of his before it ("ChatGPT:" alone on a line). Its answer ends at his label, a line of the app, a day's heading or
+  a line that starts with one of his tags (`task:`, `done:`, …).
+- "Reply, condensed (…):", a mail an assistant wrote for him to sign ("Thanks," and his name under it open no turn of his), another assistant's words
+  pasted under his own label ("Nikhil: Tomo:"), and what stands under a title that ends in "(from Claude Duet)" or another assistant's name.
+- His answer when an assistant asks him whether he is safe: it is private. Only words that call for the card go on, as a date and time.
+
+**What came of a prediction** is never taken from an advert: automated mail counts only when it says that something happened (approved, cancelled,
+delivered) and sells nothing.
 
 **Someone else's words** he quotes are kept as theirs, with the name. In a memo with several numbered speakers and no name, the one who speaks first
 and at least half of the words can be read as him when the model is at least 90% sure and quotes the line that shows it (`VOICE_HIM`).
