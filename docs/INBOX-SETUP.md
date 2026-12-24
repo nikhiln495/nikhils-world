@@ -65,7 +65,7 @@ Notes: the memo's date and time come from the Voice Memos file name (`20261103 0
 Gemini Flash audio costs roughly a cent or two per hour of audio (audio is counted at 32 tokens a second, about 115,000 tokens an hour, plus the transcript as output). A few hours of audio a week is about **$0.10 to $0.50 a month**, drawn from your Cloud credits. The bucket and the Apps Script cost nothing noticeable. Check current prices at cloud.google.com/vertex-ai/generative-ai/pricing.
 
 ## 8. Trigger time budget
-A Gmail-account Apps Script gets **90 minutes of trigger time per day, shared by all your scripts** (the Drive backup uses some). The voice timer runs 96 times a day; with nothing to do each run takes a couple of seconds (about 3 to 5 minutes a day). Fireflies runs 12 times a day (about 1 minute). A 60-minute memo takes a minute or two. If you hit the limit, change the voice timer to every 30 minutes in the Triggers page (clock icon).
+A Gmail-account Apps Script gets **90 minutes of trigger time per day, shared by all your scripts** (the Drive backup uses some). The voice timer runs 96 times a day. How the voice runs and the consolidator share the time, and what each step takes: "Dec 24, 2026: the day's run time" at the end of this file. (On Dec 23, 2026 the timers ran 159 minutes in all and Google refused none of them, so that limit is not applied to the minute. The script keeps to its own, `CONSOLIDATE_BUDGET_MINUTES`.)
 
 ## 9. Problems
 - Look at the sheet "NW Inbox log" (time, file, minutes, tokens, status).
@@ -1012,7 +1012,8 @@ replies are his. A pasted chat headed `<Weekday>, <Mon> <d>, <yyyy>, Claude chat
 - the transcript of a filed memo pasted into another Doc: that paragraph is skipped, the rest of the Doc is read.
 
 **Voice runs take less time (Dec 22, 2026).** New recordings are looked for in every run. The walk through every older Recly folder, for a
-recording that uploads days late, runs once an hour instead of every 15 minutes; it had used most of Google's 90 minutes a day.
+recording that uploads days late, runs once an hour instead of every 15 minutes; it had used most of Google's 90 minutes a day. (Since
+Dec 24 every 6 hours, with one quick search an hour for late files; see the end of this file.)
 
 **A long month (Dec 22, 2026).** A month's capture list over 900,000 bytes is kept in pieces, the way the app keeps it
 (`docs/DATA-FORMAT.md`, "Split values"). Until then the Inbox left such a list for the app, so voice memos and phone entries would have
@@ -1064,3 +1065,41 @@ straight into the Brain Dump Doc becomes a worry capture that points at that par
    dry run, then `previewReplay` (again, until its log line says "all parts") and read the `Replay_Preview` tab.
 5. When the preview is right, set `CONSOLIDATE_DRY_RUN` = `false` and run `consolidateNow` once; read back the log, the app and the
    Ledger. The hourly timer carries on with the rest of the backlog, 40 rows a run.
+
+## Dec 24, 2026: the day's run time
+
+On Dec 23 the day's 80 minutes (`CONSOLIDATE_BUDGET_MINUTES`: the voice runs and the consolidator together) were used up at 12:20 PM. Every
+hourly run after that was skipped until midnight, so nothing he wrote was read and the handoff Doc stood still. What took the time, from the
+script's own log and a timing of each read in the live script:
+
+| What | Time | Now |
+|---|---|---|
+| The first pass over Drive: it listed every file from the start in each run, never got to the end and saved nothing | 2 to 4 minutes an hour | Paused. It has never filed anything. `CONSOLIDATE_DRIVE_FIRST_PASS` = `on` lets it go on |
+| The voice check with nothing new: the same 20 recording folders opened every 15 minutes, and a walk through all 439 once an hour | about 65 minutes a day | A folder where everything is done is left alone: about 15 minutes a day |
+| "Brain Dump Dec 2026" (12,635 paragraphs) read again every hour for its unread lines, with no time left to read them | 22 to 79 s an hour | The unread lines are kept in the script's cache; the Doc is opened again only when it changed, or after 6 hours |
+| The dry-run rows: each row's plan read on its own, then no time for its Doc | 20 to 60 s an hour | One read for 50 rows; a row that has to wait costs nothing |
+
+**How the day is shared.** Each hour still to come keeps its own part, which nothing before it may use: 60 s for the consolidator (new Brain Dump
+lines, app entries, the handoff Doc) and 45 s for one short voice run. The time over that is spare and is divided evenly by the hours left. The
+older things (dry-run rows, older Brain Dump days, older mail; another of the three goes first each hour) get one share in a run, and the voice
+runs at most three shares in an hour. When the voice runs have used their part, one short run an hour goes on. A run by hand has no such limit.
+
+**A run that finds another one going** used to be lost; with long recordings that was six afternoon hours in a row on Dec 23. The consolidator now
+leaves a note (`CONSOLIDATE_WAITS`), and the voice run does its work as soon as it is through.
+
+**New lines in a part that is full.** When "… part 3" is made, lines from today and yesterday that were not read yet are still in part 2. They
+are now read right after the new part, before the older backlog.
+
+**The handoff Doc** is written before the older things and again after them when something was filed, so a run that Google stops at 6 minutes has
+written it. The day's seconds are saved as the run goes on.
+
+**Reads.** The Ledger is read in full once a run and its copy is kept up to date with what the run writes; right before each write the target rows
+(or, for new rows, the whole sheet) are still read again. Sheets allows 60 reads a minute.
+
+**Where to look.** In "NW Inbox log" each consolidator line ends with the seconds of its steps, the longest first, and the number of sheet reads:
+`run: 96.4 s; 3 log rows; time: Older Brain Dump days 41, Brain Dump 18, …; 31 sheet reads`. The voice runs write one line an hour: `time: Dec 24, 3 AM,
+4 runs, 41 s (looking for recordings 12, Brain Dump lines 9, …)`.
+
+**Voice: how recordings are found.** Every run: a new recording folder of the last days, by its name, and the folders of recordings that began in
+the last 3 hours (their parts are still coming). Once an hour: one search for every audio file changed in the last 14 days that is not marked
+done, wherever its folder is. Every 6 hours: a stretch of the walk through every folder, as the last resort.

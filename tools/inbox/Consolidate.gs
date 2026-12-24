@@ -6,7 +6,8 @@
 //        "… from Claude Duet (nightly, verbatim)" his words and, with suggestions enabled, attributed peer turns. Exclude assistant text and summaries.
 //     2. Gmail: every message newer than the cursor (Gmail REST API); since Dec 22, 2026 new mail first, a long backlog later
 //     3. Google Drive: Google Docs, text files and PDFs he owns or that are shared with him, new or changed paragraphs only
-//        (the first pass over Drive is a baseline: it records what is there and files nothing). Sheets: "sheet changed" + a link.
+//        (the first pass over Drive is a baseline: it records what is there and files nothing; paused since Dec 24, 2026, nwcRunDrive_).
+//        Sheets: "sheet changed" + a link.
 //     4. Personal app entries including notes, practice logs, joys and manually recorded forecasts.
 //     5. Verified complete voice memos from Sort.gs for additional categories.
 //     6. New owner turns in Fireflies and private Sheets input columns, when configured.
@@ -27,7 +28,8 @@
 // CONSOLIDATE_LEDGER_ID, CONSOLIDATE_PASTES_DOC_ID, CONSOLIDATE_CALENDAR, CONSOLIDATE_CALENDAR_SENDERS, CONSOLIDATE_SUGGESTIONS, CONSOLIDATE_DRAFTS,
 // CONSOLIDATE_SHEET_INPUTS, CONSOLIDATE_FIREFLIES_SPEAKER, CONSOLIDATE_REPLAY_BATCH, CONSOLIDATE_BD_WAIT_BEFORE, CONSOLIDATE_OWN_ADDRESSES
 // (Dec 22, 2026). Kept by the script: NWC_JOURNAL, CONSOLIDATE_LOG_SHEET_ID, CONSOLIDATE_CUR_GMAIL,
-// CONSOLIDATE_CUR_DRIVE, CONSOLIDATE_DRIVE_BASELINE, CONSOLIDATE_BASE_CUR, CONSOLIDATE_USED, CONSOLIDATE_CALLS, CONSOLIDATE_CORRECTIONS_LIST (in pieces).
+// CONSOLIDATE_CUR_DRIVE, CONSOLIDATE_DRIVE_BASELINE, CONSOLIDATE_BASE_CUR, CONSOLIDATE_USED, CONSOLIDATE_CALLS, CONSOLIDATE_CORRECTIONS_LIST (in pieces),
+// CONSOLIDATE_RAN and CONSOLIDATE_WAITS (Dec 24, 2026). CONSOLIDATE_DRIVE_FIRST_PASS (on) lets the paused first pass over Drive go on.
 // Run by hand in the editor: checkConsolidator(), setupConsolidator(), consolidateNow(). The hourly trigger runs runConsolidator().
 
 var NWC_DEFAULTS = {
@@ -6087,14 +6089,14 @@ function nwcRun_(fromTrigger, maxMs) {
     steps.forEach(function (s, i) { runStep(s, !!s[2] && i < steps.length - 1, false); });
     // The second pass of the new things leaves the older ones their part, at least a third of the time, when they may run; what the older
     // ones leave goes to the new things again (third pass).
-    var again = stopped, now = Date.now(), left = NWC_DEADLINE - now, room = olderRoom(), olderMay = room >= Math.min(NWC_OLDER_MIN_MS, fromTrigger ? NWC_OLDER_MIN_MS : 1); stopped = [];
-    again.forEach(function (s) { runStep(s, false, true, olderMay && left > 0 ? now + Math.max(left - room, Math.round(left * 2 / 3)) : 0); });
+    var enough = fromTrigger ? NWC_OLDER_MIN_MS : 1, again = stopped, now = Date.now(), left = NWC_DEADLINE - now, room = olderRoom(); stopped = [];
+    again.forEach(function (s) { runStep(s, false, true, room >= enough ? now + Math.max(left - room, Math.round(left * 2 / 3)) : 0); });
     var third = stopped; stopped = [];
     // Dec 24, 2026: the handoff Doc is written here, before the older things, so a run that is stopped in them has written it.
     handoff();
     var made = NWC.made; try { nwcFlush_(); count(); } catch (e) { NWC.notes.push('log: ' + e.message); }
     room = olderRoom();
-    if (room >= (fromTrigger ? NWC_OLDER_MIN_MS : 1)) {
+    if (room >= enough) {
       var olderEnd = Date.now() + room;
       older.forEach(function (s, i) { runStep(s, i < older.length - 1, false, olderEnd); });
       var rest = stopped; stopped = [];

@@ -117,7 +117,7 @@ The app opens and saves without internet (`sw.js`, registered at the end of `ind
    file format: **`docs/DATA-FORMAT.md`**. Read it before touching the storage layer or reading the data
    from outside the app. The Drive backup that runs on its own is `tools/drive-backup.gs`
    (setup: `docs/DRIVE-AUTO-BACKUP.md`); its merge must keep matching `getAll`. After each confirmed backup it also rewrites `nikhil-world-digest.txt` (the last 14 days as plain text, one file that keeps its ID, for other assistants to read from Drive); a digest problem never fails or undoes a backup. A separate Apps Script project, "NW Inbox" (voice memos to text, Fireflies to Drive), lives in `tools/inbox/` (setup: `docs/INBOX-SETUP.md`). Since Nov 27, 2026 its `Sort.gs` also files what a voice memo says (joys, predictions and outcomes, Went wrong, practice reps) into `appdata` the way the app does, by the outside-writer rules in `docs/DATA-FORMAT.md`; entries it writes carry `source: "voice"` and `device: "NW Inbox (voice memo)"`.
-   Since Nov 29, 2026 its `Consolidate.gs` reads the Brain Dump, Gmail and Drive once an hour and files tasks into the Ledger and wins, predictions and outcomes into `appdata` (`device: "NW Consolidator"`; never work items), with a dry run on until he turns it off; shapes in `docs/DATA-FORMAT.md`, setup in `docs/INBOX-SETUP.md`.
+   Since Nov 29, 2026 its `Consolidate.gs` reads the Brain Dump, Gmail and Drive (its first pass is paused since Dec 24, 2026) once an hour and files tasks into the Ledger and wins, predictions and outcomes into `appdata` (`device: "NW Consolidator"`; never work items), with a dry run on until he turns it off; shapes in `docs/DATA-FORMAT.md`, setup in `docs/INBOX-SETUP.md`.
 
 ## No secrets
 
@@ -139,6 +139,8 @@ as Nikhil's own Google account.
    `NODE_PATH=$(npm root -g) node scripts/harness.js`
    It runs the storage-layer check, the page-load check (no console errors), every screen scenario, the
    storage, backup and offline tests, and checks that `index.html` has no direct `api.anthropic.com` calls.
+   Several files run at once (`HARNESS_JOBS`, by default one for each processor, 2 to 4), so a test file may not use a fixed port or a
+   shared temp file. Words after the command run only the files whose name holds one of them (`… harness.js sw-test`).
 7. **`bash scripts/check.sh` runs the fast checks** (no browser, about 10 seconds): the two `index.html` checks
    above, a scan for keys and tokens, the storage-layer check and the NW Inbox tests. In a cloud session it also
    runs by itself each time you try to finish (the Stop hook in `.claude/settings.json`). If it fails, fix the

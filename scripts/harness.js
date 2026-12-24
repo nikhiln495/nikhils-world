@@ -44,6 +44,9 @@
 //     for the result, several tasks in one Brain Dump entry, answers on feedback.
 // 31. dec22-screens-test.js — Dec 22 build (NW Inbox): screenshots in his folder "NW Screenshots", each read once, so many a day.
 // 32. dec22-handoff-test.js — Dec 22 build (NW Inbox): the daily handoff Doc for any AI he uses, from the Ledger and his calendar, no AI call.
+// 33. dec24-runtime-test.js — Dec 24 build (NW Inbox): whole days on a clock that moves by what each Google call took in the live script:
+//     every hourly run goes ahead within the day's 80 minutes, also with a long recording; the voice check opens only what it needs;
+//     Drive's first pass is paused; unseen Brain Dump lines are kept between runs; fewer sheet reads; the seconds of every step in the log.
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
 //                             in the Brain Dump are not written twice, the app writes to the newest part ("… part 2"), the waiting words
 // 20. babel-split-test.js — no Babel script past 500,000 characters; the second Practice part has no object-rest pattern
@@ -121,6 +124,7 @@ const steps = [
   ['prediction backups and conditional saves', ['pred-storage-test.js']],
   ['prediction replay, existing entries and voice', ['pred-integration-test.js']],
   ['prediction audit and corrections', ['pred-audit-test.js']],
+  ['Dec 24 build: whole days on a realistic clock, the day\'s run time shared by the hour (NW Inbox)', ['dec24-runtime-test.js']],
 ];
 const html = fs.readFileSync(path.join(dir, '..', 'index.html'), 'utf8');
 const direct = (html.match(/api\.anthropic\.com/g) || []).length;

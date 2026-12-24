@@ -271,7 +271,7 @@ function nwiListReclyAudio_() {
   var key = 'NWI_FAST_RECLY_V1', cache = nwiJson_(key, {});
   var queue = cache && cache.root === root && cache.after === after && Array.isArray(cache.ids) ? cache.ids.slice(0,64) : [];
   var state = PropertiesService.getScriptProperties().getProperties();
-  // { short id: when nothing was left to do in it (or it was found to be no folder of his recordings) }
+  // { short id: when nothing was left to do in it, "!short id": when it was found to be no folder of his recordings }
   var restKey = 'NWI_RECLY_REST_V1', rest = nwiJson_(restKey, {}), short = function (id) { return nwiSortHash_(id).slice(0, 10); }, restSaved = JSON.stringify(rest);
   if (!rest || typeof rest !== 'object' || Array.isArray(rest)) rest = {};
   Object.keys(rest).forEach(function (h) { if (!(rest[h] > now - NWI_RECLY_REST_MS)) delete rest[h]; });
@@ -292,7 +292,7 @@ function nwiListReclyAudio_() {
     try {
       var folder = DriveApp.getFolderById(id);
       if (visited[id]) return;
-      if (nwiVoiceWithin_(folder, root)) read(folder, fast, true); else rest[short(id)] = now;
+      if (nwiVoiceWithin_(folder, root)) read(folder, fast, true); else rest['!' + short(id)] = now;
     } catch (e) { /* an optional hint never supersedes the ordinary scan */ }
   }
   // First revisit an unfinished group even when the recursive cursor has moved past it.
@@ -345,7 +345,7 @@ function nwiListReclyAudio_() {
         var a = files.next();
         if (state['NWI_CLOUD_'+a.getId()] || /^NW Inbox processed:/.test(a.getDescription() || '') || a.getDateCreated().getTime() <= after) continue;
         var up = a.getParents(), pid = up.hasNext() ? up.next().getId() : '';
-        if (pid && !visited[pid] && !resting(pid) && found.indexOf(pid) < 0) found.push(pid);
+        if (pid && !visited[pid] && !rest['!' + short(pid)] && found.indexOf(pid) < 0) found.push(pid);
       }
       found.forEach(function (id) { if (Date.now() < lookEnd) visit(id,true); });
       nwiSet_('RECLY_LOOK_AT', String(now));
