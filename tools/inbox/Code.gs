@@ -163,6 +163,55 @@ function nwiSetBigJson_(name, value) {
   nwiSetText_(name + '_BIG', s);
   nwiSet_(name, JSON.stringify({ __big: 1 }));
 }
+// ── Private things (Dec 24, 2026) ──
+// His rules: when he says there is something he can't say or talk about, his words stay where they are: no guess, no question, nothing passed
+// on. Words about wanting to die or hurting himself go to no list, draft, Doc, log or model; the app shows him the date and time with people
+// to call. Every reader asks here before its text goes anywhere (Sort.gs, Consolidate.gs; the app has the same two lists, nwCareWords).
+var NWI_CANT = "(?:can(?:['’]?t|not| not)|could(?:n['’]?t| not)|(?:am|['’]?m) not (?:able|allowed|ready|supposed|going) to|not (?:able|allowed|ready) to|won['’]?t|don['’]?t (?:want|wanna) (?:to )?|do not want to|(?:would|['’]d) rather not|rather not)";
+var NWI_CANT_RE = new RegExp('\\b' + NWI_CANT + "\\s*(?:really |actually |even |ever |just |quite )*(?:" + [
+  '(?:talk|speak) about(?! (?:how|this enough|it enough|that enough))', "say (?:what|why|who|which|it|this|more|anything|out loud|that(?! (?:i|it|he|she|they|we|you|the|my|there)\\b))(?! enough)", '(?:get|go) into (?:it|this|that|detail|details|the details)',
+  'name (?:it|this|that|them)', "(?:tell|share (?:this |it |that )?with) (?:you|anyone|anybody|people|them|her|him|claude|dr\\.? \\w+)(?: (?:about|why|it|this|that|what(?! to))\\b)", '(?:discuss|share|disclose|mention) (?:it|this|that|what)'].join('|') + ')\\b', 'i');
+var NWI_CANT_THING_RE = new RegExp("\\b(?:something|a thing|things|stuff|parts?|one thing)(?: that| which)?(?: i| that i)? " + NWI_CANT + "\\s*(?:really |actually |even )*(?:say|tell|share|mention|discuss|name|explain|talk about|speak about)\\b", 'i');
+function nwiCantSay_(s) { s = String(s || ''); return NWI_CANT_RE.test(s) || NWI_CANT_THING_RE.test(s); }
+// '' | 'about' (it is mentioned: kept out of everything) | 'now' (he may mean it: the app shows the card).
+var NWI_CARE_RE = new RegExp([
+  "\\b(?:want(?:ed|s|ing)?|wanna|wish(?:ed|ing)?|ready) (?:to |i (?:was|were|could|would) )?(?:just )?(?:die|be dead|dead|never wake up|not wake up|not exist|stop existing|disappear forever)\\b(?! (?:laughing|of (?:laughter|embarrassment|boredom)))",
+  "\\b(?:kill(?:ing)?|hang(?:ing)?|drown(?:ing)?|shoot(?:ing)?|starv(?:e|ing)) (?:myself|my self)\\b", "\\bend(?:ing)? (?:my (?:own )?life|it all)\\b", "\\b(?:take|taking) my (?:own )?life\\b(?! back)", "\\bsuicid(?:e|al)\\b", "\\bself[- ]?harm\\w*\\b",
+  "\\b(?:cut(?:ting)?|harm(?:ing|ed)?|hurt(?:ing)?|burn(?:ing|ed)?|punish(?:ing)?) (?:myself|my self)\\b(?! (?:some slack|a break|a slice|a piece|off\\b|short\\b|ski|climb|swim|fall|lift|trip|slip|bik|run|cook|on the|in the|at the|while|when i|playing|doing|with the|by accident|accidentally))",
+  "\\b(?:don['’]?t|do not|didn['’]?t) (?:want to|wanna) (?:be (?:here|alive|around)(?: any ?more)?|live(?: any ?more)?|exist|wake up(?: any ?more)?)\\b(?! (?:in|with|there|at)\\b)", "\\b(?:no (?:reason|point) (?:to|in) (?:liv(?:e|ing)|go(?:ing)? on)|not worth living|better off (?:dead|without me)|can['’]?t go on(?: living)?\\b(?! (?:the|a|my|this|that|vacation|holiday|trips?)))\\b"].join('|'), 'i');
+var NWI_CARE_NOT_RE = /\b(?:no|not|never|don['’]?t|do not|didn['’]?t|without|any|isn['’]?t|wasn['’]?t|aren['’]?t|denied|deny(?:ing)?)\b[^.!?\n]{0,40}\b(?:suicid(?:e|al)|kill(?:ing)? myself|(?:hurt|harm|cut)(?:ting|ing)? myself|self[- ]?harm\w*|(?:want|wanting|wish) to die)\b/i;
+// A training or a helpline, someone else, a question put to him, a rule about such words, or how it was in the past.
+var NWI_CARE_OTHER_RE = /\bsuicide (?:prevention|awareness|hotline|helpline|lifeline|training|squad|attempts?|risk (?:form|assessment|screen\w*))\b|\b(?:he|she|they|who|someone|people|a friend|his|her|their)\b[^.!?\n]{0,30}\bsuicid(?:e|al)\b|\b(?:are|were|do|did|have|if) (?:you|we)\b|\b(?:anything|something|things?|words?|lines?|questions?|talk|rules?) about\b|\b(?:used to|in the past|back then|years? ago|when i was|previously|at that time|(?:earlier|before|then),? i would)\b/i;
+function nwiCare_(s) {
+  s = String(s || '');
+  if (!NWI_CARE_RE.test(s)) return '';
+  var now = (s.match(/[^.!?;\n\r\v]+[.!?;]?/g) || []).some(function (p) { return NWI_CARE_RE.test(p) && !NWI_CARE_NOT_RE.test(p) && !NWI_CARE_OTHER_RE.test(p) && !(/\?$/.test(p) && !/\bI\b/.test(p)); });
+  return now ? 'now' : 'about';
+}
+// What may be read of his words: { text, cant, care }. A text of up to 120 words that is about dying or hurting himself stays out whole; in a
+// longer one, the sentence and the two on either side. A line with something he can't say stays out; in a long spoken turn (over 60 words)
+// the sentence and the ones beside it.
+function nwiSplitSaid_(t) { return t.replace(/([.!?])\s+/g, '$1\n').split('\n'); }
+function nwiKeepOut_(text) {
+  text = String(text || '');
+  var care = nwiCare_(text), cant = nwiCantSay_(text), words = function (t) { return t.trim().split(/\s+/).length; };
+  if (!care && !cant) return { text: text, cant: false, care: '' };
+  if (care && words(text) <= 120) return { text: '', cant: cant, care: care };
+  if (care) {
+    var all = nwiSplitSaid_(text), out = {};
+    all.forEach(function (p, i) { if (nwiCare_(p)) for (var k = -2; k <= 2; k++) out[i + k] = 1; });
+    text = all.filter(function (p, i) { return !out[i]; }).join('\n');
+  }
+  text = text.split(/(\n)/).map(function (line) {
+    if (!nwiCantSay_(line)) return line;
+    if (words(line) <= 60) return '';
+    var parts = nwiSplitSaid_(line), drop = {};
+    parts.forEach(function (p, i) { if (nwiCantSay_(p)) drop[i - 1] = drop[i] = drop[i + 1] = 1; });
+    return parts.filter(function (p, i) { return !drop[i]; }).join(' ');
+  }).join('');
+  return { text: /[\p{L}\p{N}]/u.test(text) ? text : '', cant: cant, care: care };
+}
+
 // ── Voice recovery helpers (moved here from Sort.gs on Dec 13, 2026) ──
 // Cloud Bridge.gs and Sort.gs call each other, so whichever of the two is pasted first would call functions that are not there yet.
 // The four below are the ones Cloud Bridge.gs needs from Sort.gs; Code.gs is pasted first, so after every paste step (Code.gs, Cloud
@@ -301,6 +350,16 @@ function nwiConsolidatorTurn_(runStart) {
   if (left < NWI_TURN_MIN_MS) return false;
   NWI_DEADLINE = 0;
   nwcRun_(true, left - 40000); // a step can go a little past its end
+  return true;
+}
+// Dec 24, 2026 (asked for on Dec 7: run it whenever he wants). "Check everything now" in the app writes consolidator:ask
+// ({ at }). The voice run, every 15 minutes, sees it and leaves the same note a turned-away hourly run leaves. An ask counts for 2 hours, and
+// a run that started after it answers it.
+function nwiAskedRun_() {
+  if (nwiProp_('CONSOLIDATE_ENABLED') === 'false' || !nwiProp_('CONSOLIDATE_LOG_SHEET_ID')) return false;
+  var ask = nwiFsValue_('consolidator:ask'), at = ask ? Date.parse(ask.at) : NaN, now = Date.now();
+  if (!(at > now - 2 * 3600000) || at > now + 5 * 60000 || at <= Number(nwiProp_('CONSOLIDATE_RAN_MS'))) return false;
+  nwiSet_(NWI_CONS_WAITS, String(now));
   return true;
 }
 // Seconds each step of the voice runs took, one line an hour in the NW Inbox log ("voice runs"). steps: { name: ms }.

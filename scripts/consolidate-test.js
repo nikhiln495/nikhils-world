@@ -181,11 +181,20 @@ function cEnv(opts = {}) {
   U.base64DecodeWebSafe = (x) => Array.from(Buffer.from(String(x).replace(/-/g, '+').replace(/_/g, '/'), 'base64')).map(b => (b > 127 ? b - 256 : b));
   U.newBlob = (x) => { const b = oldBlob(Array.isArray(x) ? '' : x), buf = Array.isArray(x) ? Buffer.from(x.map(v => (v + 256) % 256)) : null; if (buf) { b.getBytes = () => x; } b.getDataAsString = () => (buf ? buf.toString('utf8') : String(x)); return b; };
   env.model = []; env.gemMs = 0; env.pdfText = 'PDF text.';
+  // Dec 24, 2026: the second look ("is this the same thing as one of his tasks?", nwcSame_) is a call of its own. It is kept in env.sameCalls,
+  // not in env.gemCalls, and answers what env.same(prompt) returns: [{ item, ids, sure }]. Without it, nothing is the same.
+  env.sameCalls = []; env.same = null;
   env.say = (re, items) => { env.model.push({ re, items }); };
   env.gemReply = (c) => {
     const parts = c.body.contents[0].parts, user = parts.map(p => p.text || '').join('\n');
-    if (env.gemMs) env.advance(env.gemMs);
+    const second = /^OPEN TASKS \(id, name/.test(user);
+    if (env.gemMs && !second) env.advance(env.gemMs);
     if (parts.some(p => p.inlineData)) return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ text: env.pdfText }) }] } }], usageMetadata: {} } };
+    if (second) {
+      if (env.sameMs) env.advance(env.sameMs);
+      env.sameCalls.push(env.gemCalls.pop());
+      return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ matches: env.same ? env.same(user) : [] }) }] } }], usageMetadata: {} } };
+    }
     const content = user.split('<<<CONTENT')[1] || user;
     const hit = env.model.find(r => r.re.test(content));
     const items = hit ? (typeof hit.items === 'function' ? hit.items(user) : hit.items) : [];
@@ -431,7 +440,7 @@ t('D6b. the Ledger writer itself refuses My_ columns, Pin, AI_Queue, Flow_Order,
   ok(w.length > 0 && w.every(c => ['Parent_Task', 'Step_Num', 'Step_Action', 'Comments'].includes(c)), 'only the allowed columns reached the sheet: ' + [...new Set(w)].join(', '));
 });
 
-t('D7. done: only with exactly one open row, confidence 0.85, and never into a formula column', () => {
+t('D7. done: his plain words from 0.85 up for something important, every open step, and never into a formula column', () => {
   const env = cEnv().setup();
   const me = 'Nikhil <me@x.com>'; // since Nov 30 only his own mail marks a task done (mail from others: RC3)
   env.addMail({ id: 'dn1', from: me, body: 'Your passport renewal is complete.' });
@@ -444,9 +453,11 @@ t('D7. done: only with exactly one open row, confidence 0.85, and never into a f
   env.say(/landlord was called/, [item({ kind: 'done', confidence: 0.95, quote: 'The landlord was called', summary: 'landlord', match_tasks: ['Call the landlord about the heater', 'Call the landlord about the lease'] })]);
   env.go();
   const o = env.ledgerObjs(), by = (n) => o.filter(r => r.Parent_Task === n);
-  ok(by('Renew passport')[0].Done === true && by('Renew passport')[0].Completed_At === '2026-11-29 13:30', 'one open row, 0.85: Done TRUE and Completed_At "2026-11-29 13:30" (Ledger format, Anchorage)');
+  // Changed on purpose (Dec 24, 2026): Completed_At is when he did it (the time of his mail), not when the script read it.
+  ok(by('Renew passport')[0].Done === true && by('Renew passport')[0].Completed_At === '2026-11-29 13:20', 'one open row, 0.85: Done TRUE and Completed_At "2026-11-29 13:20" (Ledger format, Anchorage)');
   ok(by('Book the dentist')[0].Done === false && env.rows().find(r => /dentist visit/.test(r.Quote)).Status === 'check', '0.84 is below the bar of 0.85: check, nothing written');
-  ok(by('File the tax form').every(r => r.Done === false) && env.rows().find(r => /tax form was filed/.test(r.Quote)).Status === 'check', 'a task with two open rows (and no step named) is not marked: check');
+  // Changed on purpose (Dec 24, 2026): he says the whole thing is done → every open step of it.
+  ok(by('File the tax form').every(r => r.Done === true) && env.rows().find(r => /tax form was filed/.test(r.Quote)).Status === 'filed', 'a task with two open rows, and he says all of it: both are marked done');
   ok(by('Call the landlord about the heater')[0].Done === false && env.rows().find(r => /landlord was called/.test(r.Quote)).Status === 'check', 'two possible tasks: check');
   // a formula in Done or Completed_At
   const e2 = cEnv().setup();
@@ -867,7 +878,7 @@ t('B5. closing a loop: evidence that finishes a task: line appends " - DONE" and
   ok(env.bdText().includes(taskLine + ' - DONE') && !env.bdText().includes(taskLine), 'the task: line now ends " - DONE"');
   ok(env.bdText().includes(pointer) && env.bdText().includes("task: other thing (from Nikhil's World, 1:00 PM)") && env.bdText().length === 4, 'nothing else changed, moved or deleted');
   const row = env.ledgerObjs().find(r => r.Parent_Task === 'Copy messenger messages with ski guy');
-  ok(row.Done === true && row.Completed_At === '2026-11-29 13:30', 'the Ledger row for that task is marked done');
+  ok(row.Done === true && row.Completed_At === '2026-11-29 13:18', 'the Ledger row for that task is marked done, at the time of the paste');
   const lg = env.rows().find(r => r.Kind === 'done');
   ok(lg.Status === 'filed' && /task: copy messenger messages with ski guy/.test(lg.Went_To) && /yes, 9am at the trailhead/.test(lg.Quote + lg.Went_To), 'the log names the task line and the evidence');
   const own = env.run('(function () { return nwcHash_("2026-11-29|" + ' + JSON.stringify(taskLine + ' - DONE') + '); })');
@@ -878,9 +889,10 @@ t('B5. closing a loop: evidence that finishes a task: line appends " - DONE" and
   // no Ledger row yet: one row, already done
   const e2 = cEnv({ rows: LROWS.filter(r => !/messenger/i.test(r.Parent_Task)) }).setup(); mk(e2);
   e2.go();
-  // Changed on purpose (Nov 30, review Codex 6): with no open Ledger row a done item waits in the check list; no row is added, the line is left.
-  ok(e2.ledgerObjs().filter(r => /messenger/i.test(r.Parent_Task)).length === 0 && e2.rows().find(r => r.Kind === 'done').Status === 'check', 'no Ledger row: no row is added, it waits in the check list');
-  ok(e2.bdText().includes(taskLine) && !e2.bdText().includes(taskLine + ' - DONE'), '...and the line gets no " - DONE"');
+  // Changed on purpose (Dec 24, 2026): with no Ledger row it gets one, already done.
+  const added = e2.ledgerObjs().filter(r => /messenger/i.test(r.Parent_Task));
+  ok(added.length === 1 && added[0].Done === true && added[0].Completed_At === '2026-11-29 13:18' && added[0].Deadline === '' && e2.rows().find(r => r.Kind === 'done').Status === 'filed', 'no Ledger row: one row, already done');
+  ok(e2.bdText().includes(taskLine + ' - DONE') && !e2.bdText().includes(taskLine), '...and the line now ends " - DONE"');
 });
 
 t('B5b. " - DONE" is never added to a line that already ends in DONE, or one that changed since it was read', () => {
@@ -907,8 +919,9 @@ t('B6. closing a loop: two candidate lines, a line already ending DONE, below th
   const e2 = cEnv().setup(); setup(e2, [l1 + ' - DONE'], 0.95, (u) => [ids(u, 'ski guy')]);
   const p2 = e2.gemCalls[e2.gemCalls.length - 1].body.contents[0].parts[0].text;
   ok(e2.bdText()[2] === l1 + ' - DONE' && !/- DONE - DONE/.test(e2.bdText().join('\n')) && !/ski guy/.test(p2.split('Open task lines')[1].split('<<<CONTENT')[0]), 'a line that already ends in DONE is left alone (and is not offered as an open line)');
-  const e3 = cEnv().setup(); setup(e3, [l1], 0.84, (u) => [ids(u, 'ski guy')]);
-  ok(e3.bdText().includes(l1) && e3.rows().find(r => r.Kind === 'done').Status === 'check' && e3.ledgerWrites().every(w => w.col !== 'Done'), 'below 0.85: check, nothing written');
+  // Changed on purpose (Dec 24, 2026): an everyday thing counts from 0.7 (it was 0.85).
+  const e3 = cEnv().setup(); setup(e3, [l1], 0.69, (u) => [ids(u, 'ski guy')]);
+  ok(e3.bdText().includes(l1) && e3.rows().find(r => r.Kind === 'done').Status === 'check' && e3.ledgerWrites().every(w => w.col !== 'Done'), 'below 0.7: check, nothing written');
   const e4 = cEnv({ dry: true }).setup(); setup(e4, [l1], 0.95, (u) => [ids(u, 'ski guy')]);
   const d4 = e4.rows().find(r => r.Kind === 'done');
   ok(e4.bdText().includes(l1) && e4.ledgerWrites().length === 0 && d4.Status === 'dry-run' && /DONE/.test(d4.Went_To), 'dry run: only the log, which says what would happen');
@@ -1359,8 +1372,9 @@ t('RC6. done: the task name must really match (not a short name inside a longer 
   e2.bd.children.splice(1, 0, { text: "the sheets are on the bed now (from Nikhil's World, 1:20 PM)", heading: 'NORMAL', attrs: {}, doc: e2.bd });
   e2.go();
   ok(e2.ledgerObjs().find(r => r.Parent_Task === 'Laundry').Done === false, 'the one-word task "Laundry" is not marked done by a longer task line that contains the word');
-  ok(!e2.ledgerObjs().some(r => /fold the laundry/i.test(r.Parent_Task)) && e2.bdText().some(x => /fold the laundry/.test(x) && !/DONE/.test(x)), 'no open row matches: no done row is added and the line gets no " - DONE" (check)');
-  ok(e2.rows().find(r => r.Kind === 'done').Status === 'check', '...it waits in the check list');
+  // Changed on purpose (Dec 24, 2026): a finished thing that no open row matches gets its own row, already done, and its task line is closed.
+  ok(e2.ledgerObjs().filter(r => /fold the laundry/i.test(r.Parent_Task) && r.Done === true).length === 1 && e2.bdText().some(x => /fold the laundry.* - DONE$/.test(x)), 'no open row matches: one done row is added and the line ends " - DONE"');
+  ok(e2.rows().find(r => r.Kind === 'done').Status === 'filed', '...and the log says so');
   // the same task named by the Ledger and by its Brain Dump line is one match
   const e3 = cEnv().setup();
   e3.setBd([{ h: TODAY }, "task: renew passport (from Nikhil's World, 1:10 PM)"]); e3.go();
@@ -1373,7 +1387,7 @@ t('RC6. done: the task name must really match (not a short name inside a longer 
   e4.addMail({ id: 'm4', from: me, body: 'I think the passport thing might be sorted.' });
   e4.say(/passport thing/, [item({ kind: 'done', confidence: 0.5, quote: 'I think the passport thing might be sorted', summary: 'x', match_tasks: ['Renew passport'] })]);
   e4.go(); setCorrect(e4, () => true, 'done'); e4.go();
-  ok(e4.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === false && /0\.85|sure/.test(e4.rows()[0].Went_To), 'corrected to done, but the match was 0.5: nothing written, the row says why → ' + e4.rows()[0].Went_To);
+  ok(e4.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === false && /below the bar of 0\.7|sure/.test(e4.rows()[0].Went_To), 'corrected to done, but the match was 0.5: nothing written, the row says why → ' + e4.rows()[0].Went_To);
 });
 t('RC7. a note line is not added twice when the run stops after writing it (also on a dry-run replay)', () => {
   const env = cEnv().setup();
@@ -1607,14 +1621,19 @@ t('CR2 (Dec 13; Dec 14). the step comes from step_hint or the saved key (task, s
   const tax = LROWS.map(o => (o.Parent_Task === 'File the tax form' && o.Step_Num === 'Step 1' ? Object.assign({}, o, { Done: true, Completed_At: '2026-11-29 08:00' }) : o));
   const env = cEnv({ rows: tax }).setup();
   env.setBd([{ h: TODAY }, "put the tax folder on the desk, done (from Nikhil's World, 12:05 PM)", "the tax form, I finished it (from Nikhil's World, 12:06 PM)"]);
-  env.say(/tax folder on the desk/, [item({ kind: 'done', confidence: 0.95, quote: 'put the tax folder on the desk, done', summary: 'tax folder', match_tasks: ['File the tax form'], step_hint: 'Put the tax folder on the desk' }),
-    item({ kind: 'done', confidence: 0.95, quote: 'the tax form, I finished it', summary: 'tax form', match_tasks: ['File the tax form'] })]);
+  env.say(/tax folder on the desk/, [item({ kind: 'done', confidence: 0.95, quote: 'put the tax folder on the desk, done', summary: 'tax folder', match_tasks: ['File the tax form'], step_hint: 'Put the tax folder on the desk' })]);
   env.go();
   const s2 = () => env.ledgerObjs().find(r => r.Parent_Task === 'File the tax form' && r.Step_Num === 'Step 2');
   ok(s2().Done === false && s2().Completed_At === '', 'step 2 (the only open step) is not marked done for a source that names step 1');
-  const a = env.rows().find(r => /tax folder/.test(r.Quote)), b = env.rows().find(r => /I finished it/.test(r.Quote));
+  const a = env.rows().find(r => /tax folder/.test(r.Quote));
   ok(a.Status === 'ignored' && /already done/.test(a.Went_To), 'the step it names is done already: ignored → ' + a.Went_To);
-  ok(b.Status === 'check' && /names none of/.test(b.Went_To), 'no step named, two steps in the task: a check row, not "the only open step" → ' + b.Went_To);
+  // Changed on purpose (Dec 24, 2026): "the tax form, I finished it" is about all of it, so what is open of it is done.
+  const eb = cEnv({ rows: tax }).setup();
+  eb.setBd([{ h: TODAY }, "the tax form, I finished it (from Nikhil's World, 12:06 PM)"]);
+  eb.say(/I finished it/, [item({ kind: 'done', confidence: 0.95, quote: 'the tax form, I finished it', summary: 'tax form', match_tasks: ['File the tax form'] })]);
+  eb.go();
+  const b = eb.rows().find(r => /I finished it/.test(r.Quote)), s2b = eb.ledgerObjs().find(r => r.Parent_Task === 'File the tax form' && r.Step_Num === 'Step 2');
+  ok(b.Status === 'filed' && s2b.Done === true && s2b.Completed_At === '2026-11-29 12:06', 'all of it, with one step open: that step is marked done → ' + b.Went_To);
   // (b) An update on a task with two open steps goes on the step it names; with no step named it is a check row.
   const e2 = cEnv().setup();
   e2.setBd([{ h: TODAY }, "the tax form: page one needs the new address (from Nikhil's World, 12:05 PM)", "the tax form is going slowly (from Nikhil's World, 12:06 PM)"]);

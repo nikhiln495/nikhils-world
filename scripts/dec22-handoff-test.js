@@ -46,7 +46,7 @@ test('one Doc, always the same one, with what is due, late, coming, waited for a
   const said = env.ctx.setupHandoff(); const id = env.props.HANDOFF_DOC_ID;
   assert.match(said, new RegExp('^Made: .*' + id)); assert.match(env.docs[id].name, /Daily handoff/);
   const text = docText(env);
-  assert.match(text, /^Daily handoff for Sun, Nov 29\n/);
+  assert.match(text, /^Brief for Sun, Nov 29\n/); assert.match(text, /\nDaily handoff for Sun, Nov 29\n/); // his brief on top since Dec 24
   assert.deepEqual(section(text, 'Done yesterday and today'), ['- Fixed the lamp']);
   const today = section(text, 'Due today');
   assert.match(today[0], /^- 9:00 AM: Sweep the porch \(5 mins\)$/);

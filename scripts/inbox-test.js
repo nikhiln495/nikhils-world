@@ -101,7 +101,9 @@ function makeEnv(opts = {}) {
       getAttributes: () => Object.assign({}, r.attrs), setAttributes: (a) => { r.attrs = Object.assign({}, a); return p; },
       removeFromParent: () => { const d = r.doc; d.children = d.children.filter(c => c !== r); },
       // Text editing in place (appendText keeps what is there; used by Consolidate.gs to add " - DONE").
-      editAsText: () => { const t = { getText: () => r.text, appendText: (x) => { r.text += x; return t; }, setLinkUrl: () => t }; return t; },
+      editAsText: () => { const t = { getText: () => r.text, appendText: (x) => { r.text += x; return t; }, deleteText: (a, b) => { r.text = r.text.slice(0, a) + r.text.slice(b + 1); return t; }, setLinkUrl: () => t }; return t; },
+      // List items (his rules Doc, Dec 24, 2026).
+      getType: () => (r.list ? 'LIST_ITEM' : 'PARAGRAPH'), asListItem: () => p, setListId: (o) => { r.list = o._r.list; return p; }, getNestingLevel: () => 0, setNestingLevel: () => p, getGlyphType: () => 'BULLET', setGlyphType: () => p,
     };
     return p;
   }
@@ -114,6 +116,7 @@ function makeEnv(opts = {}) {
       getChildIndex: (p) => d.children.indexOf(p._r),
       insertParagraph: (i, t) => { const r = mk(t); d.children.splice(i, 0, r); return wrap(r); },
       appendParagraph: (t) => { const r = mk(t); d.children.push(r); return wrap(r); },
+      insertListItem: (i, t) => { const r = mk(t); r.list = 'new'; d.children.splice(i, 0, r); return wrap(r); }, appendListItem: (t) => { const r = mk(t); r.list = 'new'; d.children.push(r); return wrap(r); },
       insertHorizontalRule: (i) => { const r = mk('', true); d.children.splice(i, 0, r); return wrap(r); },
       getText: () => d.children.map(c => c.text).join('\n'),
       findText: (pattern) => { const re = new RegExp(pattern); const r = d.children.find(c => re.test(c.text)); return r ? { getElement: () => ({ getParent: () => wrap(r) }) } : null; },
@@ -138,7 +141,7 @@ function makeEnv(opts = {}) {
     return d;
   };
   const DocumentApp = {
-    ParagraphHeading: { NORMAL: 'NORMAL', HEADING1: 'HEADING1' },
+    ParagraphHeading: { NORMAL: 'NORMAL', HEADING1: 'HEADING1', HEADING2: 'HEADING2' }, ElementType: { PARAGRAPH: 'PARAGRAPH', LIST_ITEM: 'LIST_ITEM' },
     openById: (id) => { if (!docs[id]) throw new Error('no doc ' + id); return docObj(docs[id]); },
     create: (name) => docObj(newDoc(name, [''])),
   };
