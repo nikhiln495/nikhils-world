@@ -226,9 +226,11 @@ async function oneAddress(browser, port, state, mount) {
     gone = await page.evaluate(async (base) => !(await navigator.serviceWorker.getRegistration()) && !(await caches.keys()).some(k => k.endsWith(':' + base)), base).catch(() => false);
     if (!gone) await page.waitForTimeout(500);
   }
-  await page.waitForTimeout(8000);
-  const loadsAfter = loads;
-  await page.waitForTimeout(6000);
+  // It has stopped once the app is open and 10 s pass with no new load. (On a busy machine the last load can take longer than the fixed 8 s
+  // this waited before, and then it counted as a reload that never stopped.)
+  await navReady();
+  let loadsAfter = -1;
+  for (let i = 0; i < 6 && loadsAfter !== loads; i++) { loadsAfter = loads; await page.waitForTimeout(10000); }
   await navReady();
   ok(!!kill && gone && loads === loadsAfter && loads <= 3, `the kill-switch sw.js from CLAUDE.md removes the stored copy and unregisters; the page reloads ${loads} time(s), then stops, and still opens from the network`);
   await context.close();

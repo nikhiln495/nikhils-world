@@ -249,6 +249,20 @@ test('unseen Brain Dump lines are kept between runs: the doc is opened again onl
   assert.ok(env.rows().some(r => r.Went_To === 'ignored: private line'), 'and the private line was passed over when the doc was read');
 });
 
+test('lines kept under other rules of whose words they are count no more: after an install the doc is read again', () => {
+  const env = world({ old: 200, gemMs: 40000 }), run = () => { env.gemCalls.length = 0; quiet(() => env.go()); return sent(env).join('\n'); };
+  run(); run(); assert.equal(env.opened[env.bd.id], 1, 'the same rules: what was kept is used');
+  const head = 'nwc-bd:' + env.bd.id, kept = JSON.parse(env.cache[head].v); assert.ok(kept.rules, 'what is kept says by which rules');
+  env.cache[head].v = JSON.stringify({ ...kept, rules: 'the code before' });
+  Object.keys(env.cache).filter(k => k.startsWith(head + ':')).forEach(k => { env.cache[k].v = env.cache[k].v.replace(/greenhouse/g, 'lighthouse'); });
+  const read = run();
+  assert.equal(env.opened[env.bd.id], 2, 'read again'); assert.match(read, /greenhouse/); assert.ok(!/lighthouse/.test(read), 'not from what the code before had kept');
+  assert.equal(JSON.parse(env.cache[head].v).rules, kept.rules, 'and kept again under the rules of now');
+  // The mark is made from the code itself: another rule, another mark.
+  assert.equal(inCtx(env, 'NWC.scanRules = null; nwcScanRules_()'), kept.rules);
+  assert.notEqual(inCtx(env, 'NWC.scanRules = null; NWC_AI_LINE = /^Answer:/; nwcScanRules_()'), kept.rules);
+});
+
 test('when a new part is made, lines from today and yesterday left in the part before it are read before the older backlog', () => {
   const env = world({ old: 0, gemMs: 0 });
   env.setBd([{ h: 'Saturday, Nov 28, 2026' }, "TEST yesterday I mended the red kite (from Nikhil's World, 9:00 PM)", { h: 'Tuesday, Nov 10, 2026' }]

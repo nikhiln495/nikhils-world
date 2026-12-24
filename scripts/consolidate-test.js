@@ -1078,7 +1078,7 @@ t('R2. Drive: a PDF is read through one extraction call; a text file works like 
 t('L1. a correction is applied to a filed Ledger row and goes into the prompt as an example; three matching corrections add a learned rule', () => {
   const env = cEnv().setup(); env.bucketList = [SPARK, INBOX_BUCKET, DROPPED_BUCKET];
   for (let i = 1; i <= 3; i++) {
-    env.addMail({ id: 'k' + i, from: 'Promo <promo@junk.example>', subject: 'Hello ' + i, body: 'Please call the dealer about offer ' + i + '.', internalDate: Date.parse(NOW) - (4 - i) * 60000 });
+    env.addMail({ id: 'k' + i, from: 'Dealer <dealer@junk.example>', subject: 'Hello ' + i, body: 'Please call the dealer about offer ' + i + '.', internalDate: Date.parse(NOW) - (4 - i) * 60000 });
     env.say(new RegExp('about offer ' + i + '\\b'), [taskItem({ title: 'Dealer offer ' + i, steps: [{ action: 'Call' }], quote: 'call the dealer about offer ' + i })]);
   }
   env.go();
@@ -1092,13 +1092,13 @@ t('L1. a correction is applied to a filed Ledger row and goes into the prompt as
   ok(env.ledger().length === LROWS.length + 1 + 3, 'no row removed');
   ok(env.rows().every(r => r.Status === 'corrected'), 'the log rows say corrected');
   const learned = env.tab('Learned_Rules');
-  ok(learned.some(r => /ignore sender: promo@junk\.example/.test(r.Rule) && /3 times/.test(r.Why)), 'three corrections for one sender add a Learned_Rules row: ' + JSON.stringify(learned.map(r => r.Rule)));
+  ok(learned.some(r => /ignore sender: dealer@junk\.example/.test(r.Rule) && /3 times/.test(r.Why)), 'three corrections for one sender add a Learned_Rules row: ' + JSON.stringify(learned.map(r => r.Rule)));
   ok(JSON.parse(env.run('(function () { return JSON.stringify(nwcCorrections_()); })')).length === 3, 'the corrections list holds them');
-  env.addMail({ id: 'k9', from: 'Promo <promo@junk.example>', subject: 'More', body: 'Call the dealer about offer 9.', internalDate: Date.parse(NOW) - 30000 });
+  env.addMail({ id: 'k9', from: 'Dealer <dealer@junk.example>', subject: 'More', body: 'Call the dealer about offer 9.', internalDate: Date.parse(NOW) - 30000 });
   env.addMail({ id: 'k10', from: 'Pat <pat@friend.example>', subject: 'x', body: 'Hello there, nothing needed.', internalDate: Date.parse(NOW) - 20000 });
   env.go();
   const last = env.gemCalls[env.gemCalls.length - 1].body.contents[0].parts[0].text;
-  ok(/Corrected by Nikhil|ignore/.test(last) && /promo@junk\.example/.test(last.split('Corrections')[1] || ''), 'the corrections go into the prompt as examples');
+  ok(/Corrected by Nikhil|ignore/.test(last) && /dealer@junk\.example/.test(last.split('Corrections')[1] || ''), 'the corrections go into the prompt as examples');
   ok(!env.gemCalls.some(c => /offer 9/.test(JSON.stringify(c.body.contents))) && env.rows().find(r => /k9/.test(r.Item_Id)).Went_To === 'ignored: newsletter', 'the learned rule is applied before the model: that sender never reaches it');
   ok(before === 3, 'the correction run itself made no model call');
 });

@@ -170,7 +170,7 @@ function nwcSim_(a, b) {
 }
 
 // ── Dec 24, 2026: do his words and a task's name mean the same thing? ──
-// "cleaned the shed" and "Clean the shed (Testville)" share no whole word but "room". Words are compared by their stem (cleaned, cleaning →
+// "cleaned the shed" and "Clean the shed (Testville)" share no whole word but "shed". Words are compared by their stem (cleaned, cleaning →
 // clean; paid → pay), and a word that fits any task ("call", "send", "finish") says nothing by itself.
 var NWC_PAST = { paid: 'pay', sent: 'send', bought: 'buy', made: 'make', took: 'take', taken: 'take', went: 'go', gone: 'go', got: 'get', did: 'do', done: 'do', wrote: 'write', written: 'write', ate: 'eat',
   eaten: 'eat', found: 'find', left: 'leave', brought: 'bring', told: 'tell', met: 'meet', ran: 'run', swam: 'swim', gave: 'give', given: 'give', kept: 'keep', held: 'hold', drove: 'drive', rode: 'ride',
@@ -1227,6 +1227,11 @@ function nwcDecide_(u, it, mode) {
     var auto = u.srcKey === 'email' && !u.own && (u.automated === undefined ? NWC_AUTO_SENDER.test(u.from || '') : u.automated);
     if (auto && (kind === 'note' || /^(win|joy|challenge|prediction|outcome|worry|went_wrong|rep)$/.test(kind) && !/\b(you|your|Nikhil)\b/i.test(it.quote)))
       return { status: 'ignored', went: 'automated mail: kept in this log only' };
+    // Later on Dec 24, 2026: an advert is no task or event of his, and an advert with his name in it is not what came of a prediction. Automated
+    // mail is that only when it says that something happened (approved, cancelled, delivered …).
+    if (auto && /^(task|reminder|event|follow_up|outcome)$/.test(kind) && NWC_SELLS_RE.test(it.quote)) return { status: 'ignored', went: 'an advert: kept in this log only' };
+    if (auto && kind === 'outcome' && !NWC_HAPPENED_RE.test(it.quote + ' ' + (u.subject || '')))
+      return { status: 'ignored', went: 'automated mail that does not say what happened: kept in this log only' };
     // Dec 22, 2026: an event with no date and no time has nothing to schedule and nothing for him to check (five of the eight rows one run
     // held for him). Correct_To "task" still files it as a task. Words such as "tomorrow" or "on Friday" are a date: those still wait for him.
     if (kind === 'event' && !it.when && !/\d{1,2}:\d\d|\b\d{1,2}\s*[ap]\.?m\b|\bnoon\b|\b(?:today|tonight|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\.? \d{1,2}|\d{1,2}\/\d{1,2})\b/i.test(it.quote))
@@ -4162,6 +4167,14 @@ function nwcBdMonths_() {
 // nwcEvidenceKeep_ does), and the next runs go on from there without opening the doc. A doc that changed is read again, and so is every
 // doc after 6 hours. A line marked private or confidential is never kept; it waits for the next reading of the doc.
 var NWC_BD_KEEP_S = 21600, NWC_BD_KEEP_MAX = 2000000;
+// Later on Dec 24, 2026: the rules that say whose words a line is had changed with an install, and the first run after it still read 498 lines
+// kept by the code before it, an assistant's answers among them. What is kept now carries a mark of those rules, made from the code itself,
+// and counts only while they are the same.
+function nwcScanRules_() {
+  if (!NWC.scanRules) NWC.scanRules = nwcHash_([nwcBdScan_, nwcChatWords_, nwcChatAhead_, nwcIsTitle_, nwcBdMarkers_, nwcBdReceipts_, nwcBdCaptureMark_, nwcOtherLabel_, nwcOtherName_, nwcDoneMark_, nwcPrivateLine_, nwcWorkText_,
+    NWC_SPEAKER, NWC_OWN_SPEAKER, NWC_AI_LINE, NWC_CHAT_TITLE, NWC_SIGN_OFF_RE, NWC_PASTED_FROM_RE, NWC_ITS_WORDS_RE, NWC_FROM_AI_RE, NWC_ASKED_SAFE_RE, NWC_LONE_END_RE, NWC_DUET_HEAD, NWC_BD_STAMP, NWC_PASTE_RE].map(String).join('\n'), 12);
+  return NWC.scanRules;
+}
 function nwcBdKeep_(id, stamp, lines, open, others) {
   if (!stamp) return;
   try {
@@ -4169,7 +4182,7 @@ function nwcBdKeep_(id, stamp, lines, open, others) {
     var json = JSON.stringify({ lines: bare, open: open.filter(function (l) { return !nwcPrivateLine_(l.text); }), others: !!others }), parts = {}, n = 0;
     if (json.length > NWC_BD_KEEP_MAX) return;
     for (var i = 0; i < json.length; i += NWC_EVIDENCE_CHUNK) parts['nwc-bd:' + id + ':' + n++] = json.slice(i, i + NWC_EVIDENCE_CHUNK);
-    parts['nwc-bd:' + id] = JSON.stringify({ stamp: stamp, n: n });
+    parts['nwc-bd:' + id] = JSON.stringify({ stamp: stamp, n: n, rules: nwcScanRules_() });
     CacheService.getScriptCache().putAll(parts, NWC_BD_KEEP_S);
   } catch (e) { console.log('unseen lines not kept: ' + e.message); }
 }
@@ -4177,7 +4190,7 @@ function nwcBdKept_(id, stamp) { // { lines (oldest first), open, others } or nu
   if (!stamp) return null;
   try {
     var c = CacheService.getScriptCache(), head = JSON.parse(c.get('nwc-bd:' + id) || 'null');
-    if (!head || !head.n || head.stamp !== stamp) return null;
+    if (!head || !head.n || head.stamp !== stamp || head.rules !== nwcScanRules_()) return null;
     var keys = [], json = ''; for (var i = 0; i < head.n; i++) keys.push('nwc-bd:' + id + ':' + i);
     var got = c.getAll(keys);
     for (var j = 0; j < keys.length; j++) { if (got[keys[j]] == null) return null; json += got[keys[j]]; }
@@ -4246,8 +4259,8 @@ function nwcRunBrainDump_() {
 // "Sunday, Dec 13, 2026, 12:58 PM — … (verbatim)" (88 of them in the December Brain Dump). Read as a chat, the lines that go on with
 // Claude's turn after "Claude:" are his no more (on Dec 22 a run filed two tasks and a practice rep from them).
 var NWC_DUET_HEAD = /from Claude Duet \(nightly, verbatim\)\s*[.:]?\s*$|^Chat with Claude(?:,| in .+verbatim)|^paste \(from (?:ChatGPT|Claude)[,)]|^CHATGPT CONVERSATION [—-]|^CONTINUATION [—-].+recovered transcript|^[A-Za-z]+, [A-Za-z]{3,9} \d{1,2}, \d{4},.*\b(?:verbatim|Claude chat)\b/i;
-var NWC_SPEAKER = /^\s*(?:\[?(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap]\.?m\.?)?\]?\s*[-–—,]?\s*)?(?:\*\*)?(Nikhil|Claude|ChatGPT|Codex|Gemini|Assistant|User|Me|You said)(?: said)?(?:,\s*(\d{1,2}):(\d{2}) ([AP]M))?(?:\s*\(.*?\))?\s*(?::(?:\*\*)?\s*|\s*·\s*progress\s*$|$)/i;
-var NWC_OWN_SPEAKER = /^(Nikhil|User|Me|You said)$/i;
+var NWC_SPEAKER = /^\s*(?:\[?(\d{1,2}):(\d{2})(?::\d{2})?\s*([ap]\.?m\.?)?\]?\s*[-–—,]?\s*)?(?:\*\*)?(Nikhil|Claude|ChatGPT|Codex|Gemini|Assistant|User|Me|You(?= said\b| ?\([^)\n]{0,20}\d:\d\d|, \d{1,2}:\d\d))(?: said)?(?:,\s*(\d{1,2}):(\d{2}) ([AP]M))?(?:\s*\(.*?\))?\s*(?::(?:\*\*)?\s*|\s*·\s*progress\s*$|$)/i;
+var NWC_OWN_SPEAKER = /^(Nikhil|User|Me|You)$/i;
 var NWC_BD_STAMP = /\(from Nikhil's World, \d{1,2}:\d{2} [AP]M(?:, ([^)]*))?\)/i;
 // A pasted chat may contain a reply he received. Keep a quote inside his turn, but
 // never use an assistant turn, a generated summary or his selected text as evidence.
@@ -4394,29 +4407,60 @@ function nwcOtherChatCurrent_(u, it) {
   return true;
 }
 
+// turn (kept from paragraph to paragraph): body: his turn · theirs: an assistant's · asked: in it the assistant asked if he is safe ·
+// hush: his turn is the answer to that (it is private; only words that call for the card go on) · last: the line before ·
+// shut: what closes the text he pasted in his own turn.
 function nwcChatWords_(lines, turn) {
   var his = [], clock = null, mixed = false;
   turn.mixedTimes = false;
   lines.forEach(function (line) {
+    var before = turn.last || '';
+    if (line.trim()) turn.last = line.trim();
     if (/^\s*# Selected text:/i.test(line)) { turn.selection = true; return; }
     if (/^\s*## My request:/i.test(line)) { turn.selection = false; return; }
     if (turn.selection) return;
     var m = NWC_SPEAKER.exec(line);
+    // "Thanks," and "Nikhil" under it end a mail an assistant wrote for him: no turn of his begins there.
+    if (m && !turn.body && NWC_OWN_SPEAKER.test(m[4]) && !/:/.test(m[0]) && NWC_SIGN_OFF_RE.test(before)) return;
     if (m) {
       turn.body = false;
       turn.selection = false;
-      if (!NWC_OWN_SPEAKER.test(m[4]) || /\(pasted .+both voices/i.test(m[0])) return;
+      turn.shut = null;
+      turn.theirs = !NWC_OWN_SPEAKER.test(m[4]);
+      turn.label = turn.theirs && /:(?:\*\*)?\s*$/.test(m[0]); // with its colon: "Claude" alone on a line can be a heading of his
+      turn.hush = !turn.theirs && !!(turn.hush || turn.asked); // his next message too, when he answers in two
+      turn.asked = turn.theirs && NWC_ASKED_SAFE_RE.test(line);
+      if (!turn.theirs) turn.lone = false;
+      if (turn.theirs || /\(pasted .+both voices/i.test(m[0])) return;
       var hh = m[1] || m[5], ap = m[3] || m[7];
       turn.at = hh ? { hh: ap ? Number(hh) % 12 + (/p/i.test(ap) ? 12 : 0) : Number(hh), mm: Number(m[2] || m[6]) } : null;
       line = line.slice(m[0].length).trim();
       turn.body = true;
+      // "Nikhil: tomo:" and lines under it: he pasted what the other assistant wrote.
+      if (NWC_PASTED_FROM_RE.test(line)) { turn.body = false; turn.theirs = turn.label = true; return; }
     }
+    // "Garden plan (from Claude Duet)": the title of what an assistant put in this Doc.
+    if (!m && NWC_FROM_AI_RE.test(line)) { turn.body = false; turn.theirs = turn.label = true; turn.hush = false; return; }
+    if (turn.theirs && NWC_ASKED_SAFE_RE.test(line)) turn.asked = true;
     if (!turn.body || !line.trim()) return;
+    // In his own turn "> …" is the line he answers, and a ``` block or a line in **bold** is pasted. After his line "this is what Gemini says:"
+    // a paragraph that opens a quotation is its text and not his. He goes on after the mark that ends it, or at his next label.
+    if (turn.shut) { if (turn.shut.test(line)) turn.shut = null; return; }
+    if (/^\s*(?:\(reply in thread\)\s*)?>/.test(line)) return;
+    if (/^\s*```/.test(line)) { if (!/```\s*$/.test(line.replace(/^\s*```/, ''))) turn.shut = /```\s*$/; return; }
+    if (!m && /:\s*$/.test(before)) {
+      if (/^\s*[“"]/.test(line) && !/[”"][.,!?)]?\s*$/.test(line.replace(/^\s*[“"]/, '')) && NWC_ITS_WORDS_RE.test(before)) { turn.shut = /[”"][.,!?)]?\s*$/; return; }
+      if (/^\s*(?:#{1,4} |-{3,}\s*$)/.test(line)) { turn.body = false; return; }
+    }
+    if (/^\s*(?:[-*•]\s+|\d+[.)]\s+)?\*\*[^*\n]+\*\*/.test(line)) { turn.body = false; return; } // he never types **bold**: a pasted answer
+    if (/^\((?:Claude|His message|This message|\d{1,2}:\d{2} to )[^()]*\)\.?$/.test(line.trim())) return; // a note of whoever logged the chat
     if (!m && ((nwcSuggestions_() && nwcOtherLine_(line)) || /^\s*(?:summary|challenges|wins|process tweak|fears|conversation \(verbatim\))\s*:/i.test(line) ||
         NWC_AI_LINE.test(line) || /^\s*(?:\d{1,2}:\d{2}\s*(?:[AP]M)?\s+)?[A-Z][\w'-]*(?: [A-Za-z][\w'-]*){0,2}:\s/.test(line))) {
       turn.body = false;
+      if (NWC_AI_LINE.test(line)) { turn.theirs = turn.label = true; turn.hush = false; turn.asked = NWC_ASKED_SAFE_RE.test(line); }
       return;
     }
+    if (turn.hush && nwiCare_(line) !== 'now') return;
     var time = turn.at ? turn.at.hh + ':' + turn.at.mm : '';
     if (clock !== null && clock !== time) mixed = true;
     clock = time;
@@ -4427,8 +4471,23 @@ function nwcChatWords_(lines, turn) {
 }
 // Dec 24, 2026: a chat can be logged in this Doc under a heading of its own ("Garden chat, 11:20 AM: … (verbatim)"), each answer under
 // "Reply:" and in several paragraphs. Only "Claude:" and a few exact headings were known, so 14 lines of an answer became his tasks that day.
-var NWC_AI_LINE = /^\s*(?:\*\*)?(?:reply|response|(?:the )?answer|thing 1|dot|duet|claude duet|tomo|ai|bot)(?:,? \(?(?:final|\d{1,2}:\d{2})[^:]{0,20})?\s*:(?:\*\*)?(?:\s|$)/i;
+var NWC_AI_LINE = /^\s*(?:\*\*)?(?:reply|response|(?:the )?answer|thing 1|dot|duet|claude duet|tomo|ai|bot)(?:,? \(?(?:final|\d{1,2}:\d{2})[^:]{0,20}|,? \(?(?:condensed|shortened|summari[sz]ed|in short|verbatim|word for word)\b[^\n]{0,90}?)?\s*:(?:\*\*)?(?:\s|$)/i;
+var NWC_SIGN_OFF_RE = /^(?:(?:many )?thanks(?: again| so much| a lot)?|thank you(?: again| so much| very much)?|best(?: regards| wishes)?|(?:kind|warm) regards|regards|sincerely|cheers|warmly|take care|talk soon|love|yours|gratefully)[,!.]?$/i;
+var NWC_PASTED_FROM_RE = /^(?:\*\*)?(?:tomo|dot|duet|claude duet|claude|gemini|chatgpt|codex|copilot|ai|bot)(?:\*\*)?\s*:(?:\*\*)?\s*$/i;
+var NWC_ITS_WORDS_RE = /\b(?:gemini|claude|chat ?gpt|gpt|codex|tomo|duet|dot|copilot|grok|ai|bot|it|she|he|they)\b/i;
+var NWC_FROM_AI_RE = /^.{0,100}\(from (?:claude(?: duet)?|chatgpt|gemini|tomo|codex)[^)\n]{0,40}\)\s*:?\s*$/i;
+// An assistant asks him if he is safe: his answer is private. Only a question to him; an answer that mentions such words asks nothing.
+var NWC_ASKED_SAFE_RE = /\bare you safe\b|\b(?:are you|do you|did you|have you|any)\b[^.!?\n]{0,90}\b(?:suicid(?:e|al)|self[- ]?harm\w*|(?:hurt|harm|kill)(?:ing)? yourself|end(?:ing)? your (?:own )?life|want(?:ing)? to die)\b[^.!?\n]{0,90}\?/i;
 var NWC_CHAT_TITLE = /\b(?:verbatim|word for word|(?:chat|conversation|transcript|thread)s?)\b/i;
+// A line of his own that ends an answer nobody but a label announced (chat.lone, nwcBdScan_).
+var NWC_LONE_END_RE = /^(?:task|note|done|wins?|worry|joy|challenge|fear|class|geog|stagecraft|work|life|private|confidential|predict(?: outcome)?|waking|wrong|update|edit|paste):|^Process tweak:/;
+// A heading that stands above other text. A pasted section can have every one of its lines in a heading style (many in the Brain Dump of
+// December do): there a line is no title, and an answer in it goes on (Dec 24, 2026: 66 lines of two plans an assistant wrote were read as his).
+function nwcIsTitle_(paras, lines, i) {
+  if (!nwcIsHead_(paras[i])) return false;
+  for (var j = i + 1; j < paras.length; j++) if (lines[j].trim()) return paras[j].getHeading() !== paras[i].getHeading();
+  return true;
+}
 // Is there a conversation from this line on, before the next heading of a day or the next line of the app: his label and an assistant's?
 function nwcChatAhead_(lines, headings, from) {
   var mine = false, theirs = false;
@@ -4485,12 +4544,15 @@ function nwcBdScan_(doc, paras, emit) {
     }
     if (chat && /^END OF (?:RECOVERED CONVERSATION|CONTINUATION(?: \d+)?)$/i.test(t)) { chat = null; return; }
     if (chat && (/^(?:Automatic draft —|(?:\(continued\) )?voice memo, )|\((voice|consolidator), \d{1,2}:\d{2} [AP]M[^)]*\)\s*$/i.test(t) || (!mark.origin && NWC_BD_STAMP.test(t)))) chat = null;
+    var bare = chat && /^(?:MON|TUE|WED|THU|FRI|SAT|SUN)[A-Z]{0,6},? ([A-Z]{3,9}) (\d{1,2})$/.exec(t); // "TUE DEC 1": the year is the section's
+    if (bare) { chat.day = nwcChatDate_('Day, ' + bare[1] + ' ' + bare[2] + ', ' + String(chat.day || day || '').slice(0, 4)) || chat.day; chat.body = false; return; }
     if (chat && /^[A-Z]+, [A-Z]{3,9} \d{1,2}, \d{4}/.test(t)) { chat.day = nwcChatDate_(t) || chat.day; chat.body = false; return; }
     // A heading of a logged chat opens it, and any other heading inside one ends it (asked only for lines that may be one).
-    if (!mark.origin && t.length <= 220 && !NWC_BD_STAMP.test(t) && !NWC_SPEAKER.test(t) && (chat ? !/[.!?,;]$/.test(t) : NWC_CHAT_TITLE.test(t)) && nwcIsHead_(p)) {
+    if (!mark.origin && t.length <= 220 && !NWC_BD_STAMP.test(t) && !NWC_SPEAKER.test(t) && (chat ? !/[.!?,;]$/.test(t) : NWC_CHAT_TITLE.test(t)) && nwcIsTitle_(paras, linesByIndex, i)) {
       chat = nwcChatAhead_(linesByIndex, headings, i + 1) ? { day: nwcChatDate_(t) || (chat && chat.day) || day } : null;
       return;
     }
+    if (chat && chat.lone && NWC_LONE_END_RE.test(t)) chat = null;
     // The old paragraph ID stays stable when a conversation has a more precise date.
     var fingerprint = function () { return nwcHash_((day || '') + '|' + raw); };
     var stamp = NWC_BD_STAMP.exec(t), pointer = NWC_PASTE_RE.test(t);
@@ -4504,7 +4566,10 @@ function nwcBdScan_(doc, paras, emit) {
       return;
     }
     if (!chat && (mark.origin || (!stamp && nwcChatAhead_(linesByIndex, headings, i)))) chat = { day: day };
-    var turn = chat || {}, his = nwcChatWords_(lines, turn);
+    var turn = chat || { day: day }, his = nwcChatWords_(lines, turn);
+    // An assistant's label with no conversation around it ("Claude: it is booked.", "ChatGPT:" alone on a line): what follows is still the
+    // answer, until his label, a day's heading, a line of the app or a line that starts with one of his tags.
+    if (!chat && !stamp && turn.theirs && turn.label) { turn.lone = true; chat = turn; }
     if (his && !nwcPrivateLine_(t) && !nwcPrivateLine_(his)) emit(raw, fingerprint(), turn.day || day, his, turn.mixedTimes ? {hh:12,mm:0,undated:true} : turn.at || (stamp ? null : {hh:12,mm:0, undated:true}), mark);
   });
 }
@@ -4602,7 +4667,7 @@ function nwcEvidenceKeep_(id, evidence) {
     var ev = {}; Object.keys(NWC.bdNeed).forEach(function (k) { if (evidence[k]) ev[k] = evidence[k]; });
     var json = JSON.stringify({ need: NWC.bdNeed, ev: ev }), parts = {}, n = 0;
     for (var i = 0; i < json.length; i += NWC_EVIDENCE_CHUNK) parts['nwc-ev:' + id + ':' + n++] = json.slice(i, i + NWC_EVIDENCE_CHUNK);
-    parts['nwc-ev:' + id] = JSON.stringify({ stamp: stamp, n: n });
+    parts['nwc-ev:' + id] = JSON.stringify({ stamp: stamp, n: n, rules: nwcScanRules_() });
     CacheService.getScriptCache().putAll(parts, NWC_EVIDENCE_KEEP_S);
   } catch (e) { NWC.notes.push('evidence of ' + id + ' not kept: ' + e.message); }
 }
@@ -4613,7 +4678,7 @@ function nwcEvidenceLoad_(id) {
   if (!NWC.bdNeed) return false;
   try {
     var c = CacheService.getScriptCache(), head = JSON.parse(c.get('nwc-ev:' + id) || 'null');
-    if (!head || !head.n || head.stamp !== nwcEvidenceStamp_(id)) return false;
+    if (!head || !head.n || head.stamp !== nwcEvidenceStamp_(id) || head.rules !== nwcScanRules_()) return false;
     var keys = []; for (var i = 0; i < head.n; i++) keys.push('nwc-ev:' + id + ':' + i);
     var got = c.getAll(keys), json = '';
     for (var j = 0; j < keys.length; j++) { if (got[keys[j]] == null) return false; json += got[keys[j]]; }
@@ -5082,6 +5147,9 @@ function nwcReceiptSubject_(s) {
 }
 // One message: true when all of it was handled (the cursor may go past it), false when the run has to stop first. quiet: old mail, whose
 // newsletters, private mail and digests are passed over without a log row.
+var NWC_HAPPENED_RE = /\b(?:accepted|approved|declined|rejected|denied|granted|cancell?ed|delivered|shipped|dispatched|arrived|confirmed|received|refunded|paid|issued|completed|registered|enrolled|scheduled|rescheduled|postponed|delayed|closed)\b/i;
+var NWC_SELLS_RE = /\b(?:(?:buy|shop|grab|claim|order) now|offers? (?:is )?(?:valid|ends?|expires?|closes)|\d+ ?% off|today only|last chance|limited[- ]time|flash sale|sale (?:ends|starts|is (?:on|live)))\b/i;
+var NWC_ADVERT_RE = /^(?:[\w.+-]*[._+-])?(?:marketing|promo(?:tion)?s?|offers?|deals?|newsletters?|campaigns?|advert\w*)(?:[._+-][\w.+-]*)?@/i;
 function nwcMail_(msg, at, me, quiet) {
     var from = nwcHeader_(msg, 'From'), subject = nwcHeader_(msg, 'Subject'), sender = nwcSender_(from), domain = sender.indexOf('@') >= 0 ? sender.split('@')[1] : '';
     var own = nwcOwnMail_(msg, sender, me);
@@ -5092,11 +5160,14 @@ function nwcMail_(msg, at, me, quiet) {
     if (NWC.ids[id0 + ':ignored']) return true;
     var mail = nwcMailParts_(msg, from, subject, domain);
     // Dec 24, 2026: a receipt or a booking is often sent like a newsletter; it is proof that something was done, so a new one is read.
-    if (mail.blocked || (nwcHeader_(msg, 'List-Unsubscribe') && (quiet || !u.proven || !nwcReceiptSubject_(subject)))) {
+    // Later that day: mail from an advertising address (marketing@…) without that header is a newsletter too (an advert had become what came of
+    // a prediction).
+    var advert = !own && NWC_ADVERT_RE.test(sender);
+    if (mail.blocked || ((nwcHeader_(msg, 'List-Unsubscribe') || advert) && (quiet || !u.proven || !nwcReceiptSubject_(subject)))) {
       if (quiet) return true;
       nwcLogRow_(u, null, { kind: 'no_action', quote: mail.blocked ? '' : u.subject, status: 'ignored',
         went: mail.blocked ? 'ignored: private email' : 'ignored: newsletter',
-        plan: mail.blocked ? null : { rule: 'List-Unsubscribe header' }, id: id0 + ':ignored' });
+        plan: mail.blocked ? null : { rule: advert ? 'an advertising address' : 'List-Unsubscribe header' }, id: id0 + ':ignored' });
       nwcFlush_(); return true;
     }
     var auto = own ? (nwcCalendarMail_(msg, sender, subject, mail.body) ? 'calendar' : '') : nwcAutoMail_(msg, sender, subject, mail.body);
