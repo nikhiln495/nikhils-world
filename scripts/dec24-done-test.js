@@ -280,6 +280,17 @@ test('what he quotes or pastes in his own turn is not his: the line he answers, 
   // His own message in quotation marks is still his.
   whose([H2('Garden chat (verbatim)'), 'Nikhil: my note to Robin:', '"Hi Robin, I mended the gate', 'bring the ladder"', 'Claude: Good.'], ['I mended the gate', 'bring the ladder'], []);
 });
+test('a pasted section with every line in a heading style has no titles: an answer goes on, and his lines stay his, on their own day', () => {
+  const H1 = (text) => ({ text, heading: 'HEADING1' });
+  const env = world();
+  env.bd = env.newDoc('Brain Dump Nov 2026 part 2', [H1(TODAY)].concat(['Sunday, Nov 29, 2026, from Claude Duet (nightly, verbatim)', 'FRI NOV 27', 'Main', 'Conversation (verbatim):', '9:12 AM Nikhil: watered the moss', '9:13 AM Claude: Two things are left out on purpose:', '- the blue bucket',
+    'Plan for tonight', '1) Sweep the porch: 5 min.', '(Claude reacted.)', '9:20 AM Nikhil: mended the hose', '(His message carried a picture.)', '9:30 AM Nikhil: look at this', '**All checked**', '- **Pots:** I counted them.', 'Order two more.', '9:40 AM Nikhil: ok', 'Summary: he watered the garden and counted pots.'].map(H1)), { updated: new Date('2026-11-29T22:00:00Z') });
+  env.say(/watered the moss/, [item({ kind: 'win', confidence: 0.9, quote: 'watered the moss', what: 'watered the moss' })]); go(env);
+  const read = env.gemCalls.map(c => c.body.contents[0].parts[0].text.split('<<<CONTENT')[1] || '').join('\n');
+  ['watered the moss', 'mended the hose', 'look at this'].forEach(x => assert.ok(read.includes(x), 'read as his: ' + x));
+  ['blue bucket', 'Plan for tonight', 'Sweep the porch', 'Claude reacted', 'carried a picture', 'All checked', 'I counted them', 'Order two more', 'he watered the garden', 'Main'].forEach(x => assert.ok(!read.includes(x), 'not his: ' + x));
+  assert.match(JSON.parse(log(env, /watered the moss/).Plan).u.when, /^2026-11-27/, 'the day of its own part');
+});
 test('"You (9:02 AM):" is his label in a copied chat; a sentence that starts with "You" is not', () => {
   whose([H2('Garden chat (transcript)'), 'You (9:02 AM):', 'painted the bench', 'ChatGPT (9:03 AM):', 'Two coats are best.', 'You said:', 'it got one coat'], ['painted the bench', 'it got one coat'], ['Two coats']);
   whose([H2('Garden chat (transcript)'), 'User: painted the bench', 'Assistant: Good.', 'You', 'You can add a second coat tomorrow.'], ['painted the bench'], ['second coat']);

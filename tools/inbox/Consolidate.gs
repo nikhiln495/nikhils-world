@@ -4171,7 +4171,7 @@ var NWC_BD_KEEP_S = 21600, NWC_BD_KEEP_MAX = 2000000;
 // kept by the code before it, an assistant's answers among them. What is kept now carries a mark of those rules, made from the code itself,
 // and counts only while they are the same.
 function nwcScanRules_() {
-  if (!NWC.scanRules) NWC.scanRules = nwcHash_([nwcBdScan_, nwcChatWords_, nwcChatAhead_, nwcBdMarkers_, nwcBdReceipts_, nwcBdCaptureMark_, nwcOtherLabel_, nwcOtherName_, nwcDoneMark_, nwcPrivateLine_, nwcWorkText_,
+  if (!NWC.scanRules) NWC.scanRules = nwcHash_([nwcBdScan_, nwcChatWords_, nwcChatAhead_, nwcIsTitle_, nwcBdMarkers_, nwcBdReceipts_, nwcBdCaptureMark_, nwcOtherLabel_, nwcOtherName_, nwcDoneMark_, nwcPrivateLine_, nwcWorkText_,
     NWC_SPEAKER, NWC_OWN_SPEAKER, NWC_AI_LINE, NWC_CHAT_TITLE, NWC_SIGN_OFF_RE, NWC_PASTED_FROM_RE, NWC_ITS_WORDS_RE, NWC_FROM_AI_RE, NWC_ASKED_SAFE_RE, NWC_LONE_END_RE, NWC_DUET_HEAD, NWC_BD_STAMP, NWC_PASTE_RE].map(String).join('\n'), 12);
   return NWC.scanRules;
 }
@@ -4443,15 +4443,17 @@ function nwcChatWords_(lines, turn) {
     if (!m && NWC_FROM_AI_RE.test(line)) { turn.body = false; turn.theirs = turn.label = true; turn.hush = false; return; }
     if (turn.theirs && NWC_ASKED_SAFE_RE.test(line)) turn.asked = true;
     if (!turn.body || !line.trim()) return;
-    // In his own turn "> …" is the line he answers, and a ``` block is pasted. After his line "this is what Gemini says:" a paragraph that opens
-    // a quotation, or one in an assistant's bold type, is its text and not his. He goes on after the mark that ends it, or at his next label.
+    // In his own turn "> …" is the line he answers, and a ``` block or a line in **bold** is pasted. After his line "this is what Gemini says:"
+    // a paragraph that opens a quotation is its text and not his. He goes on after the mark that ends it, or at his next label.
     if (turn.shut) { if (turn.shut.test(line)) turn.shut = null; return; }
     if (/^\s*(?:\(reply in thread\)\s*)?>/.test(line)) return;
     if (/^\s*```/.test(line)) { if (!/```\s*$/.test(line.replace(/^\s*```/, ''))) turn.shut = /```\s*$/; return; }
     if (!m && /:\s*$/.test(before)) {
       if (/^\s*[“"]/.test(line) && !/[”"][.,!?)]?\s*$/.test(line.replace(/^\s*[“"]/, '')) && NWC_ITS_WORDS_RE.test(before)) { turn.shut = /[”"][.,!?)]?\s*$/; return; }
-      if (/^\s*(?:\*\*[^*]+\*\*|#{1,4} |-{3,}\s*$)/.test(line)) { turn.body = false; return; }
+      if (/^\s*(?:#{1,4} |-{3,}\s*$)/.test(line)) { turn.body = false; return; }
     }
+    if (/^\s*(?:[-*•]\s+|\d+[.)]\s+)?\*\*[^*\n]+\*\*/.test(line)) { turn.body = false; return; } // he never types **bold**: a pasted answer
+    if (/^\((?:Claude|His message|This message|\d{1,2}:\d{2} to )[^()]*\)\.?$/.test(line.trim())) return; // a note of whoever logged the chat
     if (!m && ((nwcSuggestions_() && nwcOtherLine_(line)) || /^\s*(?:summary|challenges|wins|process tweak|fears|conversation \(verbatim\))\s*:/i.test(line) ||
         NWC_AI_LINE.test(line) || /^\s*(?:\d{1,2}:\d{2}\s*(?:[AP]M)?\s+)?[A-Z][\w'-]*(?: [A-Za-z][\w'-]*){0,2}:\s/.test(line))) {
       turn.body = false;
@@ -4479,6 +4481,13 @@ var NWC_ASKED_SAFE_RE = /\bare you safe\b|\b(?:are you|do you|did you|have you|a
 var NWC_CHAT_TITLE = /\b(?:verbatim|word for word|(?:chat|conversation|transcript|thread)s?)\b/i;
 // A line of his own that ends an answer nobody but a label announced (chat.lone, nwcBdScan_).
 var NWC_LONE_END_RE = /^(?:task|note|done|wins?|worry|joy|challenge|fear|class|geog|stagecraft|work|life|private|confidential|predict(?: outcome)?|waking|wrong|update|edit|paste):|^Process tweak:/;
+// A heading that stands above other text. A pasted section can have every one of its lines in a heading style (many in the Brain Dump of
+// December do): there a line is no title, and an answer in it goes on (Dec 24, 2026: 66 lines of two plans an assistant wrote were read as his).
+function nwcIsTitle_(paras, lines, i) {
+  if (!nwcIsHead_(paras[i])) return false;
+  for (var j = i + 1; j < paras.length; j++) if (lines[j].trim()) return paras[j].getHeading() !== paras[i].getHeading();
+  return true;
+}
 // Is there a conversation from this line on, before the next heading of a day or the next line of the app: his label and an assistant's?
 function nwcChatAhead_(lines, headings, from) {
   var mine = false, theirs = false;
@@ -4535,9 +4544,11 @@ function nwcBdScan_(doc, paras, emit) {
     }
     if (chat && /^END OF (?:RECOVERED CONVERSATION|CONTINUATION(?: \d+)?)$/i.test(t)) { chat = null; return; }
     if (chat && (/^(?:Automatic draft —|(?:\(continued\) )?voice memo, )|\((voice|consolidator), \d{1,2}:\d{2} [AP]M[^)]*\)\s*$/i.test(t) || (!mark.origin && NWC_BD_STAMP.test(t)))) chat = null;
+    var bare = chat && /^(?:MON|TUE|WED|THU|FRI|SAT|SUN)[A-Z]{0,6},? ([A-Z]{3,9}) (\d{1,2})$/.exec(t); // "TUE DEC 1": the year is the section's
+    if (bare) { chat.day = nwcChatDate_('Day, ' + bare[1] + ' ' + bare[2] + ', ' + String(chat.day || day || '').slice(0, 4)) || chat.day; chat.body = false; return; }
     if (chat && /^[A-Z]+, [A-Z]{3,9} \d{1,2}, \d{4}/.test(t)) { chat.day = nwcChatDate_(t) || chat.day; chat.body = false; return; }
     // A heading of a logged chat opens it, and any other heading inside one ends it (asked only for lines that may be one).
-    if (!mark.origin && t.length <= 220 && !NWC_BD_STAMP.test(t) && !NWC_SPEAKER.test(t) && (chat ? !/[.!?,;]$/.test(t) : NWC_CHAT_TITLE.test(t)) && nwcIsHead_(p)) {
+    if (!mark.origin && t.length <= 220 && !NWC_BD_STAMP.test(t) && !NWC_SPEAKER.test(t) && (chat ? !/[.!?,;]$/.test(t) : NWC_CHAT_TITLE.test(t)) && nwcIsTitle_(paras, linesByIndex, i)) {
       chat = nwcChatAhead_(linesByIndex, headings, i + 1) ? { day: nwcChatDate_(t) || (chat && chat.day) || day } : null;
       return;
     }

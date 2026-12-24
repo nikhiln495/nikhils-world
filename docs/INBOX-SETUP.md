@@ -1145,8 +1145,9 @@ The same goes for:
   a line that starts with one of his tags (`task:`, `done:`, …).
 - "Reply, condensed (…):", a mail an assistant wrote for him to sign ("Thanks," and his name under it open no turn of his), another assistant's words
   pasted under his own label ("Nikhil: Tomo:"), and what stands under a title that ends in "(from Claude Duet)" or another assistant's name.
-- Inside his own turn, a line that starts with `>` (the one he answers), a ``` block, and a quotation or bold text after a line like "this is what
-  Gemini says:".
+- Inside his own turn, a line that starts with `>` (the one he answers), a ``` block, a line in **bold** and what follows it, and a quotation after a
+  line like "this is what Gemini says:".
+- A pasted section with every line in a heading style: none of its lines is a title, so an answer in it goes on until his next label.
 - His answer when an assistant asks him whether he is safe: it is private. Only words that call for the card go on, as a date and time.
 
 **Adverts** in automated mail ("buy now", "the offer ends …") make no task, reminder or event, and are never what came of a prediction. Other automated
