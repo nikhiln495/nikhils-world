@@ -185,6 +185,7 @@ function nwcFetch_(url, opts) {
   // Dec 21, 2026: Sheets allows 60 reads (and 60 writes) a minute for one user, and the live preview went past that. A 429 from Sheets
   // changed nothing, so the same request is sent again after 20 s, twice at most, while the run is not near Apps Script's 6 minutes.
   var r, code, text;
+  if (NWC && String(opts.method || 'get').toLowerCase() === 'get' && url.indexOf('https://sheets.googleapis.com/') === 0) NWC.reads = (NWC.reads || 0) + 1;
   for (var tries = 0; ; tries++) {
     r = UrlFetchApp.fetch(url, opts); code = r.getResponseCode(); text = r.getContentText();
     if (code !== 429 || tries >= 2 || url.indexOf('https://sheets.googleapis.com/') !== 0) break;
@@ -335,6 +336,12 @@ function nwcStateWrite_(key, name, list) {
 // nwLedgerAppendRows): a column that holds formulas is never written, My_ columns and Pin never, appended rows send null for every
 // cell not named, nothing is deleted or cleared, and a write goes to a row read again just before.
 function nwcIsDone_(r) { return String(r.Done || '').trim().toUpperCase() === 'TRUE'; }
+// Dec 24, 2026: a run read the whole Ledger again for every item (two requests, and two more before each new task), which went past Sheets'
+// 60 reads a minute and cost waits of 20 s. A copy read in the last NWC_LEDGER_FRESH_MS is used for deciding, and what this run writes is
+// put in that copy too. Nothing is written from the copy alone: the target rows (nwcRowsMoved_), or the whole sheet before new rows
+// (nwcTask_), are read again right before each write, as before.
+var NWC_LEDGER_FRESH_MS = 90000;
+function nwcLedgerNow_() { return NWC.ledger && Date.now() - NWC.ledgerAt < NWC_LEDGER_FRESH_MS ? NWC.ledger : nwcReadLedger_(); }
 function nwcReadLedger_() {
   var id = nwcLedgerId_();
   var res = nwcFetch_(nwcSheetUrl_(id, '/values:batchGet?ranges=Ledger&ranges=Rules&valueRenderOption=FORMATTED_VALUE'));
@@ -355,6 +362,7 @@ function nwcReadLedger_() {
   fv.forEach(function (cells) { (cells || []).forEach(function (c, i) { if (typeof c === 'string' && c.charAt(0) === '=' && head[i]) cols[head[i]] = 1; }); });
   NWC.formulaCols = cols;
   NWC.ledger = { id: id, head: head, idx: idx, rows: rows, rules: rules, lastRow: vals.length };
+  NWC.ledgerAt = Date.now();
   return NWC.ledger;
 }
 function nwcLedger_() { return NWC.ledger || nwcReadLedger_(); }
@@ -489,8 +497,11 @@ function nwcSetCells_(L, cells) { // [{ col, row, value }]
   try { nwcBeforeWrite_(); moved = nwcRowsMoved_(L, ok); } catch (e) { nwcJournalDropOwn_(intent); throw e; }
   if (moved) { nwcJournalDropOwn_(intent); NWC.lastMoved = moved; return -1; }
   nwcUpdate_(L.id, ok.map(function (c) { return { range: 'Ledger!' + nwcColLetter_(L.idx[c.col]) + c.row, value: c.value }; }));
+  // The copy says what the sheet says now, so the next item needs no new read.
+  ok.forEach(function (c) { L.rows.forEach(function (r) { if (r.row === c.row) r[c.col] = nwcShown_(c.value); }); });
   return ok.length;
 }
+function nwcShown_(v) { return v === true ? 'TRUE' : v === false ? 'FALSE' : v === null || v === undefined ? '' : String(v); }
 // The same row: by its Trello card id when it has one, else by Parent_Task, Step_Num and Step_Action.
 function nwcSameRow_(L, a, b) {
   var tc = nwcTrelloCol_(L);
@@ -2344,7 +2355,7 @@ function nwcSuggestedBefore_(it, title) {
 function nwcTask_(u, it, live) {
   var suggestion = it.suggested ? nwcSuggestedTask_(u, it) : null;
   if (it.suggested && !suggestion) return { status: 'check', went: '', note: 'Check the source before sharing a suggested task in the Ledger.' };
-  var L = nwcReadLedger_(), title = suggestion ? suggestion.title : it.title || it.summary;
+  var L = nwcLedgerNow_(), title = suggestion ? suggestion.title : it.title || it.summary;
   if (!title) return { status: 'check', went: '', note: 'the item has no task name' };
   // Dec 13, 2026 (Codex's second review): a planned comment is found by its saved key first; if the row is gone, nothing is written
   // (until then it became a new task).
@@ -2373,7 +2384,6 @@ function nwcTask_(u, it, live) {
     if (pick.res) return pick.res;
     var row = pick.row, cl = nwcCommentLine_(u, it.quote, it), tw = { task: t.task, rows: [row.row], keys: [nwcRowKey_(L, row)], added: false, comment: cl };
     if (live) { NWC.intent = tw; if (nwcSetCells_(L, [nwcCommentCell_(row, cl)]) < 0) { NWC.ledger = null; return nwcMovedCheck_(); } }
-    NWC.ledger = null;
     return nwcResult_(live, 'Ledger: comment on "' + t.task + '" (row ' + row.row + ')', 'add a comment to the Ledger task "' + t.task + '" instead of a new task', { ledger: tw });
   }
   var already = L.rows.some(function (r) { return nwcNorm_(r.Parent_Task) === nwcNorm_(title) && String(r.Comments || '').indexOf(nwcQuoteMark_(it.quote)) >= 0; });
@@ -2430,9 +2440,15 @@ function nwcTask_(u, it, live) {
     first = L2.lastRow + 1;
     nwcAppendRows_(L2, rows);
     at = nwcAddedRows_(L2, keys, first);
-    if (!at) notes.push('row numbers not confirmed; find it by its name');
+    if (!at) { notes.push('row numbers not confirmed; find it by its name'); NWC.ledger = null; }
+    else { // the new rows go in the copy too
+      rows.forEach(function (r, i) {
+        var o = { row: at[i] };
+        L2.head.forEach(function (h) { if (h) o[h] = (nwcWritable_(L2, h) || nwcAiWritable_(L2, r, h)) && r[h] !== undefined ? nwcShown_(r[h]) : ''; });
+        L2.rows.push(o); L2.lastRow = Math.max(L2.lastRow, at[i]);
+      });
+    }
   }
-  NWC.ledger = null;
   var rowNums = at || rows.map(function (r, i) { return first + i; }), span = rowNums[0] + (rowNums.length > 1 ? '–' + rowNums[rowNums.length - 1] : ''), forAi = ai ? ' (AI_Queue ' + ai + ')' : '';
   return nwcResult_(live, 'Ledger: ' + (into ? 'step' + (rows.length > 1 ? 's' : '') + ' added to "' + title + '", row' + (rows.length > 1 ? 's ' : ' ') : 'new task "' + title + '", rows ') + span + forAi,
     'add ' + rows.length + ' row' + (rows.length > 1 ? 's' : '') + ' to the Ledger for "' + title + '"' + forAi, { ledger: { task: title, rows: rowNums, keys: keys, added: true, comment: String(rows[0].Comments || '') } }, notes.join('; '));
@@ -2451,7 +2467,7 @@ function nwcLastStepNum_(t) { return t.all.reduce(function (n, r) { var k = pars
 
 // ── task_update ──
 function nwcTaskUpdate_(u, it, live) {
-  var L = nwcReadLedger_(), kd = nwcKeyed_(L, it, 'task_update'); // Dec 13 (Codex's second review): the saved key first
+  var L = nwcLedgerNow_(), kd = nwcKeyed_(L, it, 'task_update'); // Dec 13 (Codex's second review): the saved key first
   if (kd && kd.res) return kd.res;
   var skip = kd ? null : nwcReplaySkip_(L, it, it.match_tasks, 'task_update', u);
   if (skip) return skip;
@@ -2466,13 +2482,12 @@ function nwcTaskUpdate_(u, it, live) {
   if (pick.res) return pick.res;
   var row = pick.row, cl = nwcCommentLine_(u, it.quote, it), tw = { task: t.task, rows: [row.row], keys: [nwcRowKey_(L, row)], added: false, comment: cl };
   if (live) { NWC.intent = tw; if (nwcSetCells_(L, [nwcCommentCell_(row, cl)]) < 0) { NWC.ledger = null; return nwcMovedCheck_(); } }
-  NWC.ledger = null;
   return nwcResult_(live, 'Ledger: update added to "' + t.task + '" (row ' + row.row + ')', 'add this update to the Comments of "' + t.task + '"', { ledger: tw });
 }
 
 // ── done: an existing task was finished (the word "done" or evidence, such as a pasted conversation) ──
 function nwcDone_(u, it, live) {
-  var L = nwcReadLedger_(), lines = [], ids = {};
+  var L = nwcLedgerNow_(), lines = [], ids = {};
   it.task_lines.forEach(function (id) { var l = (u.openLines || []).filter(function (x) { return x.id === id; })[0]; if (l && !ids[id]) { ids[id] = 1; lines.push(l); } });
   if (it.task_lines.length && !lines.length) return { status: 'check', went: '', note: 'the task line it named is not an open line in the Brain Dump' };
   if (lines.length > 1) return { status: 'check', went: '', note: 'two possible task lines: ' + lines.map(function (l) { return l.text; }).join(' | ') };
@@ -2508,7 +2523,7 @@ function nwcDone_(u, it, live) {
     went = 'Ledger: "' + t.task + '" row ' + row.row + ' marked done'; would = 'mark the Ledger task "' + t.task + '" (row ' + row.row + ') done';
     where.ledger = { task: t.task, rows: [row.row], keys: [nwcRowKey_(L, row)], added: false, comment: NWC.formulaCols.Comments ? '' : dcl, done: { stamp: stamp, prev: row.Completed_At || '' } };
   } else return { status: 'check', went: '', note: 'no open Ledger task matches this finished item' + (line ? '; the task line was left as it is' : '') }; // Nov 30, 2026: no done row is added from a task line alone
-  if (live && cells) { NWC.intent = where.ledger; var wrote = nwcSetCells_(L, cells); NWC.ledger = null; if (wrote < 0) return nwcMovedCheck_(); }
+  if (live && cells) { NWC.intent = where.ledger; if (nwcSetCells_(L, cells) < 0) { NWC.ledger = null; return nwcMovedCheck_(); } }
   if (line) {
     where.bd = { docId: line.docId, hash: line.id, text: line.text, day: line.day };
     if (live && !nwcBdAppendDone_(line)) { return { status: 'filed', went: went + '; the Brain Dump line was not changed (it changed or moved)', where: where, note: 'task line: ' + line.text }; }
@@ -3454,14 +3469,62 @@ function nwcBdMonths_() {
   });
   return NWC.bdMonths = out;
 }
+// ── The unseen lines of a doc, kept between runs (Dec 24, 2026) ──
+// Reading "Brain Dump Dec 2026" (12,635 paragraphs) took 22 to 79 s in the live script. Every hourly run read it again and had no time left
+// for its 1,541 unseen lines, so it got nowhere. Now what one run finds is kept in the script cache with the doc's last-updated time (as
+// nwcEvidenceKeep_ does), and the next runs go on from there without opening the doc. A doc that changed is read again, and so is every
+// doc after 6 hours. A line marked private or confidential is never kept; it waits for the next reading of the doc.
+var NWC_BD_KEEP_S = 21600, NWC_BD_KEEP_MAX = 2000000;
+function nwcBdKeep_(id, stamp, lines, open, others) {
+  if (!stamp) return;
+  try {
+    var bare = lines.filter(function (p) { return !nwcPrivateLine_(p.text); }).map(function (p) { return { h: p.h, text: p.text, day: p.day, duetAt: p.duetAt, work: p.work, origin: p.origin, stamp: p.stamp }; });
+    var json = JSON.stringify({ lines: bare, open: open.filter(function (l) { return !nwcPrivateLine_(l.text); }), others: !!others }), parts = {}, n = 0;
+    if (json.length > NWC_BD_KEEP_MAX) return;
+    for (var i = 0; i < json.length; i += NWC_EVIDENCE_CHUNK) parts['nwc-bd:' + id + ':' + n++] = json.slice(i, i + NWC_EVIDENCE_CHUNK);
+    parts['nwc-bd:' + id] = JSON.stringify({ stamp: stamp, n: n });
+    CacheService.getScriptCache().putAll(parts, NWC_BD_KEEP_S);
+  } catch (e) { console.log('unseen lines not kept: ' + e.message); }
+}
+function nwcBdKept_(id, stamp) { // { lines (oldest first), open, others } or null
+  if (!stamp) return null;
+  try {
+    var c = CacheService.getScriptCache(), head = JSON.parse(c.get('nwc-bd:' + id) || 'null');
+    if (!head || !head.n || head.stamp !== stamp) return null;
+    var keys = [], json = ''; for (var i = 0; i < head.n; i++) keys.push('nwc-bd:' + id + ':' + i);
+    var got = c.getAll(keys);
+    for (var j = 0; j < keys.length; j++) { if (got[keys[j]] == null) return null; json += got[keys[j]]; }
+    var kept = JSON.parse(json);
+    return Array.isArray(kept.lines) && Array.isArray(kept.open) ? kept : null;
+  } catch (e) { return null; }
+}
+// One doc: from what the first pass of this run left, from the kept lines, or read now.
+function nwcBdOpen_(id, name, part) {
+  var later = part === 'old' && (NWC.bdLater || {})[id];
+  if (later) { nwcBdDoc_(later.doc, null, 'old'); return; }
+  // The time is read before the doc, so a line added between the two makes the next run read it again.
+  var stamp = nwcEvidenceStamp_(id), have = nwcBdKept_(id, stamp);
+  if (have) {
+    have.seen = nwcSeen_(nwcBdHistory_(id)); have.seen.saved = have.seen.list.length;
+    have.lines = have.lines.filter(function (p) { return !have.seen.map[p.h]; });
+    // Every line is read, but the messages others wrote in this doc were not all reached (nwcOtherChats_): the doc is read once more.
+    if (have.lines.length || have.others) {
+      NWC.bdHave = NWC.bdHave || {}; NWC.bdHave[id] = have;
+      nwcBdDoc_({ getId: function () { return id; }, getName: function () { return name; } }, null, part);
+      return;
+    }
+  }
+  if (part === 'old' && NWC_DEADLINE && Date.now() > NWC_DEADLINE - NWC_BD_SCAN_ROOM_MS) { NWC.notes.push(name + ' waits: no time left in this run to read it'); return; }
+  nwcBdDoc_(DocumentApp.openById(id), null, part, stamp);
+}
+var NWC_BD_SCAN_ROOM_MS = 60000; // reading a long doc cannot be stopped half way, and Google ends a run at 6 minutes
 function nwcRunBrainDumpOld_() {
   // Dec 19, 2026: read every part, including an older part never scanned or left incomplete during an outage. nwcBdDoc_ keeps
   // paragraph hashes, so only unseen or changed text reaches the model; a file's age cannot prove that its text was processed.
   nwcBdMonths_().forEach(function (parts) {
     parts.forEach(function (p) {
       if (NWC.stop || nwcOut_()) return;
-      var id = p.file.getId(), later = (NWC.bdLater || {})[id];
-      nwcBdDoc_(later ? later.doc : DocumentApp.openById(id), null, 'old');
+      nwcBdOpen_(p.file.getId(), p.name || '', 'old');
     });
   });
 }
@@ -3470,7 +3533,14 @@ function nwcRunBrainDump_() {
   if (selected) NWC.checkedToday = {};
   nwcBdMonths_().forEach(function (parts) {
     if (!parts.length || NWC.stop || nwcOut_()) return;
-    nwcBdDoc_(DocumentApp.openById(parts[parts.length - 1].file.getId()), null, 'new');
+    var last = parts[parts.length - 1], before = parts[parts.length - 2];
+    nwcBdOpen_(last.file.getId(), last.name || '', 'new');
+    // Dec 24, 2026: when a part is full a new one is made, and lines from today or yesterday that were not read yet stay in the part before
+    // it. They waited behind the whole older backlog (about 400 lines of Dec 22 and 23). A part changed in the last two days is read for
+    // its new lines too.
+    var changed = 0;
+    if (before) { try { changed = before.file.getLastUpdated().getTime(); } catch (e) { changed = 0; } }
+    if (changed > Date.now() - 2 * 86400000 && !NWC.stop && !nwcOut_()) nwcBdOpen_(before.file.getId(), before.name || '', 'new');
   });
   // A day he selects explicitly may already be marked read or be in an older month.
   // Never rewind the normal cursor or re-run task/win extraction for those paragraphs.
@@ -3604,8 +3674,9 @@ function nwcOtherChatUnits_(doc, paras, emit) {
     });
   }
 }
+// Returns true when every message in the doc was reached.
 function nwcOtherChats_(doc, paras) {
-  if (NWC.stop || nwcOut_()) return;
+  if (NWC.stop || nwcOut_()) return false;
   // Baseline previously excluded turns once, without replaying old conversations on activation.
   if (NWC.otherChatFirst === undefined) {
     NWC.otherChatFirst = !nwcStateRead_('bd:received:start').exists;
@@ -3619,6 +3690,7 @@ function nwcOtherChats_(doc, paras) {
     if (NWC.otherChatFirst || nwcHandleUnit_(u)) seen.add(h);
   });
   if (seen.dirty) { nwcFlush_(); nwcBdSave_(key, 'Received messages', seen); }
+  return !NWC.stop && !nwcOut_();
 }
 function nwcOtherChatCurrent_(u, it) {
   if (!u.otherChat || !u.reviewOnly || u.own || !u.speaker || !/^bd:[\w-]+$/.test(u.srcId)) return false;
@@ -3892,18 +3964,21 @@ function nwcBdSave_(id, name, seen) {
 }
 // part (Dec 22, 2026): 'new' reads the unseen lines, or with many older ones only those of today and yesterday, and keeps the rest for
 // 'old', which reads them later in the run.
-function nwcBdDoc_(doc, scan, part) {
-  var id = doc.getId(), kept = part === 'old' && NWC.bdLater ? NWC.bdLater[id] : null;
+// stamp (Dec 24, 2026): the doc's last-updated time from before it was opened, when what is found is to be kept for the next runs
+// (nwcBdKeep_). have: what an earlier run kept (nwcBdOpen_); the doc is not opened then.
+function nwcBdDoc_(doc, scan, part, stamp) {
+  var id = doc.getId(), kept = part === 'old' && NWC.bdLater ? NWC.bdLater[id] : null, have = !scan && !kept && NWC.bdHave ? NWC.bdHave[id] : null;
   if (kept) delete NWC.bdLater[id];
-  var paras = kept ? kept.paras : doc.getBody().getParagraphs();
+  if (have) delete NWC.bdHave[id];
+  var paras = kept ? kept.paras : have ? [] : doc.getBody().getParagraphs();
   var state = scan ? 'pred-day:' + scan.day + ':' + id : id;
-  var seen = kept ? kept.seen : nwcSeen_(nwcBdHistory_(state));
-  if (!kept) seen.saved = seen.list.length;
+  var seen = kept ? kept.seen : have ? have.seen : nwcSeen_(nwcBdHistory_(state));
+  if (!kept && !have) seen.saved = seen.list.length;
   NWC.bdSeen = NWC.bdSeen || {};
   if (!scan) NWC.bdSeen[id] = seen;
-  var fromKey = nwcDay_(nwcFromStart_()), day = null, fresh = kept ? kept.fresh : [], openLines = kept ? kept.openLines : [], link = 'https://docs.google.com/document/d/' + id + '/edit';
+  var fromKey = nwcDay_(nwcFromStart_()), day = null, fresh = kept ? kept.fresh : have ? have.lines : [], openLines = kept ? kept.openLines : have ? have.open : [], all = null, link = 'https://docs.google.com/document/d/' + id + '/edit';
   // Dec 2: lines the NW Inbox wrote for an entry it already filed (BdSend.gs, marked "nw-cap:<id>") are never read back.
-  if (!kept) nwcBdScan_(doc, paras, function (raw, h, day, text, at, mark) {
+  if (!kept && !have) nwcBdScan_(doc, paras, function (raw, h, day, text, at, mark) {
     if (scan && (day !== scan.day || mark.work || nwcWorkText_(raw) || nwcPrivateLine_(raw) || nwcPrivateLine_(text))) return;
     if (scan && NWC.checkedToday && NWC.checkedToday[id + ':' + h]) { seen.add(h); return; }
     if (mark.ours || mark.blocked) { seen.add(h); return; }
@@ -3915,9 +3990,10 @@ function nwcBdDoc_(doc, scan, part) {
     if (/^task:/i.test(t) && !finished && !nwcPrivateLine_(t) && day && day >= fromKey && openLines.length < 40) openLines.push({ id: h, day: day, text: text, docId: id });
     if (!seen.map[h]) fresh.push({ h: h, text: text, day: day, work: mark.work, origin: mark.origin, stamp: mark.stamp });
   });
-  if (NWC.timing && !kept) console.log('Scanned ' + paras.length + ' paragraphs, ' + fresh.length + ' unseen, ' + (Date.now()-NWC.timing) + ' ms');
+  if (NWC.timing && !kept) console.log((have ? 'Kept: ' : 'Scanned ' + paras.length + ' paragraphs, ') + fresh.length + ' unseen, ' + (Date.now()-NWC.timing) + ' ms');
   if (!kept) {
-    fresh.reverse(); // oldest first
+    if (!have) fresh.reverse(); // oldest first
+    if (!have && !scan && stamp) all = fresh.slice();
     if (part === 'new') {
       var since = nwcDay_(new Date(Date.now() - 86400000)), isNew = function (p) { return !!p.day && p.day >= since; };
       var older = fresh.filter(function (p) { return !isNew(p); });
@@ -4010,7 +4086,8 @@ function nwcBdDoc_(doc, scan, part) {
   if (!NWC.stop && !nwcOut_()) flush();
   if (seen.dirty) { nwcFlush_(); nwcBdSave_(state, doc.getName(), seen); seen.dirty = false; }
   if (waiting) NWC.notes.push(doc.getName() + ': ' + waiting + ' line(s) from before ' + waitBefore + ' wait (CONSOLIDATE_BD_WAIT_BEFORE)');
-  if (!scan && !kept && nwcSuggestions_()) nwcOtherChats_(doc, paras);
+  var others = !scan && !kept && !have && nwcSuggestions_() ? nwcOtherChats_(doc, paras) : true;
+  if (all) nwcBdKeep_(id, stamp, all, openLines, others);
 }
 function nwcBdUnit_(group, openLines, link) {
   var last = group[group.length - 1], whens = group.map(function (p) {
@@ -4676,7 +4753,13 @@ function nwcDriveBaseline_() {
 }
 function nwcRunDrive_() {
   var mode = nwcGet_('CONSOLIDATE_DRIVE_BASELINE') || '';
-  if (mode.indexOf('done:') !== 0) { nwcDriveBaseline_(); return; } // the first pass files nothing
+  if (mode.indexOf('done:') !== 0) { // the first pass files nothing
+    // Paused Dec 24, 2026: from Dec 3 on it listed every file from the start in each hourly run, ran out of time before the list was whole,
+    // saved nothing and took 2 to 4 of the run's 5 minutes (208 s of 337 at 6:20 AM that day). It goes on only with the Script Property
+    // CONSOLIDATE_DRIVE_FIRST_PASS = on. A first pass that is done is not affected: changed files are read as before.
+    if (nwiProp_('CONSOLIDATE_DRIVE_FIRST_PASS') === 'on') nwcDriveBaseline_();
+    return;
+  }
   var doneAt = Date.parse(mode.slice(5)), files = nwcDriveWindow_(nwcGet_('CONSOLIDATE_CUR_DRIVE') || mode.slice(5), true), all = true;
   if (!files) return;
   for (var i = 0; i < files.length; i++) {
@@ -5282,6 +5365,25 @@ function nwcParsePlan_(row) {
     return JSON.parse(text);
   } catch (e) { return null; }
 }
+// Dec 24, 2026: the Plan cells of many rows in one read. The dry-run rows were read one by one (a plan and a Correct_To each), and a row
+// whose Brain Dump doc could not be read in time was read again every hour for nothing: 20 to 60 s a run, past 60 reads a minute.
+var NWC_PLANS_AT_ONCE = 50;
+function nwcPlansLoad_(rows) {
+  rows = rows.filter(function (r) { return r.Plan === undefined && r.row; });
+  if (!rows.length) return;
+  var vr = nwcFetch_(nwcSheetUrl_(nwcLogId_(), '/values:batchGet?' + rows.map(function (r) { return 'ranges=' + encodeURIComponent('Log!L' + r.row + ':L' + r.row); }).join('&') + '&valueRenderOption=FORMATTED_VALUE')).valueRanges || [];
+  rows.forEach(function (r, i) { if (vr[i]) r.Plan = String((((vr[i].values || [])[0]) || [])[0] || ''); });
+}
+// Correct_To of every log row, read again in one go (Dec 24, 2026): the first check of a dry-run row. The check right before a write
+// (nwcBeforeWrite_) still reads the row itself.
+var NWC_CORRECT_FRESH_MS = 60000;
+function nwcCorrectAll_() {
+  if (NWC.correctAt && Date.now() - NWC.correctAt < NWC_CORRECT_FRESH_MS) return;
+  var vals = nwcValues_(nwcLogId_(), 'Log!I2:K'), by = {};
+  NWC.logRows.forEach(function (r) { by[r.row] = r; });
+  vals.forEach(function (v, i) { var r = by[i + 2]; if (r && String((v || [])[2] == null ? '' : v[2]) === String(r.Item_Id || '')) r.Correct_To = String(v[0] == null ? '' : v[0]).trim(); });
+  NWC.correctAt = Date.now();
+}
 // What Correct_To holds now (read again from the sheet, Dec 13). Throws when the read fails or the row is no longer this item.
 function nwcFreshCorrect_(r) {
   var v = nwcValues_(nwcLogId_(), 'Log!I' + r.row + ':K' + r.row)[0] || [];
@@ -5763,15 +5865,28 @@ function nwcReplay_(opts) {
   NWC.bdNeed = Object.create(null); // the Brain Dump lines the waiting rows rest on (nwcEvidenceKeep_)
   NWC.logRows.forEach(function (r) { var m = r.Status === 'dry-run' && /^bd:([^:#]+)/.exec(String(r.Item_Id)); if (m) NWC.bdNeed[m[1]] = 1; });
   var note = function (r, status, went) { if (preview) out.push([r.row, r.Item_Id, r.Kind, status, String(went || '').slice(0, 400), nwcClip_(r.Quote, 120)]); };
-  NWC.logRows.filter(function (r) { return r.Status === 'dry-run' && !r.Correct_To && (r.row > after || skip[r.row]); }).forEach(function (r) {
+  var todo = NWC.logRows.filter(function (r) { return r.Status === 'dry-run' && !r.Correct_To && (r.row > after || skip[r.row]); });
+  if (!preview && todo.length) { try { nwcCorrectAll_(); } catch (e) { NWC.notes.push('replay: ' + e.message); return out; } }
+  todo.forEach(function (r, n) {
     if (nwcOut_() || NWC.stop) { NWC.replayLeft++; if (r.row <= NWC.replayLast) NWC.replaySkip.push(r.row); return; }
     if (used >= limit) { waiting++; return; }
     NWC.replayLast = Math.max(NWC.replayLast, r.row);
     if (String(r.Item_Id).indexOf('prediction-fill:') === 0) return; // recalculated from current fields in nwcFillPredictions_
     if (NWC.blocked[r.Item_Id]) { NWC.notes.push('replay: log row ' + r.row + ' waits: a Ledger write for this item is not settled yet'); note(r, 'waits', 'a Ledger write for this item is not settled yet'); return; }
+    if (r.Plan === undefined) { try { nwcPlansLoad_(todo.slice(n, n + NWC_PLANS_AT_ONCE)); } catch (e) { /* read on its own, below */ } }
     var plan = nwcParsePlan_(r);
     if (!plan) { NWC.notes.push('replay: the plan of log row ' + r.row + ' could not be read (tried again next run)'); note(r, 'waits', 'the plan could not be read'); return; }
     if (!plan.it || !plan.u) return;
+    // Dec 24, 2026: first, is there time to read the doc this row rests on? No other read is spent on a row that has to wait. A row that
+    // needs no doc (its words were filed already, or read as someone talking to him) is decided anyway.
+    var dupKey = nwcHash_(plan.it.kind + '|' + nwiSortWords_(plan.it.quote || ''), 16);
+    var fromDoc = plan.u.srcKey === 'braindump' && !plan.u.otherChat && !seen[dupKey], toHim = fromDoc && nwcAddressedToHim_(plan.it);
+    var docId = fromDoc && !toHim ? String(plan.u.srcId || '').slice(3) : '';
+    if (docId && !nwcUncertain_(plan) && !nwcEvidenceLoad_(docId) && NWC_DEADLINE && Date.now() > NWC_DEADLINE - NWC_SCAN_ROOM_MS) {
+      // No time to read its doc: this row waits for the next part (or run), and the rows after it go on (Dec 21, 2026: stopping every
+      // row behind it left about 20 rows a part, because the backlog switches between Brain Dump docs).
+      NWC.replayLeft++; NWC.replaySkip.push(r.row); return;
+    }
     used++;
     if (nwcUncertain_(plan)) {
       if (preview) { note(r, 'check', NWC_UNCERTAIN_WENT); return; }
@@ -5780,23 +5895,17 @@ function nwcReplay_(opts) {
       catch (e) { NWC.notes.push('replay: log row ' + r.row + ': ' + e.message + ' (tried again next run)'); }
       return;
     }
-    // Correct_To is read again now (on every row of the item), and again right before every write: a value he filled while the run
-    // was going wins (the row is left for the corrections of the next run; nothing is written from the plan).
+    // Correct_To was read again for every row a moment ago (nwcCorrectAll_), and is read again right before every write: a value he filled
+    // while the run was going wins (the row is left for the corrections of the next run; nothing is written from the plan).
     var cur;
-    try { cur = preview ? nwcGroupLoaded_(r) : nwcGroupCorrect_(r); } catch (e) { NWC.notes.push('replay: ' + e.message); return; }
+    try { if (!preview) nwcCorrectAll_(); cur = nwcGroupLoaded_(r); } catch (e) { NWC.notes.push('replay: ' + e.message); return; }
     if (cur.value || cur.conflict) { r.Correct_To = cur.value || r.Correct_To; note(r, 'corrected', 'Correct_To ' + (cur.value || 'conflict')); return; }
     var u = nwcUnitFromPlan_(plan.u); u.text = plan.u.text; u.openLines = plan.lines || [];
-    var res, dupKey = nwcHash_(plan.it.kind + '|' + nwiSortWords_(plan.it.quote || ''), 16);
+    var res;
     if (seen[dupKey]) res = { status: 'ignored', went: 'already filed', note: 'the same words were ' + (preview ? 'planned' : 'filed') + ' from log row ' + seen[dupKey] };
-    else if (u.srcKey === 'braindump' && !u.otherChat && nwcAddressedToHim_(plan.it))
+    else if (toHim)
       res = { status: 'check', went: '', note: 'these words read as someone talking to you (a pasted reply?); Correct_To "my words" files them as yours' };
     else {
-      var docId = u.srcKey === 'braindump' && !u.otherChat ? String(u.srcId || '').slice(3) : '';
-      if (docId && !nwcEvidenceLoad_(docId) && NWC_DEADLINE && Date.now() > NWC_DEADLINE - NWC_SCAN_ROOM_MS) {
-        // No time to read its doc: this row waits for the next part (or run), and the rows after it go on (Dec 21, 2026: stopping
-        // every row behind it left about 20 rows a part, because the backlog switches between Brain Dump docs).
-        used--; NWC.replayLeft++; NWC.replaySkip.push(r.row); return;
-      }
       // Decided again against the Ledger as it is now (found by its saved key, never by the saved row numbers); a task already done, or
       // already holding this, is skipped.
       NWC.replayPlan = plan; NWC.keyPlan = plan;
@@ -5900,34 +6009,53 @@ function nwcAddUsed_(seconds) {
 function runConsolidator() { nwcRun_(true); }
 function consolidateNow() { nwcRun_(false); }
 // Dec 22, 2026: a step that has steps after it may use half of the run's time left when it starts, and at least NWC_SHARE_MIN_MS.
+// end (Dec 24, 2026): the older things share the time up to there, not the whole run's.
 var NWC_SHARE_MIN_MS = 20000;
-function nwcShare_() {
+function nwcShare_(end) {
   if (!NWC_DEADLINE) return;
-  var now = Date.now(), left = NWC_DEADLINE - now;
-  NWC_STEP_DEADLINE = left > 0 ? Math.min(NWC_DEADLINE, now + Math.max(NWC_SHARE_MIN_MS, Math.round(left / 2))) : 0;
+  var last = end ? Math.min(NWC_DEADLINE, end) : NWC_DEADLINE, now = Date.now(), left = last - now;
+  NWC_STEP_DEADLINE = left > 0 ? Math.min(last, now + Math.max(NWC_SHARE_MIN_MS, Math.round(left / 2))) : 0;
 }
 // Dec 22, 2026: part of the day's budget is kept for what is new. Until then the backlog used all of it in the first ten runs or so, and
-// for the rest of the day nothing he wrote was read. Every later run of the day (the trigger is hourly) keeps NWC_NEW_RUN_S seconds, and
-// the older things (the dry-run rows, older Brain Dump days, older mail) stop where that begins.
-var NWC_NEW_RUN_S = 60;
-function nwcKeptForNew_() { return Math.max(0, 23 - Number(nwiFmt_(new Date(), 'HH'))) * NWC_NEW_RUN_S; }
-function nwcRun_(fromTrigger) {
+// for the rest of the day nothing he wrote was read. Dec 24, 2026: the voice runs used it up too, so every hour still to come keeps its
+// own part, for this and for one short voice run (nwiKept_, Code.gs), and neither the voice runs, nor the older things, nor a pile of new
+// ones may use it. The older things (the dry-run rows, older Brain Dump days, older mail) get one hour's share of the time over that.
+var NWC_OLDER_MIN_MS = 20000; // less than this is not worth starting them; it stays for the next hour
+function nwcHoursLeft_() { return Math.max(0, 23 - Number(nwiFmt_(new Date(), 'HH'))); }
+function nwcKeptForNew_() { var n = nwcHoursLeft_(); return nwiKept_(n, n); }
+// Dec 24, 2026: a run that found another one going (a long voice run) was lost, and on Dec 23 that was six afternoon hours in a row. It
+// now leaves a note (CONSOLIDATE_WAITS), and the voice run does this one's work when it is through (nwiConsolidatorTurn_, Code.gs).
+// maxMs: the time that is left of Google's 6 minutes then.
+function nwcRun_(fromTrigger, maxMs) {
   if (fromTrigger && nwcCfg_('CONSOLIDATE_ENABLED') === 'false') return;
   var lock = LockService.getScriptLock();
-  if (!lock.tryLock(10000)) return;
-  var t0 = Date.now(), note = '';
+  if (!lock.tryLock(10000)) { if (fromTrigger) { try { PropertiesService.getScriptProperties().setProperty(NWI_CONS_WAITS, String(Date.now())); } catch (e) { /* the next hourly run comes by itself */ } } return; }
+  var t0 = Date.now(), note = '', counted = 0, times = {};
   NWC = nwcFresh_(); NWC.timing = t0; NWC_STEP_DEADLINE = 0;
+  // The day's seconds are saved as the run goes on, not only at its end: a run Google stops at 6 minutes still counts (Dec 24, 2026).
+  var count = function () { var s = (Date.now() - t0) / 1000; nwcAddUsed_(s - counted); counted = s; };
+  var timed = function (name, fn) { var at = Date.now(); try { return fn(); } finally { times[name] = (times[name] || 0) + (Date.now() - at) / 1000; } };
   try { nwiPropsHold_(true); } catch (e) { nwiPropsHold_(false); } // read one by one when the store cannot be read at once
   try {
+    if (nwiProp_(NWI_CONS_WAITS)) nwiPropDrop_(NWI_CONS_WAITS);
     if (fromTrigger && !nwcBudgetOk_()) { nwcInboxLog_('', 'skipped: daily time budget (' + nwcCfg_('CONSOLIDATE_BUDGET_MINUTES') + ' minutes used today, voice runs included)'); return; }
     if (!nwcLogId_()) { nwiLog_('consolidator', '', '', '', 'not set up: run setupConsolidator() first'); return; }
-    // The smaller of 4.5 minutes and what is left of the day's budget (a run by hand is not held to the day's budget).
-    var budget = fromTrigger ? nwcBudgetLeft_() : Infinity;
-    NWC_DEADLINE = t0 + Math.max(0, Math.min(NWC_RUN_MS, budget * 1000));
-    var olderEnd = t0 + Math.max(0, Math.min(NWC_RUN_MS, (budget - nwcKeptForNew_()) * 1000)); // a run by hand keeps nothing back
-    nwcLoadLog_(); nwcLoadRules_(); nwcReadLedger_();
-    nwcJournalRecover_(); // Dec 13: a Ledger write whose log status was not saved is recorded first
-    nwcApplyCorrections_();
+    if (fromTrigger) nwcPut_('CONSOLIDATE_RAN', nwiFmt_(new Date(), 'yyyy-MM-dd HH')); // the voice runs know this hour's run was made
+    // The most this run may take: 4.5 minutes, and what the hours after it do not keep. This hour's own part is always its own, as far as
+    // the day has that much left. A run by hand is not held to the day's budget.
+    var limit = Math.min(NWC_RUN_MS, maxMs || NWC_RUN_MS), budget = fromTrigger ? nwcBudgetLeft_() : Infinity, hours = nwcHoursLeft_() + 1;
+    var mine = fromTrigger ? Math.max(Math.min(budget, NWI_KEEP_NEW_S), budget - nwcKeptForNew_()) : Infinity;
+    NWC_DEADLINE = t0 + Math.max(0, Math.min(limit, mine * 1000));
+    // What the older things may take, from now on: one hour's share of the spare time, the new things of this run taken off.
+    var olderRoom = function () {
+      var left = Math.max(0, NWC_DEADLINE - Date.now());
+      return fromTrigger ? Math.max(0, Math.min(left, (budget - (Date.now() - t0) / 1000 - nwcKeptForNew_()) * 1000 / hours)) : left;
+    };
+    timed('start', function () {
+      nwcLoadLog_(); nwcLoadRules_(); nwcReadLedger_();
+      nwcJournalRecover_(); // Dec 13: a Ledger write whose log status was not saved is recorded first
+    });
+    timed('corrections', nwcApplyCorrections_);
     console.log('Ready to scan at ' + (Date.now()-t0) + ' ms');
     // Dec 22, 2026: what is new first, then what is waiting from before. 1: a source step. 2: an older backlog.
     var steps = [['Calendar feedback', nwcAgendaFeedback_], ['Prediction dates', nwcIndexPredictionDates_], ['Brain Dump', nwcRunBrainDump_, 1], ['App entries', nwcAppPredictions_, 1],
@@ -5936,16 +6064,18 @@ function nwcRun_(fromTrigger) {
       // Check incoming reports before deciding whether there is still a wait.
       ['Due follow-ups', nwcRunFollowups_], ['Prediction review', nwcFillPredictions_]];
     var older = [['Dry-run rows', function () { if (nwcIsLive_()) nwcReplay_(); }, 2], ['Older Brain Dump days', nwcRunBrainDumpOld_, 2], ['Older mail', nwcRunGmailOld_, 2]];
+    // Dec 24, 2026: each hour another of the three goes first, so a long one does not keep the others waiting for days.
+    if (fromTrigger) for (var turn = hours % older.length; turn > 0; turn--) older.push(older.shift());
     // Dec 22, 2026: a step with a backlog (2,214 unseen December Brain Dump lines after go-live) ran until the run's time limit, so the
     // steps after it never ran. A source step (third value 1 or 2) now stops at its share of the time left (nwcShare_) while a step comes
     // after it; the time the later steps leave goes back to the source steps that stopped at their share, in order (second pass).
     // end: when this step has to stop, whatever its share is (0: the run's own limit).
     var stopped = [], runStep = function (s, shared, again, end) {
       if ((NWC.stop && s[1] !== nwcRunFollowups_) || nwcOut_() || (end && Date.now() >= end)) return;
-      if (shared) nwcShare_();
+      if (shared) nwcShare_(end);
       if (end) NWC_STEP_DEADLINE = NWC_STEP_DEADLINE ? Math.min(NWC_STEP_DEADLINE, end) : end;
       var at = Date.now();
-      try { s[1](); } catch (e) { if (e.retry || e.cap) NWC.notes.push(e.message); else NWC.notes.push(s[0] + ': ' + e.message); }
+      try { timed(s[0], s[1]); } catch (e) { if (e.retry || e.cap) NWC.notes.push(e.message); else NWC.notes.push(s[0] + ': ' + e.message); }
       finally {
         if (NWC_STEP_DEADLINE && Date.now() >= NWC_STEP_DEADLINE && !(NWC_DEADLINE && Date.now() >= NWC_DEADLINE)) stopped.push(s);
         NWC_STEP_DEADLINE = 0;
@@ -5953,33 +6083,38 @@ function nwcRun_(fromTrigger) {
       if (Date.now() - at >= 1000) console.log(s[0] + (again ? ' (second pass)' : '') + ': ' + (Date.now() - at) + ' ms');
       try { nwcFlush_(); } catch (e) { NWC.notes.push('log: ' + e.message); }
     };
+    var handoff = function () { try { timed('handoff Doc', nwcHandoff_); } catch (e) { NWC.notes.push('daily handoff: ' + e.message); } };
     steps.forEach(function (s, i) { runStep(s, !!s[2] && i < steps.length - 1, false); });
-    // The second pass of the new things leaves a third of the time for the older ones, when they may run; what the older ones leave goes
-    // to the new things again (third pass).
-    var again = stopped, now = Date.now(), left = NWC_DEADLINE - now; stopped = [];
-    again.forEach(function (s) { runStep(s, false, true, olderEnd > now && left > 0 ? now + Math.round(left * 2 / 3) : 0); });
+    // The second pass of the new things leaves the older ones their part, at least a third of the time, when they may run; what the older
+    // ones leave goes to the new things again (third pass).
+    var again = stopped, now = Date.now(), left = NWC_DEADLINE - now, room = olderRoom(), olderMay = room >= Math.min(NWC_OLDER_MIN_MS, fromTrigger ? NWC_OLDER_MIN_MS : 1); stopped = [];
+    again.forEach(function (s) { runStep(s, false, true, olderMay && left > 0 ? now + Math.max(left - room, Math.round(left * 2 / 3)) : 0); });
     var third = stopped; stopped = [];
-    if (Date.now() < olderEnd) {
+    // Dec 24, 2026: the handoff Doc is written here, before the older things, so a run that is stopped in them has written it.
+    handoff();
+    var made = NWC.made; try { nwcFlush_(); count(); } catch (e) { NWC.notes.push('log: ' + e.message); }
+    room = olderRoom();
+    if (room >= (fromTrigger ? NWC_OLDER_MIN_MS : 1)) {
+      var olderEnd = Date.now() + room;
       older.forEach(function (s, i) { runStep(s, i < older.length - 1, false, olderEnd); });
       var rest = stopped; stopped = [];
       rest.forEach(function (s) { runStep(s, false, true, olderEnd); });
-    } else if (olderEnd < NWC_DEADLINE) NWC.notes.push('older mail, Brain Dump days and dry-run rows wait: the rest of today\'s run time is kept for what is new');
+    } else if (fromTrigger && Date.now() < NWC_DEADLINE) NWC.notes.push('older mail, Brain Dump days and dry-run rows wait: the rest of today\'s run time is kept for what is new');
     third.forEach(function (s) { runStep(s, false, true); });
-    try { nwcHandoff_(); } catch (e) { NWC.notes.push('daily handoff: ' + e.message); }
+    if (NWC.made !== made) handoff();
     if (nwcOut_()) NWC.notes.unshift('stopped at the time limit; the next run carries on from the cursors');
     nwcFlush_();
     // Dec 2: its Brain Dump lines go into the Brain Dump now (BdSend.gs), not when a device opens the app.
-    if (nwcIsLive_() && !nwcOut_()) { try { nwiBdSendRun_(); } catch (e) { NWC.notes.push('Brain Dump lines: ' + e.message); } }
+    if (nwcIsLive_() && !nwcOut_()) { try { timed('Brain Dump lines', nwiBdSendRun_); } catch (e) { NWC.notes.push('Brain Dump lines: ' + e.message); } }
   } catch (e) { note = ' error: ' + e.message; }
   finally {
     var secs = (Date.now() - t0) / 1000;
-    try { nwcAddUsed_(secs); nwcPutsFlush_(); } catch (e) { /* the log has the time */ }
-    if (NWC && NWC.made !== undefined) nwcInboxLog_(Math.round(secs / 6) / 10, 'run: ' + (Math.round(secs * 10) / 10) + ' s; ' + NWC.made + ' log rows' + (nwcIsLive_() ? '' : ' (dry run)') + (NWC.notes.length ? '; ' + NWC.notes.join('; ') : '') + note);
+    try { count(); nwcPutsFlush_(); } catch (e) { /* the log has the time */ }
+    if (NWC && NWC.made !== undefined) nwcInboxLog_(Math.round(secs / 6) / 10, 'run: ' + (Math.round(secs * 10) / 10) + ' s; ' + NWC.made + ' log rows' + (nwcIsLive_() ? '' : ' (dry run)') + '; time: ' + nwiStepText_(times) + (NWC.reads ? '; ' + NWC.reads + ' sheet reads' : '') + (NWC.notes.length ? '; ' + NWC.notes.join('; ') : '') + note);
     NWC_STEP_DEADLINE = 0; nwiPropsHold_(false);
     lock.releaseLock();
   }
 }
-
 // ── By hand, in the editor ──
 // checkConsolidator(): reads each source once, writes nothing, and says what it can reach and what permission is missing.
 function checkConsolidator() {
@@ -6047,7 +6182,7 @@ function setupConsolidator() {
     try {
       NWC_DEADLINE = Date.now() + NWC_RUN_MS;
       var mode = nwcGet_('CONSOLIDATE_DRIVE_BASELINE') || '';
-      if (mode.indexOf('done:') !== 0) { var n = nwcDriveBaseline_(); nwcPutsFlush_(); report.push('Drive baseline: ' + n + ' files recorded this time; ' + ((nwcGet_('CONSOLIDATE_DRIVE_BASELINE') || '').indexOf('done:') === 0 ? 'finished.' : 'not finished: the hourly runs carry on and file nothing from Drive until it is.')); }
+      if (mode.indexOf('done:') !== 0) { var n = nwcDriveBaseline_(); nwcPutsFlush_(); report.push('Drive baseline: ' + n + ' files recorded this time; ' + ((nwcGet_('CONSOLIDATE_DRIVE_BASELINE') || '').indexOf('done:') === 0 ? 'finished.' : 'not finished: nothing is filed from Drive until it is. Run setupConsolidator() again to go on, or set CONSOLIDATE_DRIVE_FIRST_PASS to on.')); }
       else report.push('Drive baseline: already taken.');
     } finally { lock.releaseLock(); }
   } else report.push('Drive baseline: a voice run is going; the first hourly run takes it.');

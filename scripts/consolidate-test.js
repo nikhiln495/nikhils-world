@@ -1032,7 +1032,7 @@ t('R1. Drive: the first run takes a baseline and files nothing; after that only 
   ok(sheetReads.length === 0, 'the Budget sheet\'s cells were never read');
 });
 
-t('R3. Drive: if setup did not finish the baseline, the next runs finish it and file nothing', () => {
+t('R3. Drive: if setup did not finish the baseline, the hourly runs leave it alone (paused Dec 24); switched on, they finish it and file nothing', () => {
   const env = cEnv();
   const doc = env.newDoc('Plans', ['Old line about gutters.', 'Please call the electrician today.'], { updated: new Date('2026-11-20T10:00:00Z'), owner: 'me@x.com' });
   env.run('setupConsolidator'); env.props.CONSOLIDATE_DRY_RUN = 'false';
@@ -1040,8 +1040,12 @@ t('R3. Drive: if setup did not finish the baseline, the next runs finish it and 
   env.props.CONSOLIDATE_DRIVE_BASELINE = ''; delete env.props.CONSOLIDATE_BASE_STARTED; delete env.props.CONSOLIDATE_BASE_CUR; delete env.props.CONSOLIDATE_CUR_DRIVE;
   env.gs[env.logId()].tabs.State.length = 1;
   env.say(/electrician/, [taskItem({ title: 'Call the electrician', steps: [{ action: 'Call' }], quote: 'call the electrician today' })]);
+  const asked = env.driveQueries.length;
   env.go();
-  ok(env.gemCalls.length === 0 && !env.ledgerObjs().some(r => /electrician/i.test(r.Parent_Task)) && /^done:/.test(env.props.CONSOLIDATE_DRIVE_BASELINE), 'the first run records the baseline, files nothing, and ends the baseline');
+  ok(env.driveQueries.length === asked && !env.props.CONSOLIDATE_DRIVE_BASELINE && env.gemCalls.length === 0, 'paused: no file is listed and nothing is filed');
+  env.props.CONSOLIDATE_DRIVE_FIRST_PASS = 'on';
+  env.go();
+  ok(env.gemCalls.length === 0 && !env.ledgerObjs().some(r => /electrician/i.test(r.Parent_Task)) && /^done:/.test(env.props.CONSOLIDATE_DRIVE_BASELINE), 'switched on: the run records the baseline, files nothing, and ends the baseline');
 });
 
 t('R2. Drive: a PDF is read through one extraction call; a text file works like a doc', () => {
@@ -1403,9 +1407,10 @@ t('RC8. a run reads the log without the Plan column; a Plan is read only for a r
   env.props.CONSOLIDATE_DRY_RUN = 'false';
   n = env.sheetCalls.length; env.go();
   const r2 = logReads(n).map(c => decodeURIComponent(c.url).replace(/^.*\/values\//, '').replace(/\?.*$/, ''));
-  ok(r2.filter(r => /^Log!L\d+(:L\d+)?$/.test(r)).length === 4 && env.ledgerObjs().filter(r => /^Plumber \d$/.test(r.Parent_Task)).length === 4, 'going live: the Plan of each of the 4 dry-run rows is read, and they are filed');
+  const plans = env.sheetCalls.slice(n).map(c => decodeURIComponent(c.url)).filter(u => /batchGet\?ranges=Log!L/.test(u));
+  ok(r2.every(r => !/^Log!L\d/.test(r)) && plans.length === 1 && (plans[0].match(/Log!L\d+:L\d+/g) || []).length === 4 && env.ledgerObjs().filter(r => /^Plumber \d$/.test(r.Parent_Task)).length === 4, 'going live: the Plans of the 4 dry-run rows are read in one read (Dec 24), and they are filed');
   n = env.sheetCalls.length; env.go();
-  ok(logReads(n).every(c => !/!L\d/.test(decodeURIComponent(c.url))), 'after that, no Plan is read');
+  ok(env.sheetCalls.slice(n).every(c => !/!L\d/.test(decodeURIComponent(c.url))), 'after that, no Plan is read');
 });
 t('RX3. the private log sheet is never moved into a folder (a shared folder would share it): it stays in My Drive', () => {
   const env = cEnv();
@@ -1584,8 +1589,8 @@ t('CR1 (Dec 13). right before a Ledger write the target row is read again; a row
   const env = cEnv().setup();
   env.setBd([{ h: TODAY }, "renewed the passport today, it is done (from Nikhil's World, 12:05 PM)"]);
   env.say(/renewed the passport/, [passport()]);
-  // The run reads the Ledger at its start (1) and again for the item (2); between that read and the write he adds a row at the top.
-  afterLedgerRead(env, 2, () => env.ledger().splice(1, 0, lrowCells({ Done: false, Bucket: WEEK, Domain: 'Home', Parent_Task: 'Water the plants', Step_Num: 'Step 1', Step_Action: 'Fill the can' })));
+  // The run reads the whole Ledger once, at its start (Dec 24); between that read and the write he adds a row at the top.
+  afterLedgerRead(env, 1, () => env.ledger().splice(1, 0, lrowCells({ Done: false, Bucket: WEEK, Domain: 'Home', Parent_Task: 'Water the plants', Step_Num: 'Step 1', Step_Action: 'Fill the can' })));
   env.go();
   const objs = env.ledgerObjs(), r5 = objs.find(r => r.row === 5);
   ok(r5.Parent_Task === 'Book the dentist' && r5.Done === false && r5.Completed_At === '' && r5.Comments === 'old note', 'row 5 (the dentist now) is not marked done and its comment is untouched');
@@ -1842,7 +1847,7 @@ t('CL8 (Codex, Ledger 8). the Ledger reordered between the run\'s reads: the den
   const env = cEnv().setup();
   env.setBd([{ h: TODAY }, "the dentist moved my visit to Friday (from Nikhil's World, 12:06 PM)"]);
   env.say(/dentist moved/, [item({ kind: 'task_update', confidence: 0.9, quote: 'the dentist moved my visit to Friday', summary: 'Friday', match_tasks: ['Book the dentist'] })]);
-  afterLedgerRead(env, 2, () => swapRows(env, ['Book the dentist', 'Step 1'], ['Renew passport', 'Step 1']));
+  afterLedgerRead(env, 1, () => swapRows(env, ['Book the dentist', 'Step 1'], ['Renew passport', 'Step 1']));
   env.go();
   ok(!/moved my visit/.test(env.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Comments || ''), 'nothing on "Renew passport"');
   ok(env.rows()[0].Status === 'check', 'a check row → ' + env.rows()[0].Went_To);
@@ -1957,10 +1962,10 @@ t('R2L6 (Codex 2, Ledger 6). the sheet is checked again after the Correct_To che
   env.props.CONSOLIDATE_DRY_RUN = 'false';
   const r = env.rows().find(x => x.Kind === 'task_update'), re = new RegExp('Log!I' + r._row + ':K' + r._row + '\\?');
   const base = env.route; let k = 0;
-  env.route = (c) => { const res = base(c); if (c.method === 'get' && re.test(decodeURIComponent(c.url)) && ++k === 2) swapRows(env, ['Book the dentist', 'Step 1'], ['Renew passport', 'Step 1']); return res; };
+  env.route = (c) => { const res = base(c); if (c.method === 'get' && re.test(decodeURIComponent(c.url)) && ++k === 1) swapRows(env, ['Book the dentist', 'Step 1'], ['Renew passport', 'Step 1']); return res; };
   env.go();
   ok(!/moved my visit/.test(env.ledgerObjs().find(x => x.Parent_Task === 'Renew passport').Comments || ''), 'nothing on "Renew passport"');
-  ok(k >= 2, 'the Correct_To check ran before the write (' + k + ' reads)');
+  ok(k >= 1, 'the Correct_To check ran before the write (' + k + ' reads)');
 });
 t('R2L7 (Codex 2, Ledger 7). the Correct_To check runs before every write: "ignore" typed after the old comment was taken back stops the done mark', () => {
   const env = cEnv().setup();
@@ -2221,7 +2226,7 @@ t('PB9 (item 9). a finished step is never written to: an update or comment that 
   const e2 = cEnv().setup();
   e2.setBd([{ h: TODAY }, "the tax form: page one needs the new address (from Nikhil's World, 12:05 PM)"]);
   e2.say(/page one needs/, [item({ kind: 'task_update', confidence: 0.9, quote: 'the tax form: page one needs the new address', summary: 'address', match_tasks: ['File the tax form'], step_hint: 'Fill in page one' })]);
-  afterLedgerRead(e2, 2, () => setRow(e2, o => o.Parent_Task === 'File the tax form' && o.Step_Num === 'Step 2', { Done: true, Completed_At: '2026-11-29 13:00' }));
+  afterLedgerRead(e2, 1, () => setRow(e2, o => o.Parent_Task === 'File the tax form' && o.Step_Num === 'Step 2', { Done: true, Completed_At: '2026-11-29 13:00' }));
   e2.go();
   ok(!/page one needs/.test(e2.ledgerObjs().map(r => r.Comments || '').join('|')) && e2.rows()[0].Status === 'check' && /changed before the write/.test(e2.rows()[0].Went_To), 'step 2 was finished meanwhile: nothing written → ' + e2.rows()[0].Went_To);
 });
@@ -2245,7 +2250,7 @@ t('PB10 (item 10). order of a write: the journal first, then Correct_To, then th
   e2.go();
   e2.props.CONSOLIDATE_DRY_RUN = 'false';
   const b2 = e2.route; let first = true;
-  e2.route = (c) => { const r = b2(c); if (first && /Log!I\d+:K\d+/.test(decodeURIComponent(c.url))) { first = false; setCorrect(e2, () => true, 'ignore'); } return r; };
+  e2.route = (c) => { const r = b2(c); if (first && /Log!I2:K\?/.test(decodeURIComponent(c.url))) { first = false; setCorrect(e2, () => true, 'ignore'); } return r; };
   e2.go(); e2.route = b2;
   ok(dentistOf(e2).Comments === 'old note' && !/Book the dentist/.test(journalText(e2)), 'nothing written and no journal entry left → ' + journalText(e2).slice(0, 80));
 });

@@ -158,20 +158,23 @@ test('the day\'s time: every hourly run reads what is new, and the older things 
   inCtx(env, `nwcRunBrainDump_ = function () { __note('new lines'); }; nwcRunGmail_ = function () { __note('new mail'); };
     nwcRunBrainDumpOld_ = function () { __note('old lines'); }; nwcRunGmailOld_ = function () { __note('old mail'); }; nwcReplay_ = function () { __note('dry-run rows'); };`);
   const used = (s) => inCtx(env, `(function () { NWC = nwcFresh_(); nwcPut_('CONSOLIDATE_USED', JSON.stringify({ day: nwcDay_(new Date()), seconds: ${s} })); nwcPutsFlush_(); })()`);
-  assert.equal(inCtx(env, 'nwcKeptForNew_()'), 600, '1:30 PM: ten later runs today, a minute each');
-  used(45 * 60 - 500); // 500 s left: less than what the later runs keep
+  assert.equal(inCtx(env, 'nwcKeptForNew_()'), 1050, '1:30 PM: ten later hours today, a minute each for the consolidator and 45 s for a short voice run (Dec 24)');
+  used(45 * 60 - 900); // 900 s left: less than what the later hours keep
   env.run('runConsolidator');
   assert.deepEqual(calls, ['new lines', 'new mail'], 'only what is new');
   assert.ok(env.logRows().some(r => r[1] === 'consolidator' && /kept for what is new/.test(r[5])), 'the run log says the older things wait');
-  calls.length = 0; used(45 * 60 - 900); // 300 s more than what is kept
+  calls.length = 0; used(45 * 60 - 1300); // 250 s more than what is kept, shared by the 11 hours left: 23 s for this one
   env.run('runConsolidator');
-  assert.deepEqual(calls, ['new lines', 'new mail', 'dry-run rows', 'old lines', 'old mail'], 'time to spare: the older things run after the new ones');
+  assert.deepEqual(calls, ['new lines', 'new mail', 'old mail', 'dry-run rows', 'old lines'], 'time to spare: the older things run after the new ones, another of the three first each hour (Dec 24)');
+  calls.length = 0; env.advance(H); used(45 * 60 - 1300);
+  env.run('runConsolidator');
+  assert.deepEqual(calls, ['new lines', 'new mail', 'old lines', 'old mail', 'dry-run rows'], 'the next hour another goes first');
   calls.length = 0; used(45 * 60);
   env.run('runConsolidator');
   assert.deepEqual(calls, [], 'nothing left: the run is skipped, as before');
   calls.length = 0;
   env.go();
-  assert.equal(calls.length, 5, 'a run by hand reads everything');
+  assert.deepEqual(calls, ['new lines', 'new mail', 'dry-run rows', 'old lines', 'old mail'], 'a run by hand reads everything');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);
