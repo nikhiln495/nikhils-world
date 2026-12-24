@@ -258,8 +258,9 @@ Review the whole queue before going live. The next live run can apply earlier pr
    logged with a link. Specific private input columns can be enabled separately. A PDF is read by one extra model call that copies out its
    text (PDFs over 8 MB are not read).
 
-4. **Nikhil's World.** Includes newly typed notes, joys, wins, Went wrong, practice notes, and personal prediction
-   and outcome text. Linked captures are checked in Brain Dump. Generated answers, guessed fields and copies stay out.
+4. **Nikhil's World.** Everything the app saves (since Dec 24, 2026): see
+   [everything saved in Nikhil's World](#dec-24-2026-everything-saved-in-nikhils-world). His words can become tasks, wins, predictions and
+   the rest. Claude's answers and what the app wrote itself go along as context and never count as his.
 5. **Voice memos.** The existing sorter handles joys, Went wrong, predictions, outcomes and practices. The hourly pass
    checks verified complete transcripts for the other categories. It skips private and work memos. With suggestions
    enabled, it can consider other speakers' words separately and flag uncertain attribution.
@@ -1171,3 +1172,41 @@ and at least half of the words can be read as him when the model is at least 90%
 
 1. Replace Code.gs, Voice.gs, Sort.gs and Consolidate.gs with the files from `tools/inbox/` at the merged commit. Save once, when all four are in.
 2. Run `consolidateNow` once and read the last line of "NW Inbox log".
+
+## Dec 24, 2026: everything saved in Nikhil's World
+
+Until now the consolidator read the typed fields of `practice:log`, notes, asks and joys, and only for predictions and a few other kinds. Now it reads
+every key the app saves. `NWA_FIELDS` in Consolidate.gs is the list: each key and each field, with what happens to it.
+
+| Word in the list | What it means |
+|---|---|
+| `his` | He typed or chose it. It can become a task, a win, a prediction and so on |
+| `did` | Something he did in the app (a tick, a rating, a time). It is proof that a thing was done, and context for the rest |
+| `read` | His words that another part already filed (a joy, a prediction). Read with the entry, never filed again |
+| `ai` | Claude's words. Context only. A quote from them is never his; what he picked from them is |
+| `use` | Used to read the entry (its id, its time), not shown to the model |
+| `else` | Read by another part of the system, named next to it |
+| `skip` | Not read, with the reason next to it |
+
+**A new key or field.** `scripts/dec24-coverage-test.js` runs last in the harness and gets every key and field that any page test saved. One that isn't in
+the list fails it, so a new screen can't be left out without a decision. On the live data an unknown field is said once in "NW Inbox log".
+
+**One entry is one call.** An exchange with Claude is read once it has been quiet for 30 minutes, a wake-up 10 minutes after its last step (4 hours when it
+only says he went back to sleep), so half an entry is never read. All of a morning's wake-up screens are one unit and one practice rep. Each line is
+marked `HIS WORDS`, `HE DID THIS`, `HIS WORDS, READ BEFORE`, `CLAUDE` or `APP`, and the item's quote is looked up on its line: a quote from a line that
+isn't his files nothing.
+
+**An entry that changes** is read again with what it already gave, so a later outcome or correction goes to the same item.
+
+**What stays out.** An entry marked private, confidential or work is held back whole and logged as held back. What he says he can't say or talk about, and
+the words that call for the card, are taken out before anything else, with the answer Claude gave to them. A line about work or the union inside a
+personal entry is taken out by itself and the rest is read.
+
+**Where it starts.** Entries saved from the install on. `app:all-from` in the `State` tab holds that time; older entries are for the backfill, which uses the
+same readers. A project with no earlier app reading starts a week back.
+
+| `State` row | What it holds |
+|---|---|
+| `app:docs` | when each app document last changed, so an unchanged one costs nothing (one list request a run) |
+| `app:all-from` | since when entries are read this way |
+| `app:doc:<id>` | what was read of a document: entries and their hashes |

@@ -8,7 +8,8 @@
 //     3. Google Drive: Google Docs, text files and PDFs he owns or that are shared with him, new or changed paragraphs only
 //        (the first pass over Drive is a baseline: it records what is there and files nothing; paused since Dec 24, 2026, nwcRunDrive_).
 //        Sheets: "sheet changed" + a link.
-//     4. Personal app entries including notes, practice logs, joys and manually recorded forecasts.
+//     4. Everything saved in Nikhil's World (Dec 24, 2026): every key and field is in the list NWA_FIELDS with what happens to it, and
+//        scripts/dec24-coverage-test.js fails when the app saves one that isn't there. One entry (or one morning) is one call, with whose words each line is.
 //     5. Verified complete voice memos from Sort.gs for additional categories.
 //     6. New owner turns in Fireflies and private Sheets input columns, when configured.
 //   Where each kind goes (one Gemini text call per source unit, a fixed JSON shape, every item with a quote copied word for word):
