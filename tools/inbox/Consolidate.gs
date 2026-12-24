@@ -4172,7 +4172,7 @@ var NWC_BD_KEEP_S = 21600, NWC_BD_KEEP_MAX = 2000000;
 // and counts only while they are the same.
 function nwcScanRules_() {
   if (!NWC.scanRules) NWC.scanRules = nwcHash_([nwcBdScan_, nwcChatWords_, nwcChatAhead_, nwcBdMarkers_, nwcBdReceipts_, nwcBdCaptureMark_, nwcOtherLabel_, nwcOtherName_, nwcDoneMark_, nwcPrivateLine_, nwcWorkText_,
-    NWC_SPEAKER, NWC_OWN_SPEAKER, NWC_AI_LINE, NWC_CHAT_TITLE, NWC_SIGN_OFF_RE, NWC_PASTED_FROM_RE, NWC_FROM_AI_RE, NWC_ASKED_SAFE_RE, NWC_LONE_END_RE, NWC_DUET_HEAD, NWC_BD_STAMP, NWC_PASTE_RE].map(String).join('\n'), 12);
+    NWC_SPEAKER, NWC_OWN_SPEAKER, NWC_AI_LINE, NWC_CHAT_TITLE, NWC_SIGN_OFF_RE, NWC_PASTED_FROM_RE, NWC_ITS_WORDS_RE, NWC_FROM_AI_RE, NWC_ASKED_SAFE_RE, NWC_LONE_END_RE, NWC_DUET_HEAD, NWC_BD_STAMP, NWC_PASTE_RE].map(String).join('\n'), 12);
   return NWC.scanRules;
 }
 function nwcBdKeep_(id, stamp, lines, open, others) {
@@ -4408,7 +4408,8 @@ function nwcOtherChatCurrent_(u, it) {
 }
 
 // turn (kept from paragraph to paragraph): body: his turn · theirs: an assistant's · asked: in it the assistant asked if he is safe ·
-// hush: his turn is the answer to that (it is private; only words that call for the card go on) · last: the line before.
+// hush: his turn is the answer to that (it is private; only words that call for the card go on) · last: the line before ·
+// shut: what closes the text he pasted in his own turn.
 function nwcChatWords_(lines, turn) {
   var his = [], clock = null, mixed = false;
   turn.mixedTimes = false;
@@ -4424,6 +4425,7 @@ function nwcChatWords_(lines, turn) {
     if (m) {
       turn.body = false;
       turn.selection = false;
+      turn.shut = null;
       turn.theirs = !NWC_OWN_SPEAKER.test(m[4]);
       turn.label = turn.theirs && /:(?:\*\*)?\s*$/.test(m[0]); // with its colon: "Claude" alone on a line can be a heading of his
       turn.hush = !turn.theirs && !!(turn.hush || turn.asked); // his next message too, when he answers in two
@@ -4441,6 +4443,15 @@ function nwcChatWords_(lines, turn) {
     if (!m && NWC_FROM_AI_RE.test(line)) { turn.body = false; turn.theirs = turn.label = true; turn.hush = false; return; }
     if (turn.theirs && NWC_ASKED_SAFE_RE.test(line)) turn.asked = true;
     if (!turn.body || !line.trim()) return;
+    // In his own turn "> …" is the line he answers, and a ``` block is pasted. After his line "this is what Gemini says:" a paragraph that opens
+    // a quotation, or one in an assistant's bold type, is its text and not his. He goes on after the mark that ends it, or at his next label.
+    if (turn.shut) { if (turn.shut.test(line)) turn.shut = null; return; }
+    if (/^\s*(?:\(reply in thread\)\s*)?>/.test(line)) return;
+    if (/^\s*```/.test(line)) { if (!/```\s*$/.test(line.replace(/^\s*```/, ''))) turn.shut = /```\s*$/; return; }
+    if (!m && /:\s*$/.test(before)) {
+      if (/^\s*[“"]/.test(line) && !/[”"][.,!?)]?\s*$/.test(line.replace(/^\s*[“"]/, '')) && NWC_ITS_WORDS_RE.test(before)) { turn.shut = /[”"][.,!?)]?\s*$/; return; }
+      if (/^\s*(?:\*\*[^*]+\*\*|#{1,4} |-{3,}\s*$)/.test(line)) { turn.body = false; return; }
+    }
     if (!m && ((nwcSuggestions_() && nwcOtherLine_(line)) || /^\s*(?:summary|challenges|wins|process tweak|fears|conversation \(verbatim\))\s*:/i.test(line) ||
         NWC_AI_LINE.test(line) || /^\s*(?:\d{1,2}:\d{2}\s*(?:[AP]M)?\s+)?[A-Z][\w'-]*(?: [A-Za-z][\w'-]*){0,2}:\s/.test(line))) {
       turn.body = false;
@@ -4461,6 +4472,7 @@ function nwcChatWords_(lines, turn) {
 var NWC_AI_LINE = /^\s*(?:\*\*)?(?:reply|response|(?:the )?answer|thing 1|dot|duet|claude duet|tomo|ai|bot)(?:,? \(?(?:final|\d{1,2}:\d{2})[^:]{0,20}|,? \(?(?:condensed|shortened|summari[sz]ed|in short|verbatim|word for word)\b[^\n]{0,90}?)?\s*:(?:\*\*)?(?:\s|$)/i;
 var NWC_SIGN_OFF_RE = /^(?:(?:many )?thanks(?: again| so much| a lot)?|thank you(?: again| so much| very much)?|best(?: regards| wishes)?|(?:kind|warm) regards|regards|sincerely|cheers|warmly|take care|talk soon|love|yours|gratefully)[,!.]?$/i;
 var NWC_PASTED_FROM_RE = /^(?:\*\*)?(?:tomo|dot|duet|claude duet|claude|gemini|chatgpt|codex|copilot|ai|bot)(?:\*\*)?\s*:(?:\*\*)?\s*$/i;
+var NWC_ITS_WORDS_RE = /\b(?:gemini|claude|chat ?gpt|gpt|codex|tomo|duet|dot|copilot|grok|ai|bot|it|she|he|they)\b/i;
 var NWC_FROM_AI_RE = /^.{0,100}\(from (?:claude(?: duet)?|chatgpt|gemini|tomo|codex)[^)\n]{0,40}\)\s*:?\s*$/i;
 // An assistant asks him if he is safe: his answer is private. Only a question to him; an answer that mentions such words asks nothing.
 var NWC_ASKED_SAFE_RE = /\bare you safe\b|\b(?:are you|do you|did you|have you|any)\b[^.!?\n]{0,90}\b(?:suicid(?:e|al)|self[- ]?harm\w*|(?:hurt|harm|kill)(?:ing)? yourself|end(?:ing)? your (?:own )?life|want(?:ing)? to die)\b[^.!?\n]{0,90}\?/i;

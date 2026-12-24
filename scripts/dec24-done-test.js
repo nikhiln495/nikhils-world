@@ -273,6 +273,13 @@ test('a shortened answer, a mail an assistant wrote for him to sign, a paste und
   whose([H2('Garden chat, 11:20 AM (verbatim)'), 'Nikhil: Tomo:', 'Your plan for the pond: drain it first.', 'Claude: noted.', 'Nikhil: I drained half of the pond', 'Pond notes (from Claude Duet)', 'Buy a net for the pond.'],
     ['I drained half of the pond'], ['Your plan for the pond', 'noted', 'Buy a net']);
 });
+test('what he quotes or pastes in his own turn is not his: the line he answers, a block, and what another assistant said', () => {
+  whose([H2('Garden chat (verbatim)'), 'Nikhil: > Water the ferns on Monday.', 'I did that already', '> 2. Order the pots by Friday (10 min).', '(reply in thread) > The club meets at six.', 'they moved it to seven', 'Claude: Good.',
+    'Nikhil: this is what Gemini says:', '“Here is a plan for the pond.', 'Buy two bags of sand:', 'Sweep the path.”', 'I have the sand', 'my new prompt:', '```', 'Plan a garden week.', '```', 'I sent it', 'and this came back:', '**Start with the pond.** It is the biggest job.', 'Drain it on Sunday.'],
+  ['I did that already', 'they moved it to seven', 'I have the sand', 'I sent it'], ['Water the ferns', 'Order the pots', 'club meets at six', 'a plan for the pond', 'two bags of sand', 'Sweep the path', 'Plan a garden week', 'Start with the pond', 'Drain it']);
+  // His own message in quotation marks is still his.
+  whose([H2('Garden chat (verbatim)'), 'Nikhil: my note to Robin:', '"Hi Robin, I mended the gate', 'bring the ladder"', 'Claude: Good.'], ['I mended the gate', 'bring the ladder'], []);
+});
 test('"You (9:02 AM):" is his label in a copied chat; a sentence that starts with "You" is not', () => {
   whose([H2('Garden chat (transcript)'), 'You (9:02 AM):', 'painted the bench', 'ChatGPT (9:03 AM):', 'Two coats are best.', 'You said:', 'it got one coat'], ['painted the bench', 'it got one coat'], ['Two coats']);
   whose([H2('Garden chat (transcript)'), 'User: painted the bench', 'Assistant: Good.', 'You', 'You can add a second coat tomorrow.'], ['painted the bench'], ['second coat']);
