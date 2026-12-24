@@ -110,8 +110,8 @@ if (dir && fs.existsSync(dir)) test('every key and field the app saved in this r
   fs.readdirSync(dir).forEach(f => fs.readFileSync(path.join(dir, f), 'utf8').split('\n').forEach(l => { if (l) seen.add(l); }));
   const bad = {}, keys = new Set();
   for (const line of seen) {
-    const [key, p] = line.split('\t');
-    if (/^(?:big|fold|grow|mystery|q|size|test|warn):/.test(key)) continue; // keys scripts/storage-test.js makes up for itself
+    const [key, was] = line.split('\t'), p = was.replace(/\{\}$/, ''); // {}: a group with nothing in it
+    if (/^(?:big|fold|grow|mystery|q|size|test|warn|zz):|^some[-_]future[:_]doc$/.test(key)) continue; // keys storage-test.js and p1-test.js make up
     const name = nameOf(key.replace(/__(?:part|split|conflict)_.*/, ''));
     if (!name) { bad[key.replace(/\d{4}_\d\d(?:_\d\d)?/, '<day>')] = 'a key that is not in the list'; continue; }
     keys.add(name);
