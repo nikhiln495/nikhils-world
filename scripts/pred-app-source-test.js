@@ -1,6 +1,8 @@
 // All services are fake, including Firestore, the model, Docs, the Ledger and the State sheet.
 const assert = require('node:assert/strict');
-const { cEnv, item, taskItem } = require('./consolidate-test');
+const { cEnv: anyEnv, item, taskItem } = require('./consolidate-test');
+// One entry a call in this file, so each call is one entry's. Several in one call: scripts/dec24-reads-app-test.js.
+const cEnv = (o) => { const env = anyEnv(o); env.ctx.NWC_APP_BATCH = 1; return env; };
 const at = '2026-11-29T20:00:00Z';
 const note = (id, text, extra) => ({ id, text, at, ...extra });
 const calls = env => env.gemCalls.map(c => c.body.contents[0].parts[0].text).filter(t => t.startsWith("Source: his own entry in Nikhil's World"));
@@ -35,7 +37,7 @@ test('a prediction inside a win files once, without duplicating the win or creat
   assert.equal(predictions(env).length, 1);
 });
 
-test('only first-person fields outside the Brain Dump are scanned, including notes on linked joys and step notes', () => {
+test('his own fields outside the Brain Dump are his words, notes on linked joys and step notes too; everything else is labelled as not his', () => {
   const env = cEnv().setup();
   env.fsPut('practice_joy_2026_11', { entries: [
     { id: 'j', at, what: 'already in the Doc', bd: 'b1', myNote: 'my extra joy note' },
@@ -50,7 +52,7 @@ test('only first-person fields outside the Brain Dump are scanned, including not
     { id: 'p', at, source: 'app-stuck', practiceId: 'countdown', situation: 'what I am thinking', note: 'Asked Claude: "hello" | Claude: excluded',
       stepNotes: [{ text: 'excluded', note: 'my own step note' }], myNote: 'my whole practice note' },
     { id: 'p2', at, practiceId: 'forgot-log', note: 'something I wrote' },
-    { id: 'p3', at, practiceId: 'what-now', note: 'excluded' },
+    { id: 'p3', at, practiceId: 'what-now', note: 'a step the plan had' },
     { id: 'p4', at, practiceId: 'prediction-log', prediction: 'already filed', stepNotes: [{ note: 'excluded' }] },
   ] });
   env.fsPut('notes_2026_11_29', { notes: [note('n', 'a standalone note', { ref: { what: 'excluded' } })] });
@@ -58,12 +60,16 @@ test('only first-person fields outside the Brain Dump are scanned, including not
   const text = sentText(env);
   for (const words of ['my extra joy note', 'an unlinked joy', 'I missed the bus', 'called a friend', 'try the bike tomorrow',
     'what I am thinking', 'my own step note', 'my whole practice note', 'something I wrote', 'a standalone note']) {
-    assert.ok(text.includes(words), words);
+    assert.ok(text.split('\n').some(l => l.startsWith('HIS WORDS (') && l.includes(words)), words);
   }
-  assert.doesNotMatch(text, /excluded|already in the Doc|already filed/);
-  assert.equal(calls(env).length, 6);
+  assert.doesNotMatch(text, /already in the Doc|already filed/);
+  // Dec 24, 2026: Claude's answers, the wording of a step and what a note is about are read with his words, and labelled.
+  const others = text.split('\n').filter(l => l.includes('excluded'));
+  assert.ok(others.length >= 3 && others.every(l => /^(?:CLAUDE, not his words|APP) \(/.test(l)), others.join('\n'));
+  assert.ok(text.includes('HE DID THIS, ticked or picked in the app (a step of a What now? plan he finished): a step the plan had'));
+  assert.equal(calls(env).length, 7);
   env.go();
-  assert.equal(calls(env).length, 6, 'empty model results also advance the cursor');
+  assert.equal(calls(env).length, 7, 'empty model results also advance the cursor');
 });
 
 test('no requests for protected text, assistant answers, imports, deleted or old entries', () => {
@@ -142,6 +148,7 @@ test('an outcome from a later note closes only the earlier prediction and keeps 
 
 test('bounded scans resume across the month boundary without skipping long text or re-reading unchanged entries', () => {
   const env = cEnv({ now: '2026-12-01T21:00:00Z' }).setup();
+  env.ctx.NWC_APP_MAX = 8; // the time of the run is the real limit since Dec 24, 2026
   env.fsPut('notes_2026_11_29', { notes: Array.from({ length: 9 }, (_, i) => note('note' + i, 'my line number ' + i)) });
   env.fsPut('practice_joy_2026_11', { entries: [{ id: 'j', at, what: 'old month, recent date' }] });
   env.fsPut('notes_2026_12_01', { notes: [note('n', 'some text '.repeat(520) + 'the final words', { at: '2026-12-01T18:00:00Z' })] });

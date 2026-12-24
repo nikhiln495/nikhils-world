@@ -105,7 +105,7 @@ function installSheets(env) {
       let end = Math.max(0, at.r1 - 1);
       while (end < t.length && !emptyRow(t[end])) end++;
       c.body.values.forEach((line, k) => { t.splice(end + k, 0, line.map(v => (v === null ? '' : v))); line.forEach((v, j) => { if (v !== null && v !== '') env.sheetWrites.push({ id, tab, kind: 'append', row: end + k + 1, col: String(head(ss, tab)[j] || ''), value: v }); }); });
-      return { code: 200, body: { updates: { updatedRows: c.body.values.length } } };
+      return { code: 200, body: { updates: { updatedRange: tab + '!A' + (end + 1) + ':' + 'ABCDEFGHIJKLMNOPQRSTUVWXYZ'[Math.max(0, (c.body.values[0] || []).length - 1)] + (end + c.body.values.length), updatedRows: c.body.values.length } } };
     }
     if (c.method === 'post' && /:clear$/.test(rest)) { env.sheetClears++; return { code: 200, body: {} }; }
     if (c.method === 'post' && rest === '/values:batchUpdate') {

@@ -52,6 +52,21 @@ async function cdnFulfill(route) {
 // Runs in the page before its own scripts: the fixed clock, offline, and either the in-memory window.storage
 // mock or the fake Firestore (see openPage). Exported for scripts/sw-test.js.
 function pageInit({ seed, now, offline, noList, fakeFirestore }) {
+    // Dec 24, 2026: while the harness runs, each key and field the page saves is written down once (NW_FIELDS_DIR), and
+    // scripts/dec24-coverage-test.js then checks that the consolidator's list (NWA_FIELDS in tools/inbox/Consolidate.gs) has every one.
+    const savedSeen = new Set();
+    const saved = (key, text) => {
+      if (typeof window.__nwSaved !== 'function' || typeof key !== 'string' || typeof text !== 'string') return;
+      let v; try { v = JSON.parse(text); } catch (_) { v = text; }
+      const out = [], put = (p) => { const line = key + '\t' + p; if (!savedSeen.has(line)) { savedSeen.add(line); out.push(line); } };
+      const walk = (o, p) => {
+        if (Array.isArray(o)) { if (!o.length) put(p + '[]'); o.forEach(x => walk(x, p + '[]')); }
+        else if (o && typeof o === 'object') { const ks = Object.keys(o); if (!ks.length) put(p + '{}'); ks.forEach(k => walk(o[k], (p ? p + '.' : '') + k)); }
+        else put(p);
+      };
+      walk(v, '');
+      if (out.length) window.__nwSaved(out);
+    };
     if (now) {
       const fixed = new Date(now).getTime();
       const start = Date.now();
@@ -101,7 +116,7 @@ function pageInit({ seed, now, offline, noList, fakeFirestore }) {
           // Stored as given (Dates stay Dates), like the SDK; merge isn't used by the app.
           set: (v) => {
             calls.push(['set', id]);
-            const apply = () => { order.push('set ' + id); docs.set(id, v); };
+            const apply = () => { order.push('set ' + id); docs.set(id, v); if (v && !v.splitOf) saved(v.key || id, v.value); };
             const g = gate('set', id, v, apply);
             if (g) return g;
             try { apply(); } catch (e) { return Promise.reject(e); }
@@ -134,7 +149,7 @@ function pageInit({ seed, now, offline, noList, fakeFirestore }) {
           if ([...read].some(([id, v]) => docs.get(id) !== v)) continue;
           for (const [id, v] of pending) {
             calls.push(['tx.set', id]);
-            const apply = () => { order.push('set ' + id); docs.set(id, v); };
+            const apply = () => { order.push('set ' + id); docs.set(id, v); if (v && !v.splitOf) saved(v.key || id, v.value); };
             const g = gate('set', id, v, apply);   // the test's failure switch applies to a commit too
             if (g) await g; else apply();
           }
@@ -157,7 +172,7 @@ function pageInit({ seed, now, offline, noList, fakeFirestore }) {
     const mock = {
       get: async (key) => { log.push(['get', key]); return mem.has(key) ? { value: mem.get(key) } : null; },
       getAll: async (key) => { log.push(['get', key]); return mem.has(key) ? { value: mem.get(key) } : null; },
-      set: async (key, value) => { log.push(['set', key]); mem.set(key, value); return 'cloud'; },
+      set: async (key, value) => { log.push(['set', key]); mem.set(key, value); saved(key, value); return 'cloud'; },
       updateCapture: async (key, id, mutate) => {
         log.push(['updateCapture', key, id]);
         if (window.__offline) throw new Error('The capture is waiting for its cloud save before it can be sent.');
@@ -166,7 +181,7 @@ function pageInit({ seed, now, offline, noList, fakeFirestore }) {
         if (n < 0) return null;
         const current = JSON.parse(JSON.stringify(value.entries[n]));
         const next = mutate(JSON.parse(JSON.stringify(current)));
-        if (next) { next.u = Date.now(); value.entries[n] = next; mem.set(key, JSON.stringify(value)); }
+        if (next) { next.u = Date.now(); value.entries[n] = next; mem.set(key, JSON.stringify(value)); saved(key, JSON.stringify(value)); }
         return { capture: JSON.parse(JSON.stringify(next || current)), changed: !!next, where: 'cloud' };
       },
       exportAll: async () => null,
@@ -246,6 +261,7 @@ async function openPage({ seed = {}, now = null, proxy = null, offline = false, 
     return route.continue();
   });
 
+  if (process.env.NW_FIELDS_DIR) await page.exposeFunction('__nwSaved', (lines) => { try { fs.appendFileSync(path.join(process.env.NW_FIELDS_DIR, process.pid + '.txt'), lines.join('\n') + '\n'); } catch (_) {} });
   await page.addInitScript(pageInit, { seed, now, offline, noList, fakeFirestore });
   if (device) await page.addInitScript((d) => { try { Object.keys(d).forEach(k => localStorage.setItem(k, d[k])); } catch (_) {} }, device);
   if (token) await page.addInitScript(() => { try { localStorage.setItem('gdrive_token_v1', JSON.stringify({ token: 'TEST-TOKEN', expiresAt: Date.now() + 3600000 })); } catch (_) {} });
