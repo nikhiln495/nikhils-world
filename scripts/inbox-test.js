@@ -193,6 +193,8 @@ function makeEnv(opts = {}) {
       getProperties: () => Object.assign({}, props),
     }) },
     LockService: { getScriptLock: () => ({ tryLock: () => env.lockOk !== false, releaseLock: () => {} }) },
+    // A script cache that forgets at once (Apps Script may drop anything at any time); a test about the cache puts a real one here.
+    CacheService: { getScriptCache: () => ({ get: () => null, getAll: () => ({}), putAll: () => {}, put: () => {}, remove: () => {} }) },
     ScriptApp: {
       getOAuthToken: () => 'gas-token', getProjectTriggers: () => log.triggers.slice(), deleteTrigger: (t) => { log.triggers = log.triggers.filter(x => x !== t); },
       newTrigger: (fn) => ({ timeBased: () => { const spec = { fn }; const b = { everyMinutes: (m) => { spec.minutes = m; return b; }, everyHours: (h) => { spec.hours = h; return b; }, create: () => { const t = Object.assign({ getHandlerFunction: () => fn }, spec); log.triggers.push(t); return t; } }; return b; } }),

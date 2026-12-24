@@ -157,7 +157,7 @@ test('Drive: a paragraph with the words of a filed memo is left out; the rest of
 });
 
 // ── The walk through every Recly folder ──
-test('new recordings are found in every run; the walk through every folder runs once an hour', () => {
+test('new recordings are found in every run; the walk through every folder runs every 6 hours (Dec 24; it was once an hour)', () => {
   const env = cloudEnv({ now: '2026-12-22T06:00:00Z', props: { RECLY_ROOT_FOLDER_ID: 'foRecly', VOICE_IMPORT_AFTER: '2026-11-01T00:00:00Z' } });
   Object.assign(env.drive.folders, { foRecly: { id: 'foRecly', name: 'memo', parent: 'root' }, foNov: { id: 'foNov', name: '2026-11', parent: 'foRecly' }, foDec: { id: 'foDec', name: '2026-12', parent: 'foRecly' } });
   const rec = (stamp, month) => { const id = 'fo' + stamp; env.drive.folders[id] = { id, name: stamp + 'Z_watch_01TESTAA', parent: month }; env.addFile({ name: stamp + 'Z_watch_01TESTAA_p001_mono.m4a', mime: 'audio/mp4', size: 4000, parent: id, updated: new Date('2026-12-22T05:00:00Z'), created: new Date('2026-12-22T05:00:00Z') }); };
@@ -168,7 +168,9 @@ test('new recordings are found in every run; the walk through every folder runs 
   assert.ok(list().includes('20261222T045000'), 'a new recording is found 15 minutes later');
   assert.equal(env.drive.walks, walks, 'without walking every folder');
   env.advance(50 * 60000); list();
-  assert.ok(env.drive.walks > walks, 'an hour later it walks again');
+  assert.equal(env.drive.walks, walks, 'an hour later it does not');
+  env.advance(5 * 3600000); list();
+  assert.ok(env.drive.walks > walks, 'six hours later it walks again');
 });
 
 // ── Worries, near repeats and task rows ──

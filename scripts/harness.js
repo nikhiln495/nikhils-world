@@ -44,6 +44,9 @@
 //     for the result, several tasks in one Brain Dump entry, answers on feedback.
 // 31. dec22-screens-test.js — Dec 22 build (NW Inbox): screenshots in his folder "NW Screenshots", each read once, so many a day.
 // 32. dec22-handoff-test.js — Dec 22 build (NW Inbox): the daily handoff Doc for any AI he uses, from the Ledger and his calendar, no AI call.
+// 33. dec24-runtime-test.js — Dec 24 build (NW Inbox): whole days on a clock that moves by what each Google call took in the live script:
+//     every hourly run goes ahead within the day's 80 minutes, also with a long recording; the voice check opens only what it needs;
+//     Drive's first pass is paused; unseen Brain Dump lines are kept between runs; fewer sheet reads; the seconds of every step in the log.
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
 //                             in the Brain Dump are not written twice, the app writes to the newest part ("… part 2"), the waiting words
 // 20. babel-split-test.js — no Babel script past 500,000 characters; the second Practice part has no object-rest pattern
@@ -54,8 +57,15 @@
 // send tool_choice of type 'tool' or 'any'.
 // The live Firestore is never touched: every run uses an in-memory mock or fake Firestore.
 // PR 51 review regressions also run without a browser: conditional capture storage and delivery/marker races.
-const { spawnSync } = require('child_process');
+//
+// Dec 24, 2026: several files run at once (they ran one after another, 81 to 87 of the 90 minutes CI allows). HARNESS_JOBS sets how
+// many; without it, one for each processor, 2 at least and 4 at most. The slow files start first. A file's output is kept and printed
+// together when it ends, with its time. One file that fails, or that can't be started, fails the harness. Nothing is tried again.
+// The files share only the folder of outside scripts (scripts/p1-check.js, written whole or not at all) and use a free port each.
+//   node scripts/harness.js sw-test storage-test   runs only the files whose name holds one of the words
+const { spawn } = require('child_process');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
 
 const dir = __dirname;
@@ -114,21 +124,66 @@ const steps = [
   ['prediction backups and conditional saves', ['pred-storage-test.js']],
   ['prediction replay, existing entries and voice', ['pred-integration-test.js']],
   ['prediction audit and corrections', ['pred-audit-test.js']],
+  ['Dec 24 build: whole days on a realistic clock, the day\'s run time shared by the hour (NW Inbox)', ['dec24-runtime-test.js']],
 ];
-const results = [];
 const html = fs.readFileSync(path.join(dir, '..', 'index.html'), 'utf8');
 const direct = (html.match(/api\.anthropic\.com/g) || []).length;
-results.push(['no direct api.anthropic.com calls', direct === 0, `${direct} found`]);
 // The current models answer 400 to a forced tool choice ({ type: 'tool' } or { type: 'any' }); use output_config.format instead.
 const forced = (html.match(/(tool_choice|toolChoice)\s*:\s*\{\s*type\s*:\s*['"](tool|any)['"]/g) || []).length;
-results.push(['no forced tool_choice (type tool or any)', forced === 0, `${forced} found`]);
-for (const [label, args] of steps) {
-  console.log(`\n══ ${label}: node scripts/${args.join(' ')}`);
-  const r = spawnSync(process.execPath, args.map((a, i) => (i === 0 ? path.join(dir, a) : a)), { stdio: ['ignore', 'pipe', 'inherit'], env: process.env, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 });
-  process.stdout.write(r.stdout || '');
-  const summary = ((r.stdout || '').match(/\d+ passed, \d+ failed/g) || []).pop() || (r.status === 0 ? 'ok' : 'failed');
-  results.push([label, r.status === 0, summary]);
+
+// The files that take a minute or more, slowest first (seconds in CI). They start first, so none of them is left running alone at the end.
+const SLOW = {};
+
+const only = process.argv.slice(2);
+const picked = steps.filter(([, args]) => !only.length || only.some(w => args[0].includes(w)));
+const jobs = Math.max(1, Number(process.env.HARNESS_JOBS) || Math.min(4, Math.max(2, os.cpus().length)));
+
+// A name on the command line that fits no file is a mistake, never "everything passed".
+if (!picked.length) { console.error('No test file fits: ' + only.join(' ')); process.exit(1); }
+
+function run([label, args]) {
+  return new Promise((resolve) => {
+    const t0 = Date.now(), chunks = [];
+    let settled = false;
+    const done = (code, why) => {
+      if (settled) return;
+      settled = true;
+      const out = Buffer.concat(chunks).toString('utf8') + (why ? `\n${why}\n` : '');
+      const secs = (Date.now() - t0) / 1000, pass = code === 0;
+      const counts = (out.match(/\d+ passed, \d+ failed/g) || []).pop();
+      const said = counts || (pass ? 'ok' : 'failed');
+      process.stdout.write(`\n══ ${label}: node scripts/${args.join(' ')}\n${out}${out.endsWith('\n') ? '' : '\n'}   ${pass ? 'ok' : 'FAILED (' + (why || 'exit code ' + code) + ')'} in ${secs.toFixed(1)} s\n`);
+      resolve({ label, file: args[0], pass, note: pass || !counts ? said : said + (/ 0 failed$/.test(counts) ? ', but it ended with ' + (why || 'exit code ' + code) : ''), secs });
+    };
+    const child = spawn(process.execPath, args.map((a, i) => (i === 0 ? path.join(dir, a) : a)), { stdio: ['ignore', 'pipe', 'pipe'], env: process.env });
+    child.stdout.on('data', c => chunks.push(c));
+    child.stderr.on('data', c => chunks.push(c));
+    child.on('error', e => done(1, 'could not start: ' + e.message));
+    child.on('close', (code, signal) => done(code === null ? 1 : code, signal ? 'stopped by ' + signal : ''));
+  });
 }
-console.log('\n══ Summary');
-results.forEach(([label, pass, note]) => console.log(`  ${pass ? '✓' : '✗'} ${label} — ${note}`));
-process.exit(results.every(r => r[1]) ? 0 : 1);
+
+(async () => {
+  const t0 = Date.now();
+  const results = [
+    { label: 'no direct api.anthropic.com calls', pass: direct === 0, note: `${direct} found` },
+    { label: 'no forced tool_choice (type tool or any)', pass: forced === 0, note: `${forced} found` },
+  ];
+  const queue = picked.map((s, i) => ({ s, i })).sort((a, b) => (SLOW[b.s[1][0]] || 0) - (SLOW[a.s[1][0]] || 0) || a.i - b.i);
+  const byIndex = [];
+  console.log(`${picked.length} test files, ${Math.min(jobs, picked.length)} at once`);
+  await Promise.all(Array.from({ length: Math.min(jobs, picked.length) }, async () => {
+    for (let next = queue.shift(); next; next = queue.shift()) byIndex[next.i] = await run(next.s);
+  }));
+  results.push(...byIndex);
+  const mins = (s) => (s / 60).toFixed(1) + ' min', total = byIndex.reduce((n, r) => n + r.secs, 0);
+  console.log('\n══ Slowest');
+  byIndex.slice().sort((a, b) => b.secs - a.secs).slice(0, 12).forEach(r => console.log(`  ${r.secs.toFixed(0).padStart(5)} s  ${r.file}`));
+  console.log('\n══ Summary');
+  results.forEach(r => console.log(`  ${r.pass ? '✓' : '✗'} ${r.label} — ${r.note}${r.secs ? ` (${r.secs.toFixed(0)} s)` : ''}`));
+  const bad = results.filter(r => !r.pass);
+  console.log(`\n${results.length - bad.length} of ${results.length} passed in ${mins((Date.now() - t0) / 1000)} (${mins(total)} one after another)`);
+  if (bad.length) console.log('Failed:\n' + bad.map(r => '  - ' + r.label).join('\n'));
+  // Not process.exit(): that dropped whatever the log had not taken yet (in CI everything after the first 64 KB a slow reader left).
+  process.exitCode = bad.length ? 1 : 0;
+})().catch(e => { console.error(e); process.exitCode = 1; });

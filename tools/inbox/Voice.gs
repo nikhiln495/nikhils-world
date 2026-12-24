@@ -8,6 +8,9 @@ var NWI_RUN_BUDGET_MS = 270000;  // stop starting new files after 4.5 of the 6 m
 var NWI_SORT_FIRST_MS = 60000;
 var NWI_SORT_BUDGET_MS = 240000;
 var NWI_DEADLINE = 0;
+// Dec 24, 2026: a timed run stops sooner when the day's run time says so (nwiVoiceRoom_, Code.gs). A run by hand never does.
+var NWI_RUN_CAP_MS = Infinity;
+function nwiRunEnd_(start, ms) { return start + Math.min(ms, NWI_RUN_CAP_MS); }
 
 // The transcription rule (Nov 15). It goes with each job in request.json as "prompt"; the Cloud Run worker's own prompt
 // must say the same (its source is not in this project). Speaker numbers stay unless the recording itself says a name.
@@ -48,40 +51,63 @@ function nwiApplyLabels_(lines, map) {
 var NWI_TAGS = ['task', 'note', 'done', 'wins', 'joy', 'worry', 'coach', 'geog', 'stagecraft', 'life', 'private'];
 var NWI_LABEL_RE = /^(Speaker (?:\d+|unsure)|[A-Z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'-]*)?):\s*/;
 
-function runVoiceInbox() {
-  var lock = LockService.getScriptLock(), runStart = Date.now(), stopped = null;
+// e: what a timer passes. A run by hand has none, and no limit on the day's run time.
+function runVoiceInbox(e) {
+  var lock = LockService.getScriptLock(), runStart = Date.now(), stopped = null, steps = {}, timed = !!(e && e.triggerUid);
   // Dec 13, 2026: paused by hand (pauseVoiceInbox) while files are pasted: a timed run that still fires does nothing.
   if (nwiVoicePaused_()) { Logger.log('Paused (pauseVoiceInbox). Run resumeVoiceInbox to start again.'); return; }
   if (!lock.tryLock(10000)) { nwiLog_('', '', '', '', 'voice run skipped: another run is going (the consolidator or an earlier voice run)'); return; }
+  var step = function (name, fn) { var at = Date.now(); try { return fn(); } finally { steps[name] = (steps[name] || 0) + Date.now() - at; } };
+  NWI_RUN_CAP_MS = Infinity;
   try {
+    // Dec 24, 2026: every setting is read once for the whole run (about 40 ms each when read one by one, nwiPropsHold_).
+    try { nwiPropsHold_(true); } catch (err) { nwiPropsHold_(false); }
+    // The voice runs' part of the day is used up: one short run an hour goes ahead, the others wait, so the consolidator always has its
+    // own time (nwiVoiceRoom_).
+    if (timed) {
+      var room = nwiVoiceRoom_(new Date(runStart));
+      if (room.light) {
+        if (Number(nwiProp_('NWI_VOICE_LIGHT_AT')) > runStart - NWI_LIGHT_EVERY_MS) { nwiLog_('', '', '', '', 'voice runs are short, once an hour, for now: the rest of today\'s run time is kept for new Brain Dump lines, app entries and the handoff Doc'); return; }
+        if (room.s < 5) return; // the day's time is gone altogether
+        nwiSet_('NWI_VOICE_LIGHT_AT', String(runStart));
+      }
+      NWI_RUN_CAP_MS = room.s * 1000;
+    }
     // Check the import before looking up waiting groups or consuming worker results.
     nwiRecMode_();
     // Each step stands alone: a step that stops (no worker set, a Drive error) is logged, the next steps still run, and the error is
     // thrown at the end so the run still shows as failed. Until Nov 29, 2026 a stop in the first step skipped the sorter, so a memo
     // that was written was not sorted.
-    NWI_DEADLINE = runStart + NWI_SORT_FIRST_MS;
-    try { nwiSortRun_(); } catch (e) { nwiLog_('', '', '', '', 'sort run stopped: ' + e.message); }
-    try { nwiPilotPreflight_(); nwiCloudPreflight_(); nwiVoiceRun_(runStart); }
+    NWI_DEADLINE = nwiRunEnd_(runStart, NWI_SORT_FIRST_MS);
+    try { step('sorting', nwiSortRun_); } catch (e) { nwiLog_('', '', '', '', 'sort run stopped: ' + e.message); }
+    try { step('transcribing', function () { nwiPilotPreflight_(); nwiCloudPreflight_(); nwiVoiceRun_(runStart, step); }); }
     catch (e) { stopped = e; nwiLog_('', '', '', '', 'voice step stopped: ' + e.message); }
-    NWI_DEADLINE = runStart + NWI_RUN_BUDGET_MS;
+    // The look for recordings is timed on its own, inside the voice step.
+    if (steps['looking for recordings']) steps.transcribing = Math.max(0, steps.transcribing - steps['looking for recordings']);
+    NWI_DEADLINE = nwiRunEnd_(runStart, NWI_RUN_BUDGET_MS);
     // Nov 29: while the backfill of old voice memos is running, each voice run tops the sort queue up (Backfill.gs).
-    try { nwiBackfillStep_(); } catch (e) { nwiLog_('backfill', '', '', '', 'backfill stopped: ' + e.message); }
+    try { step('backfill', nwiBackfillStep_); } catch (e) { nwiLog_('backfill', '', '', '', 'backfill stopped: ' + e.message); }
     // The sorter has its own slice of the 6 minutes: a voice step that used its whole 4.5 minutes no longer leaves it no time.
-    NWI_DEADLINE = runStart + NWI_SORT_BUDGET_MS;
-    try { nwiSortRun_(); } catch (e) { nwiLog_('', '', '', '', 'sort run stopped: ' + e.message); }
+    NWI_DEADLINE = nwiRunEnd_(runStart, NWI_SORT_BUDGET_MS);
+    try { step('sorting', nwiSortRun_); } catch (e) { nwiLog_('', '', '', '', 'sort run stopped: ' + e.message); }
     // Dec 2: the Brain Dump lines the sorter (and the Consolidator) made go into the Brain Dump now, not when a device opens the app.
-    try { nwiBdSendRun_(); } catch (e) { nwiLog_('brain dump lines', '', '', '', 'stopped: ' + e.message); }
+    try { step('Brain Dump lines', nwiBdSendRun_); } catch (e) { nwiLog_('brain dump lines', '', '', '', 'stopped: ' + e.message); }
     // Dec 12: once a day, log rows older than 30 days move to "NW Inbox log archive" (Code.gs).
-    try { nwiArchiveLog_(); } catch (e) { nwiLog_('log archive', '', '', '', 'stopped: ' + e.message + ' (no row lost; finished next run)'); }
+    try { step('log archive', nwiArchiveLog_); } catch (e) { nwiLog_('log archive', '', '', '', 'stopped: ' + e.message + ' (no row lost; finished next run)'); }
     // Recovery runs last under the same lock. Leave time for normal Inbox traffic.
     if (!stopped && Date.now()-runStart<180000 && nwiProp_('NW_RECOVERY_FOLDER_ID')) {
       NWI_DEADLINE=runStart+300000;
-      try { nwrOne_(); } catch (e) { Logger.log('Voice recovery unavailable. Verify the private folder and request state.'); }
+      try { step('recovery', nwrOne_); } catch (e) { Logger.log('Voice recovery unavailable. Verify the private folder and request state.'); }
     }
   } finally {
+    var took = Date.now() - runStart;
+    try { nwiAddVoiceSeconds_(took / 1000); } catch (e) { /* the consolidator's budget just misses this run */ }
+    if (Object.keys(steps).length) { try { nwiVoiceSteps_(steps, took); } catch (e) { Logger.log('step times not kept: ' + e.message); } }
+    NWI_RUN_CAP_MS = Infinity; nwiPropsHold_(false);
     lock.releaseLock();
-    try { nwiAddVoiceSeconds_((Date.now() - runStart) / 1000); } catch (e) { /* the consolidator's budget just misses this run */ }
   }
+  // Dec 24, 2026: the consolidator's hourly run may have found this one going; its work is done now.
+  if (timed) { try { nwiConsolidatorTurn_(runStart); } catch (e) { nwiLog_('consolidator', '', '', '', 'its turn after the voice run stopped: ' + e.message); } }
   if (stopped) throw stopped;
 }
 
@@ -115,13 +141,14 @@ function checkVoiceInbox() {
   return report;
 }
 
-function nwiVoiceRun_(runStart) {
+function nwiVoiceRun_(runStart, step) {
   var started = runStart || Date.now(); // the voice step's 4.5 minutes count from the start of the run
-  NWI_DEADLINE = started + NWI_RUN_BUDGET_MS;
+  NWI_DEADLINE = nwiRunEnd_(started, NWI_RUN_BUDGET_MS);
   var folders = null;
   try { folders = nwiVoiceFolders_(); }
   catch (e) { nwiLog_('', '', '', '', 'manual inbox unavailable: ' + e.message); }
-  var files = nwiCloudPendingFiles_(nwiCollectVoiceFiles_(folders));
+  var look = function () { return nwiCollectVoiceFiles_(folders); };
+  var files = nwiCloudPendingFiles_(step ? step('looking for recordings', look) : look());
   if (!files.length) return;
   nwiCountParts_(files);
   // Always finish reserved work first. The bridge makes the final admission and cost checks.
@@ -219,7 +246,19 @@ function nwiListAudio_(inbox) {
   }
   return out;
 }
-var NWI_RECLY_WALK_MS = 55 * 60000;
+// Dec 24, 2026: timed in the live script that day, a voice run with nothing to do took 25 s, most of it opening the same 20 recording
+// folders (0.55 s each), and once an hour another 45 s walking through all 439: about 65 minutes a day. A folder in which every file is
+// done is now left alone. New files are found by its name (a recording of the last days that is new), by opening the folders of
+// recordings that began in the last NWI_RECLY_OPEN_MS (their parts are still coming), and once an hour by one search for every audio
+// file changed in the last NWI_RECLY_LOOK_DAYS days that is not marked done, wherever its folder is (3.5 s). The walk through every
+// folder stays as the last resort, one stretch every 6 hours.
+var NWI_RECLY_WALK_MS = 6 * 3600000 - 5 * 60000, NWI_RECLY_LOOK_MS = 55 * 60000, NWI_RECLY_LOOK_DAYS = 14;
+var NWI_RECLY_OPEN_MS = 3 * 3600000, NWI_RECLY_REST_MS = 6 * 3600000;
+// When a Recly recording began, from its name ("20261223T032412Z_watch_AB12CD34"); 0 for any other name.
+function nwiRecBegan_(name) {
+  var m = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z/.exec(String(name || ''));
+  return m ? Date.parse(m[1] + '-' + m[2] + '-' + m[3] + 'T' + m[4] + ':' + m[5] + ':' + m[6] + 'Z') || 0 : 0;
+}
 // Recly owns these folders. Scan recursively, process only new settled audio,
 // and leave originals in place so the phone app can still find them.
 function nwiListReclyAudio_() {
@@ -233,21 +272,28 @@ function nwiListReclyAudio_() {
   var key = 'NWI_FAST_RECLY_V1', cache = nwiJson_(key, {});
   var queue = cache && cache.root === root && cache.after === after && Array.isArray(cache.ids) ? cache.ids.slice(0,64) : [];
   var state = PropertiesService.getScriptProperties().getProperties();
+  // { short id: when nothing was left to do in it, "!short id": when it was found to be no folder of his recordings }
+  var restKey = 'NWI_RECLY_REST_V1', rest = nwiJson_(restKey, {}), short = function (id) { return nwiSortHash_(id).slice(0, 10); }, restSaved = JSON.stringify(rest);
+  if (!rest || typeof rest !== 'object' || Array.isArray(rest)) rest = {};
+  Object.keys(rest).forEach(function (h) { if (!(rest[h] > now - NWI_RECLY_REST_MS)) delete rest[h]; });
+  var resting = function (id) { return !!rest[short(id)]; };
   function read(folder, fast, verified) {
     var id = folder.getId();
     if (visited[id]) return;
-    var audio = nwiListAudio_(folder).filter(function (f) {
+    var all = nwiListAudio_(folder), audio = all.filter(function (f) {
       return f.file.getDateCreated().getTime() > after && !/^NW Inbox processed:/.test(f.file.getDescription() || '');
     });
     if (audio.length && !verified && !nwiVoiceWithin_(folder, root)) return;
     visited[id] = true;
+    if (all.length && !audio.length) rest[short(id)] = now; else delete rest[short(id)];
     if (audio.some(function (f) { return !state['NWI_CLOUD_'+f.id]; })) again.push(id);
     audio.forEach(function (f) { f.keepInPlace = true; f.fast = fast; out.push(f); });
   }
   function visit(id, fast) {
     try {
       var folder = DriveApp.getFolderById(id);
-      if (!visited[id] && nwiVoiceWithin_(folder, root)) read(folder, fast, true);
+      if (visited[id]) return;
+      if (nwiVoiceWithin_(folder, root)) read(folder, fast, true); else rest['!' + short(id)] = now;
     } catch (e) { /* an optional hint never supersedes the ordinary scan */ }
   }
   // First revisit an unfinished group even when the recursive cursor has moved past it.
@@ -255,7 +301,9 @@ function nwiListReclyAudio_() {
     var groups = nwiSortQueueRead_();
     Object.keys(groups).filter(function (k) {
       return nwiRecKey_(k) && groups[k] && !groups[k].conflict &&
-        (!groups[k].hold || /parts queued|metadata has not arrived|recording not finalized|audio count/.test(groups[k].hold));
+        (!groups[k].hold || /parts queued|metadata has not arrived|recording not finalized|audio count/.test(groups[k].hold)) &&
+        // An older one is looked at in the run before the sorter checks it again (nextCheck, once an hour).
+        (!groups[k].hold || nwiRecBegan_(k) > now - NWI_RECLY_OPEN_MS || !(groups[k].nextCheck > now + 16 * 60000));
     }).sort().reverse().slice(0,3).forEach(function (k) {
       if (Date.now() >= extra) return;
       try {
@@ -283,13 +331,29 @@ function nwiListReclyAudio_() {
         }
       }
     });
-    recent.sort(function (a,b) { return b.name.localeCompare(a.name); }).slice(0,20).forEach(function (x) {
+    recent.sort(function (a,b) { return b.name.localeCompare(a.name); }).filter(function (x) {
+      return !resting(x.id) || nwiRecBegan_(x.name) > now - NWI_RECLY_OPEN_MS;
+    }).slice(0,20).forEach(function (x) {
       if (Date.now() < extra) visit(x.id,true);
     });
   } catch (e) { nwiLog_('Recly','','','','recent folder scan skipped. Normal scan continues.'); }
   for (var j=0; j<6 && queue.length && Date.now()<extra; j++) visit(queue.shift(),false);
+  if (!(Number(nwiProp_('RECLY_LOOK_AT')) > now - NWI_RECLY_LOOK_MS)) {
+    try {
+      var found = [], since = new Date(Math.max(after, now - NWI_RECLY_LOOK_DAYS * 86400000)).toISOString(), lookEnd = Math.min(end, Date.now() + 15000);
+      var files = DriveApp.searchFiles("trashed = false and mimeType contains 'audio/' and modifiedDate > '" + since + "'");
+      while (files.hasNext() && found.length < 12 && Date.now() < lookEnd) {
+        var a = files.next();
+        if (state['NWI_CLOUD_'+a.getId()] || /^NW Inbox processed:/.test(a.getDescription() || '') || a.getDateCreated().getTime() <= after) continue;
+        var up = a.getParents(), pid = up.hasNext() ? up.next().getId() : '';
+        if (pid && !visited[pid] && !rest['!' + short(pid)] && found.indexOf(pid) < 0) found.push(pid);
+      }
+      found.forEach(function (id) { if (Date.now() < lookEnd) visit(id,true); });
+      nwiSet_('RECLY_LOOK_AT', String(now));
+    } catch (e) { nwiLog_('Recly','','','','the hourly search was skipped. New recordings and the slow walk still work.'); }
+  }
   // Dec 22, 2026: the walk through every folder is for a recording that reaches Drive days late. It ran 45 s in each 15-minute run and
-  // used most of the project's 90 minutes a day, so now one stretch of it runs an hour. New recordings are found above, every run.
+  // used most of the project's 90 minutes a day. Since Dec 24 one stretch of it runs every 6 hours. New recordings are found above.
   var limit = Math.max(30, out.length + 10), scanned = 0, walk = !(Number(nwiProp_('RECLY_WALK_AT')) > now - NWI_RECLY_WALK_MS);
   while (walk && pending.length && scanned++ < 100 && out.length < limit && Date.now() < end) {
     var next = pending.shift(), folder;
@@ -304,6 +368,11 @@ function nwiListReclyAudio_() {
   var value = JSON.stringify({root:root,after:after,ids:queue});
   if (value.length <= 8000 && value !== nwiProp_(key)) nwiSet_(key,value);
   if (walk) { nwiSaveReclyQueue_(pending); nwiSet_('RECLY_WALK_AT', String(now)); }
+  var keepRest = JSON.stringify(rest);
+  if (keepRest !== restSaved) {
+    if (keepRest.length > 8000) { var newest = {}; Object.keys(rest).sort(function (a,b) { return rest[b]-rest[a]; }).slice(0,250).forEach(function (h) { newest[h] = rest[h]; }); keepRest = JSON.stringify(newest); }
+    nwiSet_(restKey, keepRest);
+  }
   return out;
 }
 function nwiVoiceWithin_(folder, root) {

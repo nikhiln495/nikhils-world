@@ -256,14 +256,68 @@ function nwiTz_(at) {
 // Seconds the voice runs used today (Script Property NWI_VOICE_SECONDS = { day, seconds }), so the consolidator's daily budget counts the
 // whole project's trigger time, not only its own (Nov 30, 2026).
 function nwiAddVoiceSeconds_(seconds) {
-  var day = Utilities.formatDate(new Date(), nwiTz_(), 'yyyy-MM-dd'), used = nwiJson_('NWI_VOICE_SECONDS', {});
+  var now = new Date(), day = Utilities.formatDate(now, nwiTz_(), 'yyyy-MM-dd'), hour = Utilities.formatDate(now, nwiTz_(), 'HH'), used = nwiJson_('NWI_VOICE_SECONDS', {});
   if (used.day !== day) used = { day: day, seconds: 0 };
+  if (used.hour !== hour) { used.hour = hour; used.inHour = 0; }
   used.seconds = Math.round((Number(used.seconds) + seconds) * 10) / 10;
+  used.inHour = Math.round((Number(used.inHour) + seconds) * 10) / 10;
   nwiSet_('NWI_VOICE_SECONDS', JSON.stringify(used));
 }
 function nwiVoiceSecondsToday_() {
   var used = nwiJson_('NWI_VOICE_SECONDS', {});
   return used.day === Utilities.formatDate(new Date(), nwiTz_(), 'yyyy-MM-dd') ? Number(used.seconds) || 0 : 0;
+}
+// ── The day's run time, shared out by the hour (Dec 24, 2026) ──
+// CONSOLIDATE_BUDGET_MINUTES is for the voice runs and the consolidator together. On Dec 23 it was used up at 12:20 PM, so for the rest of
+// the day nothing he wrote was read and the handoff Doc stood still. Now every hour still to come keeps its own part, which nothing
+// before it may use: NWI_KEEP_NEW_S for the consolidator (new Brain Dump lines, app entries, the handoff Doc) and NWI_KEEP_VOICE_S for
+// one short voice run. The time over that is spare, and it is shared out evenly over the hours left: the consolidator's older things
+// get one share in a run, the voice runs at most NWI_VOICE_SHARES shares in an hour. What an hour leaves goes to the hours after it.
+var NWI_KEEP_NEW_S = 60, NWI_KEEP_VOICE_S = 45, NWI_VOICE_SHARES = 3;
+var NWI_VOICE_MIN_S = 20;          // under this a voice run waits, but one short run an hour always goes ahead
+var NWI_LIGHT_EVERY_MS = 55 * 60000;
+// Seconds the hours after this one keep. runs: how many consolidator runs are still to come today (this hour's too, when it has not run).
+function nwiKept_(laterHours, runs) { return runs * NWI_KEEP_NEW_S + laterHours * NWI_KEEP_VOICE_S; }
+// When less is left than every hour's part (the time was used before this was installed, or a run went far past its end), each part gets
+// smaller by the same share, so the last hour still has one. 1 when there is enough.
+function nwiPartSize_(left, hours) { return Math.max(0, Math.min(1, left / Math.max(1, nwiKept_(hours, hours)))); }
+// How long this voice run may go on, in seconds. light: its time is used, so only one short run an hour goes ahead, this long.
+function nwiVoiceRoom_(now) {
+  var tz = nwiTz_(now), day = Utilities.formatDate(now, tz, 'yyyy-MM-dd'), hour = Utilities.formatDate(now, tz, 'HH'), later = 23 - Number(hour);
+  var c = nwiJson_('CONSOLIDATE_USED', {}), v = nwiJson_('NWI_VOICE_SECONDS', {}), voice = v.day === day ? Number(v.seconds) || 0 : 0;
+  var left = Number(nwcCfg_('CONSOLIDATE_BUDGET_MINUTES')) * 60 - (c.day === day ? Number(c.seconds) || 0 : 0) - voice;
+  var spare = left - nwiKept_(later, later + (nwiProp_('CONSOLIDATE_RAN') === day + ' ' + hour ? 0 : 1));
+  var hourly = NWI_KEEP_VOICE_S + NWI_VOICE_SHARES * Math.max(0, spare) / (later + 1), usedNow = v.day === day && v.hour === hour ? Number(v.inHour) || 0 : 0;
+  var room = Math.min(spare, hourly - usedNow);
+  return room >= NWI_VOICE_MIN_S ? { s: room, light: false } : { s: NWI_KEEP_VOICE_S * nwiPartSize_(left, later + 1), light: true };
+}
+// Dec 24, 2026: the consolidator's hourly run that found a voice run going leaves a note (NWI_CONS_WAITS). The voice run calls this when it
+// is through and has let the lock go: that run gets its turn now, in the time this execution has left of Google's 6 minutes. When that is
+// under NWI_TURN_MIN_MS, the next voice run does it.
+var NWI_CONS_WAITS = 'CONSOLIDATE_WAITS', NWI_TURN_MIN_MS = 90000, NWI_EXEC_MS = 330000;
+function nwiConsolidatorTurn_(runStart) {
+  if (!Number(PropertiesService.getScriptProperties().getProperty(NWI_CONS_WAITS))) return false;
+  var left = NWI_EXEC_MS - (Date.now() - runStart);
+  if (left < NWI_TURN_MIN_MS) return false;
+  NWI_DEADLINE = 0;
+  nwcRun_(true, left - 40000); // a step can go a little past its end
+  return true;
+}
+// Seconds each step of the voice runs took, one line an hour in the NW Inbox log ("voice runs"). steps: { name: ms }.
+function nwiVoiceSteps_(steps, ms) {
+  var now = new Date(), hour = nwiFmt_(now, 'yyyy-MM-dd HH'), kept = nwiJson_('NWI_VOICE_STEPS', null);
+  if (kept && kept.hour !== hour) {
+    nwiLog_('voice runs', kept.all / 60, '', '', 'time: ' + kept.label + ', ' + kept.runs + ' run' + (kept.runs === 1 ? '' : 's') + ', ' + Math.round(kept.all) + ' s (' + nwiStepText_(kept.s) + ')');
+    kept = null;
+  }
+  if (!kept) kept = { hour: hour, label: nwiFmt_(now, 'MMM d, h a'), runs: 0, all: 0, s: {} };
+  kept.runs++; kept.all = Math.round((kept.all + ms / 1000) * 10) / 10;
+  Object.keys(steps).forEach(function (k) { kept.s[k] = Math.round(((kept.s[k] || 0) + steps[k] / 1000) * 10) / 10; });
+  nwiSet_('NWI_VOICE_STEPS', JSON.stringify(kept));
+}
+// "Drive 208, Older Brain Dump days 79, App entries 8": seconds, the longest first, steps under a second left out.
+function nwiStepText_(secs) {
+  return Object.keys(secs).filter(function (k) { return secs[k] >= 1; }).sort(function (a, b) { return secs[b] - secs[a]; }).map(function (k) { return k + ' ' + Math.round(secs[k]); }).join(', ') || 'each step under 1 s';
 }
 function nwiFmt_(date, pattern) { return Utilities.formatDate(date, nwiTz_(date), pattern); }
 function nwiToken_() { return ScriptApp.getOAuthToken(); }

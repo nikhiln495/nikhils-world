@@ -472,10 +472,17 @@ function nwiBdsAppLook_(key, c) {
 // project; and next month's doc is made a day and a half before the month starts (so a device in a time zone ahead of his finds
 // it). New docs go in the folder of the newest Brain Dump. Text already written is never moved. Returns the names made.
 var NWI_BD_PART_CHARS = 400000;
+var NWI_BD_DOCS_MS = 55 * 60000;
 function nwiBdEnsureDocs_() {
   var made = [];
   if (String(nwiProp_('BD_NEW_DOCS') || 'true') === 'false') return made;
-  var now = new Date(), limit = Number(nwiProp_('BD_PART_CHARS')) || NWI_BD_PART_CHARS;
+  var now = new Date(), limit = Number(nwiProp_('BD_PART_CHARS')) || NWI_BD_PART_CHARS, month = nwiFmt_(now, 'yyyy_MM');
+  // Dec 24, 2026: finding the month's parts by name took 1.9 s in every run. Once it knows the newest part, it only looks at that one's
+  // size (read again when the doc changed), and at the names again after an hour or when the part is full.
+  var known = nwiJson_('BD_DOCS_SEEN', {}) || {};
+  if (known.month === month && known.id && now.getTime() - known.at < NWI_BD_DOCS_MS) {
+    try { var f0 = DriveApp.getFileById(known.id); if (!f0.isTrashed() && nwiBdSize_(f0) < limit) return made; } catch (e) { /* looked up by name below */ }
+  }
   var parts = nwiBrainDumpParts_(now), folder = nwiBdFolder_(now, parts);
   var make = function (name) {
     var f = DriveApp.getFileById(DocumentApp.create(name).getId());
@@ -488,6 +495,7 @@ function nwiBdEnsureDocs_() {
   else {
     var last = parts[parts.length - 1], size = nwiBdSize_(last.file);
     if (size >= limit) make(nwiBdBase_(now) + ' part ' + (last.part + 1));
+    else nwiSet_('BD_DOCS_SEEN', JSON.stringify({ month: month, id: last.file.getId(), at: now.getTime() }));
   }
   var ahead = new Date(now.getTime() + 36 * 3600000);
   if (nwiFmt_(ahead, 'yyyy_MM') !== nwiFmt_(now, 'yyyy_MM') && !nwiBrainDumpParts_(ahead).length) make(nwiBdBase_(ahead));

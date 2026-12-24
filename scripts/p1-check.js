@@ -22,6 +22,11 @@ const BLOCK = [
 ];
 const isBlocked = (url) => !FONTS.test(url) && BLOCK.some(re => re.test(url));
 
+// Written under another name and then renamed, so another test file running at the same time never reads half a file.
+function cdnStore(file, data) {
+  const tmp = `${file}.${process.pid}.${crypto.randomBytes(4).toString('hex')}.tmp`;
+  fs.writeFileSync(tmp, data); fs.renameSync(tmp, file);
+}
 // Answers a GET to unpkg.com or Google Fonts from the disk cache (fetched once through the proxy).
 async function cdnFulfill(route) {
   const url = route.request().url();
@@ -36,7 +41,7 @@ async function cdnFulfill(route) {
       if (resp.status() === 200) {
         const body = await resp.body();
         const headers = { 'content-type': resp.headers()['content-type'] || 'application/javascript', 'access-control-allow-origin': '*' };
-        fs.writeFileSync(f, body); fs.writeFileSync(f + '.json', JSON.stringify({ headers }));
+        cdnStore(f + '.json', JSON.stringify({ headers })); cdnStore(f, body); // the headers first: a file that is there has them
         return route.fulfill({ status: 200, headers, body });
       }
     } catch (_) {}
