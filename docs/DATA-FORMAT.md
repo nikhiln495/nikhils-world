@@ -835,6 +835,9 @@ entries. The additional sources below use the same private `Log` and `State` she
 | `fireflies` | Optional. `CONSOLIDATE_FIREFLIES_SPEAKER` selects an exact speaker in newly saved transcripts in the configured folder. `ff:start` records the configuration and start time. `ff:doc:<id>` records the meeting time, hashes and next group. `ff:done:<id>` marks completion. The reader verifies ownership, folder, transcript content and attribution. It skips older meetings and changed transcripts. |
 | `sheet` | Optional. `CONSOLIDATE_SHEET_INPUTS` selects up to five `{id, tab, column}` inputs in private, solely owned spreadsheets. Each column starts with a silent baseline of its last 250 rows. `sheet:<column hash>:<tab ID>` tracks the scan window, unfinished work and text hashes. Only literal text in the selected column qualifies. Formulas and neighboring cells are excluded. Identical text already seen in the column is skipped. |
 
+**Whose words (Dec 24, 2026).** When he quotes someone, an entry made of that person's words has `consolidator.saidBy` (the name as he says it), and
+the person is in `who`; his own comment is its own entry. A Brain Dump note line then reads `Pat's words: "…"`.
+
 Private plans may carry `u.appOrigin`, `u.voiceOrigin`, `u.ffOrigin` or `u.sheetOrigin` to recheck the source on replay.
 Fireflies transcript and personal spreadsheet URLs stay out of app entries. A qualifying quote can appear in the
 app. Keep work, private and confidential material out of personal inputs.
@@ -964,6 +967,34 @@ and nothing is written here by the app). `from`: `flow`, `what-now`, `ledger`, `
 `{ type: "flow", practiceId }` (Open returns to the guided flow; its draft resumes at the step), `{ type: "practice" }`
 (Practice, Today) or `{ type: "quick", id }` (opens that quick panel). One card only; Hide and Done set `card` to null. How
 often Open was tapped is counted on the device only (`__nw_return_opens`) and shown on the System tab.
+
+## The brief (brief:today, brief:answers)
+
+Since Dec 24, 2026. The consolidator writes `brief:today` (one small doc, made again from the Ledger on every run, so no backup is kept of it);
+the app only reads it. The app writes `brief:answers`; the consolidator carries the answers out on its next run.
+
+`brief:today` = `{ day, tz, at, u, device, lines, marked, maybe, first? }`
+
+- `lines` (at most 12, the most urgent first): `{ k, id, t, when?, first?, mins?, tip?, see?, old?, url?, row?, work?, taps?, n? }`. `k` is `Do`,
+  `Answer`, `Read`, `Ready to send`, `New rule`, `Probably done?` (`id` `maybe`) or `Marked done since yesterday` (`id` `marked`). `id` is
+  `row:<tag>` for a Ledger row, `drafts:…`, or the log's `Item_Id`. `when` is in words ("3:00 PM", "today", "was for Mon, Dec 21"). `first` is the
+  first physical step, `tip` the suggested answer, `see: 1` says the link or number is only in the Ledger (row `row`), `old` is the days it has
+  been there with nothing changed (from 3).
+- `marked`: what was marked done since the start of yesterday, `{ id, t, at: "YYYY-MM-DD HH:mm", n, s?, q?, never?, work?, tag? }`. `n` steps, `s` the
+  step, `q` his words, `never: 1` it was no task before.
+- `maybe`: "Probably done?", `{ id, t, q }`.
+- `first`: `[{ at, id }]`, only when he said something about wanting to die or hurting himself: the time and nothing else. The app shows the card
+  with people to call. The words are in no doc here.
+- **Work has no names here** (anyone can read this database): `{ t: "a work task (Ledger row N)", work: 1 }`. The app shows the name from its own
+  device copy of the Ledger, found by the row's tag (`nwbTag` in the app = `nwcKeyTag_` in the script: a hash of task, step and action).
+
+`brief:answers` = `{ entries: [{ id, at, item, answer, value?, u, device, deleted?, applied?, result? }] }`, merged by `id` like the practice
+entries. `item` is a line's `id`, a `marked` or `maybe` id, `first:<id>` (seen) or `run` ("Check everything now"). `answer`: `yes`, `no`, `undo`,
+`drop`, `time` (with `value` `YYYY-MM-DD HH:mm`), `seen` or `now`. The consolidator sets `applied` and `result` (in words). Undo before that sets
+`deleted: true`; after that it is a new answer `undo` for `tap:<answer id>`. Answers carried out more than two weeks ago are taken off.
+
+On this device only: `__nw_brief_hidden` (the day he hid it for), `__nw_care` (times he typed such words here, never the words),
+`__nw_care_seen`, `__nw_care_small`, `__nw_care_person` (`{ name, phone }`).
 
 ## Feedback for the app (feedback:app)
 

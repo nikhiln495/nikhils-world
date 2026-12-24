@@ -117,7 +117,7 @@ The app opens and saves without internet (`sw.js`, registered at the end of `ind
    file format: **`docs/DATA-FORMAT.md`**. Read it before touching the storage layer or reading the data
    from outside the app. The Drive backup that runs on its own is `tools/drive-backup.gs`
    (setup: `docs/DRIVE-AUTO-BACKUP.md`); its merge must keep matching `getAll`. After each confirmed backup it also rewrites `nikhil-world-digest.txt` (the last 14 days as plain text, one file that keeps its ID, for other assistants to read from Drive); a digest problem never fails or undoes a backup. A separate Apps Script project, "NW Inbox" (voice memos to text, Fireflies to Drive), lives in `tools/inbox/` (setup: `docs/INBOX-SETUP.md`). Since Nov 27, 2026 its `Sort.gs` also files what a voice memo says (joys, predictions and outcomes, Went wrong, practice reps) into `appdata` the way the app does, by the outside-writer rules in `docs/DATA-FORMAT.md`; entries it writes carry `source: "voice"` and `device: "NW Inbox (voice memo)"`.
-   Since Nov 29, 2026 its `Consolidate.gs` reads the Brain Dump, Gmail and Drive (its first pass is paused since Dec 24, 2026) once an hour and files tasks into the Ledger and wins, predictions and outcomes into `appdata` (`device: "NW Consolidator"`; never work items), with a dry run on until he turns it off; shapes in `docs/DATA-FORMAT.md`, setup in `docs/INBOX-SETUP.md`.
+   Since Nov 29, 2026 its `Consolidate.gs` reads the Brain Dump, Gmail and Drive (its first pass is paused since Dec 24, 2026) once an hour and files tasks into the Ledger and wins, predictions and outcomes into `appdata` (`device: "NW Consolidator"`; never work items), marks what he finished done (also things that were never a task; since Dec 24, 2026), and writes the brief and the handoff Doc, with a dry run on until he turns it off; shapes in `docs/DATA-FORMAT.md`, setup in `docs/INBOX-SETUP.md`.
 
 ## No secrets
 
@@ -193,4 +193,9 @@ Every entry the app records can be edited later, including the date and time it 
 - **Today's three** (`practice:three:<YYYY_MM>`, `practice:three-start`; shape in `docs/DATA-FORMAT.md`). Every other tab that
   adds to the one-line context for Claude does it through `pContextLine`, which now includes the three (a Ledger step is not
   named there, because that line is saved with the answer).
+- **The brief** (`brief:today`, `brief:answers`; Dec 24, 2026; shapes in `docs/DATA-FORMAT.md`). The consolidator writes `brief:today`; the app only
+  reads it and saves each tap as an entry in `brief:answers`. Work names never go into either: the app takes them from its device copy of the
+  Ledger by the row's tag (`nwbTag` = `nwcKeyTag_`). The card with people to call (`NwCareCard`) shows by itself over every screen, with a date and time
+  and numbers, never his words, and the person to call stays on the device. Its word lists are the same as `nwiCare_` in `tools/inbox/Code.gs`
+  (`scripts/dec24-app-test.js` compares them): change both.
 - **`Completed_At` is written as `YYYY-MM-DD HH:mm` in local time** (`nwLedgerStamp`), the Ledger's own format.

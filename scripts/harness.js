@@ -47,6 +47,10 @@
 // 33. dec24-runtime-test.js — Dec 24 build (NW Inbox): whole days on a clock that moves by what each Google call took in the live script:
 //     every hourly run goes ahead within the day's 80 minutes, also with a long recording; the voice check opens only what it needs;
 //     Drive's first pass is paused; unseen Brain Dump lines are kept between runs; fewer sheet reads; the seconds of every step in the log.
+// 34. dec24-done-test.js — Dec 24 build (NW Inbox): "cleaned the shed" closes the whole task, a named step only that step, important things need
+//     plain words, proof or a yes; finished things that were never a task; taking it back; private things; his rules; the brief and the handoff.
+// 35. dec24-app-test.js — Dec 24 build (app): the brief on the first screen, its taps with undo, work names from this device only, a run asked
+//     for, offline, and the card with people to call (never his words).
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
 //                             in the Brain Dump are not written twice, the app writes to the newest part ("… part 2"), the waiting words
 // 20. babel-split-test.js — no Babel script past 500,000 characters; the second Practice part has no object-rest pattern
@@ -125,6 +129,8 @@ const steps = [
   ['prediction replay, existing entries and voice', ['pred-integration-test.js']],
   ['prediction audit and corrections', ['pred-audit-test.js']],
   ['Dec 24 build: whole days on a realistic clock, the day\'s run time shared by the hour (NW Inbox)', ['dec24-runtime-test.js']],
+  ['Dec 24 build: finished things marked done from his words, taking it back, private things, the brief (NW Inbox)', ['dec24-done-test.js']],
+  ['Dec 24 build: the brief in the app, its taps, people to call', ['dec24-app-test.js']],
 ];
 const html = fs.readFileSync(path.join(dir, '..', 'index.html'), 'utf8');
 const direct = (html.match(/api\.anthropic\.com/g) || []).length;
@@ -132,7 +138,8 @@ const direct = (html.match(/api\.anthropic\.com/g) || []).length;
 const forced = (html.match(/(tool_choice|toolChoice)\s*:\s*\{\s*type\s*:\s*['"](tool|any)['"]/g) || []).length;
 
 // The files that take a minute or more, slowest first (seconds in CI). They start first, so none of them is left running alone at the end.
-const SLOW = {};
+const SLOW = { 'v3-test.js': 987, 'v5-test.js': 568, 'storage-test.js': 523, 'p1-test.js': 521, 'v4a-test.js': 427, 'notes-test.js': 386, 'review-fixes-test.js': 249, 'wake-log-test.js': 219,
+  'part2-test.js': 171, 'backup-test.js': 153, 'edit-entries-test.js': 143, 'sw-test.js': 136, 'dec22-app-test.js': 89, 'v6-test.js': 88, 'pred-dump-test.js': 88, 'v7-test.js': 84, 'delete-test.js': 74, 'dec24-app-test.js': 70, 'phase0-test.js': 61 };
 
 const only = process.argv.slice(2);
 const picked = steps.filter(([, args]) => !only.length || only.some(w => args[0].includes(w)));

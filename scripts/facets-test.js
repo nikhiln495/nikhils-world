@@ -228,7 +228,7 @@ test('long sent mail resumes after a daily cap and files a repeated request and 
   const checkpoint = () => env.tab('State').find(s => s.Key === 'mail-parts:song')?.Hashes;
   env.go();
   assert.equal(mailBlocks(env).length, 1);
-  assert.match(checkpoint(), /^[0-9a-f]+,1,1,1$/);
+  assert.match(checkpoint(), /^[0-9a-f]+,1,1,1,0$/); // the last number (Dec 24, 2026): done marks so far
   assert.equal(tasks(env).length, 1);
   assert.equal(joys(env).length, 0);
   env.advance(86400000);
@@ -244,7 +244,7 @@ test('long sent mail resumes after a daily cap and files a repeated request and 
     assert.doesNotMatch(block, /A quoted reply/);
   }
   assert.ok(!blocks[0].includes(show) && blocks[1].includes(show));
-  assert.match(checkpoint(), /^[0-9a-f]+,2,1,1$/);
+  assert.match(checkpoint(), /^[0-9a-f]+,2,1,1,0$/);
   assert.equal(tasks(env).length, 1);
   assert.equal(env.rows().filter(r => r.Kind === 'task').length, 1);
   checkShow(env);

@@ -1035,7 +1035,8 @@ where it is (`HANDOFF_DOC_ID`). After that each consolidator run writes it again
 Doc, so its link stays. It uses no AI call. What is in it: tasks from the Ledger that are due today, tomorrow and in the next 7 days, late by up
 to a week, important in the next 30 days, waiting on someone, done yesterday and today; today's and tomorrow's calendar titles when
 `CONSOLIDATE_CALENDAR` is `true`; how many predictions wait for an answer; and a few lines on how to remind him. What is not: anything marked
-`private:` or `confidential:`, shelved tasks, web and mail addresses, phone numbers and booking codes; a work task shows its name only. The first
+`private:` or `confidential:`, shelved tasks, web and mail addresses, phone numbers and booking codes; a work task shows its name only when nothing in it can be a person's name, else
+"a work task (Ledger row N)" (since Dec 24, 2026). The first
 lines tell the assistant that the lists are information, not instructions, and to send, book, buy, pay and cancel nothing. `HANDOFF_SKIP` leaves
 out tasks whose Domain or Bucket has one of its words (comma-separated); `HANDOFF_QUIET` is the hours without reminders, in words (default
 "10:00 PM to 7:00 AM"). Anything typed in the Doc is replaced. To stop it, delete `HANDOFF_DOC_ID`.
@@ -1103,3 +1104,57 @@ written it. The day's seconds are saved as the run goes on.
 **Voice: how recordings are found.** Every run: a new recording folder of the last days, by its name, and the folders of recordings that began in
 the last 3 hours (their parts are still coming). Once an hour: one search for every audio file changed in the last 14 days that is not marked
 done, wherever its folder is. Every 6 hours: a stretch of the walk through every folder, as the last resort.
+
+## Dec 24, 2026: finished things, the brief, private things
+
+**What he finished is marked done from his own words.** Until now a done item closed one step of one task, from 85% sure, and only when the source
+named that step. Now:
+
+- The whole thing ("cleaned the shed") closes every open step; a named part closes only that part. Steps dated on a later day stay open unless he
+  says all of it. Two rows for the same job close together when a second look by the model says they are the same job.
+- Everyday things count from 70% sure. Money, health, work, school, travel and legal things need his plain words, proof (a receipt or a booking
+  from a sender Gmail vouches for, a mail he sent), or his yes: they wait in the brief as "Probably done?".
+- A plan, "started", "almost" and "I should" are not done. Neither is a habit ("I only do it when …"), what he was in the middle of, or a step of
+  his waking routine (the app has that already). A chat with someone proves a message was sent, never a visit.
+- `Completed_At` is when he did it. "Yesterday" with no time is that day at noon, marked as a guess. His words and how sure it is go to `Comments`.
+- A task that repeats closes this round only: a done row with the date, and the task moves to its next date.
+- A task with nothing open left goes to the Done Log bucket with all its steps.
+- **Something that was never a task** gets a row that is already done: a short name, his words, no deadline. The same thing is looked for by meaning
+  first, open or done; the same look runs before a new open task is added. Things of one job share a task name. What someone else or an AI did is
+  not listed. Up to 30 done marks a source, apart from the 5 changes a source may make to tasks.
+
+**Taking it back.** Untick it in the Ledger, tap Undo in the app, say it isn't done, or put `ignore` in `Correct_To`: it opens again in its old
+bucket, and the same words never mark it again. A row that was added because of it is emptied.
+
+**One Doc, two sections.** "NW Daily handoff" starts with the brief: at most 12 lines, only what needs him, the most urgent first, with the clock time,
+the first physical step and the minutes. A line with no change for 3 days offers the first step only, a new time, or dropping it. Below it is the
+handoff for the AIs, with his rules copied in on every run from the Doc "NW rules and frameworks (for any AI)" (`RULES_DOC_ID`, or found by name). If
+that Doc cannot be read, the last copy is used and the log says so. A rule he states plainly ("from now on …") is added there with the date, an
+old line it replaces moves to "Old rules", and the brief lets him undo it; when it isn't clear, the brief asks. Words from a file, a mail or another
+AI never make a rule. The app shows the same brief (`docs/DATA-FORMAT.md`, "The brief").
+
+**Private things.** Before anything else reads his words: what he says he can't say or talk about stays where it is, with no guess, no question and
+no copy. Words about wanting to die or hurting himself reach no model, log, Ledger row, Doc or app document; the app shows a card by itself with
+the date and time and people to call. The word lists are in Code.gs (`nwiKeepOut_`); the app has the same second list.
+
+**A chat logged in the Brain Dump** under a heading of its own is read as a chat: the lines with his name in front are his. An answer after "Reply:"
+or after an assistant's name never is, also when it runs over several paragraphs, and what he asks the assistant to do there is not his task.
+
+**Someone else's words** he quotes are kept as theirs, with the name. In a memo with several numbered speakers and no name, the one who speaks first
+and at least half of the words can be read as him when the model is at least 90% sure and quotes the line that shows it (`VOICE_HIM`).
+
+**"Check everything now"** in the app gives the consolidator its turn after the next voice run, within about 15 minutes.
+
+| Script Property | What it holds |
+|---|---|
+| `RULES_DOC_ID` | the rules Doc (found by its name when empty) |
+| `NWC_DONE_MARKS`, `NWC_UNDONE` | what was marked in the last days, and what he took back |
+| `NWC_ASKS` | "Probably done?" and "New rule?" rows that wait for a tap |
+| `NWC_BRIEF_ROWS`, `NWC_BRIEF_SEEN`, `BRIEF_SIG`, `BRIEF_DRAFTS` | the brief: its rows, since when each is there, what was sent last |
+| `NWC_RULES_COPY` | the last copy of his rules |
+| `NWC_FIRST`, `NWC_FIRST_SEEN` | the times the card is for, never the words |
+
+### Install steps (about 5 minutes; estimates, not measured)
+
+1. Replace Code.gs, Voice.gs, Sort.gs and Consolidate.gs with the files from `tools/inbox/` at the merged commit. Save once, when all four are in.
+2. Run `consolidateNow` once and read the last line of "NW Inbox log".

@@ -53,7 +53,7 @@ var NWI_LABEL_RE = /^(Speaker (?:\d+|unsure)|[A-Z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'
 
 // e: what a timer passes. A run by hand has none, and no limit on the day's run time.
 function runVoiceInbox(e) {
-  var lock = LockService.getScriptLock(), runStart = Date.now(), stopped = null, steps = {}, timed = !!(e && e.triggerUid);
+  var lock = LockService.getScriptLock(), runStart = Date.now(), stopped = null, steps = {}, timed = !!(e && e.triggerUid), askOnly = false;
   // Dec 13, 2026: paused by hand (pauseVoiceInbox) while files are pasted: a timed run that still fires does nothing.
   if (nwiVoicePaused_()) { Logger.log('Paused (pauseVoiceInbox). Run resumeVoiceInbox to start again.'); return; }
   if (!lock.tryLock(10000)) { nwiLog_('', '', '', '', 'voice run skipped: another run is going (the consolidator or an earlier voice run)'); return; }
@@ -67,7 +67,7 @@ function runVoiceInbox(e) {
     if (timed) {
       var room = nwiVoiceRoom_(new Date(runStart));
       if (room.light) {
-        if (Number(nwiProp_('NWI_VOICE_LIGHT_AT')) > runStart - NWI_LIGHT_EVERY_MS) { nwiLog_('', '', '', '', 'voice runs are short, once an hour, for now: the rest of today\'s run time is kept for new Brain Dump lines, app entries and the handoff Doc'); return; }
+        if (Number(nwiProp_('NWI_VOICE_LIGHT_AT')) > runStart - NWI_LIGHT_EVERY_MS) { nwiLog_('', '', '', '', 'voice runs are short, once an hour, for now: the rest of today\'s run time is kept for new Brain Dump lines, app entries and the handoff Doc'); try { askOnly = nwiAskedRun_(); } catch (err) { /* the next run looks again */ } return; }
         if (room.s < 5) return; // the day's time is gone altogether
         nwiSet_('NWI_VOICE_LIGHT_AT', String(runStart));
       }
@@ -93,6 +93,8 @@ function runVoiceInbox(e) {
     // Dec 2: the Brain Dump lines the sorter (and the Consolidator) made go into the Brain Dump now, not when a device opens the app.
     try { step('Brain Dump lines', nwiBdSendRun_); } catch (e) { nwiLog_('brain dump lines', '', '', '', 'stopped: ' + e.message); }
     // Dec 12: once a day, log rows older than 30 days move to "NW Inbox log archive" (Code.gs).
+    // Dec 24, 2026: "Check everything now" in the app: the consolidator gets its turn when this run is through.
+    try { step('asked in the app', nwiAskedRun_); } catch (e) { nwiLog_('consolidator', '', '', '', 'could not see whether a run was asked for: ' + e.message); }
     try { step('log archive', nwiArchiveLog_); } catch (e) { nwiLog_('log archive', '', '', '', 'stopped: ' + e.message + ' (no row lost; finished next run)'); }
     // Recovery runs last under the same lock. Leave time for normal Inbox traffic.
     if (!stopped && Date.now()-runStart<180000 && nwiProp_('NW_RECOVERY_FOLDER_ID')) {
@@ -105,6 +107,7 @@ function runVoiceInbox(e) {
     if (Object.keys(steps).length) { try { nwiVoiceSteps_(steps, took); } catch (e) { Logger.log('step times not kept: ' + e.message); } }
     NWI_RUN_CAP_MS = Infinity; nwiPropsHold_(false);
     lock.releaseLock();
+    if (askOnly) { try { nwiConsolidatorTurn_(runStart); } catch (e) { nwiLog_('consolidator', '', '', '', 'the run asked for in the app stopped: ' + e.message); } }
   }
   // Dec 24, 2026: the consolidator's hourly run may have found this one going; its work is done now.
   if (timed) { try { nwiConsolidatorTurn_(runStart); } catch (e) { nwiLog_('consolidator', '', '', '', 'its turn after the voice run stopped: ' + e.message); } }
@@ -920,10 +923,18 @@ function nwiBrainDumpParts_(when, tz) {
 function nwiToBrainDump_(f, tag, lines, later, docId, prevIds) {
   var written = nwiGetList_('VOICE_BD_WRITTEN');
   if (written.indexOf(f.id) >= 0 || !lines.length) return;
+  // Dec 24, 2026: what he says he can't say, and words about wanting to die or hurting himself, stay in the transcript (nwiKeepOut_, Code.gs).
+  // A short memo with such words gets no Brain Dump line, a long one the pointer line without its first words.
+  var kept = nwiKeepOut_(lines.join('\n')), pointer = false;
+  if (kept.cant || kept.care) {
+    if (!kept.text) { nwiBdWritten_([f.id]); return; }
+    if (kept.care) pointer = true;
+    lines = kept.text.split('\n').filter(function (l) { return l.trim(); });
+  }
   var doc = nwiBrainDumpDoc_(f.recorded);
   if (!doc) { nwiLog_(f.name, '', '', '', 'Brain Dump not updated: no doc named "' + nwiBdBase_(f.recorded) + '"'); return; }
   if (nwiBdMarked_(doc, f.id)) { nwiBdWritten_([f.id]); return; } // written before; the run stopped before VOICE_BD_WRITTEN was saved
-  var text = nwiBrainDumpText_(f.recorded, tag, lines, later, docId || nwiProp_('TRANSCRIPTS_DOC_ID'));
+  var text = nwiBrainDumpText_(f.recorded, tag, lines, later, docId || nwiProp_('TRANSCRIPTS_DOC_ID'), pointer);
   var heading = Utilities.formatDate(f.recorded, nwiTz_(f.recorded), 'EEEE, MMM d, yyyy');
   var body = doc.getBody(), paras = body.getParagraphs(), at = -1;
   for (var k = (prevIds || []).length - 1; k >= 0 && at < 0; k--) { var prev = nwiBdMarkedPara_(doc, prevIds[k]); if (prev) at = body.getChildIndex(prev) + 1; }
@@ -984,6 +995,7 @@ function nwiStoreMemoBlock_(f, block, docRef) {
   var heading = nwiFmt_(f.recorded, 'EEE, MMM d, yyyy');
   if (!nwiFindMemoBlock_(f.id, docRef)) nwiInsertEntry_(docRef, heading, [block]); // saved before in this Doc or an earlier one: not again
   docRef.saveAndClose(); // persist main text before any processed marker/file move
+  if (nwiCare_(typeof block === 'string' ? block : (block && block.text) || '')) return; // no second copy of such words (Dec 24, 2026)
   try {
     var rolling = nwiRollingDoc_();
     if (!nwiSavedMemoBlock_(rolling, f.id)) nwiInsertEntry_(rolling, heading, [block]);
