@@ -53,7 +53,7 @@ var NWI_LABEL_RE = /^(Speaker (?:\d+|unsure)|[A-Z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'
 
 // e: what a timer passes. A run by hand has none, and no limit on the day's run time.
 function runVoiceInbox(e) {
-  var lock = LockService.getScriptLock(), runStart = Date.now(), stopped = null, steps = {}, timed = !!(e && e.triggerUid);
+  var lock = LockService.getScriptLock(), runStart = Date.now(), stopped = null, steps = {}, timed = !!(e && e.triggerUid), askOnly = false;
   // Dec 13, 2026: paused by hand (pauseVoiceInbox) while files are pasted: a timed run that still fires does nothing.
   if (nwiVoicePaused_()) { Logger.log('Paused (pauseVoiceInbox). Run resumeVoiceInbox to start again.'); return; }
   if (!lock.tryLock(10000)) { nwiLog_('', '', '', '', 'voice run skipped: another run is going (the consolidator or an earlier voice run)'); return; }
@@ -67,7 +67,7 @@ function runVoiceInbox(e) {
     if (timed) {
       var room = nwiVoiceRoom_(new Date(runStart));
       if (room.light) {
-        if (Number(nwiProp_('NWI_VOICE_LIGHT_AT')) > runStart - NWI_LIGHT_EVERY_MS) { nwiLog_('', '', '', '', 'voice runs are short, once an hour, for now: the rest of today\'s run time is kept for new Brain Dump lines, app entries and the handoff Doc'); return; }
+        if (Number(nwiProp_('NWI_VOICE_LIGHT_AT')) > runStart - NWI_LIGHT_EVERY_MS) { nwiLog_('', '', '', '', 'voice runs are short, once an hour, for now: the rest of today\'s run time is kept for new Brain Dump lines, app entries and the handoff Doc'); try { askOnly = nwiAskedRun_(); } catch (err) { /* the next run looks again */ } return; }
         if (room.s < 5) return; // the day's time is gone altogether
         nwiSet_('NWI_VOICE_LIGHT_AT', String(runStart));
       }
@@ -107,6 +107,7 @@ function runVoiceInbox(e) {
     if (Object.keys(steps).length) { try { nwiVoiceSteps_(steps, took); } catch (e) { Logger.log('step times not kept: ' + e.message); } }
     NWI_RUN_CAP_MS = Infinity; nwiPropsHold_(false);
     lock.releaseLock();
+    if (askOnly) { try { nwiConsolidatorTurn_(runStart); } catch (e) { nwiLog_('consolidator', '', '', '', 'the run asked for in the app stopped: ' + e.message); } }
   }
   // Dec 24, 2026: the consolidator's hourly run may have found this one going; its work is done now.
   if (timed) { try { nwiConsolidatorTurn_(runStart); } catch (e) { nwiLog_('consolidator', '', '', '', 'its turn after the voice run stopped: ' + e.message); } }

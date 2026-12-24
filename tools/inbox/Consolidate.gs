@@ -2634,6 +2634,7 @@ function nwcDoneWhen_(u, it) {
   return { at: base, stamp: nwcStamp_(base), guess: !!u.undated && nwcDay_(base) !== nwcDay_(now) };
 }
 function nwcDoneLine_(u, it, conf, guess) { // his words, and how sure it is
+  if (it.quote === NWC_TAP_WORDS) return 'Done in Nikhil\'s World, ' + nwiFmt_(u.when, 'MMM d, h:mm a');
   var words = nwcQuoteWords_(it.quote, 20);
   if (!u.own) words = words.replace(/\d[\d -]{5,}\d/g, '…');
   return 'From ' + u.from_label + ', ' + nwiFmt_(u.when, 'MMM d, h:mm a') + ': "' + words + '" (from consolidator, ' + Math.round(Math.min(1, conf) * 100) + '% sure it happened)' +
@@ -5831,22 +5832,25 @@ function nwcAnswers_() {
   list.sort(function (a, b) { return String(a.at) < String(b.at) ? -1 : 1; }).forEach(function (e) { if (last[e.item]) took[last[e.item].id] = 'a later answer counts'; last[e.item] = e; });
   Object.keys(last).forEach(function (item) {
     var e = last[item];
-    try { took[e.id] = nwcAnswer_(item, String(e.answer || ''), String(e.value || '')) || 'nothing to change'; } catch (x) { if (x.retry) throw x; NWC.notes.push('an answer from the app waits: ' + x.message); }
+    if (item === 'run') { if (Date.parse(e.at) <= (NWC.timing || Date.now()) + 1000) took[e.id] = 'checked'; return; } // "Check everything now": this is that run
+    try { took[e.id] = nwcAnswer_(item, String(e.answer || ''), String(e.value || ''), e) || 'nothing to change'; } catch (x) { if (x.retry) throw x; NWC.notes.push('an answer from the app waits: ' + x.message); }
   });
   nwcFsWrite_('brief:answers', null, function (v) {
     var n = 0, at = new Date().toISOString();
-    ((v && v.entries) || []).forEach(function (e) { if (e && took[e.id] && !e.applied) { e.applied = at; e.result = took[e.id]; e.u = Date.now(); n++; } });
+    v.entries.forEach(function (e) { if (e && took[e.id] && !e.applied) { e.applied = at; e.result = took[e.id]; e.u = Date.now(); n++; } });
+    // Answers carried out more than two weeks ago are taken off, so the document stays small.
+    if (n && v.entries.length > 100) v.entries = v.entries.filter(function (e) { return !e || !((e.applied || e.deleted) && Date.now() - (Date.parse(e.applied || e.at) || 0) > 14 * 86400000); });
     return n;
   });
 }
-function nwcAnswer_(item, answer, value) {
+function nwcAnswer_(item, answer, value, e) {
   if (item.indexOf('first:') === 0) {
     var id = item.slice(6);
     nwiSetBigJson_('NWC_FIRST', nwcFirst_().filter(function (x) { return x.id !== id; }));
     nwiSetBigJson_('NWC_FIRST_SEEN', nwiBigJson_('NWC_FIRST_SEEN', []).filter(function (x) { return x !== id; }).concat([id]).slice(-50));
     return 'seen';
   }
-  if (item.indexOf('row:') === 0) return nwcAnswerRow_(item.slice(4), answer, value);
+  if (item.indexOf('row:') === 0) return nwcAnswerRow_(item.slice(4), answer, value, e || {});
   var ask = nwcAsks_().filter(function (a) { return a.i === item; })[0], mark = nwcMarks_().filter(function (m) { return m.i === item; })[0];
   var r = NWC.logRows.filter(function (x) { return x.Item_Id === item && x.Status !== 'stale'; })[0];
   if (!r) return 'not found in the log';
@@ -5857,22 +5861,39 @@ function nwcAnswer_(item, answer, value) {
   if (ask) nwcAsksSave_(nwcAsks_().filter(function (a) { return a.i !== item; }));
   return answer === 'yes' ? (to === 'rule' ? 'added to your rules' : 'marked done') : answer === 'undo' ? 'undone' : 'left open';
 }
-// A Ledger row the brief offered: a new time, dropped, or done. The row is found by its tag, and only a row the last brief had.
-function nwcAnswerRow_(tag, answer, value) {
-  if (nwiJson_('NWC_BRIEF_ROWS', []).indexOf(tag) < 0) return 'not in the brief any more';
+// A Ledger row the brief offered: a new time, dropped, or done. The row is found by its tag, and only one a brief of the last weeks had
+// (he may have tapped with no internet, on a brief that has changed since).
+function nwcAnswerRow_(tag, answer, value, e) {
+  if (nwiJson_('NWC_BRIEF_ROWS', []).indexOf(tag) < 0 && !nwiBigJson_('NWC_BRIEF_SEEN', {})[tag]) return 'not in the brief any more';
   var L = nwcLedgerNow_(), r = L.rows.filter(function (x) { return nwcKeyTag_(nwcRowKey_(L, x)) === tag; })[0], cells = [], say = '';
   if (!r) return 'that step is not in the Ledger any more';
   if (nwcIsDone_(r)) return 'already done';
+  if (answer === 'yes') return nwcTapDone_(L, r, e);
   if (answer === 'time' && /^\d{4}-\d\d-\d\d(?: \d\d:\d\d)?$/.test(value)) { cells = [{ col: 'Deadline', row: r.row, value: value }]; say = 'moved to ' + nwcHandoffLabel_(value.slice(0, 10)) + (value.length > 10 ? ', ' + nwcHandoffClock_(value.slice(11)) : ''); }
-  else if (answer === 'drop') { var gone = nwcBucketList_(L).dropped; if (!gone) return 'the Ledger has no bucket for dropped tasks'; cells = [{ col: 'Bucket', row: r.row, value: gone }]; say = 'dropped (Bucket "' + gone + '")'; }
-  else if (answer === 'yes') {
-    var stamp = nwcStamp_(new Date()), log = nwcBucketList_(L).done, t = nwcTaskOf_(L, r);
-    cells = [{ col: 'Done', row: r.row, value: true }, { col: 'Completed_At', row: r.row, value: stamp }]; say = 'marked done';
-    if (log && t.rows.length === 1) t.all.forEach(function (x) { if (x.Bucket !== log) cells.push({ col: 'Bucket', row: x.row, value: log }); });
+  else if (answer === 'drop') { // the line stands for the task, so all its open steps go; nothing is deleted
+    var gone = nwcBucketList_(L).dropped, open = nwcTaskOf_(L, r).rows;
+    if (!gone) return 'the Ledger has no bucket for dropped tasks';
+    cells = open.map(function (x) { return { col: 'Bucket', row: x.row, value: gone }; }); say = 'dropped (' + (open.length > 1 ? open.length + ' steps, ' : '') + 'Bucket "' + gone + '")';
   }
   if (!cells.length) return '';
   if (nwcSetCells_(L, cells) < 0) { NWC.ledger = null; throw new Error('the Ledger changed; tried again next run'); }
   return say;
+}
+// His "Done" on a line of the brief takes the same path as a finished thing he wrote: a repeating task closes this round only, Completed_At
+// is when he tapped, and it has a row in the log, so it can be undone.
+var NWC_TAP_WORDS = 'Done, tapped in the brief';
+function nwcTapDone_(L, r, e) {
+  var id = 'tap:' + e.id, t = Date.parse(e.at), at = new Date(t > 0 && t < Date.now() ? t : Date.now());
+  if (NWC.ids[id]) return 'marked done';
+  var u = { label: "Nikhil's World", from_label: 'the brief', srcKey: 'app', link: '', idBase: id, own: true, work: nwcWorkRow_(r), when: at, text: NWC_TAP_WORDS, openLines: [] };
+  var it = nwcNormItem_({ kind: 'done', quote: NWC_TAP_WORDS, what: r.Step_Action || r.Parent_Task, confidence: 1, said: 'plain', done_by: 'me', speaker_role: 'mine', match_tasks: [r.Parent_Task] });
+  it.asked = true;
+  var plan = { it: it, u: nwcUnitPlan_(u), where: null, ident: { keys: [nwcRowKey_(L, r)], added: false, task: r.Parent_Task } }, res;
+  NWC.cur = { id: id, row: 0, mode: 'run', it: it, u: plan.u }; NWC.keyPlan = plan;
+  try { res = nwcDone_(u, it, true, 'corrected'); } finally { NWC.cur = null; NWC.keyPlan = null; }
+  plan.where = res.where || null; nwcPinIdent_(plan, res.status === 'filed');
+  nwcLogRow_(u, it, { status: res.status, went: res.went, note: res.note, id: id, plan: plan });
+  return res.status === 'filed' ? 'marked done' : res.note || res.went;
 }
 
 // ── The brief (Dec 24, 2026) ──

@@ -424,11 +424,37 @@ test('someone else\'s words he quotes are kept as theirs', () => {
 });
 test('"Check everything now" in the app gives the consolidator its turn after the next voice run', () => {
   const env = withDoc(); day(env); go(env);
-  env.fs.consolidator_ask = { name: 'x', updateTime: 't', fields: { key: { stringValue: 'consolidator:ask' }, value: { stringValue: JSON.stringify({ at: new Date(Date.parse(inCtx(env, 'new Date().toISOString()')) + 1000).toISOString() }) } } };
   env.advance(60000);
+  assert.equal(inCtx(env, 'nwiAskedRun_()'), false);
+  answer(env, [{ id: 'run1', at: new Date(Date.parse(inCtx(env, 'new Date().toISOString()')) - 20000).toISOString(), item: 'run', answer: 'now' }]);
   assert.equal(inCtx(env, 'nwiAskedRun_()'), true); assert.ok(env.props.CONSOLIDATE_WAITS);
-  quiet(() => env.run('runConsolidator'));
+  go(env);
   assert.ok(!env.props.CONSOLIDATE_WAITS); assert.equal(inCtx(env, 'nwiAskedRun_()'), false, 'one ask, one run');
+  assert.equal(appOf(env, 'brief_answers').entries[0].result, 'checked');
+});
+test('Done, New time and Drop on a line of the brief', () => {
+  const rows = [
+    row({ Parent_Task: 'Return the drill', Step_Action: 'Put the drill by the door', Deadline: '2026-11-29 17:00' }), row({ Parent_Task: 'Return the drill', Step_Num: 'Step 2', Step_Action: 'Walk it over', Deadline: '2026-11-30' }),
+    row({ Parent_Task: 'Clean the fish tank', Step_Action: 'Change half of the water', Deadline: '2026-11-28 10:00', Recurrence_Or_Dependency: 'Recurring every 2 weeks, Saturday 10:00 AM' }),
+    row({ Parent_Task: 'Pay the electricity bill', Step_Action: 'Pay the electricity bill', Deadline: '2026-11-29', Domain: 'Personal · 💸 Money' }),
+  ];
+  const env = withDoc({ rows }); day(env); go(env);
+  const line = (t) => appOf(env, 'brief_today').lines.find(l => l.t.startsWith(t)), at = '2026-11-29T22:31:00Z';
+  env.advance(10 * 60000);
+  answer(env, [{ id: 'd1', at, item: line('Clean the fish tank').id, answer: 'yes' }, { id: 'd2', at, item: line('Pay the electricity').id, answer: 'yes' }, { id: 'd3', at, item: line('Return the drill').id, answer: 'drop' }]);
+  go(env);
+  const tank = of(env, 'Clean the fish tank');
+  assert.deepEqual(tank.map(r => [r.Done === true, r.Deadline, r.Completed_At]), [[false, '2026-12-12 10:00', ''], [true, '', '2026-11-29 13:31']], 'a repeating task closes this round only, at the minute he tapped');
+  assert.equal(tank[1].Comments, "Done in Nikhil's World, Nov 29, 1:31 PM");
+  assert.deepEqual(of(env, 'electricity').map(r => [r.Done, r.Completed_At, r.Bucket]), [[true, '2026-11-29 13:31', LOG]], 'his tap is a yes, also for money');
+  assert.ok(of(env, 'Return the drill').every(r => r.Bucket === STALE && r.Done === false), 'the line stands for the task: all its open steps go');
+  assert.deepEqual(appOf(env, 'brief_answers').entries.map(e => e.result), ['marked done', 'marked done', 'dropped (2 steps, Bucket "' + STALE + '")']);
+  // Undo later, from the list: open again, and a new tap marks it again.
+  const m = appOf(env, 'brief_today').marked.find(x => /electricity/.test(x.t));
+  env.advance(10 * 60000); answer(env, [{ id: 'd4', at: '2026-11-29T22:45:00Z', item: m.id, answer: 'undo' }]); go(env);
+  assert.equal(of(env, 'electricity')[0].Done, false);
+  env.advance(10 * 60000); answer(env, [{ id: 'd5', at: '2026-11-29T22:55:00Z', item: line('Pay the electricity').id, answer: 'yes' }]); go(env);
+  assert.equal(of(env, 'electricity')[0].Done, true);
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

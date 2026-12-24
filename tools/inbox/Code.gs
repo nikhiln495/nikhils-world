@@ -352,15 +352,18 @@ function nwiConsolidatorTurn_(runStart) {
   nwcRun_(true, left - 40000); // a step can go a little past its end
   return true;
 }
-// Dec 24, 2026 (asked for on Dec 7: run it whenever he wants). "Check everything now" in the app writes consolidator:ask
-// ({ at }). The voice run, every 15 minutes, sees it and leaves the same note a turned-away hourly run leaves. An ask counts for 2 hours, and
-// a run that started after it answers it.
+// Dec 24, 2026 (asked for on Dec 7: run it whenever he wants). "Check everything now" in the app adds an entry { item: 'run' } to
+// brief:answers. The voice run, every 15 minutes, sees it and leaves the same note a turned-away hourly run leaves. An ask counts for 2
+// hours, and a run that started after it answers it.
 function nwiAskedRun_() {
   if (nwiProp_('CONSOLIDATE_ENABLED') === 'false' || !nwiProp_('CONSOLIDATE_LOG_SHEET_ID')) return false;
-  var ask = nwiFsValue_('consolidator:ask'), at = ask ? Date.parse(ask.at) : NaN, now = Date.now();
-  if (!(at > now - 2 * 3600000) || at > now + 5 * 60000 || at <= Number(nwiProp_('CONSOLIDATE_RAN_MS'))) return false;
-  nwiSet_(NWI_CONS_WAITS, String(now));
-  return true;
+  var doc = nwiFsValue_('brief:answers'), now = Date.now(), ran = Number(nwiProp_('CONSOLIDATE_RAN_MS')) || 0;
+  var asked = ((doc && doc.entries) || []).some(function (e) {
+    var at = e && e.item === 'run' && !e.deleted && !e.applied ? Date.parse(e.at) : NaN;
+    return at > now - 2 * 3600000 && at <= now + 5 * 60000 && at > ran;
+  });
+  if (asked) nwiSet_(NWI_CONS_WAITS, String(now));
+  return asked;
 }
 // Seconds each step of the voice runs took, one line an hour in the NW Inbox log ("voice runs"). steps: { name: ms }.
 function nwiVoiceSteps_(steps, ms) {
