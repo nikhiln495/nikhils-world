@@ -298,14 +298,20 @@ test('mail from an advertising address is a newsletter without the header too; a
   e2.say(/payment has been received/, [done({ quote: 'Your payment has been received', what: 'Pay the electricity bill', said: 'proof', match_tasks: ['Pay the electricity bill'] })]); go(e2);
   assert.equal(of(e2, 'electricity')[0].Done, true);
 });
-test('automated mail says what came of a prediction only when it says that something happened, never when it sells something', () => {
+test('an advert makes no task or event, and automated mail says what came of a prediction only when it says that something happened', () => {
   const env = world(), P = (id, prediction) => ({ id, time: '09:00', practiceId: 'prediction-log', prediction, stepNotes: [{ step: 1, text: 'Prediction', note: prediction }] });
   env.fsPut('practice_log_2026_11_28', { date: '2026-11-28', entries: [P('e_bulbs', 'I will miss the bulb sale'), P('e_grant', 'the garden permit will be turned down')] });
   env.addMail({ id: 'oa1', from: 'Bulb Shop <no-reply@bulbs.example>', subject: 'Nikhil, two gifts', body: 'Two gifts are waiting on your bulb list, Nikhil.' });
   env.addMail({ id: 'oa2', from: 'City <no-reply@city.example>', subject: 'Garden permit', body: 'Your garden permit has been approved.' });
   const came = (quote, id, result) => item({ kind: 'outcome', confidence: 0.9, quote, prediction_ids: [id], outcome: quote, result, about: 'me' });
   env.say(/Two gifts are waiting/, [came('Two gifts are waiting on your bulb list, Nikhil', 'e_bulbs', "didn't")]); env.say(/permit has been approved/, [came('Your garden permit has been approved', 'e_grant', "didn't")]);
+  env.addMail({ id: 'oa3', from: 'Bulb Shop <no-reply@bulbs.example>', subject: 'For you', body: 'Buy now and plant today. The offer ends at midnight.' });
+  env.addMail({ id: 'oa4', from: 'Dentist <no-reply@dentist.example>', subject: 'Your visit', body: 'Please pay 20 dollars today to keep your visit on Tuesday.' });
+  env.say(/plant today/, [taskItem({ quote: 'Buy now and plant today', title: 'Buy the bulbs', steps: [{ action: 'Buy the bulbs' }] }), item({ kind: 'reminder', confidence: 0.9, quote: 'The offer ends at midnight', when: '2026-11-30T23:59' })]);
+  env.say(/keep your visit/, [taskItem({ quote: 'Please pay 20 dollars today to keep your visit on Tuesday', title: 'Pay for the dentist visit', steps: [{ action: 'Pay 20 dollars' }] })]);
   go(env);
+  assert.equal(of(env, 'bulbs').length, 0); assert.match(log(env, /plant today/).Went_To, /^an advert/); assert.match(log(env, /offer ends/).Went_To, /^an advert/);
+  assert.ok(L(env).length > ROWS.length, 'what an automated mail really asks of him is still added');
   const e = env.fsVal('practice_log_2026_11_28').entries, by = (id) => e.find(x => x.id === id);
   assert.ok(!by('e_bulbs').outcome, 'it still waits for his own words'); assert.match(log(env, /Two gifts are waiting/).Went_To, /does not say what happened/);
   assert.match(by('e_grant').outcome || '', /approved/);

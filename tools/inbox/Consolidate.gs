@@ -1227,9 +1227,10 @@ function nwcDecide_(u, it, mode) {
     var auto = u.srcKey === 'email' && !u.own && (u.automated === undefined ? NWC_AUTO_SENDER.test(u.from || '') : u.automated);
     if (auto && (kind === 'note' || /^(win|joy|challenge|prediction|outcome|worry|went_wrong|rep)$/.test(kind) && !/\b(you|your|Nikhil)\b/i.test(it.quote)))
       return { status: 'ignored', went: 'automated mail: kept in this log only' };
-    // Later on Dec 24, 2026: an advert with his name in it is not what came of a prediction. Automated mail is that only when it says that
-    // something happened (approved, cancelled, delivered …) and sells nothing.
-    if (auto && kind === 'outcome' && (!NWC_HAPPENED_RE.test(it.quote + ' ' + (u.subject || '')) || NWC_SELLS_RE.test(it.quote + ' ' + (u.subject || ''))))
+    // Later on Dec 24, 2026: an advert is no task or event of his, and an advert with his name in it is not what came of a prediction. Automated
+    // mail is that only when it says that something happened (approved, cancelled, delivered …).
+    if (auto && /^(task|reminder|event|follow_up|outcome)$/.test(kind) && NWC_SELLS_RE.test(it.quote)) return { status: 'ignored', went: 'an advert: kept in this log only' };
+    if (auto && kind === 'outcome' && !NWC_HAPPENED_RE.test(it.quote + ' ' + (u.subject || '')))
       return { status: 'ignored', went: 'automated mail that does not say what happened: kept in this log only' };
     // Dec 22, 2026: an event with no date and no time has nothing to schedule and nothing for him to check (five of the eight rows one run
     // held for him). Correct_To "task" still files it as a task. Words such as "tomorrow" or "on Friday" are a date: those still wait for him.
@@ -5124,7 +5125,7 @@ function nwcReceiptSubject_(s) {
 // One message: true when all of it was handled (the cursor may go past it), false when the run has to stop first. quiet: old mail, whose
 // newsletters, private mail and digests are passed over without a log row.
 var NWC_HAPPENED_RE = /\b(?:accepted|approved|declined|rejected|denied|granted|cancell?ed|delivered|shipped|dispatched|arrived|confirmed|received|refunded|paid|issued|completed|registered|enrolled|scheduled|rescheduled|postponed|delayed|closed)\b/i;
-var NWC_SELLS_RE = /\b(?:sale|\d+ ?% off|deals?|offers?|coupons?|discounts?|save|last chance|gifts?|surprises?|rewards?|(?:buy|shop|order) now)\b/i;
+var NWC_SELLS_RE = /\b(?:(?:buy|shop|grab|claim|order) now|offers? (?:is )?(?:valid|ends?|expires?|closes)|\d+ ?% off|today only|last chance|limited[- ]time|flash sale|sale (?:ends|starts|is (?:on|live)))\b/i;
 var NWC_ADVERT_RE = /^(?:[\w.+-]*[._+-])?(?:marketing|promo(?:tion)?s?|offers?|deals?|newsletters?|campaigns?|advert\w*)(?:[._+-][\w.+-]*)?@/i;
 function nwcMail_(msg, at, me, quiet) {
     var from = nwcHeader_(msg, 'From'), subject = nwcHeader_(msg, 'Subject'), sender = nwcSender_(from), domain = sender.indexOf('@') >= 0 ? sender.split('@')[1] : '';

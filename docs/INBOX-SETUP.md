@@ -1147,8 +1147,8 @@ The same goes for:
   pasted under his own label ("Nikhil: Tomo:"), and what stands under a title that ends in "(from Claude Duet)" or another assistant's name.
 - His answer when an assistant asks him whether he is safe: it is private. Only words that call for the card go on, as a date and time.
 
-**What came of a prediction** is never taken from an advert: automated mail counts only when it says that something happened (approved, cancelled,
-delivered) and sells nothing.
+**Adverts** in automated mail ("buy now", "the offer ends …") make no task, reminder or event, and are never what came of a prediction. Other automated
+mail is that only when it says that something happened (approved, cancelled, delivered).
 
 **Someone else's words** he quotes are kept as theirs, with the name. In a memo with several numbered speakers and no name, the one who speaks first
 and at least half of the words can be read as him when the model is at least 90% sure and quotes the line that shows it (`VOICE_HIM`).
