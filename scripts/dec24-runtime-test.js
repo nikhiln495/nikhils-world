@@ -201,6 +201,15 @@ test("a run by hand of the voice inbox has no limit of the day's", () => {
   assert.ok(cap <= 45000, 'a timed one is short: ' + cap);
   cap = null; quiet(() => inCtx(env, "runVoiceInbox({ triggerUid: 't1' })"));
   assert.equal(cap, null, 'and the next one within the hour waits');
+  // "Check everything now" in the app still gets its run in the hours with short voice runs (an entry { item: 'run' } in brief:answers).
+  env.props.NWI_VOICE_SECONDS = JSON.stringify({ day: '2026-11-29', seconds: 60 * 60 }); // the voice runs' part is used, the day's is not
+  const timed = () => { cap = null; quiet(() => inCtx(env, "runVoiceInbox({ triggerUid: 't1' })")); return cap; };
+  assert.ok(timed() <= 45000 && cap > 0, 'one short run'); assert.equal(timed(), null, 'then they wait');
+  const n = runs(env).length;
+  env.fsPut('brief_answers', { entries: [{ id: 'r1', at: new Date(Date.parse(inCtx(env, 'new Date().toISOString()')) - 60000).toISOString(), item: 'run', answer: 'now', u: 1 }] });
+  env.fs.brief_answers.fields.key = { stringValue: 'brief:answers' };
+  assert.equal(timed(), null, 'the voice run itself still waits'); assert.equal(runs(env).length, n + 1, 'the consolidator ran');
+  timed(); assert.equal(runs(env).length, n + 1, 'once');
 });
 
 test("Drive's first pass is paused: no hourly run lists Drive's files, and a finished one still reads changed files", () => {
