@@ -402,6 +402,8 @@ function part1() {
 // ── Sorting what a memo says into Nikhil's World (Sort.gs, Nov 27) ──
 // A fake Firestore (appdata docs with updateTime preconditions) and a fake Gemini that answers with env.sortAnswer.
 const FS_RE = /^https:\/\/firestore\.googleapis\.com\/v1\/projects\/nikhils-world\/databases\/\(default\)\/documents\/appdata\/([^?]+)(\?(.*))?$/;
+const FS_LIST_RE = /^https:\/\/firestore\.googleapis\.com\/v1\/projects\/nikhils-world\/databases\/\(default\)\/documents\/appdata\?(.*)$/;
+const FS_EPOCH = Date.UTC(2027, 0, 1); // the fake's documents changed in the order they were written, all of them after the day the tests are on
 const FS_COMMIT_RE = /^https:\/\/firestore\.googleapis\.com\/v1\/projects\/nikhils-world\/databases\/\(default\)\/documents:commit$/;
 const GEM_RE = /^https:\/\/aiplatform\.googleapis\.com\/v1\/projects\/nikhils-world\/locations\/global\/publishers\/google\/models\/([^:]+):generateContent$/;
 function sortEnv(opts = {}) {
@@ -412,6 +414,15 @@ function sortEnv(opts = {}) {
   const cloud = env.route;
   env.route = (c) => {
     let m;
+    // Every document with the time it changed (Dec 24, 2026: the consolidator reads only what changed). Pages of pageSize, as Firestore gives them.
+    if ((m = FS_LIST_RE.exec(c.url)) && c.method === 'get') {
+      const q = new URLSearchParams(m[1] || ''), ids = Object.keys(env.fs).sort(), size = Number(q.get('pageSize')) || 20, at = Number(q.get('pageToken')) || 0, mask = q.getAll('mask.fieldPaths');
+      env.fsLists = (env.fsLists || 0) + 1;
+      if (env.fsListFail) return { code: 503, body: { error: { message: 'busy' } } };
+      const when = (t) => (/^t\d+$/.test(String(t)) ? new Date(FS_EPOCH + Number(String(t).slice(1)) * 1000).toISOString() : t);
+      const documents = ids.slice(at, at + size).map(id => ({ name: 'projects/nikhils-world/databases/(default)/documents/appdata/' + id, updateTime: (env.fsAt && env.fsAt[id]) || when(env.fs[id].updateTime), fields: Object.fromEntries(Object.entries(env.fs[id].fields).filter(([k]) => !mask.length || mask.includes(k))) }));
+      return { code: 200, body: { documents, ...(at + size < ids.length ? { nextPageToken: String(at + size) } : {}) } };
+    }
     if ((m = FS_RE.exec(c.url))) {
       const id = decodeURIComponent(m[1]), q = new URLSearchParams(m[3] || ''), doc = env.fs[id];
       if (c.method === 'get') return doc ? { code: 200, body: { name: id, fields: doc.fields, updateTime: doc.updateTime } } : { code: 404, body: { error: { status: 'NOT_FOUND' } } };

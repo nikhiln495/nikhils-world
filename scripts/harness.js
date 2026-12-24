@@ -51,6 +51,10 @@
 //     plain words, proof or a yes; finished things that were never a task; taking it back; private things; his rules; the brief and the handoff.
 // 35. dec24-app-test.js — Dec 24 build (app): the brief on the first screen, its taps with undo, work names from this device only, a run asked
 //     for, offline, and the card with people to call (never his words).
+// 36. dec24-reads-app-test.js — Dec 24 build, part 2 (NW Inbox): everything he saves in the app is read; exchanges with Claude with both sides, a
+//     morning as one wake-up, edited entries again, nothing lost at a limit, private things left where they are.
+// 37. dec24-coverage-test.js — runs last: every key and field the browser tests saved (scripts/p1-check.js writes them down) is in the
+//     consolidator's list, and every field that is read reaches the text the model gets.
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
 //                             in the Brain Dump are not written twice, the app writes to the newest part ("… part 2"), the waiting words
 // 20. babel-split-test.js — no Babel script past 500,000 characters; the second Practice part has no object-rest pattern
@@ -131,7 +135,10 @@ const steps = [
   ['Dec 24 build: whole days on a realistic clock, the day\'s run time shared by the hour (NW Inbox)', ['dec24-runtime-test.js']],
   ['Dec 24 build: finished things marked done from his words, taking it back, private things, the brief (NW Inbox)', ['dec24-done-test.js']],
   ['Dec 24 build: the brief in the app, its taps, people to call', ['dec24-app-test.js']],
+  ['Dec 24 build: everything saved in the app is read (NW Inbox)', ['dec24-reads-app-test.js']],
 ];
+// After all the others: it looks at what the pages saved while they ran.
+const LAST = ['Dec 24 build: every key and field the app saves is in the consolidator\'s list', ['dec24-coverage-test.js']];
 const html = fs.readFileSync(path.join(dir, '..', 'index.html'), 'utf8');
 const direct = (html.match(/api\.anthropic\.com/g) || []).length;
 // The current models answer 400 to a forced tool choice ({ type: 'tool' } or { type: 'any' }); use output_config.format instead.
@@ -143,10 +150,11 @@ const SLOW = { 'v3-test.js': 987, 'v5-test.js': 568, 'storage-test.js': 523, 'p1
 
 const only = process.argv.slice(2);
 const picked = steps.filter(([, args]) => !only.length || only.some(w => args[0].includes(w)));
+const last = !only.length || only.some(w => LAST[1][0].includes(w)) || picked.some(([, args]) => !/^(?:storage-layer|capture|gs-refs|inbox|consolidate|bd-send)/.test(args[0]));
 const jobs = Math.max(1, Number(process.env.HARNESS_JOBS) || Math.min(4, Math.max(2, os.cpus().length)));
 
 // A name on the command line that fits no file is a mistake, never "everything passed".
-if (!picked.length) { console.error('No test file fits: ' + only.join(' ')); process.exit(1); }
+if (!picked.length && !last) { console.error('No test file fits: ' + only.join(' ')); process.exit(1); }
 
 function run([label, args]) {
   return new Promise((resolve) => {
@@ -172,6 +180,9 @@ function run([label, args]) {
 
 (async () => {
   const t0 = Date.now();
+  // Every page that is opened writes down the keys and fields it saves (scripts/p1-check.js).
+  const saved = process.env.NW_FIELDS_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'nw-fields-'));
+  process.env.NW_FIELDS_DIR = saved;
   const results = [
     { label: 'no direct api.anthropic.com calls', pass: direct === 0, note: `${direct} found` },
     { label: 'no forced tool_choice (type tool or any)', pass: forced === 0, note: `${forced} found` },
@@ -182,6 +193,7 @@ function run([label, args]) {
   await Promise.all(Array.from({ length: Math.min(jobs, picked.length) }, async () => {
     for (let next = queue.shift(); next; next = queue.shift()) byIndex[next.i] = await run(next.s);
   }));
+  if (last) byIndex.push(await run(LAST));
   results.push(...byIndex);
   const mins = (s) => (s / 60).toFixed(1) + ' min', total = byIndex.reduce((n, r) => n + r.secs, 0);
   console.log('\n══ Slowest');
