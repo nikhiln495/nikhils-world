@@ -615,7 +615,7 @@ async function part4() {
     await wait(page, 1500); // the waking draft saves about 1 s after a change
     // Leave and come back by the button: the draft in progress resumes where it was.
     await page.getByRole('button', { name: '✕ Close' }).click();
-    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    await page.getByRole('button', { name: 'Home', exact: true }).click();
     await page.locator('[data-nw-wakeup]').click();
     await wait(page, 600);
     ok((await page.locator('.pr-root').innerText()).includes("What's in the way?") && await page.getByRole('button', { name: /Overwhelm$/ }).getAttribute('aria-pressed') === 'true', 'a waking draft in progress resumes (Overwhelm still picked)');
@@ -663,6 +663,7 @@ async function part4() {
     ok(i3 > 0 && iMust > i3 && iRead > iMust && /Universal Spark Ledger.*Brain Dump.*voice transcripts.*Fireflies.*Apple Health for the last 3 to 7 days/.test(text), 'then what must happen today, then the sources to read, in that order');
     await finish(ctx, 'briefing');
     const c2 = await open({ fakeFirestore: null, seed: F.base() });
+    await c2.page.getByRole('button', { name: 'Play', exact: true }).click(); await wait(c2.page, 300);
     await c2.page.locator('[title="Copy morning briefing prompt"]:visible').first().click(); await wait(c2.page, 300);
     ok(/none chosen yet\. Suggest three\./.test(await c2.page.evaluate(() => navigator.clipboard.readText())), 'with none chosen it asks to suggest three');
     await finish(c2, 'briefing none');
@@ -768,7 +769,7 @@ async function part5() {
     await page.locator('textarea[aria-label="Feedback for the app"]').fill('TEST feedback with the switch off');
     await page.locator('[data-nw-feedback], [data-nw-quick-panel]').getByRole('button', { name: /^Send|^Save/ }).first().click().catch(() => {});
     await wait(page, 600);
-    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    await page.getByRole('button', { name: 'Home', exact: true }).click();
     await page.locator('[data-nw-wakeup]').click();
     await page.waitForSelector('text=Where are you?');
     await page.getByRole('button', { name: '✕ Close' }).click();

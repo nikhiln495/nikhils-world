@@ -26,6 +26,7 @@ const checks = {
     }
   },
   async 'Play capture dates'(page) {
+    await page.getByRole('button', { name: 'Play', exact: true }).click();
     await page.getByRole('button', { name: /^Catch \(/ }).click();
     const pane = page.locator('[data-play-catch]');
     await pane.getByLabel('Date and time').fill(when, { timeout: 3500 });
@@ -196,7 +197,8 @@ const checks = {
     assert.ok(text.some(line => line.startsWith('task: set a reminder')));
     assert.ok(text.includes('I am worried I will forget.'));
   },
-  async 'Google retry on Play'(page) {
+  // The first screen (Home since Dec 24, 2026) and Play both have the button while he is signed out.
+  async 'Google retry on Home and Play'(page) {
     await page.evaluate(() => {
       window.google = { accounts: { oauth2: { initTokenClient: cfg => ({
         requestAccessToken: () => cfg.error_callback({ type: 'popup_failed_to_open' }),
@@ -204,8 +206,12 @@ const checks = {
     });
     const button = page.getByRole('button', { name: 'Connect Google', exact: true });
     await button.click({ timeout: 3500 });
-    await page.getByText("Google sign-in didn't work. Try again.", { exact: true }).waitFor({ timeout: 3500 });
+    await page.locator('[role="alert"]:visible').getByText("Google sign-in didn't work. Try again.", { exact: true }).waitFor({ timeout: 3500 });
     assert.equal(await button.isVisible(), true);
+    await page.getByRole('button', { name: 'Play', exact: true }).click();
+    assert.equal(await button.isVisible(), true);
+    await button.click({ timeout: 3500 });
+    await page.locator('[role="alert"]:visible').getByText("Google sign-in didn't work. Try again.", { exact: true }).waitFor({ timeout: 3500 });
   },
 };
 
