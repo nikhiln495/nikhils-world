@@ -161,6 +161,17 @@ test('voice runs that would never stop: they keep to their part, one short run a
   assert.ok(env.logRows().some(r => /voice runs are short, once an hour, for now/.test(r[5] || '')), 'the log says why');
 });
 
+test('most of the day\'s time already gone in the morning: every hour that is left still has its run, and its short voice run', () => {
+  const env = world({ old: 200 });
+  env.advance(8 * H); // 8 AM, 68 of the 80 minutes used
+  env.props.CONSOLIDATE_USED = JSON.stringify({ day: '2026-11-29', seconds: 45 * 60 }); env.props.NWI_VOICE_SECONDS = JSON.stringify({ day: '2026-11-29', seconds: 23 * 60 });
+  const out = quiet(() => day(env, { hours: 16 }));
+  assert.equal(runs(env).length, 16, 'hours with a run: ' + runs(env).join(' '));
+  assert.equal(skips(env).length, 0);
+  assert.ok(usedMin(env) <= 81, 'used ' + usedMin(env).toFixed(1) + ' of 80 minutes');
+  assert.ok(env.logRows().filter(r => r[1] === 'voice runs').length >= 14, 'the voice runs went on too: ' + out.voice);
+});
+
 test('an hourly run that finds a long voice run going gets its turn when that one is through', () => {
   const env = world({ old: 0 });
   env.ctx.__adv = (ms) => env.advance(ms);

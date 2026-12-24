@@ -66,11 +66,12 @@ function runVoiceInbox(e) {
     // own time (nwiVoiceRoom_).
     if (timed) {
       var room = nwiVoiceRoom_(new Date(runStart));
-      if (room < NWI_VOICE_MIN_S) {
+      if (room.light) {
         if (Number(nwiProp_('NWI_VOICE_LIGHT_AT')) > runStart - NWI_LIGHT_EVERY_MS) { nwiLog_('', '', '', '', 'voice runs are short, once an hour, for now: the rest of today\'s run time is kept for new Brain Dump lines, app entries and the handoff Doc'); return; }
-        room = NWI_KEEP_VOICE_S; nwiSet_('NWI_VOICE_LIGHT_AT', String(runStart));
+        if (room.s < 5) return; // the day's time is gone altogether
+        nwiSet_('NWI_VOICE_LIGHT_AT', String(runStart));
       }
-      NWI_RUN_CAP_MS = room * 1000;
+      NWI_RUN_CAP_MS = room.s * 1000;
     }
     // Check the import before looking up waiting groups or consuming worker results.
     nwiRecMode_();

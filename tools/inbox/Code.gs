@@ -278,15 +278,18 @@ var NWI_VOICE_MIN_S = 20;          // under this a voice run waits, but one shor
 var NWI_LIGHT_EVERY_MS = 55 * 60000;
 // Seconds the hours after this one keep. runs: how many consolidator runs are still to come today (this hour's too, when it has not run).
 function nwiKept_(laterHours, runs) { return runs * NWI_KEEP_NEW_S + laterHours * NWI_KEEP_VOICE_S; }
-// How long this voice run may go on, in seconds (0: its time is used, only the hourly short run goes ahead).
+// When less is left than every hour's part (the time was used before this was installed, or a run went far past its end), each part gets
+// smaller by the same share, so the last hour still has one. 1 when there is enough.
+function nwiPartSize_(left, hours) { return Math.max(0, Math.min(1, left / Math.max(1, nwiKept_(hours, hours)))); }
+// How long this voice run may go on, in seconds. light: its time is used, so only one short run an hour goes ahead, this long.
 function nwiVoiceRoom_(now) {
   var tz = nwiTz_(now), day = Utilities.formatDate(now, tz, 'yyyy-MM-dd'), hour = Utilities.formatDate(now, tz, 'HH'), later = 23 - Number(hour);
   var c = nwiJson_('CONSOLIDATE_USED', {}), v = nwiJson_('NWI_VOICE_SECONDS', {}), voice = v.day === day ? Number(v.seconds) || 0 : 0;
   var left = Number(nwcCfg_('CONSOLIDATE_BUDGET_MINUTES')) * 60 - (c.day === day ? Number(c.seconds) || 0 : 0) - voice;
   var spare = left - nwiKept_(later, later + (nwiProp_('CONSOLIDATE_RAN') === day + ' ' + hour ? 0 : 1));
-  if (!(spare > 0)) return 0;
-  var hourly = NWI_KEEP_VOICE_S + NWI_VOICE_SHARES * spare / (later + 1), usedNow = v.day === day && v.hour === hour ? Number(v.inHour) || 0 : 0;
-  return Math.max(0, Math.min(spare, hourly - usedNow));
+  var hourly = NWI_KEEP_VOICE_S + NWI_VOICE_SHARES * Math.max(0, spare) / (later + 1), usedNow = v.day === day && v.hour === hour ? Number(v.inHour) || 0 : 0;
+  var room = Math.min(spare, hourly - usedNow);
+  return room >= NWI_VOICE_MIN_S ? { s: room, light: false } : { s: NWI_KEEP_VOICE_S * nwiPartSize_(left, later + 1), light: true };
 }
 // Dec 24, 2026: the consolidator's hourly run that found a voice run going leaves a note (NWI_CONS_WAITS). The voice run calls this when it
 // is through and has let the lock go: that run gets its turn now, in the time this execution has left of Google's 6 minutes. When that is

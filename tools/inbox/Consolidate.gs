@@ -6043,10 +6043,10 @@ function nwcRun_(fromTrigger, maxMs) {
     if (fromTrigger && !nwcBudgetOk_()) { nwcInboxLog_('', 'skipped: daily time budget (' + nwcCfg_('CONSOLIDATE_BUDGET_MINUTES') + ' minutes used today, voice runs included)'); return; }
     if (!nwcLogId_()) { nwiLog_('consolidator', '', '', '', 'not set up: run setupConsolidator() first'); return; }
     if (fromTrigger) nwcPut_('CONSOLIDATE_RAN', nwiFmt_(new Date(), 'yyyy-MM-dd HH')); // the voice runs know this hour's run was made
-    // The most this run may take: 4.5 minutes, and what the hours after it do not keep. This hour's own part is always its own, as far as
-    // the day has that much left. A run by hand is not held to the day's budget.
+    // The most this run may take: 4.5 minutes, and what the hours after it do not keep. This hour's own part is always its own (smaller
+    // when the day has less left than that, nwiPartSize_). A run by hand is not held to the day's budget.
     var limit = Math.min(NWC_RUN_MS, maxMs || NWC_RUN_MS), budget = fromTrigger ? nwcBudgetLeft_() : Infinity, hours = nwcHoursLeft_() + 1;
-    var mine = fromTrigger ? Math.max(Math.min(budget, NWI_KEEP_NEW_S), budget - nwcKeptForNew_()) : Infinity;
+    var mine = fromTrigger ? Math.max(NWI_KEEP_NEW_S * nwiPartSize_(budget, hours), budget - nwcKeptForNew_()) : Infinity;
     NWC_DEADLINE = t0 + Math.max(0, Math.min(limit, mine * 1000));
     // What the older things may take, from now on: one hour's share of the spare time, the new things of this run taken off.
     var olderRoom = function () {

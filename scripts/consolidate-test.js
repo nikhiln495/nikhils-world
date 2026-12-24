@@ -1522,7 +1522,7 @@ t('RX12. no new work at or past a limit: the day\'s 45 minutes used exactly, a r
   ok(e2.gemCalls.length === 0, 'the clock passed 4.5 minutes while the mail was fetched: Gemini is not started');
   e2.route = base; e2.go();
   ok(e2.ledgerObjs().some(r => r.Parent_Task === 'Call the plumber'), 'the next run reads that mail (its cursor did not move)');
-  const e3 = cEnv().setup();
+  const e3 = cEnv({ now: '2026-11-30T08:30:00Z' }).setup(); // 11:30 PM, so no later hour keeps a part (Dec 24)
   for (let i = 1; i <= 4; i++) e3.addMail({ id: 'tl3' + i, body: 'Hello number ' + i + '.', internalDate: Date.parse(NOW) - (10 - i) * 60000 });
   e3.props.CONSOLIDATE_USED = JSON.stringify({ day: '2026-11-29', seconds: 2670 });   // 30 s of the day left
   e3.gemMs = 20000;
