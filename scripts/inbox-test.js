@@ -167,6 +167,10 @@ function makeEnv(opts = {}) {
     openById: (id) => { if (!sheets[id]) throw new Error('no sheet'); return { getId: () => id, getSheets: () => [sheetObj(id)] }; },
   };
 
+  // A Blob, as fetches and unzipped files give it (Dec 24, 2026: Drive.gs reads files as blobs).
+  const blobOf = (buf, name) => { const b = { getBytes: () => Array.from(buf).map(x => (x > 127 ? x - 256 : x)), getName: () => name || '', setContentType: () => b, _buf: buf,
+    getDataAsString: (cs) => (/^utf-16be$/i.test(cs || '') ? Buffer.from(buf).swap16().toString('utf16le') : buf.toString(/^utf-16/i.test(cs || '') ? 'utf16le' : /1252|8859/.test(cs || '') ? 'latin1' : 'utf8')) }; return b; };
+
   // Web calls: tests set env.route(call) -> { code, body, headers, bytes }
   const env = { route: null, vertexQueue: [], log };
   const UrlFetchApp = {
@@ -178,6 +182,7 @@ function makeEnv(opts = {}) {
       return {
         getResponseCode: () => r.code, getContentText: () => (typeof r.body === 'string' ? r.body : JSON.stringify(r.body)),
         getHeaders: () => r.headers || {}, getContent: () => Array.from(r.bytes || []),
+        getBlob: () => blobOf(Buffer.from(r.bytes || (typeof r.body === 'string' ? r.body : JSON.stringify(r.body)))),
       };
     },
   };
@@ -209,6 +214,7 @@ function makeEnv(opts = {}) {
       base64Encode: (b) => Buffer.from(b).toString('base64'),
       newBlob: (t) => ({ getBytes: () => Array.from(Buffer.from(String(t))) }),
       getUuid: () => require('crypto').randomUUID(),
+      unzip: (b) => require('./drive-fake.js').unzip(b._buf).map(f => blobOf(f.data, f.name)),
       computeDigest: (alg, s) => Array.from(require('crypto').createHash('sha256').update(String(s)).digest()).map(b => (b > 127 ? b - 256 : b)),
       DigestAlgorithm: { SHA_256: 'SHA_256' }, Charset: { UTF_8: 'UTF_8' },
     },

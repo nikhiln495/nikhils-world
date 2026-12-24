@@ -134,23 +134,21 @@ test('a copy of a memo in another format is transcribed but not filed again', ()
 });
 
 // ── Drive: transcripts of memos that are filed already ──
+const driveWorld = (props) => { const env = cEnv({ props: Object.assign({ CONSOLIDATE_DRIVE_SINCE: '2026-11-28T00:00:00Z' }, props || {}) }).setup(); require('./drive-fake.js').installDrive(env); env.gd.setUp(); return env; };
 test('Drive: Recly\'s own transcript files are never read, in its folder or moved out of it', () => {
-  const env = cEnv({ props: { RECLY_ROOT_FOLDER_ID: 'foRecly' } });
-  env.drive.folders.foRecly = { id: 'foRecly', name: 'memo', parent: 'root' };
-  env.drive.folders.foRec1 = { id: 'foRec1', name: '20261129T200000Z_watch_01TESTAA', parent: 'foRecly' };
-  env.setup();
-  const add = (name, parent, text) => { const f = env.addFile({ name, mime: 'text/plain', text, updated: new Date('2026-11-29T23:00:00Z'), created: new Date('2026-11-29T23:00:00Z'), owner: 'me@x.com' }); env.drive.files[f.id || f.getId()].parent = parent; };
-  add('notes.transcript.txt', 'foRec1', 'TEST remember the blue tent for the lake trip');
-  add('20261129T200000Z_watch_01TESTAA.transcript.txt', 'root', 'TEST remember the blue tent for the lake trip');
-  add('plain list.txt', 'root', 'TEST repaint the garden gate');
+  const env = driveWorld({ RECLY_ROOT_FOLDER_ID: 'foRecly' }), G = env.gd;
+  G.folder('foRecly', 'memo'); G.folder('foRec1', '20261129T200000Z_watch_01TESTAA', 'foRecly');
+  G.put({ id: 't1', name: 'notes.transcript.txt', mime: 'text/plain', parent: 'foRec1', text: 'I TEST remember my blue tent for my lake trip' });
+  G.put({ id: 't2', name: '20261129T200000Z_watch_01TESTAA.transcript.txt', mime: 'text/plain', text: 'I TEST remember my blue tent for my lake trip' });
+  G.put({ id: 't3', name: 'plain list.txt', mime: 'text/plain', text: 'I TEST repaint my garden gate and I like it' });
   env.go(); env.go();
   const read = env.gemCalls.map(c => c.body.contents[0].parts.map(p => p.text || '').join('\n')).join('\n');
   assert.ok(!/blue tent/.test(read)); assert.ok(/garden gate/.test(read), 'his other files are read');
 });
 test('Drive: a paragraph with the words of a filed memo is left out; the rest of that Doc is read', () => {
-  const env = cEnv().setup();
+  const env = driveWorld();
   inCtx(env, `nwiSortPrintSave_('one', ${JSON.stringify(MEMO)}, '2026-11-26T20:00:00Z')`);
-  env.newDoc('My notes', ['Memo from Thursday. ' + MEMO, 'TEST repaint the garden gate'], { updated: new Date('2026-11-29T23:00:00Z'), created: new Date('2026-11-29T23:00:00Z'), owner: 'me@x.com' });
+  env.gd.put({ id: 'd1', name: 'My notes', mime: 'application/vnd.google-apps.document', modified: '2026-11-29T20:00:00Z', tabs: [{ lines: ['Memo from Thursday. ' + MEMO, 'I TEST repaint my garden gate and I like it'] }] });
   env.go(); env.go();
   const read = env.gemCalls.map(c => c.body.contents[0].parts.map(p => p.text || '').join('\n')).join('\n');
   assert.ok(!/blue tent/.test(read)); assert.ok(/garden gate/.test(read));
