@@ -223,7 +223,7 @@
       // never overwrite each other. Entries are joined by id and none is dropped: the newer `u` (else `at`)
       // wins per id. A removed entry is left as { id, deleted: true, u } so another device cannot bring it back.
       // An entry saved before ids gets one from its own text (the same on every device).
-      const ENTRIES_KEY = /^(practice:(asks|log|ramp):\d{4}_\d\d_\d\d|practice:(joy|three|wrong|moved):\d{4}_\d\d|dump:captures:\d{4}_\d\d|feedback:app)$/;
+      const ENTRIES_KEY = /^(practice:(asks|log|ramp):\d{4}_\d\d_\d\d|practice:(joy|three|wrong|moved):\d{4}_\d\d|dump:captures:\d{4}_\d\d|feedback:app|brief:answers)$/;
       const hasId = (e) => e.id !== undefined && e.id !== null && e.id !== '';
       const entryIdOf = (e) => (hasId(e) ? String(e.id) : 'h_' + hashOf(JSON.stringify(e)));
       const entryU = (e) => Number(e.u) || Date.parse(e.at) || 0;
@@ -812,7 +812,7 @@
         [/^practice:joy:(\d{4})_(\d\d)$/, m => `Joys for ${m[1]}-${m[2]}`],
         [/^practice:three:(\d{4})_(\d\d)$/, m => `Today's three for ${m[1]}-${m[2]}`],
         [/^practice:wrong:(\d{4})_(\d\d)$/, m => `Went wrong for ${m[1]}-${m[2]}`],
-        [/^nw:return$/, 'Return card'],
+        [/^nw:return$/, 'Return card'], [/^brief:today$/, 'Brief'], [/^brief:answers$/, 'Answers to the brief'],
         [/^dump:captures:(\d{4})_(\d\d)$/, m => `Brain Dump captures for ${m[1]}-${m[2]}`],
         [/^feedback:app$/, 'Feedback for the app'],
         [/^practice:seeds$/, 'Practice seeds (done markers)'], [/^creative-reps$/, 'Creative reps'],
@@ -11371,6 +11371,7 @@ function TodayScreen({ data, onLog, onStart, onWaking, onAddUpdate, onEditEntry,
         </button>
       )}
 
+      {window.NwBriefLine && <window.NwBriefLine />}
       <LedgerStrip />
       {/* Today's three and What now? are dated when they are saved: the "Practice entry date and time" field is for the next rep
           only (it stays set as a draft until a rep is logged, so it could date a pick or a result to an old day). */}
@@ -19721,6 +19722,351 @@ window.NwQuickActions = NwQuickActions;
 window.pSaveAsk = pSaveAsk; // Kaizen's session-pattern analysis saves its answer the same way
   </script>
 
+  <!-- ─────────────────────────────────────────────────────────────
+       The brief, and people to call (Dec 24, 2026)
+       • NwBrief: what the consolidator wrote for him (brief:today, at most 12 lines), on the first screen; NwBriefLine: one line
+         on the Practice tab. A tap is saved as an entry in brief:answers and carried out by the consolidator's next run.
+       • NwCareCard: over everything, by itself, when he said or typed something about wanting to die or hurting himself: the date and
+         time, someone to call, the helplines. Never the words. What he types is checked on this device only (nwCare, the same two
+         word lists as NW Inbox, tools/inbox/Code.gs) and only the time is kept, on this device.
+       Shapes: docs/DATA-FORMAT.md, "The brief".
+       ───────────────────────────────────────────────────────────── -->
+  <script type="text/babel">
+const NWB_KEY = 'brief:today', NWB_ANSWERS = 'brief:answers';
+const NWB = { brief: null, answers: [], loaded: false, busy: false, subs: new Set() };
+const nwbEmit = () => NWB.subs.forEach(fn => { try { fn(); } catch (_) {} });
+async function nwbLoad() {
+  if (NWB.busy) return;
+  NWB.busy = true;
+  const read = async (key) => { try { const r = await window.storage.get(key); return r && r.value ? JSON.parse(r.value) : null; } catch (_) { return undefined; } };
+  const [b, a] = await Promise.all([read(NWB_KEY), read(NWB_ANSWERS)]);
+  if (b !== undefined) NWB.brief = b && Array.isArray(b.lines) ? b : null;
+  if (a !== undefined) NWB.answers = a && Array.isArray(a.entries) ? a.entries.filter(e => e && e.id) : [];
+  NWB.loaded = true; NWB.busy = false; nwbEmit();
+}
+function useBrief() {
+  const [, setN] = React.useState(0);
+  React.useEffect(() => {
+    const f = () => setN(n => n + 1);
+    NWB.subs.add(f);
+    if (!NWB.loaded) nwbLoad();
+    return () => { NWB.subs.delete(f); };
+  }, []);
+  return NWB;
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && NWB.loaded) nwbLoad(); });
+
+// One answer: { id, at, item, answer, value? }. The storage layer joins the entries of every device by id.
+let nwbQueue = Promise.resolve();
+const nwbSave = (change) => (nwbQueue = nwbQueue.then(async () => {
+  let entries = NWB.answers;
+  try { const r = await window.storage.get(NWB_ANSWERS); const v = r && r.value ? JSON.parse(r.value) : null; if (v && Array.isArray(v.entries)) entries = v.entries; } catch (_) {}
+  const next = change(entries.map(e => Object.assign({}, e)));
+  const where = await window.storage.set(NWB_ANSWERS, JSON.stringify({ entries: next }));
+  if (where) { NWB.answers = next; nwbEmit(); }
+  return where;
+}, () => false));
+async function nwbAnswer(item, answer, value) {
+  const e = { id: nwNewId('ba'), at: new Date().toISOString(), item, answer, u: Date.now() };
+  if (value) e.value = value;
+  try { e.device = window.storage.deviceLabel(); } catch (_) {}
+  const where = await nwbSave(list => list.concat([e]));
+  return { where, entry: e };
+}
+// Taken back: before the consolidator has seen it the answer goes; after that a mark made from it is undone.
+async function nwbTakeBack(id) {
+  await nwbLoad();
+  const e = NWB.answers.find(x => x.id === id);
+  if (!e) return false;
+  if (!e.applied) return nwbSave(list => list.map(x => (x.id === id ? Object.assign({}, x, { deleted: true, u: Date.now() }) : x)));
+  if (e.answer !== 'yes') return false;
+  return (await nwbAnswer(e.item.indexOf('row:') === 0 ? `tap:${id}` : e.item, 'undo')).where;
+}
+
+// The same short tag of a Ledger row as nwcKeyTag_ in tools/inbox/Consolidate.gs, so a work line can show its name from this device's own
+// copy of the Ledger (work names are never in the brief itself).
+const nwbNorm = (s) => String(s || '').toLowerCase().replace(/[‘’]/g, "'").replace(/[^a-z0-9']+/g, ' ').replace(/\s+/g, ' ').trim();
+function nwbTag(r) {
+  const s = [r.Parent_Task, String(r.Step_Num == null ? '' : r.Step_Num), r.Step_Action].map(nwbNorm).join('|');
+  let a = 0x811c9dc5, b = 0x1b873593;
+  for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); a = Math.imul(a ^ c, 16777619); b = Math.imul(b ^ c, 597399067); }
+  return (a >>> 0).toString(36) + (b >>> 0).toString(36);
+}
+window.nwbTag = nwbTag;
+const NWB_NAMES = { at: null, by: null };
+function nwbName(x, L) {
+  if (!x.work) return x.t;
+  const tag = x.tag || String(x.id || '').replace(/^row:/, '');
+  if (NWB_NAMES.at !== L.readAt || !NWB_NAMES.by) { NWB_NAMES.at = L.readAt; NWB_NAMES.by = new Map((L.rows || []).concat(L.workRows || []).map(r => [nwbTag(r), r])); }
+  const r = NWB_NAMES.by.get(tag);
+  if (!r) return x.t;
+  const task = String(r.Parent_Task || '').trim(), step = String(r.Step_Action || '').trim();
+  return step && nwbNorm(step) !== nwbNorm(task) ? `${task}: ${step}` : task || step;
+}
+const nwbDate = (iso) => { const d = new Date(`${iso}T12:00:00`); return Number.isFinite(d.getTime()) ? d.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' }) : iso; };
+const nwbTime = (d) => new Date(d).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
+const nwbStamp = (s) => { const m = /^(\d{4}-\d\d-\d\d)(?:[ T](\d\d:\d\d))?/.exec(String(s || '')); return m ? nwbDate(m[1]) + (m[2] ? `, ${nwbTime(`2000-01-01T${m[2]}`)}` : '') : ''; };
+// What he answered that the consolidator has not carried out in this brief yet, by the thing it is about.
+function nwbOpenAnswers(brief) {
+  const by = new Map();
+  NWB.answers.forEach(e => { if (!e.deleted && e.item && e.item !== 'run' && !(e.applied && brief && brief.at > e.applied) && !(by.get(e.item) && by.get(e.item).at > e.at)) by.set(e.item, e); });
+  return by;
+}
+const NWB_SAID = { yes: 'done', no: 'not done', undo: 'undone', drop: 'dropped', time: 'new time' };
+const nwbBtn = { minHeight: 40, padding: '6px 14px', background: 'transparent', color: '#e4e4e7', border: '1px solid #4b5563', borderRadius: 8, fontSize: 14, fontWeight: 600, fontFamily: 'inherit', cursor: 'pointer' };
+const nwbSmall = { fontSize: 12.5, color: '#9ca3af', lineHeight: 1.45 };
+
+function NwBriefItem({ x, name, onAnswer, last }) {
+  const [timeOpen, setTimeOpen] = React.useState(false);
+  const [when, setWhen] = React.useState('');
+  const [busy, wrap] = window.useBusy();
+  const row = String(x.id || '').indexOf('row:') === 0, tap = (a, v) => wrap(() => onAnswer(x, a, v))();
+  const openTime = () => { const d = new Date(Date.now() + 86400000); d.setMinutes(0, 0, 0); setWhen(window.nwEntryDateTime(d)); setTimeOpen(true); };
+  return (
+    <div data-nw-brief-line={x.k} style={{ padding: '10px 0', borderTop: '1px solid #2a2e3d' }}>
+      <div style={{ fontSize: 12, color: '#a78bfa', fontWeight: 700 }}>{[x.k, x.when, x.mins].filter(Boolean).join(' · ')}</div>
+      <div data-nw-brief-text style={{ fontSize: 15.5, lineHeight: 1.45, overflowWrap: 'anywhere' }}>{name}</div>
+      {x.first && <div style={{ fontSize: 14, lineHeight: 1.45, color: '#d1d5db', overflowWrap: 'anywhere' }}>First: {x.first}</div>}
+      {x.tip && <div style={{ fontSize: 14, lineHeight: 1.45, color: '#d1d5db' }}>My guess: {x.tip}</div>}
+      {x.see ? <div style={nwbSmall}>The link or number is in the Ledger, row {x.row}.</div> : null}
+      {x.old ? <div data-nw-brief-old style={{ ...nwbSmall, color: '#fbbf24' }}>Here for {x.old} days. Do only the first step, pick a new time, or drop it.</div> : null}
+      {last ? <div style={{ ...nwbSmall, color: '#fbbf24' }}>Your last answer: {last}.</div> : null}
+      <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+        {row && <button style={nwbBtn} disabled={busy} onClick={() => tap('yes')}>Done</button>}
+        {row && !timeOpen && <button style={nwbBtn} disabled={busy} onClick={openTime}>New time</button>}
+        {row && (x.old || timeOpen) && <button style={nwbBtn} disabled={busy} onClick={() => tap('drop')}>Drop it</button>}
+        {(x.taps || []).map(t => <button key={t} style={nwbBtn} disabled={busy} onClick={() => tap(t)}>{t === 'yes' ? 'Yes' : t === 'no' ? 'No' : 'Undo'}</button>)}
+        {x.url && <a href={x.url} target="_blank" rel="noreferrer" style={{ ...nwbBtn, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', boxSizing: 'border-box' }}>{x.k === 'Ready to send' ? 'Open drafts' : 'Open'}</a>}
+      </div>
+      {timeOpen && (
+        <div style={{ marginTop: 8 }}>
+          <window.NwEntryDateTime label="New date and time" value={when} onChange={setWhen} style={{ width: '100%', minHeight: 44, padding: '10px 12px', fontSize: 16, background: '#0b0d12', color: '#e4e4e7', border: '1px solid #2a2e3d', borderRadius: 10, fontFamily: 'inherit' }} />
+          <div style={{ display: 'flex', gap: 8 }}>
+            <button style={{ ...nwbBtn, background: '#4ECDC4', color: '#0f1117', border: 'none' }} disabled={busy || !when} onClick={() => tap('time', when.replace('T', ' '))}>Save new time</button>
+            <button style={nwbBtn} onClick={() => setTimeOpen(false)}>Cancel</button>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}
+
+const NWB_HIDDEN = '__nw_brief_hidden'; // the day he hid it for, on this device
+function NwBrief({ active }) {
+  const S = useBrief(), L = useLedger();
+  const [hidden, setHidden] = React.useState(() => nwDev.get(NWB_HIDDEN, ''));
+  const [marks, setMarks] = React.useState(false);
+  const [busy, wrap] = window.useBusy();
+  const [, tick] = React.useState(0);
+  React.useEffect(() => { if (active && NWB.loaded) nwbLoad(); }, [active]);
+  React.useEffect(() => { const iv = setInterval(() => { if (document.visibilityState !== 'visible') return; tick(n => n + 1); if (active && navigator.onLine !== false) nwbLoad(); }, 5 * 60000); return () => clearInterval(iv); }, [active]);
+  const b = S.brief;
+  if (!b) return null;
+  const answered = nwbOpenAnswers(b), left = (id) => !answered.has(id);
+  const lines = b.lines.filter(x => !/^(maybe|marked)$/.test(x.id) && left(x.id)), maybe = (b.maybe || []).filter(x => left(x.id)), marked = (b.marked || []).filter(x => left(x.id));
+  const nameOf = (id) => { const x = b.lines.find(v => v.id === id) || (b.maybe || []).find(v => v.id === id) || (b.marked || []).find(v => v.id === id); return x ? nwbName(x, L) : ''; };
+  const lastOf = (id) => { const e = S.answers.filter(v => v.item === id && !v.deleted && v.applied && Date.now() - Date.parse(v.applied) < 86400000 && v.result && !/^(marked done|undone|left open|added|moved|dropped)/.test(v.result)).slice(-1)[0]; return e ? e.result : ''; };
+  const answer = (x, a, v) => window.nwLog({
+    tab: 'brief', what: `${nwbName(x, L)}: ${NWB_SAID[a] || a}`, scope: 'brief', sig: `${x.id}|${a}|${v || ''}`,
+    run: async () => {
+      const r = await nwbAnswer(x.id, a, v);
+      return { where: r.where, savedLabel: 'Saved. It is carried out with the next check', undoDone: 'Taken back', undo: () => nwbTakeBack(r.entry.id), ref: { id: r.entry.id } };
+    },
+  });
+  const waits = [...answered.values()].filter(e => !e.applied && e.item.indexOf('first:') !== 0 && nameOf(e.item));
+  const asked = S.answers.filter(e => e.item === 'run' && !e.deleted && Date.now() - Date.parse(e.at) < 2 * 3600000).slice(-1)[0];
+  const ask = wrap(async () => { await nwbAnswer('run', 'now'); });
+  const n = lines.length + (maybe.length ? 1 : 0), isHidden = hidden === b.day;
+  const hide = () => { const v = isHidden ? '' : b.day; nwDev.set(NWB_HIDDEN, v); setHidden(v); };
+  const age = Math.round((Date.now() - Date.parse(b.at)) / 3600000);
+  return (
+    <section data-nw-brief aria-label="Brief" style={{ margin: '12px 16px 0', padding: '12px 14px', background: '#1a1d27', border: '1px solid #2a2e3d', borderRadius: 12, color: '#e4e4e7', fontFamily: "'DM Sans', system-ui, sans-serif" }}>
+      <div style={{ display: 'flex', alignItems: 'baseline', gap: 8 }}>
+        <span style={{ fontSize: 17, fontWeight: 700 }}>Brief</span>
+        <span data-nw-brief-at style={{ ...nwbSmall, flex: 1, minWidth: 0 }}>{nwbDate(b.day)}, as of {nwbTime(b.at)}</span>
+        <button data-nw-brief-hide aria-expanded={!isHidden} onClick={hide} style={{ ...nwbBtn, minHeight: 32, padding: '2px 10px', fontSize: 13 }}>{isHidden ? 'Show' : 'Hide'}</button>
+      </div>
+      {isHidden && <div style={{ ...nwbSmall, marginTop: 4 }}>{n ? `${n} ${n === 1 ? 'thing needs' : 'things need'} you.` : 'Nothing needs you right now.'}</div>}
+      {!isHidden && (
+        <>
+          {age >= 3 && <div data-nw-brief-late style={{ ...nwbSmall, color: '#fbbf24', marginTop: 4 }}>The last check was {age} hours ago.</div>}
+          {!n && <div style={{ fontSize: 15, padding: '10px 0' }}>Nothing needs you right now.</div>}
+          <div style={{ marginTop: 6 }}>{lines.map(x => <NwBriefItem key={x.id} x={x} name={nwbName(x, L)} onAnswer={answer} last={lastOf(x.id)} />)}</div>
+          {maybe.length > 0 && (
+            <div data-nw-brief-maybe style={{ padding: '10px 0', borderTop: '1px solid #2a2e3d' }}>
+              <div style={{ fontSize: 12, color: '#a78bfa', fontWeight: 700 }}>Probably done?</div>
+              {maybe.map(x => <NwBriefMaybe key={x.id} x={x} name={nwbName(x, L)} onAnswer={answer} />)}
+            </div>
+          )}
+          {marked.length > 0 && (
+            <div data-nw-brief-marked style={{ padding: '10px 0', borderTop: '1px solid #2a2e3d' }}>
+              <button aria-expanded={marks} onClick={() => setMarks(v => !v)} style={{ ...nwbBtn, width: '100%', textAlign: 'left' }}>Marked done since yesterday: {marked.length} {marks ? '▾' : '▸'}</button>
+              {marks && marked.map(x => <NwBriefMark key={x.id} x={x} name={nwbName(x, L)} onAnswer={answer} />)}
+            </div>
+          )}
+          {waits.length > 0 && (
+            <div data-nw-brief-waits style={{ ...nwbSmall, padding: '10px 0', borderTop: '1px solid #2a2e3d' }}>
+              {waits.map(e => <div key={e.id} style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 4 }}><span style={{ flex: 1, minWidth: 0, overflowWrap: 'anywhere' }}>{nameOf(e.item)}: {e.answer === 'time' ? nwbStamp(e.value) : NWB_SAID[e.answer] || e.answer}. Waits for the next check.</span><button style={{ ...nwbBtn, minHeight: 32, padding: '2px 10px', fontSize: 13 }} onClick={() => nwbTakeBack(e.id)}>Undo</button></div>)}
+            </div>
+          )}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', paddingTop: 10, borderTop: '1px solid #2a2e3d' }}>
+            <button data-nw-brief-run style={nwbBtn} disabled={busy || !!(asked && !asked.applied)} onClick={ask}>Check everything now</button>
+            {asked && <span role="status" style={{ ...nwbSmall, flex: '1 1 160px' }}>{asked.applied ? `Checked at ${nwbTime(asked.applied)}.` : `Asked at ${nwbTime(asked.at)}. It starts with the next voice check, within about 15 minutes.`}</span>}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+function NwBriefMaybe({ x, name, onAnswer }) {
+  const [busy, wrap] = window.useBusy();
+  return (
+    <div data-nw-brief-ask style={{ padding: '8px 0' }}>
+      <div style={{ fontSize: 15.5, lineHeight: 1.45, overflowWrap: 'anywhere' }}>{name}</div>
+      {x.q && <div style={{ ...nwbSmall, overflowWrap: 'anywhere' }}>“{x.q}”</div>}
+      <div style={{ display: 'flex', gap: 8, marginTop: 6 }}>
+        <button style={nwbBtn} disabled={busy} onClick={wrap(() => onAnswer(x, 'yes'))}>Yes, done</button>
+        <button style={nwbBtn} disabled={busy} onClick={wrap(() => onAnswer(x, 'no'))}>Not done</button>
+      </div>
+    </div>
+  );
+}
+function NwBriefMark({ x, name, onAnswer }) {
+  const [busy, wrap] = window.useBusy();
+  return (
+    <div data-nw-brief-mark style={{ display: 'flex', gap: 10, alignItems: 'flex-start', padding: '8px 0', borderBottom: '1px solid #232735' }}>
+      <div style={{ flex: 1, minWidth: 0 }}>
+        <div style={{ fontSize: 15, lineHeight: 1.4, overflowWrap: 'anywhere' }}>{name}{x.s ? `: ${x.s}` : x.n > 1 ? ` (${x.n} steps)` : ''}</div>
+        <div style={{ ...nwbSmall, overflowWrap: 'anywhere' }}>{nwbStamp(x.at)}{x.never ? " · wasn't a task" : ''}{x.q ? ` · “${x.q}”` : ''}</div>
+      </div>
+      <button style={{ ...nwbBtn, minHeight: 36, padding: '4px 12px' }} disabled={busy} onClick={wrap(() => onAnswer(x, 'undo'))}>Undo</button>
+    </div>
+  );
+}
+// One line on the Practice tab: how many things are in it, and a tap that opens it.
+function NwBriefLine() {
+  const S = useBrief(), b = S.brief;
+  if (!b) return null;
+  const answered = nwbOpenAnswers(b), n = b.lines.filter(x => !/^(maybe|marked)$/.test(x.id) && !answered.has(x.id)).length + ((b.maybe || []).some(x => !answered.has(x.id)) ? 1 : 0);
+  if (!n) return null;
+  return <button data-nw-brief-open onClick={() => window.dispatchEvent(new Event('nw-open-brief'))} style={{ ...nwbBtn, width: '100%', textAlign: 'left', marginBottom: 12 }}>Brief: {n} {n === 1 ? 'thing needs' : 'things need'} you ▸</button>;
+}
+
+// ── People to call ──
+/* NW-CARE-WORDS START (the same two lists as tools/inbox/Code.gs; scripts/dec24-app-test.js compares them) */
+var NWI_CARE_RE = new RegExp([
+  "\\b(?:want(?:ed|s|ing)?|wanna|wish(?:ed|ing)?|ready) (?:to |i (?:was|were|could|would) )?(?:just )?(?:die|be dead|dead|never wake up|not wake up|not exist|stop existing|disappear forever)\\b(?! (?:laughing|of (?:laughter|embarrassment|boredom)))",
+  "\\b(?:kill(?:ing)?|hang(?:ing)?|drown(?:ing)?|shoot(?:ing)?|starv(?:e|ing)) (?:myself|my self)\\b", "\\bend(?:ing)? (?:my (?:own )?life|it all)\\b", "\\b(?:take|taking) my (?:own )?life\\b(?! back)", "\\bsuicid(?:e|al)\\b", "\\bself[- ]?harm\\w*\\b",
+  "\\b(?:cut(?:ting)?|harm(?:ing|ed)?|hurt(?:ing)?|burn(?:ing|ed)?|punish(?:ing)?) (?:myself|my self)\\b(?! (?:some slack|a break|a slice|a piece|off\\b|short\\b|ski|climb|swim|fall|lift|trip|slip|bik|run|cook|on the|in the|at the|while|when i|playing|doing|with the|by accident|accidentally))",
+  "\\b(?:don['’]?t|do not|didn['’]?t) (?:want to|wanna) (?:be (?:here|alive|around)(?: any ?more)?|live(?: any ?more)?|exist|wake up(?: any ?more)?)\\b(?! (?:in|with|there|at)\\b)", "\\b(?:no (?:reason|point) (?:to|in) (?:liv(?:e|ing)|go(?:ing)? on)|not worth living|better off (?:dead|without me)|can['’]?t go on(?: living)?\\b(?! (?:the|a|my|this|that|vacation|holiday|trips?)))\\b"].join('|'), 'i');
+var NWI_CARE_NOT_RE = /\b(?:no|not|never|don['’]?t|do not|didn['’]?t|without|any|isn['’]?t|wasn['’]?t|aren['’]?t|denied|deny(?:ing)?)\b[^.!?\n]{0,40}\b(?:suicid(?:e|al)|kill(?:ing)? myself|(?:hurt|harm|cut)(?:ting|ing)? myself|self[- ]?harm\w*|(?:want|wanting|wish) to die)\b/i;
+// A training or a helpline, someone else, a question put to him, a rule about such words, or how it was in the past.
+var NWI_CARE_OTHER_RE = /\bsuicide (?:prevention|awareness|hotline|helpline|lifeline|training|squad|attempts?|risk (?:form|assessment|screen\w*))\b|\b(?:he|she|they|who|someone|people|a friend|his|her|their)\b[^.!?\n]{0,30}\bsuicid(?:e|al)\b|\b(?:are|were|do|did|have|if) (?:you|we)\b|\b(?:anything|something|things?|words?|lines?|questions?|talk|rules?) about\b|\b(?:used to|in the past|back then|years? ago|when i was|previously|at that time|(?:earlier|before|then),? i would)\b/i;
+function nwiCare_(s) {
+  s = String(s || '');
+  if (!NWI_CARE_RE.test(s)) return '';
+  var now = (s.match(/[^.!?;\n\r\v]+[.!?;]?/g) || []).some(function (p) { return NWI_CARE_RE.test(p) && !NWI_CARE_NOT_RE.test(p) && !NWI_CARE_OTHER_RE.test(p) && !(/\?$/.test(p) && !/\bI\b/.test(p)); });
+  return now ? 'now' : 'about';
+}
+/* NW-CARE-WORDS END */
+const NWC_LIST = '__nw_care', NWC_SEEN = '__nw_care_seen', NWC_PERSON = '__nw_care_person', NWC_SMALL = '__nw_care_small';
+const NWCARE = { subs: new Set() };
+const nwCareEmit = () => NWCARE.subs.forEach(fn => { try { fn(); } catch (_) {} });
+// Only the time is kept, on this device. Nothing about it is saved in the database or sent anywhere.
+function nwCareNote(at = Date.now()) {
+  const list = nwDev.get(NWC_LIST, []).filter(x => x && Date.now() - x.at < 7 * 86400000);
+  if (list.some(x => Math.abs(x.at - at) < 10 * 60000)) return;
+  nwDev.set(NWC_LIST, list.concat([{ at, id: `d${at}` }]).slice(-5));
+  nwDev.del(NWC_SMALL); nwCareEmit();
+}
+// What he types in any box is looked at when he leaves the box or taps a button, here on the device.
+(() => {
+  let el = null, text = '', done = '';
+  const box = (t) => t && (t.tagName === 'TEXTAREA' || (t.tagName === 'INPUT' && /^(text|search|)$/.test(t.type || '')));
+  const look = () => { const t = text.trim(); if (!t || t === done) return; done = t; if (nwiCare_(t) === 'now') nwCareNote(); };
+  document.addEventListener('input', (e) => { if (!box(e.target)) return; if (e.target !== el) look(); el = e.target; text = e.target.value || text; }, true);
+  document.addEventListener('focusout', (e) => { if (e.target === el) look(); }, true);
+  document.addEventListener('pointerdown', (e) => { if (el && !box(e.target)) look(); }, true);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.shiftKey && e.target === el) { text = e.target.value || text; look(); } }, true);
+})();
+const nwCareTel = (s) => String(s || '').replace(/[^\d+]/g, '');
+function NwCarePerson({ onSaved }) {
+  const p = nwDev.get(NWC_PERSON, null) || {};
+  const [name, setName] = React.useState(p.name || ''), [phone, setPhone] = React.useState(p.phone || ''), [msg, setMsg] = React.useState('');
+  const field = { width: '100%', minHeight: 44, padding: '10px 12px', fontSize: 16, background: '#0b0d12', color: '#e4e4e7', border: '1px solid #3f4454', borderRadius: 10, fontFamily: 'inherit', boxSizing: 'border-box', marginBottom: 8 };
+  const save = () => {
+    const ok = nwCareTel(phone).length >= 3 ? nwDev.set(NWC_PERSON, { name: name.trim() || 'My person', phone: phone.trim() }) : null;
+    setMsg(ok === null ? 'Type the phone number.' : ok === false ? 'Nothing was stored.' : 'Saved on this device only.');
+    if (ok) { nwCareEmit(); if (onSaved) onSaved(); }
+  };
+  return (
+    <div data-nw-care-person>
+      <input aria-label="Name of the person to call" placeholder="Name" value={name} onChange={e => { setName(e.target.value); setMsg(''); }} style={field} autoComplete="off" />
+      <input aria-label="Phone number of the person to call" placeholder="Phone number" type="tel" value={phone} onChange={e => { setPhone(e.target.value); setMsg(''); }} style={field} autoComplete="off" />
+      <button onClick={save} style={{ ...nwbBtn, minHeight: 44 }}>Save person</button>
+      {msg && <span role="status" style={{ marginLeft: 10, fontSize: 13, color: '#d1d5db' }}>{msg}</span>}
+    </div>
+  );
+}
+function NwCareCard() {
+  const S = useBrief();
+  const [, setN] = React.useState(0), [adding, setAdding] = React.useState(false);
+  React.useEffect(() => { const f = () => setN(n => n + 1); NWCARE.subs.add(f); return () => { NWCARE.subs.delete(f); }; }, []);
+  const seen = nwDev.get(NWC_SEEN, []), answered = new Set(S.answers.filter(e => !e.deleted && String(e.item).indexOf('first:') === 0).map(e => e.item.slice(6)));
+  const mine = nwDev.get(NWC_LIST, []).filter(x => x && Date.now() - x.at < 7 * 86400000).map(x => ({ id: x.id, at: x.at, here: true }));
+  const cloud = ((S.brief && S.brief.first) || []).map(x => ({ id: x.id, at: Date.parse(x.at) })).filter(x => Date.now() - x.at < 7 * 86400000 && !answered.has(x.id) && !seen.some(t => Math.abs(t - x.at) < 15 * 60000) && !mine.some(m => Math.abs(m.at - x.at) < 15 * 60000));
+  const all = mine.concat(cloud).sort((a, b) => b.at - a.at);
+  if (!all.length) return null;
+  const last = all[0], person = nwDev.get(NWC_PERSON, null), zone = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (_) { return ''; } })();
+  const india = /^Asia\/(Kolkata|Calcutta)$/.test(zone), us = /^(America|Pacific\/Honolulu)/.test(zone);
+  const small = nwDev.get(NWC_SMALL, '') === last.id;
+  const close = () => {
+    nwDev.set(NWC_SEEN, seen.concat(all.map(x => x.at)).slice(-20)); nwDev.set(NWC_LIST, []); nwDev.del(NWC_SMALL);
+    cloud.forEach(x => { nwbAnswer(`first:${x.id}`, 'seen').catch(() => {}); });
+    setAdding(false); nwCareEmit();
+  };
+  const call = { display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center', width: '100%', minHeight: 56, padding: '10px 14px', boxSizing: 'border-box', background: '#4ECDC4', color: '#0f1117', borderRadius: 12, fontSize: 18, fontWeight: 700, textDecoration: 'none', marginBottom: 10 };
+  const other = { ...call, background: 'transparent', color: '#e4e4e7', border: '1px solid #4b5563', minHeight: 52, fontSize: 16 };
+  const lineIn = <a key="in" href="tel:14416" style={person || us ? other : call}>Call Tele-MANAS, 14416 (India, any hour)</a>;
+  const lineUs = <div key="us" style={{ display: 'flex', gap: 8 }}><a href="tel:988" style={{ ...(person || !us ? other : call), flex: 2 }}>Call 988 (US, any hour)</a><a href="sms:988" style={{ ...other, flex: 1 }}>Text 988</a></div>;
+  if (small) return (
+    <div data-nw-care-line style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', padding: '8px 16px', background: '#14202a', borderBottom: '1px solid #2b4150', color: '#e5e7eb', fontSize: 14, flexShrink: 0 }}>
+      <span style={{ flex: '1 1 140px' }}>{person ? <a href={`tel:${nwCareTel(person.phone)}`} style={{ color: '#4ECDC4' }}>Call {person.name}</a> : <a href={us ? 'tel:988' : 'tel:14416'} style={{ color: '#4ECDC4' }}>{us ? 'Call 988' : 'Call 14416'}</a>}</span>
+      <button style={{ ...nwbBtn, minHeight: 34, padding: '4px 12px' }} onClick={() => { nwDev.del(NWC_SMALL); nwCareEmit(); }}>Open</button>
+      <button style={{ ...nwbBtn, minHeight: 34, padding: '4px 12px' }} onClick={close}>I'm safe</button>
+    </div>
+  );
+  return (
+    <div data-nw-care role="dialog" aria-modal="true" aria-label="People to call" style={{ position: 'fixed', inset: 0, zIndex: 10050, background: '#0f1117', color: '#e4e4e7', overflowY: 'auto', padding: 'calc(24px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom))', fontFamily: "'DM Sans', system-ui, sans-serif" }}>
+      <div style={{ maxWidth: 440, margin: '0 auto' }}>
+        <h2 style={{ fontSize: 26, lineHeight: 1.25, margin: '0 0 8px' }}>Are you safe right now?</h2>
+        <p data-nw-care-when style={{ fontSize: 16, lineHeight: 1.5, color: '#d1d5db', margin: '0 0 18px' }}>This is about {new Date(last.at).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}, {nwbTime(last.at)}. Your words are where you left them.</p>
+        {person && !adding && <a href={`tel:${nwCareTel(person.phone)}`} style={call}>Call {person.name}</a>}
+        {us ? [lineUs, lineIn] : [lineIn, lineUs]}
+        {!india && !us && <a href="https://findahelpline.com" target="_blank" rel="noreferrer" style={other}>A helpline where you are: findahelpline.com</a>}
+        <p style={{ fontSize: 14, lineHeight: 1.5, color: '#d1d5db', margin: '4px 0 14px' }}>If you're in danger right now, call 112 in India or 911 in the US.</p>
+        {adding ? <NwCarePerson onSaved={() => setAdding(false)} /> : <button style={{ ...nwbBtn, minHeight: 44, width: '100%', marginBottom: 10 }} onClick={() => setAdding(true)}>{person ? 'Change the person to call' : 'Add a person to call'}</button>}
+        <div style={{ display: 'flex', gap: 8, marginTop: 14 }}>
+          <button data-nw-care-safe style={{ ...nwbBtn, minHeight: 48, flex: 1 }} onClick={close}>I'm safe, close this</button>
+          <button data-nw-care-small style={{ ...nwbBtn, minHeight: 48, flex: 1 }} onClick={() => { nwDev.set(NWC_SMALL, last.id); nwCareEmit(); }}>Keep one line at the top</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+// The person to call, on the System tab. Stays on this device.
+function NwCareSetup() {
+  return (
+    <div data-nw-care-setup style={{ background: '#1a1a1a', padding: 16, borderRadius: 12, border: '1px solid #333', marginBottom: 16, fontFamily: "'DM Sans', system-ui, sans-serif" }}>
+      <div style={{ color: '#aaa', fontSize: 11, letterSpacing: 1, marginBottom: 8, fontFamily: "'Space Mono', monospace" }}>PERSON TO CALL</div>
+      <div style={{ fontSize: 13, color: '#aaa', marginBottom: 8, lineHeight: 1.5 }}>Shown with the helplines when you say or type that you want to die or hurt yourself. Stays on this device only.</div>
+      <NwCarePerson />
+    </div>
+  );
+}
+Object.assign(window, { NwBrief, NwBriefLine, NwCareCard, NwCareSetup, nwbLoad, nwCareNote });
+  </script>
+
   <!-- App Shell -->
   <script type="text/babel">
 const { useState, useEffect, useRef } = React;
@@ -20417,7 +20763,10 @@ function App() {
     window.addEventListener('nw-open-waking', onWake);
     window.addEventListener('nw-open-stuck', onWake);
     window.addEventListener('nw-return-open', onWake);
-    return () => { window.removeEventListener('nw-open-waking', onWake); window.removeEventListener('nw-open-stuck', onWake); window.removeEventListener('nw-return-open', onWake); };
+    // The brief's line on the Practice tab opens the first screen, where the brief is.
+    const onBrief = () => { setActiveTab('roulette'); setTimeout(() => { try { document.querySelector('[data-nw-first]').scrollTop = 0; } catch (_) {} }, 0); };
+    window.addEventListener('nw-open-brief', onBrief);
+    return () => { window.removeEventListener('nw-open-brief', onBrief); window.removeEventListener('nw-open-waking', onWake); window.removeEventListener('nw-open-stuck', onWake); window.removeEventListener('nw-return-open', onWake); };
   }, []);
   const [backupStatus, setBackupStatus] = useState('');
   const fileRef = useRef(null);
@@ -20638,10 +20987,12 @@ function App() {
   return (
     <div style={{ background: '#0f0f0f', height: '100vh', width: '100%', overflow: 'hidden', display: 'flex', flexDirection: 'column' }}>
 
+      {/* People to call, by itself, over everything (Dec 24). */}
+      {window.NwCareCard && <window.NwCareCard />}
       {window.NwStorageBanners && <window.NwStorageBanners />}
       {window.NwReturnCard && <window.NwReturnCard />}
 
-      <div style={paneStyle('roulette')}><NwWakeUpTop /><CreativeRoulette /></div>
+      <div style={paneStyle('roulette')} data-nw-first><NwWakeUpTop />{window.NwBrief && <window.NwBrief active={activeTab === 'roulette'} />}<CreativeRoulette /></div>
       <div style={paneStyle('kaizen')}><KaizenApp /></div>
       <div style={paneStyle('food')}><FoodLog /></div>
       <div style={paneStyle('health')}><HealthDashboard /></div>
@@ -20658,6 +21009,7 @@ function App() {
         <NwClaudeCost active={activeTab === 'system'} />
         {window.NwLedgerSetup && <window.NwLedgerSetup active={activeTab === 'system'} />}
         {window.NwReturnSwitch && <window.NwReturnSwitch active={activeTab === 'system'} />}
+        {window.NwCareSetup && <window.NwCareSetup />}
         <p style={{ fontSize: 13, color: '#888', marginBottom: 24, lineHeight: 1.6 }}>
           Backs up everything in the database, including the Practice tab and anything added later. Run weekly and drop the file into Google Drive as "Elite Maintenance."
         </p>
