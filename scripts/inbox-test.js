@@ -103,7 +103,7 @@ function makeEnv(opts = {}) {
       // Text editing in place (appendText keeps what is there; used by Consolidate.gs to add " - DONE").
       editAsText: () => { const t = { getText: () => r.text, appendText: (x) => { r.text += x; return t; }, deleteText: (a, b) => { r.text = r.text.slice(0, a) + r.text.slice(b + 1); return t; }, setLinkUrl: () => t }; return t; },
       // List items (his rules Doc, Dec 24, 2026).
-      getType: () => (r.list ? 'LIST_ITEM' : 'PARAGRAPH'), asListItem: () => p, setListId: (o) => { r.list = o._r.list; return p; }, getNestingLevel: () => 0, setNestingLevel: () => p, getGlyphType: () => 'BULLET', setGlyphType: () => p,
+      getType: () => (r.table ? 'TABLE' : r.list ? 'LIST_ITEM' : 'PARAGRAPH'), asTable: () => p, copy: () => paraObj(Object.assign({}, r)), asListItem: () => p, setListId: (o) => { r.list = o._r.list; return p; }, getNestingLevel: () => 0, setNestingLevel: () => p, getGlyphType: () => 'BULLET', setGlyphType: () => p,
     };
     return p;
   }
@@ -114,9 +114,12 @@ function makeEnv(opts = {}) {
       getParagraphs: () => d.children.map(wrap),
       getNumChildren: () => d.children.length, getChild: (i) => wrap(d.children[i]),
       getChildIndex: (p) => d.children.indexOf(p._r),
-      insertParagraph: (i, t) => { const r = mk(t); d.children.splice(i, 0, r); return wrap(r); },
+      insertParagraph: (i, t) => { const r = t && t._r ? Object.assign({}, t._r, { doc: d, _w: null }) : mk(t); d.children.splice(i, 0, r); return wrap(r); },
+      // Dec 25, 2026 (Provider.gs): a table is one child; a copied paragraph, list item or table keeps its kind.
+      insertTable: (i, cells) => { const r = cells && cells._r ? Object.assign({}, cells._r, { doc: d, _w: null }) : Object.assign(mk(cells.map(x => x.join('\n')).join('\n')), { table: cells }); d.children.splice(i, 0, r); return wrap(r); },
+      removeChild: (p) => { if (d.children.length < 2) throw new Error("Can't remove the last paragraph in a document section."); d.children.splice(d.children.indexOf(p._r), 1); return body; }, clear: () => { d.children = [mk('')]; return body; },
       appendParagraph: (t) => { const r = mk(t); d.children.push(r); return wrap(r); },
-      insertListItem: (i, t) => { const r = mk(t); r.list = 'new'; d.children.splice(i, 0, r); return wrap(r); }, appendListItem: (t) => { const r = mk(t); r.list = 'new'; d.children.push(r); return wrap(r); },
+      insertListItem: (i, t) => { const r = t && t._r ? Object.assign({}, t._r, { doc: d, _w: null }) : mk(t); r.list = r.list || 'new'; d.children.splice(i, 0, r); return wrap(r); }, appendListItem: (t) => { const r = mk(t); r.list = 'new'; d.children.push(r); return wrap(r); },
       insertHorizontalRule: (i) => { const r = mk('', true); d.children.splice(i, 0, r); return wrap(r); },
       getText: () => d.children.map(c => c.text).join('\n'),
       findText: (pattern) => { const re = new RegExp(pattern); const r = d.children.find(c => re.test(c.text)); return r ? { getElement: () => ({ getParent: () => wrap(r) }) } : null; },
@@ -141,7 +144,7 @@ function makeEnv(opts = {}) {
     return d;
   };
   const DocumentApp = {
-    ParagraphHeading: { NORMAL: 'NORMAL', HEADING1: 'HEADING1', HEADING2: 'HEADING2' }, ElementType: { PARAGRAPH: 'PARAGRAPH', LIST_ITEM: 'LIST_ITEM' },
+    ParagraphHeading: { NORMAL: 'NORMAL', HEADING1: 'HEADING1', HEADING2: 'HEADING2' }, ElementType: { PARAGRAPH: 'PARAGRAPH', LIST_ITEM: 'LIST_ITEM', TABLE: 'TABLE' }, GlyphType: { BULLET: 'BULLET', NUMBER: 'NUMBER' },
     openById: (id) => { if (!docs[id]) throw new Error('no doc ' + id); return docObj(docs[id]); },
     create: (name) => docObj(newDoc(name, [''])),
   };

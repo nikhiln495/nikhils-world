@@ -801,6 +801,8 @@ var NWC_RULES = [
   '- win: ANYTHING positive in the source: something done, handled well, a good moment, a smart workaround, progress, relief. File it whether or not he calls it a win, and also when he does. "what" is his words.',
   '- joy: a moment he names as a joy or plainly enjoyed (laughing with someone, something that felt good). "what" in his own words, "who".',
   'For a win, joy or challenge also fill "moment_tags" with what clearly fits, else leave it out: "humor" (a joke, banter, laughing, something funny, silly or playful), "improvement" (he does something better than he used to, or he made something work better: a habit, a skill, a way of doing things).',
+  // Dec 25, 2026 (his "build gaps … to capture something like this"): what is different for him since something, with his theory and what is still hard.
+  'What changed: when he says that he himself or something in his life is different from before, or since something happened ("I\'m way more …", "since the trip I …", "it\'s harder to …", "not there yet, but further along"), also fill "change" on that win, joy or challenge: "easier", "harder", or "both" (better, and some of it still hard). Copy with it, word for word and only when he says it: "since" (what he ties it to), "why" (what he thinks is behind it), "still" (what is still hard, or not there yet). Better and still hard in one passage is ONE item with "both" and "still", never only the good half. When it only got harder the kind is challenge. One good or bad moment by itself is no change.',
   '- prediction: look for every fear or expectation about how something will go, including casual or indirect wording, an imagined reaction, or something he did despite feeling scared. Check EACH entry independently, even inside a win, joy, note, worry, chat or longer story. Emit a separate prediction alongside any other kind that applies. Example: "I sent the demo even though it scares me that everyone can hear it" is both a win and a prediction. A plan alone does not imply a fear. Keep his own label (e.g. "fantasy") in "label".',
   'Copy the fear or expectation verbatim in "prediction" and "quote", keeping enough surrounding words to identify the situation. Use "who" for people involved and up to two "tags" from his list when possible. "before" is his explicit 0-10 fear score, otherwise null. Do not make another prediction from a later retelling of a waiting one.',
   '- outcome: compare later evidence to the waiting predictions by the situation, people and tags. His update, an actual reply he quotes in a chat, or a message he received may answer a prediction without repeating its words. Copy the actual words of the reply or update in "outcome" and a continuous supporting "quote". Keep punctuation and emoji. A reply is evidence of what happened, never his own prediction. No hypothetical replies, assistant suggestions, mere passage of time or guesses about what happened.',
@@ -848,12 +850,14 @@ var NWC_ITEM_PROPS = {
   // a quote is when he quotes someone.
   done_steps: { type: 'ARRAY', items: { type: 'STRING' } }, done_at: { type: 'STRING', nullable: true }, done_by: { type: 'STRING', enum: ['me', 'other', 'ai'], nullable: true },
   said: { type: 'STRING', enum: ['plain', 'proof', 'hint'], nullable: true }, important: { type: 'BOOLEAN', nullable: true }, reopen: { type: 'BOOLEAN', nullable: true },
-  said_by: { type: 'STRING', nullable: true }
+  said_by: { type: 'STRING', nullable: true },
+  // Dec 25, 2026: what is different for him since something ("What changed").
+  change: { type: 'STRING', enum: ['easier', 'harder', 'both'], nullable: true }, since: { type: 'STRING', nullable: true }, why: { type: 'STRING', nullable: true }, still: { type: 'STRING', nullable: true }
 };
 var NWC_SCHEMA = { type: 'OBJECT', properties: { items: { type: 'ARRAY', items: { type: 'OBJECT', properties: NWC_ITEM_PROPS, required: ['kind', 'confidence', 'quote', 'summary'] } } }, required: ['items'] };
 
 function nwcGeminiUrl_() {
-  var region = nwiSortCfg_('SORT_REGION'), model = nwcCfg_('CONSOLIDATE_MODEL');
+  var region = nwiSortCfg_('SORT_REGION'), model = (NWC && NWC.model) || nwcCfg_('CONSOLIDATE_MODEL'); // NWC.model: one text of Provider.gs
   var host = region === 'global' ? 'aiplatform.googleapis.com' : region + '-aiplatform.googleapis.com';
   return 'https://' + host + '/v1/projects/' + encodeURIComponent(nwiCfg_('GCP_PROJECT')) + '/locations/' + encodeURIComponent(region) + '/publishers/google/models/' + encodeURIComponent(model) + ':generateContent';
 }
@@ -1051,6 +1055,8 @@ function nwcNormItem_(raw) {
   it.correct_value = nwiSortScore_(raw.correct_value);
   it.replied_to = nwcClip_(raw.replied_to, 600);
   it.momentTags = /^(joy|win|challenge)$/.test(it.kind) ? ['humor', 'improvement'].filter(function (t) { return arr(raw.moment_tags).join(' ').toLowerCase().split(' ').indexOf(t) >= 0; }) : [];
+  it.change = /^(joy|win|challenge)$/.test(it.kind) && /^(easier|harder|both)$/.test(raw.change) ? { dir: raw.change, since: str(raw.since).trim().slice(0, 600), why: str(raw.why).trim().slice(0, 1200), still: str(raw.still).trim().slice(0, 1200) } : null;
+  if (it.change && it.change.dir !== 'harder' && it.momentTags.indexOf('improvement') < 0) it.momentTags.push('improvement');
   it.ai = ({ claude: 'Claude', gemini: 'Gemini', both: 'Both' })[str(raw.ai).trim().toLowerCase()] || '';
   if (it.kind === 'done') {
     it.done_steps = arr(raw.done_steps).map(function (x) { return nwcClip_(x, 200); }).filter(Boolean).slice(0, 12);
@@ -1130,13 +1136,31 @@ function nwcClearOwner_(u, it, q) {
       !/\b(?:you|your|we|our|Nikhil|together)\b/i.test(line)) return 'other';
   return '';
 }
+// The tag at the start of the line that holds his quote, when it is one he types for a moment of his own; '' when there is none.
+var NWC_OWN_TAG = /^\s*(?:edit:\s*)?(wins?|joys?)\s*:/i;
+function nwcOwnTag_(text, q) {
+  text = String(text || ''); var at = text.indexOf(q);
+  if (at < 0) return '';
+  var m = NWC_OWN_TAG.exec(text.slice(Math.max(text.lastIndexOf('\n', at), text.lastIndexOf('\r', at), text.lastIndexOf('\v', at)) + 1, at + 12));
+  return m ? m[1].toLowerCase().replace(/s$/, '') : '';
+}
+// His tags in front of the words are not the words ("wins: medication;" was saved with its tag), and "wins: here are some great things:" or
+// "those are all wins :)" only says that a list comes or came: no moment (Dec 25, 2026).
+var NWC_LEAD_TAGS = /^\s*(?:(?:edit|wins?|joys?|note|challenge)\s*:\s*)+/i;
+function nwcOffTag_(t) { return String(t || '').replace(NWC_LEAD_TAGS, '').trim() || String(t || '').trim(); }
+var NWC_HEADING_RE = /^(?:(?:and |also |so |ok(?:ay)?,? )?(?:here|these|those|this|that|the following)\b(?:['’]s| is| are| were| was)?\s*)?(?:(?!not\b)[\p{L}'’]+\s+){0,4}?(?:wins?|joys?|things?|ones|highlights?|list)\s*[:;,.!)(\s\p{Extended_Pictographic}–-]*$/iu;
+function nwcHeadingOnly_(q) {
+  var t = nwcOffTag_(q);
+  return t.split(/\s+/).length <= 9 && NWC_HEADING_RE.test(t) && (/:\s*$/.test(t) || /^(?:and |also |so |ok(?:ay)?,? )?(?:here|these|those|this|that|the following)\b/i.test(t)) && !/\b(?:did|done|finished|got|made|had|went|sent|fixed|learned)\b/i.test(t);
+}
 function nwcAttribution_(u, it) {
   if (!nwcSuggestions_() || u.predictionsOnly || u.outcomesOnly || it.kind === 'no_action') return;
   var q = nwcSourceSpan_(u.text, it.quote);
   if (!q) return;
   var reported = nwiPredReported_(u.text,q) || /\b(?:told me|texted me|said to me|wrote back)\b/i.test(q);
+  // Dec 25, 2026: a line he typed under his own tag ("wins: medication, yoga") is his, whatever the model took it for.
   var a = !u.own ? (u.srcKey === 'email' || /\b(you|your|Nikhil)\b/i.test(q) ? 'to_me' : 'uncertain') :
-    reported ? 'to_me' : it.speakerRole || 'mine';
+    reported ? 'to_me' : !it.saidBy && !u.mixedChat && nwcOwnTag_(u.text, q) ? 'mine' : it.speakerRole || 'mine';
   it.attribution = a;
   var forced = nwcClearOwner_(u, it, q);
   if (forced) it.about = forced;
@@ -1403,6 +1427,7 @@ function nwcDecide_(u, it, mode) {
     // A change to a Ledger task he already has (done, or an update) only from his own words: the Brain Dump, mail he sent, a file he
     // owns; and only with the whole quote, word for word, in the source (Nov 30, 2026).
     if (kind === 'done' || kind === 'task_update') {
+      if (!u.own && mode !== 'corrected' && nwcOldWords_(u) && !(kind === 'done' && nwcProof_(u, it))) return nwcOldRow_(u, it, 'someone else wrote it');
       if (!u.own && !(kind === 'done' && nwcProof_(u, it))) return { status: 'check', went: '', note: 'from someone else (' + (u.srcKey === 'drive' ? (u.chat ? 'what someone wrote to him' : 'words he did not write') : 'mail he did not send') + '): a change to a Ledger task waits for him' };
       if (!nwiSortWords_(it.quote) || (' ' + nwiSortWords_(u.text) + ' ').indexOf(' ' + nwiSortWords_(it.quote) + ' ') < 0) return { status: 'check', went: '', note: 'the quote is not word for word in the source' };
     }
@@ -1428,8 +1453,11 @@ function nwcDecide_(u, it, mode) {
     res = nwcApp_(u, it, live);
   }
   if (/^(task|task_update)$/.test(kind) && (res.status === 'filed' || res.status === 'dry-run')) u.writes = (u.writes || 0) + 1;
+  // Dec 25, 2026: words older than a week that fit no open task ask him nothing either.
+  if (/^(task_update|done)$/.test(kind) && res.status === 'check' && !res.ask && mode !== 'corrected' && NWC_OLD_NO_ASK.test(res.note || '') && nwcOldWords_(u)) return nwcOldRow_(u, it, res.note);
   return res;
 }
+var NWC_OLD_NO_ASK = /^(?:no open Ledger task matches this update|the source does not name |his words do not say that this is finished, and no task matches it)/;
 function nwcResult_(live, did, would, where, note) { return { status: live ? 'filed' : 'dry-run', went: live ? did : 'would ' + would, where: where || null, note: note || '' }; }
 
 // ── Private Calendar events and reminders ──
@@ -2758,13 +2786,14 @@ function nwcTaskUpdate_(u, it, live, mode) {
 var NWC_MARKS_MAX = 30;                        // the most done marks one source may make (tasks and updates stay at 5)
 var NWC_DONE_BAR = 0.7, NWC_DONE_BAR_BIG = 0.85;
 var NWC_BIG_RE = /\b(?:pay(?:ment|roll|check|ing|s)?|paid|banks?|banking|tax(?:es)?|loans?|rent|deposits?|invoices?|refunds?|reimburse\w*|claims?|insurance|credit|debit|money|dollars?|rupees?|fees?|bills?|subscriptions?|autopay|budget|invest\w*|medic\w*|meds?|doses?|tablets?|pills?|prescriptions?|pharmacy|doctors?|dr|clinic|hospital|therap\w*|labs?|blood|scan|surgery|dentist|vaccine|symptoms?|work|job|timesheets?|vine|asmp|starr|rti|irb|class|course\w*|exams?|midterms?|homework|assignments?|grades?|transcripts?|professor|enrol\w*|geos|flpa|stagecraft|visa|passports?|oci|flights?|tickets?|boarding|itinerary|immigration|customs|legal|lawyer|attorney|court|contracts?|lease|licen[cs]e|notary|affidavit|dmv|pfd)\b|[$₹€£]\s?\d/i;
-var NWC_NOT_DONE_RE = /\b(?:should(?:['’]ve| have)?|need(?:s|ed)? to|have to|has to|had to|got to|gotta|must|want(?:s|ed)? to|wanna|going to|gonna|will|plan(?:s|ned|ning)? (?:to|on)|about to|hop(?:e|ing) to|try(?:ing)? to|tried to|almost|nearly|half(?:way)?|start(?:ed|ing)?|began|begun|not (?:yet|done|finished|completely)|never|unless|if (?:i|we|only)|still (?:have|need|haven['’]?t)|left to do|remind me|supposed to|forgot to|done deal|while [a-z]+ing|in the middle of)\b|\b(?:won|have?n|has?n|did|do|does|could|ca|is|was)n?['’]t\b|['’]ll\b/i;
+var NWC_NOT_DONE_RE = /\b(?:should(?:['’]ve| have)?|need(?:s|ed)? to|have to|has to|had to|got to|gotta|must|want(?:s|ed)? to|wanna|going to|gonna|will|plan(?:s|ned|ning)? (?:to|on)|about to|hop(?:e|ing) to|try(?:ing)? to|tried to|almost|nearly|half(?:way)?|start(?:ed|ing)?|began|begun|not (?:yet|done|finished|completely)|never|unless|(?:if|whether) (?:i|we|only)|still (?:have|need|haven['’]?t)|left to do|remind me|supposed to|forgot to|done deal|while [a-z]+ing|in the middle of)\b|\b(?:won|have?n|has?n|did|do|does|could|ca|is|was)n?['’]t\b|['’]ll\b/i;
 var NWC_FINISHED_RE = /\b(?:done|did|finished|completed|sent|paid|made|took|went|got|bought|wrote|ate|found|brought|told|met|ran|swam|gave|put|cut|set|read|drove|rode|spoke|built|sold|swept|hung|threw|fed|came|cooked|(?!(?:need|shed|sled|feed|seed|weed|speed|indeed|hundred|bleed|breed|naked|sacred|tired|scared|excited|bored|stressed|worried|overwhelmed|interested|supposed|ashamed|embarrassed)\b)\w{2,}ed)\b|\b(?:is|are|was|were|all|['’]s) (?:complete|over|sorted|settled|through|here|in)\b/i;
 // His words, cut into parts at commas and at but, and, then, so, because, though: [{ t, open }]. open: a plan, something begun or not done. "and grab
 // it" after "I will check it" is the same plan: a part with no finished word of its own takes over the one before it.
 function nwcSaidParts_(quote) {
   var out = [];
-  String(quote || '').replace(/\s+(?=(?:i|it|he|she|they|we|you)(?:['’](?:ll|m|d|ve|s|re))?\s)/gi, '\n').split(/[.!?;:,\n\r\v]+/).forEach(function (clause) {
+  // "to check if I did it right" stays in one piece: whether he did it is what he wants to know (Dec 25, 2026; it had become a finished thing).
+  String(quote || '').replace(/(?<!\b(?:if|whether|unless))\s+(?=(?:i|it|he|she|they|we|you)(?:['’](?:ll|m|d|ve|s|re))?\s)/gi, '\n').split(/[.!?;:,\n\r\v]+/).forEach(function (clause) {
     var before = false;
     clause.split(/\b(but|and|then|so|because|though)\b/i).forEach(function (p, i, all) {
       if (i % 2 || !/[\p{L}\p{N}]/u.test(p)) return;
@@ -3415,6 +3444,8 @@ function nwcDupKind_(entries, quote) {
       var n = nwcNorm_(t), nn = n.split(' ').length;
       if (!n) return;
       if (n === q) kind = 'exact';
+      // Dec 25, 2026: an entry a chat saved for him keeps the passage of his it came from; the same passage read again in the Brain Dump is that entry.
+      else if (e.source === 'chat' && qn >= 4 && (' ' + n + ' ').indexOf(' ' + q + ' ') >= 0) kind = 'exact';
       else if (!kind && ((qn >= 5 && n.indexOf(q) >= 0) || (nn >= 5 && q.indexOf(n) >= 0) || (qn >= 5 && nn >= 5 && nwcSameWords_(n, q) >= 0.8))) kind = 'fuzzy';
     });
   });
@@ -3561,6 +3592,27 @@ function nwcFillPredictions_() {
   });
 }
 
+// ── What changed (Dec 25, 2026; shape in docs/DATA-FORMAT.md, "What changed") ──
+// change: { dir: easier | harder | both, since?, why?, still? } on a win, joy or challenge. Each part is kept only when its words are in the source. The app
+// asks him after 3, 10 and 30 days if it is still like that and keeps his answers in change.checks; nothing here writes those.
+function nwcChange_(u, it) {
+  if (!it.change) return null;
+  var out = { dir: it.change.dir };
+  ['since', 'why', 'still'].forEach(function (k) { var w = nwcSourceSpan_(u.text, it.change[k]); if (w && nwcNorm_(w) !== nwcNorm_(it.quote)) out[k] = w.replace(/[^\S\n]*[\r\v][^\S\n]*/g, '\n').trim(); });
+  if (out.still && out.dir === 'easier') out.dir = 'both';
+  return out;
+}
+function nwcAddChange_(key, twin, change, live) {
+  var done = false, now = Date.now(), add = function (v) {
+    var e = (v.entries || []).filter(function (x) { return x && x.id === twin.id; })[0];
+    if (!e || e.deleted || e.change || nwcMomentEdited_(e)) return 0;
+    e.change = change; e.edits = (e.edits || []).concat([{ at: new Date(now).toISOString(), field: 'change', from: null, inboxFacet: 'change' }]); e.u = now; done = true;
+    return 1;
+  };
+  if (live) { nwcFsWrite_(key, null, add); if (!done) return { status: 'ignored', went: 'already filed', note: 'this moment is as he left it' }; }
+  return nwcResult_(live, 'Added what changed to the existing entry', 'add what changed to the existing entry');
+}
+
 // Win, Joy and Challenge are independent labels for a single moment. Keep the user's
 // chosen kind and original words, even when a later source supplies another label.
 function nwcMomentLabels_(e) {
@@ -3705,7 +3757,9 @@ function nwcApp_(u, it, live) {
     if (!quote || nwcPrivateLine_(u.text)) return { status: 'check', went: '', note: 'check the original words' };
     what = win || challenge || it.suggested || !u.own || it.sharedMoment ? quote : (it.what || quote);
     if (it.replyTo) what = (it.replyWords || what) + ' — ' + nwcReplyNote_(it); // Dec 22, 2026: his reply, with what it answers
-    what = what.replace(/[^\S\n]*[\r\v][^\S\n]*/g, '\n'); // a line break inside a paragraph of the Doc
+    what = nwcOffTag_(what.replace(/[^\S\n]*[\r\v][^\S\n]*/g, '\n')); // a line break inside a paragraph of the Doc
+    if (!it.userConfirmed && nwcHeadingOnly_(quote)) return { status: 'ignored', went: 'only a heading', note: 'it says that a list comes or came; each thing in it is its own entry' };
+    var change = nwcChange_(u, it);
     var jid = nwcFsItemId_('joy_', win ? 'win:' + nwcNorm_(quote) : nwcItemId_(u, it));
     var existing = (nwcFsGet_(key) || {}).entries || [];
     if (existing.some(function (e) { return e && e.deleted && (e.id === jid ||
@@ -3722,6 +3776,7 @@ function nwcApp_(u, it, live) {
     if (!twins.length && !originEntry) twins = existing.filter(function (e) { return e && !e.deleted && nwcSeenBefore_([e], quote); });
     if (twins.length > 1 || (!twins.length && (originEntry || nwcDupKind_(existing, quote) === 'fuzzy')))
       return nwcFuzzyCheck_('a joy, challenge or win already there', u, /^(?:joy|win|wins|challenge):/i);
+    if (twins.length && change && !twins[0].change && nwcMomentLabels_(twins[0]).indexOf(kind) >= 0) return nwcAddChange_(key, twins[0], change, live);
     if (twins.length && nwcMomentLabels_(twins[0]).indexOf(kind) >= 0 && !nwcNewTags_(it, twins[0]).length)
       return { status: 'ignored', went: 'already filed', note: 'this moment already has that label' };
     // A message can report a personal success. It cannot turn a sender's own
@@ -3734,6 +3789,7 @@ function nwcApp_(u, it, live) {
       facets: [kind].concat(it.related || []).filter(function (f, i, all) { return all.indexOf(f) === i; }) };
     if (win) entry.win = true;
     if (challenge) entry.kind = 'challenge';
+    if (change) { entry.change = change; if (change.dir !== 'easier' && entry.facets.indexOf('challenge') < 0) entry.facets.push('challenge'); }
     if (withCap && !challenge) { capLine = cap(win ? 'wins:' : 'joy:', win ? what : what + (it.who.length ? ' · with ' + it.who.join(', ') : ''), jid); entry.bd = capLine.id; }
   } else if (kind === 'went_wrong') {
     if (!u.own && !it.userConfirmed && !it.suggested) return { status: 'check', went: '', note: 'check whose experience this was' };
@@ -3969,6 +4025,7 @@ function nwcFirstAdd_(u, when, id) {
   if (!NWC) NWC = nwcFresh_(); // called by the voice sorter too
   if (u.srcKey === 'fireflies' || !nwcIsLive_()) return; // a session with his therapist: she heard it
   var at = when && isFinite(+when) ? +when : +u.when, list = nwcFirst_(), key = nwcHash_('first|' + id, 10);
+  if (typeof nwpCareAt_ === 'function') nwpCareAt_(at); // Provider.gs: the time only, for his own draft to the people who treat him
   if (!(at > Date.now() - 7 * 86400000) || list.some(function (x) { return x.id === key || Math.abs(Date.parse(x.at) - at) < 10 * 60000; }) || nwiBigJson_('NWC_FIRST_SEEN', []).indexOf(key) >= 0) return;
   list.push({ at: new Date(at).toISOString(), id: key });
   nwiSetBigJson_('NWC_FIRST', list);
@@ -4081,7 +4138,7 @@ function nwcRecall_(u, items) {
   var chat = false; // Dec 22, 2026: in his turns of a chat, "should I leave at noon?" is a question to the AI, not a plan
   function sentence(q) {
     q = q.trim();
-    if (!q || out.length >= 6 || q.length > 400) return;
+    if (!q || out.length >= 6 || q.length > 400 || nwcHeadingOnly_(q)) return;
     if (!chat || /\b(?:remind me|set (?:me )?a reminder)\b/i.test(q)) appointments(q);
     var cue, labels = /\b(?:((?:joy|win|challenge)s?)\s*[:+]|(?:a|my|that|this|felt|found|big|small|little|huge|real|pure) (joy|win|challenge)\b)/ig;
     while ((cue = labels.exec(q))) offer((cue[1] || cue[2]).toLowerCase().replace(/s$/, ''), q);
@@ -5667,9 +5724,10 @@ var NWA_FIELDS = {
     ['skip', 'entries[]', 'usage', 'what the call cost'],
   ],
   'practice:joy:<month>': [
-    ['his', 'entries[]', 'what myNote'],
-    ['read', 'entries[]', 'who[] at happenedAt approx kind facets[] win'],
+    ['his', 'entries[]', 'what myNote change.since change.why change.still change.checks[].note'],
+    ['read', 'entries[]', 'who[] at happenedAt approx kind facets[] win change.dir change.checks[].how change.checks[].at'],
     ['use', '', 'month'],
+    ['use', 'entries[]', 'change.checks[].id change.checks[].u change.checks[].day change.checks[].deleted'],
     ['use', 'entries[]', 'id time source by device u deleted deletedAt restoredAt seeded bd edits[] suggested confirmedMine addedAt pred'],
     ['else', 'entries[]', 'voice consolidator consolidatorCorrection link', NWA_BY_SCRIPT],
   ],
@@ -6106,8 +6164,17 @@ function nwaJoy_(key, period, v) {
   return nwaLive_(v.entries).filter(function (e) { return e.id; }).map(function (e) {
     var mine = nwaInApp_(e), at = function (f) { return nwaWhen_(e, f, first); }, kind = e.kind === 'challenge' ? 'a challenge' : e.kind && e.kind !== 'joy' || e.win ? 'a win' : 'a joy';
     var facts = [e.kind ? 'kind: ' + e.kind : '', nwaArr_(e.facets).length ? 'labels: ' + e.facets.join(', ') : '', nwaList_(e.who) ? 'with: ' + nwaList_(e.who) : '', e.approx ? 'the time is a guess' : ''].filter(Boolean).join(' · ');
-    return nwaBlock_(key, e, '', first, { name: kind + ' he saved', facets: nwcAppFacets_('joy', e), parts: [nwaPart_('app', 'the form', facts), mine && !e.bd ? nwaPart_('me', kind, e.what, at('what')) : nwaPart_('app', kind, 'its words are read where they came from'), nwaPart_('me', 'his note on it', e.myNote, at('myNote'))] });
+    return nwaBlock_(key, e, '', first, { name: kind + ' he saved', facets: nwcAppFacets_('joy', e), parts: [nwaPart_('app', 'the form', facts), mine && !e.bd ? nwaPart_('me', kind, e.what, at('what')) : nwaPart_('app', kind, 'its words are read where they came from'), nwaPart_('me', 'his note on it', e.myNote, at('myNote'))].concat(nwaChange_(e, mine, at)) });
   });
+}
+// What changed: what he ties it to, his theory, what is still hard, and each time he said if it is still like that.
+var NWA_CHECKS = { still: 'still like that', more: 'even more', less: 'less now', gone: 'gone' };
+function nwaChange_(e, mine, at) {
+  var c = e.change;
+  if (!c || typeof c !== 'object') return [];
+  var part = function (label, k) { return mine ? nwaPart_('me', label, c[k], at('change')) : null; };
+  return [nwaPart_('app', 'what changed', ({ easier: 'easier than before', harder: 'harder than before', both: 'easier, and some of it still hard' })[c.dir]), part('since', 'since'), part('what he thinks is behind it', 'why'), part('what is still hard', 'still')]
+    .concat(nwaLive_(c.checks).map(function (x) { var when = nwaMs_(x.at); return nwaPart_(nwaStr_(x.note) ? 'me' : 'app', 'asked again on ' + nwaDate_(when) + ': ' + (NWA_CHECKS[x.how] || ''), x.note || NWA_CHECKS[x.how], { saved: when, changed: when }); }));
 }
 // Went wrong, with every turn of Compare: his try, Claude's answer, his reply …
 function nwaWrong_(key, period, v) {
@@ -7050,6 +7117,7 @@ function nwcAnswer_(item, answer, value, e) {
     return 'seen';
   }
   if (item.indexOf('row:') === 0) return nwcAnswerRow_(item.slice(4), answer, value, e || {});
+  if (/^(?:way|provider):/.test(item)) return typeof nwpAnswer_ === 'function' ? nwpAnswer_(item, answer) : ''; // Provider.gs
   var ask = nwcAsks_().filter(function (a) { return a.i === item; })[0], mark = nwcMarks_().filter(function (m) { return m.i === item; })[0];
   var r = NWC.logRows.filter(function (x) { return x.Item_Id === item && x.Status !== 'stale'; })[0];
   if (!r) return 'not found in the log';
@@ -7266,6 +7334,7 @@ function nwcBrief_(L, now) {
   rules.slice(-2).forEach(function (a, i) { put(1, String(i), { k: 'Answer', id: a.i, t: 'New rule for your AIs? "' + nwcClip_(nwcHandoffClean_(a.t), 110) + '"', tip: 'yes', taps: ['yes', 'no'] }); });
   nwcBriefRules_(now).slice(-2).forEach(function (x) { put(8, '0', { k: 'New rule', id: x.i, t: 'added to your rules: "' + nwcClip_(nwcHandoffClean_(x.line), 120) + '"', taps: ['undo'] }); });
   var moves = typeof nwdBriefLine_ === 'function' ? nwdBriefLine_() : null; if (moves) put(8, '1', moves);
+  if (typeof nwpBrief_ === 'function') nwpBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Provider.gs (Dec 25, 2026)
   var marked = nwcBriefMarked_(now), tail = [];
   if (maybe.length) tail.push({ k: 'Probably done?', id: 'maybe', t: maybe.map(function (a) { return a.w ? 'a work task' : nwcClip_(nwcHandoffClean_(a.t), 60); }).slice(-5).join('; '), n: maybe.length });
   if (marked.length) tail.push({ k: 'Marked done since yesterday', id: 'marked', t: String(marked.length), n: marked.length });
@@ -7332,6 +7401,7 @@ function nwcBriefText_(b, now) {
     if (x.first) t += (/[.!?…:]$/.test(t) ? ' ' : '. ') + 'First: ' + x.first;
     if (x.mins) t += ' (' + x.mins + ')';
     if (x.tip) t += (/[.!?…:"]$/.test(t) ? ' ' : '. ') + 'My guess: ' + x.tip;
+    if (x.helped) t += (/[.!?…:"]$/.test(t) ? ' ' : '. ') + 'What helped before: ' + x.helped;
     if (x.see) t += ' (Ledger row ' + x.row + ')';
     if (x.old) t += '. Here for ' + x.old + ' days: only the first step, a new time, or drop it?';
     if (x.url) t += ' ' + x.url;
@@ -8517,6 +8587,8 @@ function nwcRun_(fromTrigger, maxMs) {
     // Dec 24, 2026: the handoff Doc is written here, before the older things, so a run that is stopped in them has written it.
     handoff();
     var made = NWC.made; try { nwcFlush_(); count(); } catch (e) { NWC.notes.push('log: ' + e.message); }
+    // Dec 25, 2026: the draft for the people who treat him (Provider.gs), once a day and before a session. The brief is written again after it.
+    if (typeof nwpRun_ === 'function') { var wrote = NWC.made; safely('provider update', nwpRun_); if (NWC.made !== wrote) handoff(); made = NWC.made; try { nwcFlush_(); count(); } catch (e) { NWC.notes.push('log: ' + e.message); } }
     room = olderRoom();
     if (room >= enough) {
       var olderEnd = Date.now() + room;

@@ -1,0 +1,378 @@
+// Provider.gs: the update for the people who treat him (Dec 25, 2026).
+// His ask: "updates to my providers so the consolidator should do that for me by giving the WHOLE picture, non minimizing struggle, and not skewing
+// too optimistically, see what to wait and watch for, deal with tasks, wins, joys, etc, and everything else".
+//
+// Once a day, and again in the hours before a session, one private Doc ("NW Provider update (private draft)") is written with everything since the last
+// session: how he is now, before and now, what happened, what got easier, what is still hard, medicine and sleep as he said it, what to wait and watch
+// for, predictions, tasks, what went well and what to ask each of them. It is a draft: nobody else can open it, and nothing is sent. "Put it in the
+// handoff" in the brief copies it into the rolling handoff of the first person on the list, on his tap only.
+//
+// How it stays honest:
+//   - Gemini gets numbered notes (his entries in the app, his memos, his tasks, the last session) and has to name the notes behind every line. A line without
+//     one, or with words in “quotes” that are in none of them, is left out and counted.
+//   - Every hard thing it did not use is listed under "More that was hard", with its time and his words, so nothing hard drops out.
+//   - Counts (predictions, tasks, wins) are made here, not by Gemini.
+//   - What he says he can't talk about, private lines and work are never read. Words about dying or hurting himself go nowhere (Code.gs): the Doc
+//     says only the date and time, first, and asks him to add them if he wants them there.
+//   - A version he edited is never written over: the new one goes on top and his stays under it. The same at a new session.
+// Settings: the row "provider:set" of the State tab in the private log sheet, as JSON: { people: [{ name, find, handoff? }], since?, doc?, model? }. find: a word
+// that is in the name of the calendar event and of the saved transcript; handoff: the id of the rolling handoff Doc; since: the start of the first period; model: a Gemini model for this text.
+// Without that row nothing runs. No names and no ids in this file: the repo is public.
+
+var NWP_DOC = 'NW Provider update (private draft)', NWP_HOUR = 17, NWP_NEED_MS = 75000, NWP_ROOM = 110000;
+
+function nwpSet_() {
+  var st = nwcStateRead_('provider:set'), set = null;
+  try { set = JSON.parse(st.list.join(',')); } catch (e) { set = null; }
+  return set && Array.isArray(set.people) && set.people.length && set.people.every(function (p) { return p && p.name && p.find; }) ? set : null;
+}
+function nwpKeep_(set) { nwcStateText_('provider:set', JSON.stringify(set)); }
+
+// ── Sessions ──
+// A saved transcript says that a session was held (a calendar row alone does not); its day is in the file's name. The calendar gives the clock
+// time, and the next session. { last: ms, period, next: { at, name, main } | null, file: the last transcript's id }
+function nwpSessions_(set, now) {
+  var out = { last: nwaMs_(set.since), period: '', next: null, file: '' }, main = set.people[0], list = [], held = '';
+  try {
+    list = nwcAgendaList_('singleEvents=true&orderBy=startTime&maxResults=250&timeMin=' + encodeURIComponent(new Date(now.getTime() - 14 * 86400000).toISOString()) + '&timeMax=' +
+      encodeURIComponent(new Date(now.getTime() + 10 * 86400000).toISOString()), 'summary,status,start,end').items.map(function (e) {
+      var who = e && e.status !== 'cancelled' && e.start && e.start.dateTime && set.people.filter(function (p) { return nwcNorm_(e.summary).indexOf(nwcNorm_(p.find)) >= 0; })[0];
+      return who ? { at: Date.parse(e.start.dateTime), end: Date.parse((e.end || {}).dateTime || e.start.dateTime), name: who.name, main: who === main } : null;
+    }).filter(Boolean);
+  } catch (e) { NWC.notes.push('provider update: the calendar could not be read'); }
+  out.next = list.filter(function (e) { return e.at > now.getTime(); })[0] || null;
+  var folder = nwiProp_('FIREFLIES_FOLDER_ID');
+  if (folder) try {
+    var files = nwdGet_('files?q=' + encodeURIComponent("'" + folder + "' in parents and trashed = false and name contains '" + String(main.find).replace(/['\\]/g, '\\$&') + "'") + '&orderBy=' + encodeURIComponent('createdTime desc') + '&pageSize=10&fields=files(id,name)').files || [];
+    files.forEach(function (f) { var d = (/\b(20\d\d-\d\d-\d\d)\b/.exec(f.name) || [])[1] || ''; if (d > held && d <= nwcDay_(now)) { held = d; out.file = f.id; } });
+  } catch (e) { NWC.notes.push('provider update: the saved transcripts could not be read'); }
+  if (held) {
+    var on = list.filter(function (e) { return e.main && nwcDay_(new Date(e.at)) === held && e.end <= now.getTime(); }).pop(), end = on ? on.end : nwcBdWhen_(held, '').getTime();
+    if (nwcDay_(new Date(out.last || 0)) < held && end > out.last) out.last = end;
+  }
+  out.period = out.last ? new Date(out.last).toISOString() : 'the last 7 days'; // no session known: always the week that is over
+  if (!out.last) out.last = now.getTime() - 7 * 86400000;
+  return out;
+}
+
+// ── What he said and did since then ──
+// [{ n, at, src, kind, hard, good, text }], oldest first. NWP.work and NWP.kept count what was left out.
+var NWP = null;
+function nwpWords_(t, max) {
+  t = String(t || '').trim();
+  if (!t || nwcPrivateLine_(t) || NWA_MARK_RE.test(t)) return '';
+  var k = nwiKeepOut_(t); if (k.care) NWP.care++;
+  var w = nwaWithout_(k.text, nwcWorkText_); if (w.out.length) NWP.work += w.out.length;
+  return nwcClip_(w.text.replace(/\s*\n\s*/g, ' / ').trim(), max || 700);
+}
+function nwpStamp_(ms) { return nwiFmt_(new Date(ms), 'MMM d, h:mm a'); }
+function nwpDays_(from, now) { // 'yyyy_MM_dd', the oldest first
+  var out = [], day = new Date(from);
+  for (var i = 0; i < 40 && nwcDay_(day) <= nwcDay_(now); i++, day = new Date(day.getTime() + 86400000)) out.push(nwcDay_(day).replace(/-/g, '_'));
+  return out.slice(-31);
+}
+function nwpApp_(from, now, put) {
+  var days = nwpDays_(from, now), months = days.map(function (d) { return d.slice(0, 7); }).filter(function (m, i, a) { return a.indexOf(m) === i; });
+  var list = function (key) { var v = nwcFsGet_(key); return nwaLive_(v && v.entries); }, sure = function (e) { return !(e.suggested && (e.consolidator || {}).attribution !== 'mine' && !e.confirmedMine); }, quote = function (t) { return '“' + t + '”'; };
+  var at = function (e, day) { var ms = nwiEntryMs_(e, day); return isFinite(ms) ? ms : 0; };
+  months.forEach(function (m) {
+    list('practice:joy:' + m).forEach(function (e) {
+      if (!sure(e)) return;
+      var l = nwcMomentLabels_(e), c = e.change || null, hard = l.indexOf('challenge') >= 0 || !!(c && c.dir !== 'easier'), good = l.indexOf('joy') >= 0 || l.indexOf('win') >= 0;
+      var more = [e.myNote && 'his note: ' + quote(nwpWords_(e.myNote, 400))].concat(c ? ['this is a change: ' + (c.dir === 'both' ? 'easier, and some of it still hard' : c.dir), c.since && 'since: ' + quote(nwpWords_(c.since, 200)), c.why && 'his theory: ' + quote(nwpWords_(c.why, 400)), c.still && 'still hard: ' + quote(nwpWords_(c.still, 400))]
+        .concat(nwaLive_(c.checks).map(function (x) { return 'asked again ' + nwpStamp_(nwaMs_(x.at)) + ': ' + (NWA_CHECKS[x.how] || x.how) + (x.note ? ', ' + quote(nwpWords_(x.note, 200)) : ''); })) : []).filter(function (x) { return x && !/“”$/.test(x); });
+      var w = nwpWords_(e.what); if (w) put(at(e, nwaDayOf_(m) + '-01'), 'app', l.join(' and ') || 'moment', hard, good, quote(w) + (more.length ? ' (' + more.join('; ') + ')' : ''));
+    });
+    list('practice:wrong:' + m).forEach(function (e) {
+      if (!sure(e)) return;
+      var w = nwpWords_(e.what), did = nwpWords_(e.did, 300), note = nwpWords_(e.myNote, 300);
+      if (w) put(at(e, nwaDayOf_(m) + '-01'), 'app', 'went wrong', true, false, quote(w) + (did ? ' What he did: ' + quote(did) : '') + (note ? ' His note: ' + quote(note) : ''));
+    });
+    list('dump:captures:' + m).forEach(function (e) {
+      var tag = String(e.tag || '').toLowerCase();
+      if (!sure(e) && e.attribution !== 'mine' || /predict|joy|win|wrong|task|done|feedback|class|geog|stagecraft|email|link/.test(tag) || /^https?:\S+$/.test(String(e.text || '').trim())) return;
+      var worry = /worry/.test(tag), w = nwpWords_(e.text); if (w) put(at(e, e.day || nwaDayOf_(m) + '-01'), worry ? 'app' : 'Brain Dump', worry ? 'worry' : /waking/.test(tag) ? 'waking up' : 'note', worry && !/- ?(?:ADDRESSED|DONE)\s*$/i.test(e.text), false, quote(w));
+    });
+  });
+  days.forEach(function (d) {
+    var day = nwaDayOf_(d);
+    list('practice:log:' + d).forEach(function (e) {
+      if (!sure(e)) return;
+      if (e.practiceId === 'prediction-log') {
+        var p = nwpWords_(e.prediction, 400); if (!p) return;
+        var est = e.est || {}, was = est.before ? null : e.before, now2 = est.after ? null : e.after, said = nwpWords_(e.outcome, 400);
+        put(at(e, day), 'app', e.result ? 'prediction, checked' : 'prediction, no outcome yet', e.result === 'came true' || !e.result && was >= 5, false, quote(p) + (e.result ? ' What happened: ' + quote(said) + ' Result: ' + ({ "didn't": 'it did not come true', partly: 'it partly came true', 'came true': 'it came true' })[e.result] : '') +
+          (was != null ? ' Dread before, 0 to 10: ' + was : '') + (now2 != null ? ', after: ' + now2 : ''));
+        return;
+      }
+      var b = nwaRep_('practice:log:' + d, day, e), w = b ? nwpWords_(nwaHisText_(nwaReady_(b)), 500) : '';
+      put(at(e, day), 'app', e.practiceId === 'waking-ladder' ? 'waking up' : 'practice', false, false, (e.practiceId === 'waking-ladder' ? 'got up at ' + nwaStr_(e.time) : nwaPractice_(e.practiceId)) + (w ? ': ' + quote(w) : ''));
+    });
+    ['notes', 'practice:asks', 'practice:ramp'].forEach(function (name) {
+      var key = name + ':' + d, v = nwcFsGet_(key); if (!v) return;
+      NWA_READ[name + ':<day>'](key, d, v, 0).filter(Boolean).forEach(function (b) {
+        nwaReady_(b); var w = b.held ? '' : nwpWords_(nwaHisText_(b), 500);
+        if (w) put(b.when.getTime(), 'app', name === 'notes' ? 'note' : 'asked for help in the app', false, false, quote(w));
+      });
+    });
+  });
+}
+// The memos of those days, from the transcript Docs as plain text, the newest first until there is no more room. Who speaks is not known for sure.
+var NWP_DAY_HEAD = /^(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun), ([A-Z][a-z]{2}) (\d{1,2}), (20\d\d)$/, NWP_MEMO_HEAD = /^\((?:voice memo|continued, part \d+ of \d+), (?:[^)]*?)(\d{1,2}):(\d\d) ([AP])M\b[^)]*\)$/;
+function nwpMemos_(from, now, put, room) {
+  var first = nwcDay_(new Date(from)), ids = nwiTranscriptIds_().slice().reverse(), day = '', at = 0, buf = [], left = room, over = false, older = false;
+  var flush = function () {
+    var t = nwpWords_(buf.join('\n').replace(/\bSpeaker (\d|unsure|unknown):/g, function (m, n) { return (/\d/.test(n) ? 'S' + n : 'S?') + ':'; }), 1e6); buf = [];
+    if (!t || at < from || at > now.getTime() + 60000) return;
+    nwcPieces_(t, 900).forEach(function (p) { if (left < p.length) { over = true; return; } left -= p.length; put(at, 'memo', 'recording', false, false, p); });
+  };
+  ids.some(function (id) {
+    var text; try { text = nwdText_(nwdExport_(id, 'text/plain')); } catch (e) { NWC.notes.push('provider update: a transcript Doc could not be read'); return false; }
+    var stop = false;
+    nwdLines_(text).some(function (l) {
+      var t = l.t, h = NWP_DAY_HEAD.exec(t), m = !h && NWP_MEMO_HEAD.exec(t);
+      if (h) { flush(); day = h[3] + '-' + ('0' + ('JanFebMarAprMayJunJulAugSepOctNovDec'.indexOf(h[1]) / 3 + 1)).slice(-2) + '-' + ('0' + h[2]).slice(-2); if (day < first) { stop = older = true; } return stop; }
+      if (!day) return false;
+      if (m) { flush(); at = nwcBdWhen_(day, '(voice, ' + m[1] + ':' + m[2] + ' ' + m[3] + 'M)').getTime(); return false; }
+      if (/^\((?:not )?sorted into |^Automatic draft|^Section times refer|^\[Section \d|^Source audio:/.test(t)) return false;
+      buf.push(t); return false;
+    });
+    flush(); day = '';
+    return stop;
+  });
+  NWP.memosCut = over;
+}
+function nwpLedger_(set, from, now, put) {
+  var L = nwcLedgerNow_(), care = new RegExp('\\b(?:therap\\w*|psychiat\\w*|doctors?|dr|clinic|medicin\\w*|medication|meds?|tablets?|dose|prescri\\w*|sleep study|brain scan|session with|' + set.people.map(function (p) { return nwcNorm_(p.find).replace(/[^a-z0-9 ]/g, ''); }).filter(Boolean).join('|') + ')\\b', 'i'), today = nwcDay_(now);
+  NWP.done = []; NWP.open = [];
+  L.rows.forEach(function (r) {
+    var name = [r.Parent_Task, r.Step_Action].filter(Boolean).join(': ');
+    if (nwcWorkRow_(r) || nwcPrivateLine_([name, r.Comments].join('\n')) || nwiCantSay_(name) || nwiCare_(name) || /STALE|DROPPED/i.test(String(r.Bucket || ''))) return;
+    var short = nwcClip_(nwcOffTag_(String(r.Step_Action || r.Parent_Task).replace(NWC_LEAD_DATE, '')), 130), done = nwcIsDone_(r) && nwcHandoffDue_(r.Completed_At), due = !nwcIsDone_(r) && nwcHandoffDue_(r.Deadline);
+    if (done && nwcBdWhen_(done.day, done.time ? '(voice, ' + nwcHandoffClock_(done.time) + ')' : '').getTime() >= from) { NWP.done.push({ t: short, day: done.day, health: care.test(name) }); return; }
+    if (!nwcIsDone_(r) && care.test(name) && !/WAITING/i.test(String(r.Bucket || ''))) NWP.open.push({ t: short, due: due ? due.day : '', late: !!(due && due.day < today) });
+  });
+  NWP.done.slice(-40).forEach(function (x) { put(nwcBdWhen_(x.day, '').getTime(), 'his task list', 'finished', false, true, x.t); });
+  NWP.open.slice(0, 25).forEach(function (x) { put(now.getTime(), 'his task list', 'still open', false, false, x.t + (x.due ? ' (due ' + x.due + (x.late ? ', late' : '') + ')' : '')); });
+}
+function nwpNotes_(set, ses, now) {
+  var from = ses.last, out = [], seen = {}, put = function (at, src, kind, hard, good, text) {
+    if (!text || !(at >= from) || at > now.getTime() + 60000) return;
+    var key = nwcNorm_(text).slice(0, 200); if (!key || seen[key]) return; seen[key] = 1;
+    out.push({ at: at, src: src, kind: kind, hard: !!hard, good: !!good, text: text });
+  };
+  NWP = { work: 0, care: 0, done: [], open: [], memosCut: false };
+  nwpApp_(from, now, put); nwpLedger_(set, from, now, put);
+  var size = out.reduce(function (n, x) { return n + x.text.length + 40; }, 0);
+  nwpMemos_(from, now, put, Math.max(20000, NWP_ROOM - size));
+  out.sort(function (a, b) { return a.at - b.at; });
+  // The last session, for what was agreed. Both speak in it.
+  if (ses.file) try {
+    var said = nwdLines_(nwdText_(nwdExport_(ses.file, 'text/plain'))).map(function (l) { return l.t; }).join('\n');
+    nwcPieces_(nwpWords_(said, 1e6).slice(0, 30000), 1200).forEach(function (p) { out.push({ at: ses.last, src: 'the last session', kind: 'both speak', text: p }); });
+  } catch (e) { NWC.notes.push('provider update: the last session\'s transcript could not be read'); }
+  out.forEach(function (x, i) { x.n = i + 1; });
+  return out;
+}
+
+// When he said something about dying or hurting himself (times only, never a word of it), for two months: the card in the app goes away when he has seen it,
+// this does not. nwcFirstAdd_ (Consolidate.gs) calls it.
+function nwpCareAt_(ms) {
+  var list = nwiBigJson_('NWP_CARE', []).filter(function (t) { return Date.now() - t < 60 * 86400000; });
+  if (!(ms > 0) || list.some(function (t) { return Math.abs(t - ms) < 10 * 60000; })) return;
+  nwiSetBigJson_('NWP_CARE', list.concat([ms]).sort(function (a, b) { return a - b; }));
+}
+function nwpCareTimes_(from) { return nwiBigJson_('NWP_CARE', []).filter(function (t) { return t >= from; }); }
+
+// ── The draft ──
+var NWP_LINE = { type: 'OBJECT', properties: { t: { type: 'STRING' }, notes: { type: 'ARRAY', items: { type: 'INTEGER' } } }, required: ['t', 'notes'] };
+function nwpList_() { return { type: 'ARRAY', items: NWP_LINE }; }
+var NWP_SCHEMA = { type: 'OBJECT', properties: { now: nwpList_(), compare: { type: 'ARRAY', items: { type: 'OBJECT', properties: { what: { type: 'STRING' }, before: { type: 'STRING' }, now: { type: 'STRING' }, notes: { type: 'ARRAY', items: { type: 'INTEGER' } } }, required: ['what', 'before', 'now', 'notes'] } },
+  happened: nwpList_(), easier: nwpList_(), harder: nwpList_(), behind: nwpList_(), body: nwpList_(), watch: { type: 'ARRAY', items: { type: 'OBJECT', properties: { t: { type: 'STRING' }, look: { type: 'STRING' }, notes: { type: 'ARRAY', items: { type: 'INTEGER' } } }, required: ['t', 'look', 'notes'] } },
+  agreed: { type: 'ARRAY', items: { type: 'OBJECT', properties: { t: { type: 'STRING' }, state: { type: 'STRING', enum: ['done', 'open', 'not known'] }, notes: { type: 'ARRAY', items: { type: 'INTEGER' } } }, required: ['t', 'state', 'notes'] } },
+  well: nwpList_(), ask: { type: 'ARRAY', items: { type: 'OBJECT', properties: { who: { type: 'STRING' }, t: { type: 'STRING' }, notes: { type: 'ARRAY', items: { type: 'INTEGER' } } }, required: ['who', 't', 'notes'] } },
+  way: { type: 'OBJECT', nullable: true, properties: { t: { type: 'STRING' }, step: { type: 'STRING' }, worked: { type: 'STRING' }, notes: { type: 'ARRAY', items: { type: 'INTEGER' } } }, required: ['t', 'step', 'worked', 'notes'] } },
+  required: ['now', 'compare', 'happened', 'easier', 'harder', 'behind', 'body', 'watch', 'agreed', 'well', 'ask'] };
+function nwpSystem_(set) {
+  return [
+    'You write a draft update for the people who treat Nikhil: ' + set.people.map(function (p) { return p.name; }).join(', ') + '. He reads it first and decides what they get. Write in the first person, as he would say it: plain, short sentences, no metaphors, no praise, no diagnosis, no advice.',
+    'Give the whole picture. Never make a struggle sound smaller than his words, and never make a good stretch sound bigger. Good and hard things get the same care and the same space. A good last day does not cancel a bad one before it: say both, with the day and the time. Never write "but overall", "despite this", "just", "only a bit" or "minor" about something hard.',
+    'You get numbered notes. Each line you write names the notes behind it in "notes". Use nothing that is not in them. Words between “ and ” are copied from a note exactly, and you use his own words often. Say when something is not known, or when nothing in the notes says that it changed.',
+    'In recordings the speakers are not told apart (S1, S2, S?) and the words come from a machine. Use only what is clearly his: his own feelings, body, medicine, plans and actions. When it could be someone else\'s, leave it out. What other people told him about themselves or about each other stays out, also when he repeats it.',
+    'now: how he is at the end of this time, 1 to 3 lines, with what is still hard in it. compare: 4 to 8 things that matter to them (mood, starting things, being with people, worry, body, sleep, plans, a person or a place), each with what the last session or the last update said ("before") and what the notes say now; write "nothing in my notes since" when that is so. happened: the main events, in order, with day and time.',
+    'easier: what got easier or better. harder: everything that is still hard, or got harder, also when it was only one line, also on a good day. behind: what he says is behind the change, and separately what else changed in the same days (medicine, place, people, sleep), without choosing one. body: medicine with each dose he names, side effects, sleep, energy, pain, food: what he said and when, and what he did not write down (for example if he took a dose).',
+    'watch: what to wait and watch for, 3 to 7 lines: whether a change lasts, a drop he expects or had before, a medicine that is new, a thing that comes up soon. "look" is what one would see, and by when. Start from the last list of things to watch and say what came of each. agreed: what was agreed in the last session and whether the notes show it was done. well: 3 to 10 things that went well, joys and wins in his words.',
+    'ask: questions and topics for each person by name, from what he asked himself, from what is not resolved, and from what they need to decide. Not a treatment idea of your own.',
+    'way: the one open thing that takes the most room in his mind right now, only when the notes show it on two days or he says so himself: "t" names it in under 12 words, "step" is the smallest next step in under 14 words that starts with a verb, "worked" is what helped with something like it before, from the notes, or an empty text. Leave "way" out when nothing stands out, and never for something about his body, medicine or another person\'s private matter.',
+    'Nothing about his job or studies except that work was a strain. If the notes hint that there is something he does not want to talk about, do not mention it, and do not mention that you left it out.'
+  ].join('\n');
+}
+// A line stays when it names a note that exists and all it quotes is in the notes.
+function nwpCheck_(out, notes, last) {
+  var by = {}, now = nwcNorm_(notes.map(function (x) { return x.text; }).join('\n')), was = now + ' ' + nwcNorm_(last), used = {}, dropped = 0;
+  notes.forEach(function (x) { by[x.n] = x; });
+  // words in quotes, whole or cut with …, that are not in the text
+  var made = function (t, all) {
+    return (String(t || '').match(/[“"]([^”"]{3,})[”"]/g) || []).some(function (q) { return !q.split(/…|\.\.\./).every(function (p) { p = nwcNorm_(p); return !p || all.indexOf(p) >= 0; }); });
+  };
+  var ok = function (x, texts) {
+    var ids = nwaArr_(x && x.notes).filter(function (n) { return by[n]; }), t = texts.map(function (k) { return String((x || {})[k] || ''); }).join('\n');
+    if (!x || !ids.length || !t.trim() || nwiCare_(t) || nwiCantSay_(t) || nwcWorkText_(t) || texts.some(function (k) { return made((x || {})[k], k === 'before' ? was : now); })) { if (x) dropped++; return false; }
+    ids.forEach(function (n) { used[n] = 1; });
+    return true;
+  }, d = {};
+  ['now', 'happened', 'easier', 'harder', 'behind', 'body', 'well'].forEach(function (k) { d[k] = nwaArr_(out[k]).filter(function (x) { return ok(x, ['t']); }); });
+  d.compare = nwaArr_(out.compare).filter(function (x) { return ok(x, ['what', 'before', 'now']); });
+  d.watch = nwaArr_(out.watch).filter(function (x) { return ok(x, ['t', 'look']); });
+  d.agreed = nwaArr_(out.agreed).filter(function (x) { return ok(x, ['t']); });
+  d.ask = nwaArr_(out.ask).filter(function (x) { return ok(x, ['who', 't']); });
+  d.way = out.way && ok(out.way, ['t', 'step', 'worked']) && !nwcPrivateLine_(out.way.t) ? out.way : null;
+  d.dropped = dropped;
+  d.left = notes.filter(function (x) { return x.hard && !used[x.n]; });
+  return d;
+}
+function nwpCounts_(from, now) { // predictions checked in this time, and since the first of the month before
+  var n = { "didn't": 0, partly: 0, 'came true': 0, open: 0 };
+  nwpDays_(from, now).forEach(function (d) {
+    var v = nwcFsGet_('practice:log:' + d);
+    nwaLive_(v && v.entries).forEach(function (e) { if (e.practiceId === 'prediction-log' && nwiEntryMs_(e, nwaDayOf_(d)) >= from) n[e.result in n ? e.result : 'open']++; });
+  });
+  return n;
+}
+// The Doc as parts: ['h1' | 'h2' | 'p' | 'li' | 'table', text or rows].
+function nwpText_(set, ses, d, first, now) {
+  var main = set.people[0].name, day = function (ms) { return nwcHandoffLabel_(nwcDay_(new Date(ms))); }, P = [], h = function (t) { P.push(['h2', t]); }, li = function (list, f, kind) { list.forEach(function (x) { P.push([kind || 'li', f ? f(x) : x.t]); }); };
+  var next = ses.next, c = nwpCounts_(ses.last, now), checked = c["didn't"] + c.partly + c['came true'];
+  P.push(['h1', next && next.main ? 'Session on ' + day(next.at) : 'Since our session on ' + day(ses.last)]);
+  P.push(['p', 'Draft, as of ' + day(now.getTime()) + ', ' + nwcHandoffClock_(nwiFmt_(now, 'HH:mm')) + '. Everything since ' + nwpStamp_(ses.last) + '.']);
+  h('How I am now');
+  if (first.length) P.push(['p', 'Please start with this. On ' + first.map(nwpStamp_).join(', and on ') + ' I said something about not wanting to go on. My words are not copied here. [Add them if you want ' + main + ' to have them, or say it in the session.]']);
+  li(d.now, null, 'p');
+  if (d.compare.length) { h('Before and now'); P.push(['table', [['', 'Before', 'Now']].concat(d.compare.map(function (x) { return [x.what, x.before, x.now]; }))]); }
+  if (d.happened.length) { h('What happened'); li(d.happened); }
+  h('What got easier'); if (d.easier.length) li(d.easier); else P.push(['p', 'Nothing in my notes.']);
+  h('What is still hard, or got harder'); if (d.harder.length) li(d.harder); else P.push(['p', 'Nothing in my notes.']);
+  if (d.behind.length) { h('What may be behind it'); li(d.behind); }
+  if (d.body.length) { h('Medicine, body and sleep'); li(d.body); }
+  if (d.watch.length) { h('What to wait and watch for'); li(d.watch, function (x) { return x.t + (/[.!?]$/.test(x.t) ? ' ' : '. ') + x.look; }); }
+  h('Predictions');
+  P.push(['p', checked ? 'Checked in this time: ' + checked + '. ' + c["didn't"] + ' did not come true, ' + c.partly + ' partly did, ' + c['came true'] + ' came true.' + (c.open ? ' ' + c.open + (c.open === 1 ? ' more has no outcome yet, so it counts neither way.' : ' more have no outcome yet, so they count neither way.') : '') : c.open ? c.open + ' new, none with an outcome yet.' : 'None in this time.']);
+  h('Tasks');
+  if (d.agreed.length) li(d.agreed, function (x) { return 'From the last session: ' + x.t.replace(/[.\s]+$/, '') + ' (' + ({ done: 'done', open: 'not done yet' }[x.state] || 'I have no note about it') + ').'; });
+  if (NWP.done.length) P.push(['li', 'Finished: ' + NWP.done.length + (NWP.done.filter(function (x) { return x.health; }).length ? ', among them ' + NWP.done.filter(function (x) { return x.health; }).map(function (x) { return x.t.replace(/[.\s]+$/, ''); }).slice(0, 5).join('; ') : '') + '.']);
+  if (NWP.open.length) P.push(['li', 'Open, about my health: ' + NWP.open.slice(0, 8).map(function (x) { return x.t.replace(/[.\s]+$/, '') + (x.late ? ' (late)' : ''); }).join('; ') + '.']);
+  if (d.well.length) { h('What went well'); li(d.well); }
+  set.people.forEach(function (p, i) {
+    var mine = d.ask.filter(function (x) { return nwcNorm_(x.who).indexOf(nwcNorm_(p.find)) >= 0 || (!i && !set.people.some(function (q) { return nwcNorm_(x.who).indexOf(nwcNorm_(q.find)) >= 0; })); });
+    if (mine.length) { h(i ? 'For ' + p.name : 'What I would like from the session'); li(mine); }
+  });
+  if (d.left.length) {
+    h('More that was hard');
+    P.push(['p', 'These are in my notes and not in the text above.']);
+    d.left.slice(-60).forEach(function (x) { P.push(['li', nwpStamp_(x.at) + ', ' + x.kind + ': ' + nwcClip_(x.text, 260)]); });
+  }
+  var notes = [];
+  if (NWP.work) notes.push('Work is left out (' + NWP.work + (NWP.work === 1 ? ' line' : ' lines') + ' of my notes).');
+  if (d.dropped) notes.push(d.dropped + (d.dropped === 1 ? ' line was' : ' lines were') + ' left out because my notes do not have those words.');
+  if (NWP.memosCut) notes.push('There were more recordings than fit, so the oldest ones of this time are not in it.');
+  notes.push('Quotes from recordings come from automatic transcripts, so a word here and there may be off.');
+  P.push(['p', notes.join(' ')]);
+  return P;
+}
+// Writes it. A version he changed, or the one of an earlier session, stays below under its own heading.
+function nwpHead_(el) { return el.getType() === DocumentApp.ElementType.PARAGRAPH ? el.asParagraph().getText() : ''; }
+function nwpWrite_(set, ses, parts, now) {
+  var id = set.doc, doc = null;
+  if (id) { try { doc = DocumentApp.openById(id); } catch (e) { doc = null; } }
+  if (!doc) { doc = DocumentApp.create(NWP_DOC); set.doc = doc.getId(); set.sig = ''; try { nwcStateText_('drive:own', nwcStateRead_('drive:own').list.concat([set.doc]).join(',')); } catch (e) { /* the Drive reader leaves out this project's Docs by name too */ } }
+  var body = doc.getBody(), was = body.getText(), sig = function (t) { return nwcHash_(nwcNorm_(t), 24); }, edited = !!was.trim() && !!set.sig && sig(was.slice(0, Math.max(0, was.length - (set.kept || 0)))) !== set.sig, moved = !!was.trim() && !!set.sig && set.period !== ses.period;
+  var keep = was.trim() && (edited || moved || !set.sig);
+  if (keep) set.kept = was.length + 1;
+  else if (set.kept) { // only the newest version is replaced; what was kept under it stays
+    var n = body.getNumChildren(), stop = 0; for (var k = 0; k < n; k++) if (/^Kept: /.test(nwpHead_(body.getChild(k)))) { stop = k; break; }
+    for (var j = 0; j < stop; j++) body.removeChild(body.getChild(0));
+  } else body.clear();
+  var at = 0, H = DocumentApp.ParagraphHeading, add = function (p, heading) { p.setHeading(heading || H.NORMAL); at++; return p; };
+  if (keep) add(body.insertParagraph(0, 'Kept: ' + (edited ? 'the version you changed' : 'the version before this one') + ', from ' + (set.at ? nwpStamp_(set.at) : 'earlier')), H.HEADING1);
+  at = 0;
+  parts.forEach(function (p) {
+    if (p[0] === 'table') { body.insertTable(at, p[1]); at++; return; }
+    if (p[0] === 'li') { add(body.insertListItem(at, p[1])).setGlyphType(DocumentApp.GlyphType.BULLET); return; }
+    add(body.insertParagraph(at, p[1]), p[0] === 'h1' ? H.HEADING1 : p[0] === 'h2' ? H.HEADING2 : H.NORMAL);
+  });
+  doc.saveAndClose();
+  var full = DocumentApp.openById(set.doc).getBody().getText(), cut = full.search(/(?:^|\n)Kept: /);
+  set.kept = cut < 0 ? 0 : full.length - cut; set.sig = sig(cut < 0 ? full : full.slice(0, cut)); set.period = ses.period; set.at = now.getTime();
+}
+function nwpDue_(set, ses, now) {
+  var last = Number(set.at) || 0, ago = now.getTime() - last, soon = ses.next ? ses.next.at - now.getTime() : Infinity, today = nwcDay_(now);
+  if (nwiProp_('NWP_ASKED')) return true;
+  if (!last || set.period !== ses.period) return true;
+  if (soon < 6 * 3600000 && ago > 2 * 3600000) return true;
+  return nwcDay_(new Date(last)) !== today && Number(nwiFmt_(now, 'HH')) >= NWP_HOUR;
+}
+// The step of a run: after what is new, before the brief is written.
+function nwpRun_() {
+  if (!nwcIsLive_()) return;
+  var set = nwpSet_(); if (!set) return;
+  var now = new Date(), ses = nwpSessions_(set, now);
+  var known = function () { nwcPut_('NWP_NEXT', JSON.stringify({ next: ses.next, doc: set.doc || '', at: Number(set.at) || 0, handoff: !!set.people[0].handoff })); }; known();
+  if (!nwpDue_(set, ses, now)) return;
+  if (NWC_DEADLINE && NWC_DEADLINE - Date.now() < NWP_NEED_MS) { NWC.notes.push('the provider update waits for the next run'); return; }
+  var notes = nwpNotes_(set, ses, now);
+  if (!notes.some(function (x) { return x.src !== 'the last session'; })) return; // nothing new to write about
+  var before = nwcStateRead_('provider:last').list.join(','), lines = notes.map(function (x) { return '[' + x.n + '] ' + nwpStamp_(x.at) + ' · ' + x.src + ' · ' + x.kind + ' · ' + nwcContentSafe_(x.text); }), nonce = nwcHash_('provider|' + now.getTime() + '|' + Math.random(), 12);
+  var ask = ['Now: ' + nwiFmt_(now, 'EEEE, MMM d, yyyy, h:mm a') + '. The last session was on ' + nwpStamp_(ses.last) + '.' + (ses.next ? ' The next one is with ' + ses.next.name + ' on ' + nwpStamp_(ses.next.at) + '.' : ''),
+    'What the last update said, for "before" and for the things to watch (JSON; not a note, never quote it as today): ' + (before || 'there is none'), 'The notes, the oldest first:', '<<<CONTENT ' + nonce].concat(lines, ['CONTENT ' + nonce + '>>>']).join('\n');
+  // A stronger model for this one text a day, when the settings name one; the usual one when Google doesn't have that one.
+  var got, write = function () { return nwcAsk_([{ text: ask }], nwpSystem_(set), NWP_SCHEMA, 24576, 0.2, true); };
+  try { NWC.model = set.model || ''; got = write(); } catch (e) { if (!NWC.model || !/^Gemini 40[034]/.test(e.message)) throw e; NWC.notes.push('provider update: ' + NWC.model + ' is not available, the usual model wrote it'); NWC.model = ''; got = write(); } finally { NWC.model = ''; }
+  if (!got.ok) { NWC.notes.push('provider update: the answer could not be read; tried again next run'); return; }
+  var d = nwpCheck_(got.value || {}, notes, before);
+  if (!d.now.length && !d.happened.length && !d.harder.length && !d.easier.length) { NWC.notes.push('provider update: nothing in the answer could be checked; tried again next run'); return; }
+  nwpWrite_(set, ses, nwpText_(set, ses, d, nwpCareTimes_(ses.last), now), now);
+  nwpKeep_(set); nwiPropDrop_('NWP_ASKED');
+  nwcStateText_('provider:last', JSON.stringify({ at: nwcDay_(now), now: d.now.map(function (x) { return x.t; }), harder: d.harder.map(function (x) { return x.t; }).slice(0, 12), compare: d.compare.map(function (x) { return [x.what, x.now]; }), watch: d.watch.map(function (x) { return [x.t, x.look]; }) }).slice(0, 12000));
+  nwiSetBigJson_('NWP_WAY', d.way ? { t: nwcClip_(d.way.t, 110), step: nwcClip_(d.way.step, 110), worked: nwcClip_(d.way.worked, 140), at: now.getTime(), id: 'way:' + nwcHash_(nwcNorm_(d.way.t), 8) } : null);
+  known();
+  nwcLogRow_({ label: 'Provider update', link: 'https://docs.google.com/document/d/' + set.doc + '/edit' }, null, { kind: 'note', quote: '', status: 'filed', went: 'the private draft was written: ' + notes.length + ' notes, ' + d.easier.length + ' easier, ' + d.harder.length + ' hard, ' + d.left.length + ' more hard ones listed' + (d.dropped ? ', ' + d.dropped + ' lines left out (not in his notes)' : ''), id: 'provider:' + now.getTime() });
+}
+
+// ── In the brief ──
+// The one open thing that weighs most, and the draft in the two days before a session. Names that are in no list of the app stay out of it.
+function nwpBrief_(now) {
+  var out = [], w = nwiBigJson_('NWP_WAY', null), no = nwiBigJson_('NWP_WAY_NO', []);
+  if (w && w.t && now.getTime() - w.at < 3 * 86400000 && no.indexOf(w.id) < 0 && !nwcWorkText_([w.t, w.step, w.worked].join('\n'))) out.push({ rank: 1.5, key: '0', line: { k: 'Most in the way', id: w.id, t: nwcHandoffClean_(w.t), first: nwcHandoffClean_(w.step), helped: nwcHandoffClean_(w.worked), taps: ['not'] } });
+  var p = nwcGetJson_('NWP_NEXT', {}), n = p.next;
+  if (p.doc && n && n.at > now.getTime() && n.at - now.getTime() < 48 * 3600000) out.push({ rank: 3.5, key: '0', line: { k: 'Read', id: 'provider:' + nwcDay_(new Date(n.at)), when: nwcHandoffLabel_(nwcDay_(new Date(n.at))) + ', ' + nwcHandoffClock_(nwiFmt_(new Date(n.at), 'HH:mm')), t: 'your update for ' + n.name + (p.at ? ', written ' + nwpStamp_(p.at) : ''), url: 'https://docs.google.com/document/d/' + p.doc + '/edit', taps: (p.handoff ? ['put'] : []).concat(['again']) } });
+  return out;
+}
+// "Not this", "Put it in the handoff", "Write it again".
+function nwpAnswer_(item, answer) {
+  if (item.indexOf('way:') === 0) { if (answer !== 'not') return ''; nwiSetBigJson_('NWP_WAY_NO', nwiBigJson_('NWP_WAY_NO', []).filter(function (x) { return x !== item; }).concat([item]).slice(-40)); return 'left out'; }
+  if (answer === 'again') { nwiSet_('NWP_ASKED', '1'); return 'written again with this check'; }
+  return answer === 'put' ? nwpPut_() : '';
+}
+// Copies the newest version into the rolling handoff of the first person: under its opening lines, above the session that is there on top.
+function nwpPut_() {
+  var set = nwpSet_(), id = set && set.people[0].handoff; if (!id || !set.doc) return 'there is no handoff Doc in the settings';
+  var from = DocumentApp.openById(set.doc).getBody(), doc = DocumentApp.openById(id), to = doc.getBody(), n = from.getNumChildren(), at = -1, T = DocumentApp.ElementType, title = '';
+  for (var i = 0; i < to.getNumChildren() && at < 0; i++) { var el = to.getChild(i); if (el.getType() === T.PARAGRAPH && el.asParagraph().getHeading() === DocumentApp.ParagraphHeading.HEADING1 && /^Session on /.test(el.asParagraph().getText())) at = i; }
+  if (at < 0) return 'the handoff Doc has no "Session on …" heading to go above';
+  for (var k = 0; k < n; k++) {
+    var c = from.getChild(k), type = c.getType(), text = nwpHead_(c);
+    if (k && /^Kept: /.test(text)) break;
+    if (!k) { title = text; if (to.getChild(at).asParagraph().getText() === text) return '"' + text + '" is already in the handoff'; }
+    if (type === T.PARAGRAPH) to.insertParagraph(at++, c.asParagraph().copy()); else if (type === T.LIST_ITEM) to.insertListItem(at++, c.asListItem().copy()).setGlyphType(c.asListItem().getGlyphType()); else if (type === T.TABLE) to.insertTable(at++, c.asTable().copy());
+  }
+  doc.saveAndClose();
+  return 'in the handoff, on top: "' + title + '"';
+}
+// By hand, in the editor: writes it now.
+function providerUpdateNow() {
+  NWC = nwcFresh_(); NWC.byHand = true;
+  nwcLoadLog_(); nwcLoadRules_(); nwcReadLedger_(); nwiSet_('NWP_ASKED', '1');
+  nwpRun_(); nwcFlush_(); nwcPutsFlush_();
+  var set = nwpSet_(), said = NWC.notes.concat(set && set.doc ? ['https://docs.google.com/document/d/' + set.doc + '/edit'] : ['set the State row provider:set first']).join('; ');
+  console.log(said); return said;
+}
