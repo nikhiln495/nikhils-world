@@ -1283,7 +1283,17 @@ function nwcVoiceTalk_(u, it) { // why this item of a recorded talk stays in the
   if (/^(?:so |but |and |ok(?:ay)? )?(?:should|why|what|do|does|did|is|are|was|how|where|when|who)\b[^.!]*\?\s*$/i.test(it.quote.trim())) return 'a question in a talk where nobody is told apart: kept in this log only';
   return long && !NWC_LATER_TIME.test(it.quote) ? 'a long talk where nobody is told apart: kept in this log only' : '';
 }
-// Mail he sent is written to someone. "If I don't hear back I will …" and "I expect the refund" are what he tells them, so an expectation or a fear of his is
+// "Scheduled for today at 11", read two days later, or "choir at seven" in a recap of yesterday: that day is over, so there is nothing to schedule and nothing
+// for him to check. Words with another day in them (a weekday, a date, "next week") go on to the calendar rules. A file has no day of its own, a recap has.
+var NWC_OTHER_DAY = /\b(?:(?:mon|tues|wednes|thurs|fri|satur|sun)days?|(?:jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\.? \d{1,2}|\d{1,2}(?:st|nd|rd|th)?(?: of)? (?:jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)|\d{4}-\d\d-\d\d|\d{1,2}\/\d{1,2}|next|weekend|every|daily|weekly|monthly|christmas|new year|in (?:\d+|a|an|two|three|four|a few|a couple(?: of)?) (?:days?|weeks?|months?)|the \d{1,2}(?:st|nd|rd|th)|later this (?:week|month))\b/i;
+function nwcDayOver_(u, it) {
+  if (u.srcKey === 'drive' && u.undated && !u.recap || !isFinite(+u.when)) return false;
+  var words = it.quote + '\n' + (it.when || ''), days = /\btomorrow\b/i.test(words) ? 1 : 0;
+  return !NWC_OTHER_DAY.test(words) && nwcDay_(new Date(+u.when + days * 86400000)) < nwcDay_(new Date());
+}
+// Siri's recaps tell what was talked about and done. A line is a task only when it says that something is still to be done ("needed", "plans to", "by Friday").
+var NWC_RECAP_TODO = /\b(?:need(?:s|ed|ing)?|to be \w+|plan(?:s|ned|ning)? (?:to|for|on)|will|should|must|remember|remind(?:er)?s?|follow[- ]?up|pending|deadline|due|next steps?|to[- ]do|ha(?:s|ve) to|consider(?:s|ing)?|aim(?:s|ing)? (?:to|for)|want(?:s|ing)? to|hop(?:es|ing) to|going to|intend(?:s|ing)? to|decid(?:e|es|ing) (?:between|whether|on|if)|still (?:open|left|missing)|not (?:yet|done)|by (?:the )?(?:end of|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|\d))/i;
+// Mail and chat messages he sent are written to someone. "If I don't hear back I will …" and "I expect the refund" are what he tells them, so an expectation or a fear is
 // filed from it only with the words for one (Dec 25, 2026: a line of a formal letter was filed as a prediction).
 var NWC_FEARS_IT = /\b(?:worr(?:y|ied|ies|ying)|afraid|scared|anxious|nervous|terrified|dread\w*|fears?|probably|likely|doubt|suspect|predict\w*|prediction|what if|knowing (?:me|my luck)|i(?:['’]?m| am) (?:not )?sure|i (?:just )?(?:think|bet|guess|feel)|i (?:kind of |kinda )?expect (?:it|that|them|they|him|he|her|she|this|there|to))\b/i;
 
@@ -1321,7 +1331,7 @@ function nwcDecide_(u, it, mode) {
       return { status: 'ignored', went: 'automated mail: kept in this log only' };
     if (u.own && /^(prediction|worry)$/.test(kind) && NWC_ORDER_FIRST.test(it.quote) && !NWC_EXPECTS.test(it.quote))
       return { status: 'ignored', went: 'an instruction, not a fear or an expectation' };
-    if (u.own && u.srcKey === 'email' && /^(prediction|worry)$/.test(kind) && !NWC_FEARS_IT.test(it.quote))
+    if (u.own && (u.srcKey === 'email' || u.srcKey === 'drive' && u.pasted) && /^(prediction|worry)$/.test(kind) && !NWC_FEARS_IT.test(it.quote))
       return { status: 'ignored', went: 'what he wrote to someone, not a fear or an expectation' };
     // Later on Dec 24, 2026: an advert is no task or event of his, and an advert with his name in it is not what came of a prediction. Automated
     // mail is that only when it says that something happened (approved, cancelled, delivered …).
@@ -1340,6 +1350,8 @@ function nwcDecide_(u, it, mode) {
       var wrote = u.own ? '' : nwcAnsweredLater_(u);
       if (wrote) return { status: 'ignored', went: 'he wrote in this thread later (' + wrote + ')' };
     }
+    if (/^(event|reminder)$/.test(kind) && nwcDayOver_(u, it)) return { status: 'ignored', went: 'it was for ' + nwcHandoffDate_(u.when) + ', which is over', note: 'Correct_To "task" files it as a task' };
+    if (u.recap && kind === 'task' && !it.match_tasks.length && !NWC_RECAP_TODO.test(it.quote)) return { status: 'ignored', went: 'kept in this log only', note: 'the recap does not say that this is still to be done; Correct_To "task" files it' };
     // Dec 25, 2026: see "Old words".
     if (nwcOldWords_(u)) {
       if (kind === 'task' && !nwcAhead_(u, it) || kind === 'calendar_correction' || kind === 'note' && u.srcKey === 'email') return nwcOldRow_(u, it);
@@ -3009,6 +3021,8 @@ function nwcDoneNew_(L, u, it, live, o) {
   if (!o.corrected && nwcUndoneBefore_(it, [], what)) return { status: 'ignored', went: 'left out', note: 'he took this off the list after the same words' };
   var big = nwcBig_(it, [what, job]);
   if (u.recap && !o.asked && !big && !nwcRecapSays_(it)) return check('the recap does not say plainly that he did this');
+  // Dec 25, 2026: a recap rarely says who did it ("Built shelves upstairs" were a friend's). It closes tasks of his, but adds nothing that was none.
+  if (u.recap && !o.asked && !big && !/\b(?:Nikhil|I|I['’]ve|my|me)\b/.test(it.quote)) return { status: 'ignored', went: 'kept in this log only', note: 'the recap does not say who did it, and no task matches it' };
   if (!o.asked && !proof && big && (o.conf < NWC_DONE_BAR_BIG || it.said === 'hint' || !nwcSaysDone_(it.replyWords || it.quote)))
     return check('Probably done? "' + what + '" (' + Math.round(o.conf * 100) + '% sure; no task matches it, it needs his plain words, proof or a yes)', { ask: what });
   u.jobs = u.jobs || {};

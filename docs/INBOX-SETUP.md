@@ -1330,6 +1330,11 @@ Also since that day:
   only with words for one ("I'm worried", "probably", "I think").
 - **"Make sure the list isn't too long"** is an instruction to an AI, not a prediction. In a chat with an assistant, a question about a line he quoted, "need you to …",
   "gimme …" and what he only asks about ("let me know if I need to book the hall") are no tasks.
+- **An event or a reminder for a day that is over** ("today at 11", read two days later; "choir at seven" in a recap of yesterday) stays in the log. With another day
+  in its words (a weekday, a date, "next week") it goes on to the calendar rules.
+- **Siri recaps** give a task only for something that is still to be done ("needed", "plans to", "by Friday"), and close tasks, but add no finished thing that was no
+  task: a recap rarely says who did it.
+- **A file sent in a chat** ("Bill.pdf • 1 page") says nothing by itself; the words under it do. In messages he sent, as in his mail, a fear needs words for one.
 - **A recorded talk where nobody is told apart** ("Speaker unsure"): feelings, wins and fears stay in the log, because nobody knows whose they are (`Correct_To` with
   `my words` files them). A plan stays a suggestion, in a long talk only with a time that comes later or a "remind me". What someone does right then ("I need to pee")
   is never a task.

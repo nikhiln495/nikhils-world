@@ -595,7 +595,7 @@ function nwdLabel_(t) {
     var iso = /^(\d{4})-(\d\d)-(\d\d)$/.exec(m[1]), day = iso ? m[1] : nwiHeadingDateKey_('Sun, ' + m[1].replace(/^[A-Z][a-z]{2,8},? (?=[A-Z])/, '').replace(/^([A-Z][a-z]{2})[a-z]*\.? (\d{1,2}),? (\d{4})$/, '$1 $2, $3')), h = Number(m[2]);
     if (day) { if (m[4]) h = h % 12 + (/p/i.test(m[4]) ? 12 : 0); at = Utilities.parseDate(day + ' ' + ('0' + h).slice(-2) + ':' + m[3] + ':00', nwiTz_(day), 'yyyy-MM-dd HH:mm:ss'); }
   } catch (e) { at = null; }
-  return { name: m[5].trim(), rest: String(m[6] || '').trim(), at: at };
+  return { name: m[5].trim().replace(/^(?:IST|AK[SD]?T|P[SD]?T|M[SD]T|C[SD]T|E[SD]?T|UTC|GMT) (?=\S)/, ''), rest: String(m[6] || '').trim(), at: at };
 }
 // Lines with who said each: { segs, turns: { name: how many }, mine, ai, others }. A line belongs to the last speaker named above it.
 function nwdVoices_(lines) {
@@ -812,6 +812,8 @@ function nwdMessages_(text) {
     out.push(cur);
   });
   return out.filter(function (c) {
+    // A file that was sent ("Bill.pdf • 1 page <attached: 0001-Bill.pdf>") says nothing by itself; what is written under it stays (Dec 25, 2026).
+    c.t = c.t.replace(/^[^\n]*<attached: [^>\n]*>[ \t]*\n?/, '');
     if (/^\s*\u200e/.test(c.t) || /^<(?:media|attached|image|video|audio)\b[^>]*>\s*$/i.test(c.t.trim())) return false;
     c.t = c.t.replace(/\s*\u200e?<This message was edited>\s*/g, ' ').replace(/[\u200e\u200f\u202a-\u202e]/g, '').replace(/[ \t]*\n[ \t]*/g, '\n').trim();
     return !!c.t && c.t !== 'null';

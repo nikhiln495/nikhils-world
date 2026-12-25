@@ -185,6 +185,12 @@ test('a recorded talk where nobody is told apart: feelings and what someone does
   assert.equal(t('task', 'We should send a photo to my aunt tomorrow', { head: long }), ''); assert.equal(t('task', 'remind me to send the photo', { head: long }), '');
   assert.equal(why({ srcKey: 'braindump', own: true }, { kind: 'task', quote: 'I need to go pee.' }), '', 'only recordings');
 });
+test('an event of a day that is over is no question for him; one with another day in its words goes on to the calendar rules', () => {
+  const env = world(), over = (quote, days, more = {}) => env.ctx.nwcDayOver_({ srcKey: 'braindump', when: new Date(NOW - days * D), ...(more.u || {}) }, { quote, when: more.when || '' });
+  for (const [q, days] of [['the check is today at 11', 2], ['choir at seven', 1], ['dinner tomorrow at 7 PM', 2]]) assert.equal(over(q, days), true, q);
+  for (const [q, days] of [['the check is today at 11', 0], ['dinner tomorrow at 7 PM', 1], ['dinner on Friday at 7 PM', 3], ['the fair on Dec 5', 3], ['yoga every morning at 7', 3], ['see you in two weeks', 3]]) assert.equal(over(q, days), false, q);
+  assert.equal(over('choir at seven', 2, { u: { srcKey: 'drive', undated: true } }), false, 'a file has no day of its own'); assert.equal(over('choir at seven', 2, { u: { srcKey: 'drive', undated: true, recap: true } }), true);
+});
 test('no two functions of the NW Inbox share a name (Apps Script runs every file as one, so the second would replace the first)', () => {
   const fs = require('fs'), path = require('path'), dir = path.join(__dirname, '..', 'tools', 'inbox'), seen = {}, twice = [];
   fs.readdirSync(dir).filter(f => f.endsWith('.gs')).forEach(f => { for (const m of fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/^(?:function|var) (\w+)/gm)) { if (seen[m[1]]) twice.push(m[1] + ' in ' + seen[m[1]] + ' and ' + f); seen[m[1]] = f; } });
