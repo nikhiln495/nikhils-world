@@ -64,6 +64,8 @@
 //     formal line in his mail no fear; a rule keeps the day he gave it; questions to an assistant; reference numbers stay out of the brief.
 // 42. dec25-app-test.js — Dec 25 build (app), his feedback: Home lists the days without a wake-up, and a tap opens one to enter; an edit of a paste changes
 //     its full text in the Pastes doc and its line in the Brain Dump
+// 43. dec25-many-inbox-test.js — Dec 25 build (NW Inbox half of "several at once"): a joy counts as a win too, unless Win is turned off for it; "All one win"
+//     is one win; a step whose share of the time is over ends by itself and the steps after it still run.
 // 37. dec24-coverage-test.js — runs last: every key and field the browser tests saved (scripts/p1-check.js writes them down) is in the
 //     consolidator's list, and every field that is read reaches the text the model gets.
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
@@ -152,6 +154,7 @@ const steps = [
   ['Dec 24 build: what lands in his Google Drive is read (NW Inbox)', ['dec24-drive-test.js']],
   ['Dec 25 build: old words make no new task (NW Inbox)', ['dec25-old-words-test.js']],
   ['Dec 25 build: the days without a wake-up, and an edit of a paste that changes the Docs', ['dec25-app-test.js']],
+  ['Dec 25 build: a joy is a win too, all one win, a step\'s share of the time (NW Inbox)', ['dec25-many-inbox-test.js']],
 ];
 // After all the others: it looks at what the pages saved while they ran.
 const LAST = ['Dec 24 build: every key and field the app saves is in the consolidator\'s list', ['dec24-coverage-test.js']];

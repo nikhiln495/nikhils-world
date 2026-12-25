@@ -203,7 +203,7 @@ test('several entries go in one call, and each item gets the time and the place 
   env.say(/pine boards/, [item({ kind: 'joy', quote: 'I loved the smell of the pine boards', what: 'the smell of the pine boards' }), item({ kind: 'joy', quote: 'I loved how the lamp hums at night', what: 'how the lamp hums' }), item({ kind: 'joy', quote: 'a robin in the gutter', what: 'a robin in the gutter' })]);
   env.go();
   assert.equal(calls(env).length, 1);
-  assert.ok(/^Source: his own entries in/.test(calls(env)[0]) && content(env).includes('Entry 3 of 3: a joy he saved') && content(env).includes('Already saved as: joy.'));
+  assert.ok(/^Source: his own entries in/.test(calls(env)[0]) && content(env).includes('Entry 3 of 3: a joy he saved') && content(env).includes('Already saved as: joy, win.'));
   assert.deepEqual(joys(env).map(j => [j.what, j.at]).sort(), [['how the lamp hums', T('23:10')], ['the smell of the pine boards', T('22:40')]], 'the joy he saved himself is no second joy');
   assert.equal(new Set(rows(env, 'joy').map(r => r.Item_Id.split(':').slice(0, 2).join(':'))).size, 2);
 });

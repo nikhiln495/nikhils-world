@@ -888,7 +888,9 @@ an uncertain write stays pending for review. Never re-create a missing or edited
   matching words from two sources to identify the same win in that month.
 - When the Inbox adds a new label to an existing entry it keeps the ID and appends
   `{ at, field: "facets", from: previousLabels, inboxFacet: label }` to `edits`. A new Win label can also set
-  `win: true`. The Inbox leaves manual choices alone, including a user edit of `kind`, `win` or `facets`.
+  `win: true`. The Inbox leaves manual choices alone, including a user edit of `kind`, `win` or `facets`. Since Dec 25, 2026 a joy counts
+  as a win without that label, so an entry he saved as a joy is not asked for a win again; on a joy with `win: false` (Win turned off) the Inbox
+  never puts one, and taking back the win of an entry that stays a joy (`Correct_To`) writes `win: false`.
   The private plan records `where.fs.facet` and whether the Inbox created the entry (`added`).
 - A prediction may carry `note: "His label: fantasy"` when he calls it that. A prediction is not filed again when the same words are
   already in `practice:log` for that day or the days next to it (from the app, a voice memo or an earlier run).

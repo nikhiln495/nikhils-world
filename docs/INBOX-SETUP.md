@@ -970,7 +970,8 @@ mail and Drive files were never reached. In the live script one read of a Script
 read of its body (a sample of paragraphs is compared, and a mismatch reads them one by one as before). The replay of older dry-run
 rows may use half of the run; each source step (Brain Dump, app entries, voice memos, Gmail, Drive, Fireflies, personal sheets) may
 use half of the time left when it starts while steps come after it, and the time the later steps leave goes back to the source steps
-that stopped at their share, in order. Each step that takes a second or more prints its time in the execution log.
+that stopped at their share, in order. Each step that takes a second or more prints its time in the execution log. Since Dec 25, 2026 a step whose
+share is over right before a model call ends only itself; until then the whole run ended there, and the steps after it waited an hour.
 
 **Replies and requests to an AI (Dec 22, 2026).** In the Claude app he quotes a line of Claude's answer and replies to it; the Brain
 Dump keeps it as `Re the quote "<Claude's words>": <his reply>` (several in one paragraph at times). The quoted words are context, never

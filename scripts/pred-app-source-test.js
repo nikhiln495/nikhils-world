@@ -233,7 +233,7 @@ test('existing categories and user-reviewed labels remain excluded while indepen
   env.go();
   const allowed = (id, k) => env.ctx.nwcAppAllows_(units[id], k);
   assert.ok(!allowed('win', 'win') && !allowed('win', 'challenge') && allowed('win', 'joy'));
-  assert.ok(!allowed('joy', 'joy') && allowed('joy', 'win') && allowed('joy', 'challenge'));
+  assert.ok(!allowed('joy', 'joy') && !allowed('joy', 'win') && allowed('joy', 'challenge')); // since Dec 25, 2026 a joy counts as a win
   assert.ok(!allowed('wrong', 'went_wrong') && !allowed('rep', 'rep'));
   for (const id of ['removed', 'labels', 'kind']) {
     for (const k of ['win', 'joy', 'challenge']) assert.equal(allowed(id, k), false);

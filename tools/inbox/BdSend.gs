@@ -175,7 +175,7 @@ var NWI_BDS_APP_WAIT_MIN = 5;
 // The same string as index.html's nwCapSendSig.
 function nwiBdsSig_(c) {
   var tags = String(c.tag || '').split(/\s+/).filter(Boolean);
-  return JSON.stringify([String(c.text || ''), c.tag || '', c.happenedAt || c.at || '', c.words || '', !!c.cascade, c.taskSplit === 'one' && (tags.indexOf('task:') >= 0 || tags.indexOf('worry:') >= 0)]);
+  return JSON.stringify([String(c.text || ''), c.tag || '', c.happenedAt || c.at || '', c.words || '', !!c.cascade, c.taskSplit === 'one' && ['task:', 'worry:', 'wins:'].some(function (t) { return tags.indexOf(t) >= 0; })]);
 }
 // 'send' (it has a current `send`), 'look' (no usable `send`: only checked for being in the doc already), or '' (not now).
 function nwiBdsAppWaiting_(c, now) {
