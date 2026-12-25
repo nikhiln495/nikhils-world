@@ -1330,6 +1330,9 @@ Also since that day:
   only with words for one ("I'm worried", "probably", "I think").
 - **"Make sure the list isn't too long"** is an instruction to an AI, not a prediction. In a chat with an assistant, a question about a line he quoted, "need you to …",
   "gimme …" and what he only asks about ("let me know if I need to book the hall") are no tasks.
+- **A recorded talk where nobody is told apart** ("Speaker unsure"): feelings, wins and fears stay in the log, because nobody knows whose they are (`Correct_To` with
+  `my words` files them). A plan stays a suggestion, in a long talk only with a time that comes later or a "remind me". What someone does right then ("I need to pee")
+  is never a task.
 - **A worry inside a longer line of an earlier day** goes into the app without a second line in the Brain Dump. `Correct_To` with `ignore` takes a worry out of the app
   again, with the line that was written for it.
 - **Reference numbers** (an application, a claim, an order) are left out of the brief and the handoff Doc: "(number in the Ledger)".

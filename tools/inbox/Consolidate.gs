@@ -1268,6 +1268,21 @@ function nwcLongAgo_(quote, when) {
 // "Make sure the list isn't too long again" tells an AI what to do. It is no fear and no expectation (Dec 25, 2026: one was filed as a prediction).
 var NWC_ORDER_FIRST = /^\W*(?:(?:and|also|but|so|then|ok|okay|pls|please|just)\b[,\s]*)*(?:make sure|be sure|ensure|don['’]?t forget|remember to|remind|add|update|log|put|give|tell|check|fix|change|keep|send|write|look (?:up|into|at)|find|figure out|can you|could you|let me know|try to)\b/i;
 var NWC_EXPECTS = /\b(?:will|won['’]?t|gonna|going to|would|might|may|probably|likely|maybe|think|feels?|worr\w*|afraid|scared|anxious|nervous|fear\w*|expect\w*|hope|bet|guess|doubt|always|never|inevitabl\w*|what if)\b|['’]ll\b/i;
+// Recorded talk where nobody is told apart (Dec 25, 2026: an evening among friends gave him "Go pee" and "Drink water" as tasks, and their jokes and hunger as
+// wins, fears and predictions of his). Feelings of an unknown voice stay in the log. A plan that can be his stays a suggestion, as before; in a long talk
+// (more than six such sentences) only one with a time that comes later, or a "remind me". What somebody does right then is never a task.
+var NWC_RIGHT_NOW = /\b(?:(?:i(?:['’]?m| am)(?: just)? (?:going to|gonna|about to)|i(?:['’]ll| will)(?: just)?|i (?:just |really )?(?:need|have|want|got) to|i(?:['’]ve)? gotta|let me(?: just)?)\s+(?:go (?:and )?)?(?:pee|poop|wee|(?:use|to) the (?:bathroom|restroom|washroom|toilet|loo)|drink (?:some |my )?water|(?:change|recline|lie down|sit(?: down)?|stand up|get up|sleep|nap|eat|breathe|stretch|search|look|check)(?=\s*(?:[.!?,;]|$|now\b|first\b|for a (?:bit|while|minute|second)\b))|see how (?:this|it|that) looks|take a (?:video|photo|picture|selfie))|(?:hang|hold) on)\b/i;
+var NWC_LATER_TIME = /\b(?:tomorrow|tonight|later (?:today|this)|next (?:week|month|time)|this (?:week|weekend)|on (?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:mon|tues|wednes|thurs|fri|satur|sun)day (?:morning|afternoon|evening|night)|by (?:the|mon|tues|wednes|thurs|fri|satur|sun|\d)|at \d{1,2}(?::\d\d)?|(?:jan|feb|mar|apr|may|jun|jul|aug|sept?|oct|nov|dec)[a-z]*\.? \d{1,2}|before (?:the|my|we|i)|remind me|don['’]?t (?:let me )?forget)\b/i;
+function nwcVoiceTalk_(u, it) { // why this item of a recorded talk stays in the log, or ''
+  if (u.srcKey !== 'voice' || u.own) return '';
+  var kind = it.kind, long = String(u.head || u.text || '').split('\n').length > 6;
+  if (/^(?:joy|win|challenge|worry|prediction|went_wrong|rep|note)$/.test(kind)) return u.speakerUncertain ? 'who said it is not known: kept in this log only' : '';
+  if (!/^(?:task|reminder|event|follow_up)$/.test(kind)) return '';
+  if (NWC_RIGHT_NOW.test(it.quote) && !NWC_LATER_TIME.test(it.quote)) return 'something for that moment, not a task';
+  if (!u.speakerUncertain) return '';
+  if (/^(?:so |but |and |ok(?:ay)? )?(?:should|why|what|do|does|did|is|are|was|how|where|when|who)\b[^.!]*\?\s*$/i.test(it.quote.trim())) return 'a question in a talk where nobody is told apart: kept in this log only';
+  return long && !NWC_LATER_TIME.test(it.quote) ? 'a long talk where nobody is told apart: kept in this log only' : '';
+}
 // Mail he sent is written to someone. "If I don't hear back I will …" and "I expect the refund" are what he tells them, so an expectation or a fear of his is
 // filed from it only with the words for one (Dec 25, 2026: a line of a formal letter was filed as a prediction).
 var NWC_FEARS_IT = /\b(?:worr(?:y|ied|ies|ying)|afraid|scared|anxious|nervous|terrified|dread\w*|fears?|probably|likely|doubt|suspect|predict\w*|prediction|what if|knowing (?:me|my luck)|i(?:['’]?m| am) (?:not )?sure|i (?:just )?(?:think|bet|guess|feel)|i (?:kind of |kinda )?expect (?:it|that|them|they|him|he|her|she|this|there|to))\b/i;
@@ -1338,6 +1353,8 @@ function nwcDecide_(u, it, mode) {
     if (kind === 'follow_up') return nwcFollowupPlan_(u,it,live,mode);
     if (kind === 'rule') return nwcRule_(u, it, live, mode);
     if (u.reviewOnly && !it.suggested && it.kind !== 'outcome') return { status:'check', went:'', note:'Check whose words and action these are' };
+    var talk = nwcVoiceTalk_(u, it);
+    if (talk) return { status: 'ignored', went: talk, note: 'Correct_To "' + (/^(?:task|event|reminder)$/.test(kind) ? kind : 'my words') + '" files it' };
     var issue = it.suggested && nwcSuggestionGuard_(u,it);
     if (issue) return { status:'check', went:'', note:issue };
     if (!it.suggested && it.confidence < bar) return { status: 'check', went: '', note: 'confidence ' + it.confidence + ' is below the bar of ' + bar };

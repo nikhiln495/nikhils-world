@@ -172,6 +172,19 @@ test('in a chat with an assistant: more ways to ask it something, a question abo
   const line = 'yes, and lmk if I need to book the hall or call them first. I need to find out when the shop opens';
   assert.equal(about(line, 'book the hall or call them first'), true); assert.equal(about(line, 'find out when the shop opens'), false); assert.equal(about('I need to figure out when the shop opens', 'the shop opens'), false);
 });
+test('a recorded talk where nobody is told apart: feelings and what someone does right then stay in the log; a plan for later stays a suggestion', () => {
+  const env = world(), why = env.ctx.nwcVoiceTalk_, line = 'I need to call Mo about the kite.', long = Array(8).fill('I will hold the lamp.').join('\n');
+  const u = (o) => ({ srcKey: 'voice', own: false, reviewOnly: true, speakerUncertain: true, speaker: 'Speaker unsure', text: line, head: line, ...o }), t = (kind, quote, o) => why(u(o), { kind, quote });
+  for (const k of ['joy', 'win', 'worry', 'prediction', 'challenge', 'went_wrong', 'note']) assert.match(t(k, 'I loved the soup'), /who said it is not known/, k);
+  assert.equal(t('joy', 'I loved the soup', { speakerUncertain: false, speaker: 'Mo' }), '', 'a voice with a name is handled as before');
+  assert.equal(t('joy', 'I loved the soup', { own: true }), '', 'his own words too');
+  for (const q of ['I need to go pee.', "I'm going to drink water.", 'While you do that, I\'m going to change.', 'No, I have to lie down for a while.', 'I will search.', 'Hang on, I have to see how this looks.']) assert.match(t('task', q), /for that moment, not a task/, q);
+  for (const q of ['I need to change the bulb', line, 'I have to eat better', 'I will look for the keys tomorrow']) assert.equal(t('task', q), '', q);
+  assert.match(t('task', 'Should I call?'), /a question in a talk/); assert.match(t('event', 'Why should we not learn to sail?'), /a question in a talk/);
+  assert.match(t('task', 'We should send a photo to my aunt', { head: long }), /a long talk where nobody is told apart/);
+  assert.equal(t('task', 'We should send a photo to my aunt tomorrow', { head: long }), ''); assert.equal(t('task', 'remind me to send the photo', { head: long }), '');
+  assert.equal(why({ srcKey: 'braindump', own: true }, { kind: 'task', quote: 'I need to go pee.' }), '', 'only recordings');
+});
 test('no two functions of the NW Inbox share a name (Apps Script runs every file as one, so the second would replace the first)', () => {
   const fs = require('fs'), path = require('path'), dir = path.join(__dirname, '..', 'tools', 'inbox'), seen = {}, twice = [];
   fs.readdirSync(dir).filter(f => f.endsWith('.gs')).forEach(f => { for (const m of fs.readFileSync(path.join(dir, f), 'utf8').matchAll(/^(?:function|var) (\w+)/gm)) { if (seen[m[1]]) twice.push(m[1] + ' in ' + seen[m[1]] + ' and ' + f); seen[m[1]] = f; } });
