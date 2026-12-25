@@ -1356,7 +1356,8 @@ Install: replace Consolidate.gs (Drive.gs has to be in the project). `CONSOLIDAT
 ## Dec 25, 2026: what changed since something, and a draft for the people who treat him (Provider.gs)
 
 **What changed.** When his words say that something is easier or harder than before, the entry keeps the parts he gives: since when, his own theory, and what is
-still hard (`change` in `docs/DATA-FORMAT.md`). Each part goes in only when its words are in the source. "Still hard" makes it both a win and a challenge, so the hard
+still hard (`change` in `docs/DATA-FORMAT.md`). Each part goes in only when its words are in the source; when the model gave one in its own words, one short
+call looks for his words once more. "Still hard" makes it both a win and a challenge, so the hard
 part is an entry you can find and not a footnote. The app asks later if it is still like that; the answers are read as his words.
 
 Also since that day:
@@ -1367,6 +1368,8 @@ Also since that day:
 - An update that was put together for the people who treat him ("Provider update …", "Dr. A update …") is not read from Drive as new words of his.
 - "I hope the bread is still warm" is no prediction, unless he also says what he thinks will happen or tags it `predict:`.
 - Old words that fit no task ask nothing, and old mail by somebody else gives no row to look at.
+- In a chat with an assistant, "we could build a page for it" and "rely on the older list" are said to the assistant and make no task. "We should make soup
+  tonight" has a time, so it can be one.
 
 **The update for the people who treat him.** Once a day from 5 PM, and again in the six hours before a session, `Provider.gs` writes one private Doc, "NW Provider
 update (private draft)": how he is now, before and now, what happened, what got easier, what is still hard, what may be behind it, medicine and sleep as he said it,

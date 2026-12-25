@@ -33,6 +33,19 @@ test('what changed: a part whose words are not in the source is left out', () =>
   env.go();
   assert.deepEqual(JSON.parse(JSON.stringify(joys(env)[0].change)), { dir: 'easier', since: CHANGE.since });
 });
+test('what changed: parts the model put in its own words are looked up once more, word for word; without that call the entry is still filed', () => {
+  const run = (reply) => {
+    const env = world(), base = env.gemReply; env.parts = [];
+    env.setBd([{ h: TODAY }, `${LINE} ${st('11:00 AM')}`]); tell(env, [item({ ...CHANGE, change: 'both', since: 'walking at the harbour', why: 'the walk removed a block', still: '' })]);
+    env.gemReply = (c) => { const sys = c.body.systemInstruction.parts[0].text; if (!/^From one text by Nikhil, copy the words/.test(sys)) return base(c); env.parts.push(c.body.contents[0].parts[0].text); return reply; };
+    env.go(); return env;
+  };
+  const say = (value) => ({ code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify(value) }] } }], usageMetadata: {} } });
+  const env = run(say({ since: 'the harbour walk', why: 'that the walk was the thing', still: 'crowds are too much' }));
+  assert.equal(env.parts.length, 1); assert.ok(env.parts[0].includes(LINE), env.parts[0]);
+  assert.deepEqual(JSON.parse(JSON.stringify(joys(env)[0].change)), { dir: 'both', since: 'the harbour walk', why: 'that the walk was the thing' }, 'a piece that is not in the text stays out');
+  assert.deepEqual(JSON.parse(JSON.stringify(joys(run({ code: 500, body: {} }))[0].change)), { dir: 'both' });
+});
 test('what changed: harder is a challenge, never a win by itself; it is added to a win that was there without it', () => {
   const env = world(), words = 'mornings are harder than before the move';
   env.setBd([{ h: TODAY }, `${words} ${st('11:00 AM')}`]); tell(env, [item({ kind: 'challenge', quote: words, what: words, change: 'harder', since: 'the move' })]);
@@ -64,6 +77,12 @@ test('"check if I did it right" is nothing finished; "I checked it" is', () => {
   assert.equal(says('include the photos to check if I did it right', 'Include the photos to check if it was done right'), false);
   assert.equal(says('ask Fig whether we sent the parcel', 'Send the parcel'), false);
   assert.equal(says('I checked it and I sent the parcel', 'Send the parcel'), true);
+});
+test('in a chat with an assistant: what the two of them should build and what it should rely on is no task; a plan with a time is', () => {
+  const env = world(), there = env.ctx.nwcAskedThere_;
+  for (const q of ['we could also build a page for the lamps. the lanterns need one too, right?', 'rely on the older garden list and the chatgpt notes', 'we could add a button for the ferry', 'include the notes of last week', 'consider the older kite list too'])
+    assert.equal(there(q), true, q);
+  for (const q of ['we should make soup tonight', 'we need to buy a ladder', 'we should visit Mo on Sunday', 'ask Gemini to look it up', 'have chatgpt check the kite list', 'I should include the photos when I mail it']) assert.equal(there(q), false, q);
 });
 test('a hope is no prediction, unless he says what he thinks will happen or tags it', () => {
   const env = world(), hope = (text, quote) => inCtx(env, `nwcOnlyHope_({ text: ${JSON.stringify(text)} }, ${JSON.stringify(quote || text)})`);
