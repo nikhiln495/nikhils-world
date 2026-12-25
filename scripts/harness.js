@@ -46,7 +46,7 @@
 // 32. dec22-handoff-test.js — Dec 22 build (NW Inbox): the daily handoff Doc for any AI he uses, from the Ledger and his calendar, no AI call.
 // 33. dec24-runtime-test.js — Dec 24 build (NW Inbox): whole days on a clock that moves by what each Google call took in the live script:
 //     every hourly run goes ahead within the day's 80 minutes, also with a long recording; the voice check opens only what it needs;
-//     Drive's first pass is paused; unseen Brain Dump lines are kept between runs; fewer sheet reads; the seconds of every step in the log.
+//     Drive costs a quiet hour two short calls; unseen Brain Dump lines are kept between runs; fewer sheet reads; the seconds of every step in the log.
 // 34. dec24-done-test.js — Dec 24 build (NW Inbox): "cleaned the shed" closes the whole task, a named step only that step, important things need
 //     plain words, proof or a yes; finished things that were never a task; taking it back; private things; his rules; the brief and the handoff.
 // 35. dec24-app-test.js — Dec 24 build (app): the brief on the first screen, its taps with undo, work names from this device only, a run asked
@@ -58,6 +58,8 @@
 //     stay on the device.
 // 39. dec24-brief-script-test.js — Dec 24 build (NW Inbox): his comments in the row's Comments once, following his edits; the changes he said yes to;
 //     each day's brief kept; his comments read like his other words.
+// 40. dec24-drive-test.js — Dec 24 build, part 2 (NW Inbox): what lands in his Google Drive is read (scripts/drive-fake.js is the pretend Drive): changes only,
+//     whose words a file holds, private, work and union parts left where they are, WhatsApp exports, PDFs, pictures, Siri recaps and moving them.
 // 37. dec24-coverage-test.js — runs last: every key and field the browser tests saved (scripts/p1-check.js writes them down) is in the
 //     consolidator's list, and every field that is read reaches the text the model gets.
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
@@ -143,6 +145,7 @@ const steps = [
   ['Dec 24 build: everything saved in the app is read (NW Inbox)', ['dec24-reads-app-test.js']],
   ['Dec 24 build: Home, comments on a line of the brief with answers, earlier days', ['dec24-brief-talk-test.js']],
   ['Dec 24 build: his comments and changes go into the Ledger, each day\'s brief is kept (NW Inbox)', ['dec24-brief-script-test.js']],
+  ['Dec 24 build: what lands in his Google Drive is read (NW Inbox)', ['dec24-drive-test.js']],
 ];
 // After all the others: it looks at what the pages saved while they ran.
 const LAST = ['Dec 24 build: every key and field the app saves is in the consolidator\'s list', ['dec24-coverage-test.js']];

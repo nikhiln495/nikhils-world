@@ -933,12 +933,22 @@ quoted words name, and its comment ends `(re: "<quoted words, 140 characters at 
 - `Learned_Rules`: `Date, Rule, Why`. A rule is `ignore sender: <address>`, `ignore domain: <domain>`, `ignore folder: <name>`, `ignore topic: <word>`;
   any other text is given to the model as a hint.
 - `Wins`: `Time, Source, Quote, Link` (work wins). `State`: `Key, Name, Updated, Count, Hashes` (the paragraph hashes seen per doc or file; a PDF
-  holds `pdf:<size>:<modified ms>`, or `pdf-partial` while it is read part way). Since Nov 30, 2026 also `prop:<name>` rows (in the dry run:
+  holds `pdf:<size>:<modified ms>`, or `pdf-partial` while it is read part way; these two kinds of file rows are from before Dec 24, 2026). Since Nov 30, 2026 also `prop:<name>` rows (in the dry run:
   the values below, instead of Script Properties), `run:last` (the dry run's run line, instead of "NW Inbox log") and `plan:…` rows.
+- **Google Drive (`Drive.gs`, Dec 24, 2026).** `State` rows: `drive:own` (ids of this project's own files, `f/<id>` for a folder), `drive:names` (JSON: private
+  names, the recap folder, the moves), `drive:queue` (files that wait: `<id>|<since, minutes, base 36>|<tries>|<! when it is read whatever its dates say>`),
+  `drive:f:<file id>` (a short name for each line or cell that was read, 8 characters, 5 with the mark `~h5`; marks `~t` the change that was read, `~v` the content,
+  `~w` whose words, `~c` comments read up to, `~p` the next page of a PDF), `wa:<chat>` (the messages of a WhatsApp chat that were read, `~t` the newest),
+  `drive:recaps` (Siri recaps that were read, by their words), `drive:yes:<file id>` (he said it is no union document).
+  `Files`: `Read_At, File, Kind, Folder, Changed, How, What, Whose_Words, Items, Link, File_Id`, one line a file, changed in place; this project's own files are one
+  line (`own`). `Moves`: `Time, File, From, To, Status, Put_Back, File_Id, From_Id, To_Id`.
+  `Item_Id` begins with `drive:<file id>`, `drive:<file id>:c:<comment id>`, `wa:<chat>:<message>` or `siri:<recap>`; `drive:ask:<file id>` is the question whether it
+  is a union document, `drive:moves:<day> <AM or PM>:<mode>` a turn of moving recaps. A ` (consolidator)` comment from a recap says "Siri recap, not your exact words".
 - **Brain Dump note lines** carry a named range `nw-cons:<hash of the item id>`, so a note is never written twice.
 
 **Script Properties it keeps:** `CONSOLIDATE_CUR_GMAIL` (ms of the last message handled) and `CONSOLIDATE_GMAIL_TAIL` (ids handled at exactly that ms),
-`CONSOLIDATE_CUR_DRIVE` (ISO time), `CONSOLIDATE_DRIVE_BASELINE` (`running` or `done:<ISO start>`), `CONSOLIDATE_USED` (`{ day, seconds }`),
+`CONSOLIDATE_DRIVE_POS` (`{ since, day, drives, at }`: the place in Drive's list of changes, for My Drive and each shared drive), `CONSOLIDATE_RECAP_SLOT` (the last turn
+of moving recaps), `CONSOLIDATE_RECAP_FAILS` (`{ n, why, at }`), `CONSOLIDATE_USED` (`{ day, seconds }`),
 `CONSOLIDATE_CALLS` (`{ day, n }`), `CONSOLIDATE_CORRECTIONS_LIST` (since Nov 30, 2026, in pieces: the last 50, `{ at, kind, to, was (100
 characters at most), quote, from, domain, folder, source }`; the older single `CONSOLIDATE_CORRECTIONS` is still read). In the dry run these are
 in the State tab (`prop:<name>`); when it goes live a value only there is carried over.

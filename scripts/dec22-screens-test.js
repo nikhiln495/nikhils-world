@@ -21,6 +21,7 @@ function start({ on = true, folder = true, ...opts } = {}) {
     const key = 'pic' + (Buffer.from(pic.inlineData.data, 'base64').length - 2000);
     if (env.busy) return { code: 429, body: 'busy' };
     env.reads.push(key);
+    if (env.shots[key].damaged) return { code: 400, body: { error: { message: 'Unable to process input image.' } } };
     return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify(env.shots[key]) }] } }] } };
   };
   let n = 0;
@@ -98,6 +99,15 @@ test('Gemini is busy: the picture is not marked as read, and the next run reads 
   assert.deepEqual(env.kinds(), []);
   env.busy = false; env.go();
   assert(tasks(env).includes('Return the library book'));
+});
+test('a damaged picture is said once, and the run goes on with the others (it stopped every run at the same place)', () => {
+  const env = start();
+  env.say(/library book/, [taskItem({ title: 'Return the library book', quote: 'You need to return the library book by Friday', steps: [{ action: 'Put the book in the bag' }] })]);
+  env.shot([screen('City Library'), screen('You need to return the library book by Friday')], { at: '2026-11-29T20:00:00Z' });
+  env.shot([], { at: '2026-11-29T21:00:00Z' }); env.shots.pic1.damaged = true;
+  env.go(); env.go();
+  assert.deepEqual(env.reads, ['pic1', 'pic0']); assert(tasks(env).includes('Return the library book'));
+  assert.equal(env.rows().filter(r => r.Source === 'Screenshot' && /could not be read/.test(r.Went_To)).length, 1);
 });
 test('a screenshot that tries to give orders files nothing', () => {
   const env = start();

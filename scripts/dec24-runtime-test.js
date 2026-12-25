@@ -212,14 +212,12 @@ test("a run by hand of the voice inbox has no limit of the day's", () => {
   timed(); assert.equal(runs(env).length, n + 1, 'once');
 });
 
-test("Drive's first pass is paused: no hourly run lists Drive's files, and a finished one still reads changed files", () => {
-  const env = world({ old: 0 });
-  env.props.CONSOLIDATE_DRIVE_BASELINE = 'running'; env.driveQueries.length = 0;
-  quiet(() => env.go());
+test("Drive costs an hour with nothing new two short calls: no run lists every file again", () => {
+  const env = world({ old: 0, props: { CONSOLIDATE_DRIVE_SINCE: '2026-11-28T00:00:00Z' } });
+  require('./drive-fake.js').installDrive(env); env.gd.setUp(); env.driveQueries.length = 0;
+  quiet(() => env.go()); env.gd.calls.length = 0; quiet(() => env.go());
   assert.equal(env.driveQueries.filter(q => /google-apps.document/.test(q)).length, 0);
-  env.props.CONSOLIDATE_DRIVE_BASELINE = 'done:2026-11-01T00:00:00.000Z'; env.props.CONSOLIDATE_CUR_DRIVE = '2026-11-28T00:00:00.000Z';
-  quiet(() => env.go());
-  assert.equal(env.driveQueries.filter(q => /google-apps.document/.test(q)).length, 1);
+  assert.ok(env.gd.calls.length <= 2 && env.gd.calls.every(c => /^get (?:changes|files\/root)/.test(c)), env.gd.calls.join(' | '));
 });
 
 test('the run log has the seconds of every step, for the consolidator and once an hour for the voice runs', () => {

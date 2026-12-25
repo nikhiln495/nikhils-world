@@ -251,12 +251,8 @@ Review the whole queue before going live. The next live run can apply earlier pr
    Long messages are read in overlapping parts with one set of item IDs and a saved position for retries.
    Drafts stay out of the input scan. The optional [follow-up feature](#follow-ups-and-unsent-drafts) can create
    and read back unsent drafts. NW Inbox never sends, forwards, labels, archives or deletes mail.
-3. **Google Drive.** Every Google Doc, text file and PDF you own or that is shared with you, in any folder. The first pass is a
-   **baseline**: it records what each file holds and files nothing. After that it reads only paragraphs that are new or changed. It
-   skips what this project writes (the transcript docs, the Brain Dumps, the Ledger, the log sheets, the folders "Nikhil's World
-   Backups", "Fireflies Meetings" and "Nikhil's World Voice Inbox") and audio, images and video. By default a **Google Sheet** change is
-   logged with a link. Specific private input columns can be enabled separately. A PDF is read by one extra model call that copies out its
-   text (PDFs over 8 MB are not read).
+3. **Google Drive.** Everything that lands or changes there, in any folder and nearly any kind of file (since Dec 24, 2026): see
+   [what lands in Google Drive](#dec-24-2026-what-lands-in-google-drive). This project's own files stay out, and so do work files.
 
 4. **Nikhil's World.** Everything the app saves (since Dec 24, 2026): see
    [everything saved in Nikhil's World](#dec-24-2026-everything-saved-in-nikhils-world). His words can become tasks, wins, predictions and
@@ -393,6 +389,9 @@ shared by link). Keep it out of shared folders: a file in a shared folder is sha
   `ignore folder: <name>`, `ignore topic: union`. The first row is the standing union rule.
 - **Wins**: work wins (Time, Source, Quote, Link).
 - **State**: what it has already read (do not edit).
+- **Files** (since Dec 24, 2026): one line for each file in Google Drive that landed or changed: read whole, read partly (which part) or left out
+  (why), whose words they are and what was filed from it.
+- **Moves** (since Dec 24, 2026): every Siri recap that was moved into its folder. Type anything in **Put_Back** and it goes back.
 
 **Correcting.** On an older log, type a new category directly if the dropdown predates it. Use `my words` or
 `said to me` for attribution. Ignoring one label on a shared moment preserves the others and respects your edits.
@@ -432,7 +431,8 @@ and attribution corrections do not create those rules on their own.
 | `CONSOLIDATE_FIREFLIES_SPEAKER` | unset | exact transcript name starting with Nikhil, in the configured Fireflies folder |
 | `CONSOLIDATE_SHEET_INPUTS` | unset | private notes only, e.g. `[{"id":"YOUR_FILE_ID","tab":"Notes","column":"B"}]` |
 | `CONSOLIDATE_PREDICTION_DAY` | unset | optional local date `YYYY_MM_DD` for a prediction-only recheck of older evidence |
-| `CONSOLIDATE_FROM` | `2026-11-16` | first day read from the Brain Dump and Gmail. Drive starts from its baseline |
+| `CONSOLIDATE_FROM` | `2026-11-16` | first day read from the Brain Dump and Gmail |
+| `CONSOLIDATE_DRIVE_SINCE` | the first run | from when on Drive is read, as an ISO time |
 | `CONSOLIDATE_MODEL` | `SORT_MODEL` (the model `Sort.gs` uses) | the Gemini model |
 | `CONSOLIDATE_DAILY_MAX` | `300` | model calls a day |
 | `CONSOLIDATE_BUDGET_MINUTES` | `45` | minutes of consolidator run time a day before runs are skipped |
@@ -442,7 +442,7 @@ and attribution corrections do not create those rules on their own.
 | `CONSOLIDATE_OWN_ADDRESSES` | unset | his other email addresses, comma-separated (his UAF address, which bcc's his sent mail here). Mail from one of them is his own words once Gmail confirms the sender's domain (`dmarc=pass`); the Calendar rules stay with this account only |
 | `CONSOLIDATE_LEDGER_ID` | original Ledger verified by its ID hash | Set privately to the existing spreadsheet ID before upgrading, especially if its name changed. |
 | `CONSOLIDATE_PASTES_DOC_ID` | not set | a fallback id for the Pastes doc (it is found by its name, "Brain Dump Pastes <Mon yyyy>") |
-| kept by the script | | `CONSOLIDATE_LOG_SHEET_ID`, `CONSOLIDATE_CUR_GMAIL`, `CONSOLIDATE_GMAIL_TAIL`, `CONSOLIDATE_CUR_DRIVE`, `CONSOLIDATE_DRIVE_BASELINE`, `CONSOLIDATE_BASE_STARTED`, `CONSOLIDATE_BASE_CUR`, `CONSOLIDATE_USED`, `CONSOLIDATE_CALLS`, `CONSOLIDATE_CORRECTIONS` |
+| kept by the script | | `CONSOLIDATE_LOG_SHEET_ID`, `CONSOLIDATE_CUR_GMAIL`, `CONSOLIDATE_GMAIL_TAIL`, `CONSOLIDATE_DRIVE_POS`, `CONSOLIDATE_RECAP_SLOT`, `CONSOLIDATE_RECAP_FAILS`, `CONSOLIDATE_USED`, `CONSOLIDATE_CALLS`, `CONSOLIDATE_CORRECTIONS` |
 
 ### Permissions Google will ask for
 
@@ -459,12 +459,13 @@ Keep the other scopes for Drive files, Docs, spreadsheets, Vertex AI, Firestore,
 voice storage and verification of the signed-in owner's email.
 
 Two Google APIs must be on for the linked Cloud project: **Gmail API** and **Google Sheets API** (Cloud console →
-APIs & Services → Library → search the name → Enable). Enable **Google Calendar API** as well for scheduling. The Docs and Drive APIs are not needed by this file.
+APIs & Services → Library → search the name → Enable). Enable **Google Calendar API** as well for scheduling, and **Google Drive API** and **Google Docs API** for reading Drive
+(Drive.gs).
 
 ### Install steps (about 40 minutes, estimated)
 
 1. **Paste the files (6 minutes).** In the NW Inbox project at https://script.google.com click **+** next to Files,
-   choose **Script**, name it `Consolidate` and paste in `tools/inbox/Consolidate.gs`. Use the matching `Code.gs`,
+   choose **Script**, name it `Consolidate` and paste in `tools/inbox/Consolidate.gs`, and the same for `Drive`. Use the matching `Code.gs`,
    `Voice.gs`, `Cloud Bridge.gs`, `Sort.gs`, `Fireflies.gs`, `Backfill.gs`, `BdSend.gs` and `Delete.gs` from the same version.
    Show the manifest in Project Settings, paste the matching `appsscript.json`, and press Ctrl+S (Cmd+S). For a running installation
    follow [Updating an existing NW Inbox project](#updating-an-existing-nw-inbox-project) instead.
@@ -475,9 +476,9 @@ APIs & Services → Library → search the name → Enable). Enable **Google Cal
 3. **Run `checkConsolidator` (3 minutes).** Pick it in the function dropdown, click **Run**, and allow the permissions (about 2
    minutes of screens). The Execution log lists Gmail, Ledger, Brain Dump, Brain Dump Pastes, Drive and Nikhil's World, each as
    reachable or "NOT REACHABLE" with what to turn on. It writes nothing. Fix anything not reachable and run it again.
-4. **Run `setupConsolidator` (3 to 10 minutes).** It makes the sheet "NW Consolidator log", the hourly trigger and the defaults, and
-   takes the Drive baseline (it reads every Doc, text file and PDF once; a big Drive can take more than one run, then the hourly runs
-   finish it and file nothing from Drive until it is done). The Execution log says what it did. Running it twice is safe.
+4. **Run `setupConsolidator` (1 minute).** It makes the sheet "NW Consolidator log", the hourly trigger and the defaults. The Execution log says
+   what it did. Running it twice is safe. Drive is read once its two State rows are there
+   ([set-up](#dec-24-2026-what-lands-in-google-drive)).
 5. **Run `consolidateNow` once (5 minutes).** This is a dry run: it reads the Brain Dump and Gmail from `CONSOLIDATE_FROM` (it may
    need a few runs to catch up: each stops at 4.5 minutes and carries on). The hourly trigger does the same from now on.
 6. **Read the first log (20 minutes, over the first day).** Open "NW Consolidator log" → Log. Check **Went_To** for
@@ -516,7 +517,8 @@ Clearing the property removes only the extra exclusions. NW Read Bridge has sepa
 - **Corrections** are kept in pieces (the last 50), so many corrections no longer stop every run. A row is marked before it is learned,
   so it is never applied twice. A correction that fails, or one made in the dry run, waits as `pending` and is filed later.
 - **Gmail** is read to the end, drafts left out (new mail first since Dec 22); a very long listing is narrowed instead of skipping old mail. **Drive**
-  past 600 changed files is narrowed the same way; a file is read to the end before its cursor moves; a long paragraph is read in pieces.
+  past 600 changed files is narrowed the same way; a file is read to the end before its cursor moves; a long paragraph is read in pieces
+  (Drive has had its own reader since Dec 24, 2026).
 - **Instructions in a source** cannot close the content block (it has a random id), and the sender, subject and file name are inside it.
   **Only his own words change a Ledger task** (the Brain Dump, mail he sent, a file he owns): mail from others and files others own go
   to the check list for done and updates. The quote must be in the source word for word, and the source must name the task (or he named
@@ -1076,7 +1078,7 @@ script's own log and a timing of each read in the live script:
 
 | What | Time | Now |
 |---|---|---|
-| The first pass over Drive: it listed every file from the start in each run, never got to the end and saved nothing | 2 to 4 minutes an hour | Paused. It has never filed anything. `CONSOLIDATE_DRIVE_FIRST_PASS` = `on` lets it go on |
+| The first pass over Drive: it listed every file from the start in each run, never got to the end and saved nothing | 2 to 4 minutes an hour | Paused that morning and replaced the same day: [what lands in Google Drive](#dec-24-2026-what-lands-in-google-drive) |
 | The voice check with nothing new: the same 20 recording folders opened every 15 minutes, and a walk through all 439 once an hour | about 65 minutes a day | A folder where everything is done is left alone: about 15 minutes a day |
 | "Brain Dump Dec 2026" (12,635 paragraphs) read again every hour for its unread lines, with no time left to read them | 22 to 79 s an hour | The unread lines are kept in the script's cache; the Doc is opened again only when it changed, after 6 hours, or when an install changed the rules that say whose words a line is |
 | The dry-run rows: each row's plan read on its own, then no time for its Doc | 20 to 60 s an hour | One read for 50 rows; a row that has to wait costs nothing |
@@ -1224,3 +1226,80 @@ any time, and to look at earlier days.
 - **His comments are read like his other words** (once quiet for 30 minutes), without a second update of the same task.
 - **Each day's brief is kept** in `brief:days:<month>`: everything that was on it, and what was marked done that day. Lines of the last 60 days can be answered.
 - What he says he can't talk about, private words and words that call for the card stay where he wrote them. Work is never in these documents.
+
+## Dec 24, 2026: what lands in Google Drive
+
+The first pass over Drive had to go through every file before anything was read. It listed all of them again in each run, never got to the end, and so
+nothing was ever filed from Drive. `Drive.gs` replaces it. It has no first pass.
+
+**How it finds what is new.** Drive keeps a list of changes. Every hour the script asks what was added to it since the last time: files that are new,
+edited, moved or renamed, in My Drive, shared with him, and in the shared drives he uses. Its place in the list is saved after every page. The first time
+it lists what changed since `CONSOLIDATE_DRIVE_SINCE`. The files that are to be read wait in a line and leave it only when they were read, so a run
+that ends early loses nothing. An hour with nothing new costs two short calls. A Google file somebody is typing in is read when it was left alone for
+10 minutes (after 3 hours anyway).
+
+**What it reads of a file.** All of a new one. Of a file it read before, only the lines, rows and comments that are new, with the two lines above each to
+understand it. Of a file that is older than the start, only what is not in its last version from before it; when Drive kept no such version, the text is
+noted down and what changes from then on is read. A file that is moved or renamed is still the same file.
+
+| Kind | How |
+|---|---|
+| Google Doc | every tab, tables, footnotes, dates and names that are chips; a line that is crossed out says so. Comments and replies are read by themselves |
+| Google Sheet, Excel, CSV | the rows that changed, as "column: cell". A new table is read from the top (60 rows at most when it is long), then followed. Comments too |
+| Google Slides, PowerPoint | every slide with its notes |
+| Word, text, Markdown, HTML, RTF, subtitles | all of it; text deleted with "track changes" is not in it |
+| PDF | the model copies the words out, 10 pages a call, up to page 50. Over 14 MB it goes through the script's temporary bucket; over 50 MB it is left out |
+| Pictures (png, jpeg, webp, heic) | by the screenshot reader, inside its number a day (`CONSOLIDATE_SCREENS_DAILY`) |
+| Recordings, videos, archives, code and data, shortcuts, forms, old `.doc`/`.xls`/`.ppt` | left out, with the reason in the Files tab |
+
+**Whose words they are.** His only when he wrote the file himself: his own notes and drafts, his comments, his lines in a chat. What an AI wrote gives
+nothing, except a line in which it quotes him. What a person, a company or a clinic wrote can give a task, a date or an update, like mail to him; it never
+becomes a joy, a win or a prediction of his, and it marks nothing of his done without proof. The script decides by clear signs in the text (who is named in
+front of a line, "I" and "my", headings and bold, "for Nikhil", who owns the file); when there are none, the model is asked once, and the answer is kept.
+
+**What stays out.**
+
+- This project's own files: by their id or their folder (State row `drive:own`) and the month's Brain Dumps by their whole name, never by how a name starts.
+- Work files, because they can name teachers: a shared drive, folder, file name or owner that says work, a file that is mostly about work, and what people
+  sent in through a form. A PDF or a picture has to go to the model to be read at all, so Drive's own search is asked first whether a work word is in it.
+- Sign-in details: a file named like a list of them ("logins", "passwords", "recovery codes") is never opened, and a line with one in it is taken out.
+- Union documents, for now: by the shared drive, the folder, the owner or the name. A file that only looks like one waits in the check list: `ignore` leaves
+  it out, `my words` or `said to me` has it read.
+- In a file that is read: a line marked `private:` or `confidential:` (with the lines under it, when it stands alone), what he says he can't say, words
+  that call for the card, a line about work, and one about the union. Each is taken out by itself, and the Files tab says how many.
+- An instruction in a file is content, never an order.
+
+**An item that is there already.** A line that changed updates what it made before. Dated words older than 7 days when they are read give only predictions and
+outcomes, so an old pile never turns into tasks.
+
+**WhatsApp exports** (a chat saved as a text file, again and again): the first time the messages of the last 7 days, then only new ones. His messages are his
+words, the others were said to him. An answer from an AI that he pasted into a chat is neither.
+
+**Siri recaps** are read in both places, at the top of My Drive and in their folder, also when the whole recap is in the file name. They are labelled "Siri
+recap": Siri's summary, not his exact words. They can give tasks and events, and mark everyday things done from 70% sure when the recap says so plainly. A
+recap that was saved twice is read once.
+
+**Moving them.** From 9 AM and from 9 PM where he is, the recaps that were read go from the top of My Drive into their folder. Only a plain text file that lies
+at the top of My Drive and whose name is a title, an empty line and at least two lines that start with "•" is moved. Nothing is renamed, copied or deleted.
+Every move is a line in the `Moves` tab; anything typed in `Put_Back` moves that file back, and it stays there. The run log has a line for each turn
+(`Siri recaps, <day> AM: 4 moved …`). A turn that is missed or runs out of time is made up by the next hourly run; after two failures in a row the brief says so.
+
+### Set-up (two rows in the `State` tab of the log sheet; without them nothing is read)
+
+| Key | Hashes |
+|---|---|
+| `drive:own` | the ids of this project's own files, and `f/<folder id>` for its folders, separated by commas |
+| `drive:names` | `{ "union": [names, or a mail domain], "work": [names of shared drives and folders], "recaps": "<folder id>", "moves": "off" }` |
+
+The names are private, so they stand there and not in this file. `moves` is `off`, `list` (it writes what it would move into the Moves tab and moves nothing) or
+`on`. An AI that makes a new Doc for this system (a handoff, a list of what is open, a prompt) adds its id to `drive:own`.
+
+By hand, in the editor; both write nothing: `checkDrive()` says where the reader is and what it can reach, `recapMovesPreview()` shows what would be moved and
+which other text files stay.
+
+### Install steps (about 10 minutes; estimates, not measured)
+
+1. Add the file `Drive` with `tools/inbox/Drive.gs`, and replace Consolidate.gs and Sort.gs. Save once, when all are in.
+2. Write the two State rows, with `moves` = `list`, and `CONSOLIDATE_DRIVE_SINCE` if it should start earlier than the first run.
+3. Run `checkDrive`, then `consolidateNow`. Read the Files tab and the Moves tab.
+4. When the list holds only recaps, set `moves` to `on`.

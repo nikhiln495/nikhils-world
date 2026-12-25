@@ -96,7 +96,7 @@ test('a Brain Dump step that is not done stops at its share, the later steps and
   inCtx(env, `nwcRunBrainDump_ = function () { __note({ step: 'bd', start: Date.now(), deadline: NWC_DEADLINE });
       while (!nwcOut_()) __advance(5000); __note({ step: 'bd-end', at: Date.now() }); };
     nwcRunGmail_ = function () { __note({ step: 'gmail', at: Date.now() }); __advance(10000); };
-    nwcRunDrive_ = function () { __note({ step: 'drive', at: Date.now() }); };
+    nwdRun_ = function () { __note({ step: 'drive', at: Date.now() }); };
     nwcRunGmailOld_ = function () { __note({ step: 'old mail', at: Date.now() }); __advance(5000); };
     nwcFillPredictions_ = function () { __note({ step: 'review', at: Date.now() }); };`);
   env.go();

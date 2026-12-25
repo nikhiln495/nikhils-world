@@ -7,6 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const { sortEnv, DOC, SHEET, bigPlaybook } = require('./inbox-test.js');
+const { installDrive } = require('./drive-fake.js');
 
 let failures = 0, passes = 0;
 const ok = (cond, label) => { if (cond) { passes++; console.log('  ✓', label); } else { failures++; console.log('  ✗', label); } };
@@ -92,6 +93,8 @@ function installSheets(env) {
       return { code: 200, body: { sheets: [{ data: [{ rowData: [{ values: [{ dataValidation: { condition: { type: 'ONE_OF_LIST', values: env.bucketList.map(v => ({ userEnteredValue: v })) } } }] }] }] }] } };
     }
     if (c.method === 'get' && rest === '/values:batchGet') {
+      const gone = q.getAll('ranges').find(r => !ss.tabs[a1(r).tab]); // as Sheets answers for a tab that is not there
+      if (gone) return { code: 400, body: { error: { message: 'Unable to parse range: ' + gone } } };
       return { code: 200, body: { valueRanges: q.getAll('ranges').map(r => ({ range: r, values: slice(ss, r, render) })) } };
     }
     let mm;
@@ -102,6 +105,7 @@ function installSheets(env) {
     }
     if (c.method === 'post' && (mm = /^\/values\/(.+):append$/.exec(rest))) {
       const at = a1(mm[1]), tab = at.tab, t = ss.tabs[tab];
+      if (!t) return { code: 400, body: { error: { message: 'Unable to parse range: ' + mm[1] } } };
       let end = Math.max(0, at.r1 - 1);
       while (end < t.length && !emptyRow(t[end])) end++;
       c.body.values.forEach((line, k) => { t.splice(end + k, 0, line.map(v => (v === null ? '' : v))); line.forEach((v, j) => { if (v !== null && v !== '') env.sheetWrites.push({ id, tab, kind: 'append', row: end + k + 1, col: String(head(ss, tab)[j] || ''), value: v }); }); });
@@ -177,9 +181,8 @@ function cEnv(opts = {}) {
   const prev = env.route, sheets = installSheets(env), gmail = installGmail(env);
   env.route = (c) => sheets(c) || gmail(c) || prev(c);
   env.makeLedger(opts.rows, opts.head);
-  const U = env.ctx.Utilities, oldBlob = U.newBlob;
+  const U = env.ctx.Utilities;
   U.base64DecodeWebSafe = (x) => Array.from(Buffer.from(String(x).replace(/-/g, '+').replace(/_/g, '/'), 'base64')).map(b => (b > 127 ? b - 256 : b));
-  U.newBlob = (x) => { const b = oldBlob(Array.isArray(x) ? '' : x), buf = Array.isArray(x) ? Buffer.from(x.map(v => (v + 256) % 256)) : null; if (buf) { b.getBytes = () => x; } b.getDataAsString = () => (buf ? buf.toString('utf8') : String(x)); return b; };
   env.model = []; env.gemMs = 0; env.pdfText = 'PDF text.';
   // Dec 24, 2026: the second look ("is this the same thing as one of his tasks?", nwcSame_) is a call of its own. It is kept in env.sameCalls,
   // not in env.gemCalls, and answers what env.same(prompt) returns: [{ item, ids, sure }]. Without it, nothing is the same.
@@ -986,92 +989,22 @@ t('W3. a joy, a wrong and a rep are filed the way Sort.gs files them, with sourc
 });
 
 // ───────────────────────── Drive source ─────────────────────────
+// Dec 24, 2026: Drive has its own reader (tools/inbox/Drive.gs) and its own tests, scripts/dec24-drive-test.js. The first pass that recorded every
+// file before anything was read (R1, R2 and R3 were about it) is gone: it never finished.
+const drive = (props, own) => { const env = cEnv({ props: Object.assign({ CONSOLIDATE_DRIVE_SINCE: '2026-11-20T00:00:00Z' }, props || {}) }).setup(); installDrive(env); env.gd.setUp(own); return env; };
 t('R0. Drive excludes existing mirrors and privately configured folders, including nested files', () => {
-  const env = cEnv();
+  const env = drive();
   const hashes = env.ctx.NWC_MIRROR_FOLDER_HASHES;
   ok(new Set(hashes).size === 2 && hashes.every(h => /^[a-f0-9]{64}$/.test(h)), 'both built-in mirror exclusions use full hashes');
   env.ctx.NWC_MIRROR_FOLDER_HASHES = ['mirror1', 'mirror2'].map(id => env.ctx.nwiSortHash_(id));
-  const files = {};
-  for (const id of ['mirror1', 'mirror2', 'extra1', 'extra2', 'ordinary']) {
-    env.drive.folders[id] = { id, name: 'Same name', parent: 'root' };
-    env.drive.folders[id + '_sub'] = { id: id + '_sub', name: 'Subfolder', parent: id };
-    const doc = env.newDoc('Renamed document', ['TEST'], { updated: new Date('2026-11-24T10:00:00Z') });
-    env.drive.files[doc.id].parent = id + '_sub';
-    files[id] = doc.id;
-  }
-  const visible = () => {
-    const list = env.ctx.nwcDriveList_('2026-11-20T00:00:00Z', true);
-    return Object.keys(files).filter(id => list.some(file => file.id === files[id])).join(',');
-  };
+  const all = ['mirror1', 'mirror2', 'extra1', 'extra2', 'ordinary'];
+  for (const id of all) { env.gd.folder(id, 'Same name'); env.gd.folder(id + '_sub', 'Subfolder', id); env.gd.put({ id: 'doc_' + id, name: 'Renamed document', mime: DOC, parent: id + '_sub', tabs: [{ lines: ['TEST'] }], modified: '2026-11-24T10:00:00Z' }); }
+  const visible = () => all.filter(id => !env.run(`(function () { NWC = nwcFresh_(); NWC.logRows = []; nwdStart_(); nwdPos_(); return nwdPlace_(nwdGet_('files/doc_${id}?fields=' + NWD_META)).own; })`)).join(',');
   ok(visible() === 'extra1,extra2,ordinary', 'the two existing mirrors stay excluded with no property');
   env.props.CONSOLIDATE_MIRROR_FOLDER_IDS = ' extra1, ,extra2, ';
   ok(visible() === 'ordinary', 'private IDs extend the exclusions and unrelated folders with the same name remain visible');
   env.props.CONSOLIDATE_MIRROR_FOLDER_IDS = '  ';
   ok(visible() === 'extra1,extra2,ordinary', 'clearing the property keeps the built-in exclusions');
-});
-
-t('R1. Drive: the first run takes a baseline and files nothing; after that only new paragraphs are read; this project\'s own files are skipped', () => {
-  const env = cEnv();
-  const doc = env.newDoc('Meeting notes', ['Old paragraph one about gutters.', 'Old paragraph two about taxes.'], { updated: new Date('2026-11-20T10:00:00Z'), owner: 'me@x.com' });
-  const shared = env.newDoc('Shared plan', ['Shared old text.'], { updated: new Date('2026-11-21T10:00:00Z'), owner: 'boss@x.com', shared: true });
-  env.addFile({ name: 'todo.txt', mime: 'text/plain', text: 'first line\nsecond line', updated: new Date('2026-11-22T10:00:00Z'), owner: 'me@x.com' });
-  env.addFile({ name: 'song.m4a', mime: 'audio/x-m4a', updated: new Date('2026-11-22T10:00:00Z') });
-  env.addFile({ name: 'photo.jpg', mime: 'image/jpeg', updated: new Date('2026-11-22T10:00:00Z') });
-  env.addFile({ name: 'Budget', mime: SHEET, id: 'shBUDGET', updated: new Date('2026-11-23T10:00:00Z'), owner: 'me@x.com' });
-  env.drive.folders.foBk = { id: 'foBk', name: "Nikhil's World Backups", parent: 'root' };
-  const bk = env.newDoc('backup doc', ['backup text'], { updated: new Date('2026-11-24T10:00:00Z'), owner: 'me@x.com' }); env.drive.files[bk.id].parent = 'foBk';
-  env.newDoc('NW Inbox — Automatic Voice Memo Transcripts (2)', ['transcript text'], { updated: new Date('2026-11-24T10:00:00Z') });
-  env.newDoc('Brain Dump Pastes Nov 2026', ['paste text'], { updated: new Date('2026-11-24T10:00:00Z') });
-  env.run('setupConsolidator'); env.props.CONSOLIDATE_DRY_RUN = 'false';
-  env.go();
-  ok(env.gemCalls.length === 0 && env.ledgerWrites().length === 0 && env.firestoreWrites() === 0, 'the first run files nothing and calls no model');
-  const state = env.gs[env.logId()].tabs.State;
-  ok(state.some(r => r[0] === doc.id) && state.some(r => r[0] === shared.id) && state.length >= 4, 'a baseline row (paragraph hashes) for each file: ' + (state.length - 1) + ' files');
-  ok(!state.some(r => r[0] === bk.id) && !state.some(r => /audio|m4a|jpg/.test(String(r[1]))), 'backup files, audio and images are not baselined');
-  ok(!state.some(r => /Transcripts|Pastes/.test(String(r[1]))), 'transcript docs and Brain Dump Pastes are skipped');
-  doc.children.push({ text: 'New paragraph: please call the electrician about the outlet.', heading: 'NORMAL', attrs: {}, doc });
-  env.drive.files[doc.id].updated = new Date('2026-11-29T23:00:00Z');
-  env.drive.files.shBUDGET.updated = new Date('2026-11-29T23:05:00Z');
-  env.say(/electrician/, [taskItem({ title: 'Call the electrician', steps: [{ action: 'Call' }], quote: 'call the electrician about the outlet' })]);
-  env.go();
-  const budget = env.rows().find(r => /shBUDGET|Budget/.test(r.Source_Link + r.Quote));
-  ok(budget && /^sheet changed/.test(budget.Went_To) && /shBUDGET/.test(budget.Source_Link) && budget.Status === 'ignored', 'a Google Sheet that changed is logged as "sheet changed" with a link');
-  const user = env.gemCalls[0].body.contents[0].parts[0].text.split('<<<CONTENT')[1];
-  ok(env.gemCalls.length === 1 && /electrician/.test(user) && !/Old paragraph/.test(user), 'only the new paragraph is read');
-  ok(env.ledgerObjs().some(r => r.Parent_Task === 'Call the electrician' && /From Drive/.test(r.Comments)), 'the task is filed, its Comments say it came from Drive');
-  env.go();
-  ok(env.gemCalls.length === 1, 'nothing changed: nothing read');
-  const sheetReads = env.sheetCalls.filter(c => /shBUDGET/.test(c.url));
-  ok(sheetReads.length === 0, 'the Budget sheet\'s cells were never read');
-});
-
-t('R3. Drive: if setup did not finish the baseline, the hourly runs leave it alone (paused Dec 24); switched on, they finish it and file nothing', () => {
-  const env = cEnv();
-  const doc = env.newDoc('Plans', ['Old line about gutters.', 'Please call the electrician today.'], { updated: new Date('2026-11-20T10:00:00Z'), owner: 'me@x.com' });
-  env.run('setupConsolidator'); env.props.CONSOLIDATE_DRY_RUN = 'false';
-  // as if setup had run out of time before the Drive pass
-  env.props.CONSOLIDATE_DRIVE_BASELINE = ''; delete env.props.CONSOLIDATE_BASE_STARTED; delete env.props.CONSOLIDATE_BASE_CUR; delete env.props.CONSOLIDATE_CUR_DRIVE;
-  env.gs[env.logId()].tabs.State.length = 1;
-  env.say(/electrician/, [taskItem({ title: 'Call the electrician', steps: [{ action: 'Call' }], quote: 'call the electrician today' })]);
-  const asked = env.driveQueries.length;
-  env.go();
-  ok(env.driveQueries.length === asked && !env.props.CONSOLIDATE_DRIVE_BASELINE && env.gemCalls.length === 0, 'paused: no file is listed and nothing is filed');
-  env.props.CONSOLIDATE_DRIVE_FIRST_PASS = 'on';
-  env.go();
-  ok(env.gemCalls.length === 0 && !env.ledgerObjs().some(r => /electrician/i.test(r.Parent_Task)) && /^done:/.test(env.props.CONSOLIDATE_DRIVE_BASELINE), 'switched on: the run records the baseline, files nothing, and ends the baseline');
-});
-
-t('R2. Drive: a PDF is read through one extraction call; a text file works like a doc', () => {
-  const env = cEnv();
-  env.addFile({ name: 'letter.pdf', mime: 'application/pdf', size: 1000, text: 'pdf bytes', updated: new Date('2026-11-20T10:00:00Z'), owner: 'me@x.com' });
-  env.addFile({ name: 'todo.txt', mime: 'text/plain', text: 'first line', updated: new Date('2026-11-20T10:00:00Z'), owner: 'me@x.com' });
-  env.run('setupConsolidator'); env.props.CONSOLIDATE_DRY_RUN = 'false';
-  env.go();
-  ok(env.gemCalls.length <= 1, 'baseline: at most the one PDF text extraction, nothing sorted');
-  const txt = Object.values(env.drive.files).find(f => f.name === 'todo.txt'); txt.text = 'first line\nplease pay the water bill by the 10th'; txt.updated = new Date('2026-11-29T23:00:00Z');
-  env.say(/water bill/, [taskItem({ title: 'Pay the water bill', steps: [{ action: 'Pay it' }], quote: 'please pay the water bill by the 10th' })]);
-  env.go();
-  ok(env.ledgerObjs().some(r => r.Parent_Task === 'Pay the water bill'), 'a new line in a text file is filed');
 });
 
 // ───────────────────────── Learning ─────────────────────────
@@ -1200,26 +1133,22 @@ t('RC2. Gmail: more than 500 new messages are all read (paged to the end, oldest
   const s2 = new Set(e2.rows().map(r => (/^gmail:(p\d+):/.exec(r.Item_Id) || [])[1]).filter(Boolean));
   ok(s2.size === 250, 'with the page cap at 2 pages (200), 250 messages are still all read: the listing is narrowed to the oldest first → ' + s2.size);
 });
-t('RX9. Drive: past 600 files the listing is narrowed (no file is skipped); a file with many new chunks is read to the end before the cursor moves; a long paragraph is read in pieces', () => {
-  const env = cEnv({ props: { CONSOLIDATE_DAILY_MAX: '2000' } });
-  env.driveShuffle = true;
-  for (let i = 0; i < 650; i++) env.addFile({ name: 'note' + i + '.txt', mime: 'text/plain', text: 'old text ' + i, updated: new Date(Date.parse('2026-11-01T00:00:00Z') + i * 60000), owner: 'me@x.com' });
-  env.run('setupConsolidator'); env.props.CONSOLIDATE_DRY_RUN = 'false';
-  const baseline = () => env.run('(function () { NWC = nwcFresh_(); return nwcGet_("CONSOLIDATE_DRIVE_BASELINE") || ""; })'); // a Script Property, or the State tab when it ran in the dry run
-  for (let k = 0; k < 4 && !/^done:/.test(baseline()); k++) env.go();
-  const state = env.gs[env.logId()].tabs.State;
-  ok(/^done:/.test(baseline()) && state.filter(r => /^fi/.test(String(r[0]))).length === 650, 'the baseline is done only when all 650 files are recorded → ' + state.filter(r => /^fi/.test(String(r[0]))).length);
-  const e2 = cEnv({ props: { CONSOLIDATE_DAILY_MAX: '2000' } });
-  const doc = e2.newDoc('Long notes', ['Old line.'], { updated: new Date('2026-11-20T10:00:00Z'), owner: 'me@x.com' });
-  e2.run('setupConsolidator'); e2.props.CONSOLIDATE_DRY_RUN = 'false'; e2.go();
-  for (let i = 0; i < 5; i++) doc.children.push({ text: 'Chunk ' + i + ' ' + ('word' + i + ' ').repeat(1300), heading: 'NORMAL', attrs: {}, doc });
-  doc.children.push({ text: 'Long paragraph start ' + 'filler '.repeat(1200) + 'please renew the library card before Friday.', heading: 'NORMAL', attrs: {}, doc });
-  e2.drive.files[doc.id].updated = new Date('2026-11-29T23:00:00Z');
+t('RX9. Drive: more files than can wait at once are all read, each once; a file with many new chunks is read to the end; a long paragraph is read in pieces', () => {
+  const env = drive({ CONSOLIDATE_DAILY_MAX: '3000' });
+  for (let i = 0; i < 1000; i++) env.gd.put({ id: 'n' + i, name: 'note' + i + '.txt', mime: 'text/plain', text: 'I have my note ' + i + ' and I like it', modified: Date.parse('2026-11-21T00:00:00Z') + i * 60000 });
+  for (let k = 0; k < 4; k++) env.go();
+  const read = env.gemCalls.map(c => (/I have my note (\d+) /.exec(c.body.contents[0].parts[0].text) || [])[1]).filter(Boolean);
+  ok(read.length === 1000 && new Set(read).size === 1000, 'all 1,000 files are read, each once → ' + read.length + ', ' + new Set(read).size);
+  const e2 = drive({ CONSOLIDATE_DAILY_MAX: '2000' }), lines = ['I keep my notes here'];
+  e2.gd.put({ id: 'long', name: 'Long notes', mime: DOC, tabs: [{ lines }], modified: '2026-11-29T12:00:00Z' }); e2.go();
+  for (let i = 0; i < 5; i++) lines.push('Chunk ' + i + ' ' + ('word' + i + ' ').repeat(1300));
+  lines.push('Long paragraph start ' + 'filler '.repeat(1200) + 'please renew the library card before Friday.');
+  e2.gd.put({ id: 'long', tabs: [{ lines: lines.slice() }], modified: '2026-11-29T21:00:00Z' });
   e2.say(/renew the library card/, [taskItem({ title: 'Renew the library card', steps: [{ action: 'Renew it' }], quote: 'please renew the library card before Friday' })]);
   e2.go(); e2.go();
   const sent = e2.gemCalls.map(c => c.body.contents[0].parts[0].text.split('<<<CONTENT')[1] || '').join('\n');
-  ok([0, 1, 2, 3, 4].every(i => sent.includes('Chunk ' + i)), 'all five new chunks are read (it stopped after three until now)');
-  ok(e2.ledgerObjs().some(r => r.Parent_Task === 'Renew the library card'), 'the end of a paragraph over 6,000 characters is read too (it was cut off)');
+  ok([0, 1, 2, 3, 4].every(i => sent.includes('Chunk ' + i)), 'all five new chunks are read');
+  ok(e2.ledgerObjs().some(r => r.Parent_Task === 'Renew the library card'), 'the end of a paragraph over 6,000 characters is read too');
 });
 t('RC3. a source cannot close the content block, the sender, subject and file name are inside it and checked, and only his own mail or files can mark a task done or update it', () => {
   const env = cEnv().setup();
@@ -1248,10 +1177,8 @@ t('RC3. a source cannot close the content block, the sender, subject and file na
   e4.say(/Passport renewal is done/, [item({ kind: 'done', confidence: 0.95, quote: 'Passport renewal is done, the new one came today', summary: 'p', match_tasks: ['Renew passport'] })]);
   e4.go();
   ok(e4.ledgerObjs().find(r => r.Parent_Task === 'Renew passport').Done === true, 'mail he sent himself can mark it done');
-  const e5 = cEnv().setup();
-  const doc = e5.newDoc('Shared plan', ['Old.'], { updated: new Date('2026-11-20T10:00:00Z'), owner: 'boss@x.com', shared: true });
-  e5.go();
-  doc.children.push({ text: 'Nikhil booked the dentist already, so that one is finished.', heading: 'NORMAL', attrs: {}, doc }); e5.drive.files[doc.id].updated = new Date('2026-11-29T23:00:00Z');
+  const e5 = drive();
+  e5.gd.put({ id: 'shared1', name: 'Shared plan', mime: DOC, owner: 'boss@x.com', shared: true, tabs: [{ lines: ['Nikhil booked the dentist already, so that one is finished.'] }], modified: '2026-11-29T21:00:00Z' });
   e5.say(/booked the dentist/, [item({ kind: 'done', confidence: 0.99, quote: 'Nikhil booked the dentist already, so that one is finished', summary: 'd', match_tasks: ['Book the dentist'] })]);
   e5.go();
   ok(e5.ledgerObjs().find(r => r.Parent_Task === 'Book the dentist').Done === false && e5.rows().some(r => r.Kind === 'done' && r.Status === 'check'), 'a doc someone else owns cannot mark a task done either');
@@ -1347,12 +1274,11 @@ t('RC5. editing a Brain Dump paragraph (a typo fixed) does not file its reps aga
   ok(reps() === 2, 'a word in the quote itself changed: no new reps (the same practice, nearly the same words, the same day)');
   ok(env.rows().some(r => r.Kind === 'rep' && r.Status === 'check' && /nearly the same words/.test(r.Went_To)), 'Dec 14: ...and that near match is a check row for him to look at, not a silent skip → ' + env.rows().filter(r => r.Kind === 'rep').map(r => r.Status + ': ' + r.Went_To).join(' | '));
   ok(env.rows().filter(r => r.Kind === 'rep' && r.Status === 'ignored' && /already logged that day/.test(r.Went_To)).length >= 0 && reps() === 2, 'an edited paragraph whose extracted quote did not change is still skipped (exact match)');
-  const e2 = cEnv(); const doc = e2.newDoc('Practice notes', ['Old.'], { updated: new Date('2026-11-20T10:00:00Z'), owner: 'me@x.com' });
-  e2.run('setupConsolidator'); e2.props.CONSOLIDATE_DRY_RUN = 'false'; e2.go();
-  doc.children.push({ text: 'I did the Pause, Contain, Return twice at the store today, it helpd.', heading: 'NORMAL', attrs: {}, doc }); e2.drive.files[doc.id].updated = new Date('2026-11-29T23:00:00Z');
+  const e2 = drive(), put = (t, at) => e2.gd.put({ id: 'prac', name: 'Practice notes', mime: DOC, tabs: [{ lines: ['I keep my practice notes here', t] }], modified: at });
+  put('I did the Pause, Contain, Return twice at the store today, it helpd.', '2026-11-29T21:00:00Z');
   e2.say(/Pause, Contain, Return twice at the store/, [item({ kind: 'rep', quote: 'I did the Pause, Contain, Return twice at the store', summary: 'r', practice_id: 'pause-contain-return', count: 2, note: '' })]);
   e2.go();
-  doc.children[1].text = 'I did the Pause, Contain, Return twice at the store today, it helped.'; e2.drive.files[doc.id].updated = new Date('2026-11-29T23:10:00Z');
+  put('I did the Pause, Contain, Return twice at the store today, it helped.', '2026-11-29T21:10:00Z');
   e2.go();
   const day = Object.keys(e2.fs).filter(k => /^practice_log_/.test(k)).map(k => e2.fsVal(k).entries.filter(e => e.practiceId === 'pause-contain-return').length).reduce((a, b) => a + b, 0);
   ok(day === 2, 'a changed Drive paragraph: no new reps either → ' + day);
