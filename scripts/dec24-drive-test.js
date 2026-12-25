@@ -591,6 +591,32 @@ test('moving them: a list first, then twice a day the ones that were read, and n
   slot(env, '2026-12-01T06:20:00Z'); env.go(); assert.equal(G.moves.length, 4, 'and it stays where he put it');
   assert.ok(!G.calls.some(c => /^(?:post|put|delete)/.test(c)), 'nothing is copied, made or deleted');
 });
+test('corrections of one file never leave out the rest of his Drive; a folder gets a hint, and is left out only by a rule he writes (Dec 25, 2026)', () => {
+  const env = world(), G = env.gd, log = () => env.gs[env.logId()].tabs.Log, rules = () => env.tab('Learned_Rules').map(r => r.Rule);
+  const wrong = (id) => log().forEach(r => { if (String(r[10]).startsWith('drive:' + id + ':') && r[3] === 'task') r[log()[0].indexOf('Correct_To')] = 'ignore'; });
+  const put = (id, text, folder) => { G.put({ id, name: id + ' list.txt', mime: 'text/plain', text: 'I have to ' + text, ...(folder ? { parent: folder } : {}) }); env.say(new RegExp(text), [taskItem({ title: text, quote: 'I have to ' + text })]); next(env); };
+  G.put({ id: 'one', name: 'plans.txt', mime: 'text/plain', text: 'My plans\nI have to rent a kiln\nI have to buy a loom\nI have to sell the canoe' });
+  env.say(/kiln/, [['Rent a kiln', 'I have to rent a kiln'], ['Buy a loom', 'I have to buy a loom'], ['Sell the canoe', 'I have to sell the canoe']].map(x => taskItem({ title: x[0], quote: x[1] })));
+  env.go(); assert.equal(env.rows().filter(r => /^drive:one:task/.test(r.Item_Id) && r.Status === 'filed').length, 3, JSON.stringify(env.rows().slice(-4)));
+  wrong('one'); next(env); assert.equal(env.rows().filter(r => /^drive:one:task/.test(r.Item_Id) && r.Status === 'corrected').length, 3);
+  assert.ok(!rules().some(r => /folder/.test(r)), JSON.stringify(rules()));
+  put('two', 'oil the gate'); assert.equal(file(env, 'two').how, 'read whole'); assert.ok(tasks(env).includes('oil the gate'));
+  // Three different files at the top of his Drive: no rule and no hint, because everything is under it.
+  put('three', 'wax the sled'); put('four', 'mend the tent'); ['two', 'three', 'four'].forEach(wrong); next(env);
+  assert.ok(!rules().some(r => /drive/i.test(r)), JSON.stringify(rules()));
+  // Three different files of one folder: a hint for the model, and what lands there is still read.
+  G.folder('foShop', 'Shop lists');
+  put('s1', 'price the shelves', 'foShop'); put('s2', 'count the jars', 'foShop'); put('s3', 'paint the sign', 'foShop'); assert.equal(file(env, 's1').folder, 'My Drive / Shop lists', JSON.stringify(file(env, 's1')));
+  ['s1', 's2', 's3'].forEach(wrong); next(env);
+  assert.ok(rules().includes('from the folder "shop lists" file only what is plainly his and new'), JSON.stringify(rules())); assert.ok(!rules().some(r => /^ignore folder/.test(r)));
+  put('s4', 'label the boxes', 'foShop'); assert.equal(file(env, 's4').how, 'read whole'); assert.match(calls(env).pop(), /from the folder \\"shop lists\\" file only/);
+  // The rule that was made on Dec 25 is not used, and the run says so; one he writes himself is.
+  const T = env.gs[env.logId()].tabs.Learned_Rules; T.push(['2026-12-25', 'ignore folder: my drive', 'corrected to ignore 3 times']);
+  put('five', 'sharpen the saw'); assert.equal(file(env, 'five').how, 'read whole');
+  assert.ok(JSON.stringify(env.sheets[env.props.NW_LOG_SHEET_ID].rows).includes('is not used: it would leave out every file'));
+  T.push(['2026-12-25', 'ignore folder: Shop lists', 'he said so']);
+  put('s5', 'stack the crates', 'foShop'); assert.equal(file(env, 's5').how, 'left out'); assert.match(file(env, 's5').what, /his rule for its folder/);
+});
 test('a missed or failed turn is made up by the next run; after two failures in a row the brief says so, and a good one clears it', () => {
   const env = world({ names: { moves: 'on' }, props: { HANDOFF_DOC_ID: 'hand' } }), G = env.gd;
   env.docs.hand = { id: 'hand', name: 'Handoff', children: [] }; env.docs.hand.children = [{ text: '', heading: 'NORMAL', attrs: {}, doc: env.docs.hand }]; env.addFile({ id: 'hand', name: 'Handoff', mime: F.DOC });

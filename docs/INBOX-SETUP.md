@@ -28,7 +28,7 @@ Project Settings → **Script Properties** → **Add script property**. Names mu
 | `FIREFLIES_DOC_NAME` | Optional | Name template for new Fireflies docs. `{date}` = meeting date `YYYY-MM-DD`, `{context}` = "Session with Dr. Shobha" or the Fireflies title. Default: `Fireflies Transcript {date} {context}`. To change it, edit this value; it only affects docs made afterwards. Old docs are never renamed. |
 | `TIME_ZONE` | Optional | Default `America/Anchorage`. Used when `TZ_SCHEDULE` is not set or has no entry yet. |
 | `TZ_SCHEDULE` | Optional | Time zone by date, e.g. `[{"from":"2026-12-16","tz":"Asia/Kolkata"},{"from":"2027-03-06","tz":"America/Anchorage"}]`. The latest entry whose date is not after today is used, and a line, memo or mail from another day gets the zone of its own day (Dec 22, 2026), so nothing needs changing by hand on the day. |
-| `VERTEX_MODEL` | Optional | Default `gemini-2.5-flash` (Flash tier, takes audio). Newer Flash ids (for example `gemini-3.5-flash`) can be put here. |
+| `VERTEX_MODEL` | Optional | Default `gemini-3.5-flash-lite` (takes audio), for the transcription, the sorter and the consolidator. `SORT_MODEL` and `CONSOLIDATE_MODEL` can name another one for their step. |
 | `VERTEX_REGION` | Optional | Default `us-central1`. `global` also works. |
 | `GCP_PROJECT` | Optional | Use the project selected in step 2. Keep the existing value on upgrades. |
 | `DAILY_CAP_MINUTES` | Optional | Audio minutes per day, default 180. |
@@ -386,7 +386,10 @@ shared by link). Keep it out of shared folders: a file in a shared folder is sha
   (`filed`, `check`, `ignored`, `dry-run`, `corrected`), **Correct_To** (a dropdown: you fill it), **Note** (yours, the script never
   writes it), Item_Id, Plan. **Rows with Status `check` are the check list.**
 - **Learned_Rules**: Date, Rule, Why. You can delete any row. Rules look like `ignore sender: x@y.com`, `ignore domain: y.com`,
-  `ignore folder: <name>`, `ignore topic: union`. The first row is the standing union rule.
+  `ignore folder: <name>`, `ignore topic: union`. The first row is the standing union rule. Three corrections to `ignore` that share a sender or a
+  domain, out of three different mails, make such a rule by themselves. Since Dec 25, 2026 never for a colleague, somebody with a personal
+  mailbox or a folder: those are left out only by a row you write. A folder with three corrected files gets a hint for the model, and
+  everything in it is still read. `ignore folder: my drive` is never used, because every file is under it (one had made itself that day).
 - **Wins**: work wins (Time, Source, Quote, Link).
 - **State**: what it has already read (do not edit).
 - **Files** (since Dec 24, 2026): one line for each file in Google Drive that landed or changed: read whole, read partly (which part) or left out
