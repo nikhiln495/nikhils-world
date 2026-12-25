@@ -20391,7 +20391,7 @@ function nwbStateOf(x, L) {
   const e = NWB.answers.filter(v => !v.deleted && v.item === x.id).sort((a, b) => (String(a.at) < String(b.at) ? -1 : 1)).slice(-1)[0], r = nwbRow(x, L);
   if (e && !e.applied) return { open: false, waits: e, text: `${e.answer === 'time' ? `New time, ${nwbStamp(e.value)}` : nwbCap(NWB_SAID[e.answer] || e.answer)}. Waits for the next check.` };
   if (r && nwIsDone(r)) return { open: false, text: `Done${r.Completed_At ? `, ${nwbStamp(r.Completed_At) || r.Completed_At}` : ''}.` };
-  if (e && /^(marked done|already done|dropped|added|left open|undone|left out|in the handoff)/.test(e.result || '')) return { open: false, text: `${nwbCap(e.result)}.` };
+  if (e && /^(marked done|already done|dropped|added|left open|undone|left out|in the handoff|taken off|kept)/.test(e.result || '')) return { open: false, text: `${nwbCap(e.result)}.` };
   if (e && /^moved/.test(e.result || '')) return { open: true, text: `${nwbCap(e.result)}.` };
   return { open: true, text: r ? `Still open${r.Deadline ? `, due ${nwbStamp(r.Deadline) || r.Deadline}` : ''}.` : '' };
 }
@@ -20708,7 +20708,7 @@ function NwBrief({ active }) {
   const answered = nwbOpenAnswers(b), left = (id) => !answered.has(id);
   const lines = b.lines.filter(x => !nwbTail(x) && left(x.id)), maybe = (b.maybe || []).filter(x => left(x.id)), marked = (b.marked || []).filter(x => left(x.id));
   const known = (id) => b.lines.concat(b.maybe || [], b.marked || []).find(v => v.id === id);
-  const lastOf = (id) => { const e = S.answers.filter(v => v.item === id && !v.deleted && v.applied && Date.now() - Date.parse(v.applied) < 86400000 && v.result && !/^(marked done|undone|left open|added|moved|dropped|left out)/.test(v.result)).slice(-1)[0]; return e ? e.result : ''; };
+  const lastOf = (id) => { const e = S.answers.filter(v => v.item === id && !v.deleted && v.applied && Date.now() - Date.parse(v.applied) < 86400000 && v.result && !/^(marked done|undone|left open|added|moved|dropped|left out|taken off|kept)/.test(v.result)).slice(-1)[0]; return e ? e.result : ''; };
   const answer = (x, a, v) => window.nwLog({
     tab: 'home', what: `${nwbName(x, L)}: ${NWB_SAID[a] || a}`, scope: 'brief', sig: `${x.id}|${a}|${v || ''}`,
     run: async () => {

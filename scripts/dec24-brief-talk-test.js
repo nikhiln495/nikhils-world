@@ -269,13 +269,15 @@ const parts = {
     const day = (d, o) => ({ id: d, day: d, at: `${d}T22:20:00.000Z`, tz: 'America/Anchorage', u: 1, lines: [], marked: [], maybe: [], ...o });
     const cloudDays = { month: '2026_12', entries: [
       day('2026-12-22', { lines: [{ k: 'Do', id: 'row:qq1', t: 'Water the plants', first: 'Fill the can' }, { k: 'Read', id: R1, t: '🚲 After the bike class' }], marked: [{ id: 'm5', t: 'Clean the shed', at: '2026-12-22 18:00', n: 4, q: 'cleaned the shed' }] }),
-      day('2026-12-23', { lines: [{ k: 'Do', id: 'row:qq2', t: 'Call the shop' }] })] };
-    const applied = { entries: [{ id: 'ba_1', at: '2026-12-22T20:00:00.000Z', item: 'row:qq1', answer: 'yes', u: 1, applied: '2026-12-22T20:21:00.000Z', result: 'marked done' }] };
+      day('2026-12-23', { lines: [{ k: 'Do', id: 'row:qq2', t: 'Call the shop' }, { k: 'You took this out', id: 'gone:qq3', t: '“buy string” isn\'t in your note of Tue, Dec 22 any more. Take the task off your list too?', taps: ['take it off', 'keep it'] }, { k: 'You took this out', id: 'gone:qq4', t: '“juggled” isn\'t in your note of Tue, Dec 22 any more. Take that win off too?', taps: ['take it off', 'keep it'] }] })] };
+    const applied = { entries: [{ id: 'ba_1', at: '2026-12-22T20:00:00.000Z', item: 'row:qq1', answer: 'yes', u: 1, applied: '2026-12-22T20:21:00.000Z', result: 'marked done' }, { id: 'ba_2', at: '2026-12-23T20:00:00.000Z', item: 'gone:qq3', answer: 'take it off', u: 1, applied: '2026-12-23T20:21:00.000Z', result: 'taken off' }] };
     const ctx = await open({ 'brief:days:2026_12': JSON.stringify(cloudDays), 'brief:answers': JSON.stringify(applied) }, { proxy: claude(() => ({ answer: 'The hardware shop.', changes: [] })) }), { page } = ctx, box = page.locator('[data-nw-brief]');
     await page.locator('[data-nw-brief-days]').click(); await wait(page, 900);
     const d = page.locator('[data-nw-brief-day]');
     ok(await d.getAttribute('data-nw-brief-day') === '2026-12-23' && /Call the shop/.test(await d.innerText()), 'it opens on the day before');
     ok(JSON.stringify(await d.locator('button[aria-pressed]').allInnerTexts()) === JSON.stringify(['All of today', 'Wed, Dec 23', 'Tue, Dec 22']), 'a button for each day, the newest first');
+    const off = d.locator('[data-nw-brief-line]').filter({ hasText: 'buy string' }), juggled = d.locator('[data-nw-brief-line]').filter({ hasText: 'juggled' });
+    ok(/Taken off\./.test(await off.innerText()) && await btn(off, 'Take it off').count() === 0 && await btn(juggled, 'Take it off').count() === 1 && await btn(juggled, 'Keep it').count() === 1, 'Dec 25: something he took out of his words: what he chose, or its two buttons');
     await btn(d, 'Tue, Dec 22').click(); await wait(page);
     const plants = line(page, 'Water the plants'), bike = line(page, 'After the bike class');
     ok(/Marked done\./.test(await plants.innerText()) && await btn(plants, 'Done').count() === 0 && await btn(plants, 'Comment').count() === 1, 'a line says what came of it, and can still be written about');

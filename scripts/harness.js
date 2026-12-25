@@ -72,6 +72,8 @@
 //     entry and line with one Undo; a joy counts as a win unless he turns that off.
 // 46. dec25-changed-test.js — Dec 25 build (app): the "What changed" form and its parts later, "Is it still like that?" on Home, the brief's new lines, and
 //     entries that keep the day and clock of where he was, also the wake-up of an earlier day.
+// 47. dec25-edits-test.js — Dec 25 build (NW Inbox): what he changes later, in the app or in the Doc: only the changed sentences are new, with the time of the
+//     edit; the task, win or joy they had become follows, unless he changed it himself; what he takes out is asked about once.
 // 37. dec24-coverage-test.js — runs last: every key and field the browser tests saved (scripts/p1-check.js writes them down) is in the
 //     consolidator's list, and every field that is read reaches the text the model gets.
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
@@ -164,6 +166,7 @@ const steps = [
   ['Dec 25 build: what changed since something, and the draft for the people who treat him (NW Inbox)', ['dec25-provider-test.js']],
   ['Dec 25 build: several at once in the other boxes too, and a joy counts as a win (app)', ['dec25-many-test.js']],
   ['Dec 25 build: what changed, "Is it still like that?", and the clock of where he was (app)', ['dec25-changed-test.js']],
+  ['Dec 25 build: what he changes later is read, and what it became follows (NW Inbox)', ['dec25-edits-test.js']],
 ];
 // After all the others: it looks at what the pages saved while they ran.
 const LAST = ['Dec 24 build: every key and field the app saves is in the consolidator\'s list', ['dec24-coverage-test.js']];

@@ -1409,3 +1409,41 @@ Settings: one row in the `State` tab of the log sheet. `Key` is `provider:set`, 
 1. Replace Code.gs, Consolidate.gs and Drive.gs, then add the file `Provider` with `tools/inbox/Provider.gs`. Save.
 2. Put the row `provider:set` in the `State` tab.
 3. Pick `providerUpdateNow` and Run, once. It writes the first draft and prints its link.
+
+## Dec 25, 2026: what he changes later (Edits.gs)
+
+His question: when he edits something in the app, or a line in the Brain Dump, from a day that was read long ago, is the edit picked up? Until then only partly. Now an
+edit counts as said when he makes it, wherever he makes it.
+
+| What he does | What happens |
+|---|---|
+| adds words to an old entry, note or line | only the sentences he changed or added are read as new, with the time of the edit; the rest of the entry is context, so nothing is made of it twice |
+| changes words that had become something | a win, joy, challenge, Went wrong entry or prediction gets the new words; a task it added gets the new name, step, first movement, minutes and date, with a line in Comments that says what it was; the log row follows |
+| puts "- DONE" on a line | the task it had become is closed, also when the consolidator had added that task itself from the same words |
+| takes words out | what they became stays. The brief asks once: "“…” isn't in your note of Tue, Dec 22 any more. Take the task off your list too?" with "Take it off" and "Keep it". No answer in 7 days keeps it. Taking it off teaches the learned rules nothing: it was right when it was filed |
+| changes the time or the day of a note | nothing is read again |
+
+**What stays as he left it.** A task he renamed, finished or dropped, and an entry whose words he changed in the app himself, are not touched. When a cell of a task was changed
+by hand, that cell stays.
+
+**Where.** An entry in the app. A note of the Dump box, whether its line in the Doc changed with it, still waits to be sent, or can't be changed there. A line typed over, added or
+taken out in the Brain Dump Doc itself, this month's and last month's. A joy, win or Went wrong entry he made in the app follows its line when he changes that line in the Doc.
+
+**What asks nothing.** A line that was only moved to another place (it looks again about an hour later), more than 8 lines gone at once (tidying up), private words, and
+work without its name. A pasted text of more than 12 lines under an older day is not something he just said.
+
+**Where it starts.** Edits made since the app reader began (`app:all-from`). The first run after the install looks once more at every app document changed since then. In the
+Brain Dump the first run only notes what is there; from the second on it can tell what changed.
+
+| Where it is kept | What it holds |
+|---|---|
+| `State` row `bd-edit:<Doc id>` | when the Doc last changed, lines not read yet, lines he typed or changed since, and rows whose words are gone |
+| Script Properties `NWE_ASKS`, `NWE_ASKED`, `NWE_MISS` | the open questions, what was asked already, words that were gone at the last look |
+
+Also since that day: a line that only leads up to a list ("so that I find them again, I:") and a reply that only says thanks are no wins, and the time stamp at the end of a
+line is never part of an entry's words.
+
+### Install steps (about 5 minutes; estimates, not measured)
+
+1. Add the file `Edits` with `tools/inbox/Edits.gs`, then replace Consolidate.gs. Save once, when both are in.
+2. Nothing else to set. The next run does the first look.
