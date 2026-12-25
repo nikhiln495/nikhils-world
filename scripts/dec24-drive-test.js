@@ -62,6 +62,17 @@ test('without its set-up nothing is read; then the first run lists what changed 
   assert.deepEqual(G.calls.slice(at).filter(c => !/^get changes/.test(c)), [], 'an hour with nothing new asks for the changes and nothing else');
   assert.equal(calls(env).length, 1);
 });
+test('a first list of several pages while the clock runs, and one whose next page Drive has forgotten: nothing is missed or read twice (Dec 25, 2026)', () => {
+  const env = world(), G = env.gd; G.page = 2;
+  for (let i = 0; i < 7; i++) G.put({ id: 'p' + i, name: 'list ' + i + '.txt', mime: 'text/plain', text: 'I have to sort box number ' + i, modified: '2026-11-29T20:0' + i + ':00Z' });
+  let pages = 0;
+  G.busy = (c) => { env.advance(700); if (/files\?q=/.test(c.url) && !/root/.test(c.url) && ++pages === 3) G.forget = 1; return null; };
+  env.go(); next(env); next(env);
+  assert.deepEqual(files(env).filter(f => /^p\d$/.test(f.id)).map(f => f.id).sort(), ['p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6']);
+  assert.equal(calls(env).filter(t => /box number 0/.test(t)).length, 1);
+  const said = JSON.stringify(env.sheets && env.props.NW_LOG_SHEET_ID && env.sheets[env.props.NW_LOG_SHEET_ID] ? env.sheets[env.props.NW_LOG_SHEET_ID].rows : []);
+  assert.ok(!/Invalid Value/.test(said), said.slice(-600));
+});
 test('a long list is read page by page, the place is saved after each, and a run that is cut short goes on where it was', () => {
   const env = world(), G = env.gd; G.page = 3;
   for (let i = 0; i < 9; i++) G.put({ id: 'p' + i, name: `note ${i}.txt`, mime: 'text/plain', text: `I have to water plant number ${i} and my fern too`, modified: Date.parse('2026-11-29T19:00:00Z') + i * 60000 });
