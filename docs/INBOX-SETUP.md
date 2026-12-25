@@ -438,7 +438,7 @@ and attribution corrections do not create those rules on their own.
 | `CONSOLIDATE_BUDGET_MINUTES` | `45` | minutes of consolidator run time a day before runs are skipped |
 | `CONSOLIDATE_REPLAY_BATCH` | `40` | older dry-run rows filed a run after the dry run is switched off (oldest first) |
 | `CONSOLIDATE_BD_WAIT_BEFORE` | unset | optional `YYYY-MM-DD`: Brain Dump lines of days before it wait, unseen, and are read in the first run after it is cleared |
-| `CONSOLIDATE_WORK_DOMAINS` | `alaska.edu` | mail from these sender domains counts as work (never to Firestore) |
+| `CONSOLIDATE_WORK_DOMAINS` | `alaska.edu` | mail from these sender domains counts as work (never to Firestore); a row made from it gets a `Work` Domain when nobody named one, so its name stays out of the brief and the handoff Doc |
 | `CONSOLIDATE_OWN_ADDRESSES` | unset | his other email addresses, comma-separated (his UAF address, which bcc's his sent mail here). Mail from one of them is his own words once Gmail confirms the sender's domain (`dmarc=pass`); the Calendar rules stay with this account only |
 | `CONSOLIDATE_LEDGER_ID` | original Ledger verified by its ID hash | Set privately to the existing spreadsheet ID before upgrading, especially if its name changed. |
 | `CONSOLIDATE_PASTES_DOC_ID` | not set | a fallback id for the Pastes doc (it is found by its name, "Brain Dump Pastes <Mon yyyy>") |
@@ -1279,7 +1279,8 @@ words, the others were said to him. An answer from an AI that he pasted into a c
 
 **Siri recaps** are read in both places, at the top of My Drive and in their folder, also when the whole recap is in the file name. They are labelled "Siri
 recap": Siri's summary, not his exact words. They can give tasks and events, and mark everyday things done from 70% sure when the recap says so plainly. A
-recap that was saved twice is read once.
+recap that was saved twice is read once. A recap of a talk among relatives or of a quarrel ("Family Tension") holds everybody's errands, so a line of it is a task
+only when it says whose it is, or when it fits a task that is there.
 
 **Moving them.** From 9 AM and from 9 PM where he is, the recaps that were read go from the top of My Drive into their folder. Only a plain text file that lies
 at the top of My Drive and whose name is a title, an empty line and at least two lines that start with "•" is moved. Nothing is renamed, copied or deleted.
@@ -1356,7 +1357,8 @@ Install: replace Consolidate.gs (Drive.gs has to be in the project). `CONSOLIDAT
 ## Dec 25, 2026: what changed since something, and a draft for the people who treat him (Provider.gs)
 
 **What changed.** When his words say that something is easier or harder than before, the entry keeps the parts he gives: since when, his own theory, and what is
-still hard (`change` in `docs/DATA-FORMAT.md`). Each part goes in only when its words are in the source. "Still hard" makes it both a win and a challenge, so the hard
+still hard (`change` in `docs/DATA-FORMAT.md`). Each part goes in only when its words are in the source; when the model gave one in its own words, one short
+call looks for his words once more. "Still hard" makes it both a win and a challenge, so the hard
 part is an entry you can find and not a footnote. The app asks later if it is still like that; the answers are read as his words.
 
 Also since that day:
@@ -1367,37 +1369,43 @@ Also since that day:
 - An update that was put together for the people who treat him ("Provider update …", "Dr. A update …") is not read from Drive as new words of his.
 - "I hope the bread is still warm" is no prediction, unless he also says what he thinks will happen or tags it `predict:`.
 - Old words that fit no task ask nothing, and old mail by somebody else gives no row to look at.
+- In a chat with an assistant, "we could build a page for it" and "rely on the older list" are said to the assistant and make no task. "We should make soup
+  tonight" has a time, so it can be one.
 
 **The update for the people who treat him.** Once a day from 5 PM, and again in the six hours before a session, `Provider.gs` writes one private Doc, "NW Provider
 update (private draft)": how he is now, before and now, what happened, what got easier, what is still hard, what may be behind it, medicine and sleep as he said it,
 what to wait and watch for, predictions, tasks, what went well, and what to ask each person. It covers the time since the last session with the first person on the
-list (a session counts when its transcript was saved). It reads what he logged in the app, the memos' transcripts, his tasks and the last session's transcript.
+list (a session counts when its transcript was saved). It reads what he logged in the app, the memos' transcripts, his tasks, the last session's transcript and the part of
+the rolling handoff for that session (his medicines with dose and plan, his history, what was decided and what was open; only as how it was then).
 
 | What keeps it honest | How |
 |---|---|
 | nothing made up | every line has to name the notes it comes from, and words in quotes have to be in them; a line without that is left out and counted at the end |
-| nothing hard left out | each hard entry that the text did not use is listed under "More that was hard", with its time and his words |
-| numbers | predictions and tasks are counted by the script; a prediction counts when it was checked in this time, also an older one |
+| nothing old as new | a line about how it is now needs a note of this time; what comes only from the last session can be in "before", the medicine plan, what to watch and what to ask |
+| nothing hard left out | each hard entry that the text did not use is listed under "More that was hard", with its time and his words; a short low note without a tag ("a crash", "I give up") counts as one |
+| numbers | predictions and tasks are counted by the script; a prediction counts when it was checked in this time, also an older one; those of the 30 days before are counted apart |
 | what others told him about themselves or each other | stays out, also as the reason for a feeling of his; a second look at every line takes out what slipped through and says how many. What he said may be in it goes in `may` in the settings. In memos nobody is told apart, so only what is clearly his is used |
 | work, `private:` lines, what he can't talk about | never read into it; work is only counted |
-| words about dying or hurting himself | in no list, Doc or model. The draft starts with the date and time and asks him to add them if he wants. When they were said in the last session, it asks to come back to them, also on a better day |
-| his own changes | a version he edited, and the last version of an earlier session, stay in the Doc under "Kept: …" |
+| words about dying or hurting himself | in no list, Doc or model. The draft starts with the date and time and asks him to add them if he wants. When they were said in the last session, it asks to come back to them, also on a better day. A part of the handoff with such words is not read |
+| his own changes | a version he edited stays the one on top, and "Put it in the handoff" copies it. A new one goes above it when he taps "Write it again" or after the session; his stays in the Doc under "Kept: …" |
 
-Nobody else can open the draft and nothing is sent. In the two days before a session the brief has a line for it with "Open", "Put it in the handoff" (copies the newest
-version on top of the rolling handoff he shares, only on that tap) and "Write it again". The same check gives the brief its line "Most in the way": the one open thing that
-takes the most room, its smallest step, and what helped with something like it before. "Not this" takes it off for good.
+Nobody else can open the draft and nothing is sent. In the two days before a session the brief has a line for it with "Open", "Put it in the handoff" (copies that version
+on top of the rolling handoff he shares, only on that tap) and "Write it again". The handoff belongs to the first person of the settings, so only the line for a session with
+that person has the button; a visit to somebody else gets its own line without it. When the draft was written again after the line he tapped, nothing is copied and the
+answer says so. The same check gives the brief its line "Most in the way": the one open thing that takes the most room, its smallest step, and what helped with something
+like it before. "Not this" takes it off for good.
 
 Settings: one row in the `State` tab of the log sheet. `Key` is `provider:set`, `Value` is JSON (names and ids stay in that private sheet):
 
 ```json
 { "people": [{ "name": "Dr. A", "find": "word in the event and transcript names", "handoff": "id of the rolling handoff Doc" }, { "name": "Dr. B", "find": "…" }],
-  "since": "2026-12-23T17:00:00.000Z", "may": ["what he said may be in it about other people, in words"], "model": "a Gemini model for these texts, optional" }
+  "since": "2026-01-05T17:00:00.000Z", "may": ["what he said may be in it about other people, in words"], "model": "a Gemini model for these texts, optional" }
 ```
 
 `since` is the start of the first period. The script adds `doc`, `sig`, `kept`, `period` and `at`. Without the row nothing runs.
 
 ### Install steps (about 5 minutes; estimates, not measured)
 
-1. Replace Consolidate.gs and Drive.gs, then add the file `Provider` with `tools/inbox/Provider.gs`. Save.
+1. Replace Code.gs, Consolidate.gs and Drive.gs, then add the file `Provider` with `tools/inbox/Provider.gs`. Save.
 2. Put the row `provider:set` in the `State` tab.
 3. Pick `providerUpdateNow` and Run, once. It writes the first draft and prints its link.

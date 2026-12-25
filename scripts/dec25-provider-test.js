@@ -33,6 +33,19 @@ test('what changed: a part whose words are not in the source is left out', () =>
   env.go();
   assert.deepEqual(JSON.parse(JSON.stringify(joys(env)[0].change)), { dir: 'easier', since: CHANGE.since });
 });
+test('what changed: parts the model put in its own words are looked up once more, word for word; without that call the entry is still filed', () => {
+  const run = (reply) => {
+    const env = world(), base = env.gemReply; env.parts = [];
+    env.setBd([{ h: TODAY }, `${LINE} ${st('11:00 AM')}`]); tell(env, [item({ ...CHANGE, change: 'both', since: 'walking at the harbour', why: 'the walk removed a block', still: '' })]);
+    env.gemReply = (c) => { const sys = c.body.systemInstruction.parts[0].text; if (!/^From one text by Nikhil, copy the words/.test(sys)) return base(c); env.parts.push(c.body.contents[0].parts[0].text); return reply; };
+    env.go(); return env;
+  };
+  const say = (value) => ({ code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify(value) }] } }], usageMetadata: {} } });
+  const env = run(say({ since: 'the harbour walk', why: 'that the walk was the thing', still: 'crowds are too much' }));
+  assert.equal(env.parts.length, 1); assert.ok(env.parts[0].includes(LINE), env.parts[0]);
+  assert.deepEqual(JSON.parse(JSON.stringify(joys(env)[0].change)), { dir: 'both', since: 'the harbour walk', why: 'that the walk was the thing' }, 'a piece that is not in the text stays out');
+  assert.deepEqual(JSON.parse(JSON.stringify(joys(run({ code: 500, body: {} }))[0].change)), { dir: 'both' });
+});
 test('what changed: harder is a challenge, never a win by itself; it is added to a win that was there without it', () => {
   const env = world(), words = 'mornings are harder than before the move';
   env.setBd([{ h: TODAY }, `${words} ${st('11:00 AM')}`]); tell(env, [item({ kind: 'challenge', quote: words, what: words, change: 'harder', since: 'the move' })]);
@@ -64,6 +77,12 @@ test('"check if I did it right" is nothing finished; "I checked it" is', () => {
   assert.equal(says('include the photos to check if I did it right', 'Include the photos to check if it was done right'), false);
   assert.equal(says('ask Fig whether we sent the parcel', 'Send the parcel'), false);
   assert.equal(says('I checked it and I sent the parcel', 'Send the parcel'), true);
+});
+test('in a chat with an assistant: what the two of them should build and what it should rely on is no task; a plan with a time is', () => {
+  const env = world(), there = env.ctx.nwcAskedThere_;
+  for (const q of ['we could also build a page for the lamps. the lanterns need one too, right?', 'rely on the older garden list and the chatgpt notes', 'we could add a button for the ferry', 'include the notes of last week', 'consider the older kite list too'])
+    assert.equal(there(q), true, q);
+  for (const q of ['we should make soup tonight', 'we need to buy a ladder', 'we should visit Mo on Sunday', 'ask Gemini to look it up', 'have chatgpt check the kite list', 'I should include the photos when I mail it']) assert.equal(there(q), false, q);
 });
 test('a hope is no prediction, unless he says what he thinks will happen or tags it', () => {
   const env = world(), hope = (text, quote) => inCtx(env, `nwcOnlyHope_({ text: ${JSON.stringify(text)} }, ${JSON.stringify(quote || text)})`);
@@ -174,7 +193,7 @@ test('the draft has both directions, his words, counts made by the script, and e
   const t = env.text(), user = env.asked[0].user;
   assert.match(t, /^Session on Mon, Nov 30\nDraft, as of Sun, Nov 29/);
   for (const x of ['How I am now', 'What got easier', 'What is still hard, or got harder', 'What may be behind it', 'Medicine, body and sleep', 'What to wait and watch for', 'Predictions', 'Tasks', 'What went well', 'What I would like from the session', 'For Dr. Teal', 'More that was hard']) assert.ok(t.split('\n').includes(x), x + '\n' + t);
-  assert.ok(!/wonderful now|I sleep well/.test(t) && /2 lines were left out because my notes do not have those words/.test(t), t);
+  assert.ok(!/wonderful now|I sleep well/.test(t) && /2 lines were left out because my notes of this time do not say so/.test(t), t);
   assert.match(t, /Checked in this time: 1\. It did not come true\. 1 more has no outcome yet, so it counts neither way\./);
   assert.ok(/the bus will leave without me/.test(t.split('More that was hard')[1]), 'a fear the model did not use is listed');
   // what the model gets
@@ -226,6 +245,51 @@ test('a prediction from before this time that was checked in it counts and is a 
   assert.match(t, /Checked in this time: 2\. None of them came true\. 1 more has no outcome yet/);
   assert.ok(/the lantern walk will be cancelled/.test(user) && /it was on, with music/.test(user) && !/the soup will burn|nobody will write back/.test(user), user);
 });
+test('the handoff\'s part for the last session is read as how it was then: medicine, history, what was open; a part with words about hurting himself is not', () => {
+  const answer = (note) => ({ ...ANSWER(note),
+    harder: [{ t: 'I could not write one letter.', notes: [note(/could not write one letter/)] }, { t: '“shops are still too loud”', notes: [note(/lighter in crowds/)] }],
+    body: [{ t: 'Fernol 5 mg since November 26. I have no note about taking it on November 28.', notes: [note(/Fernol 5 mg/)] }, { t: 'The new tablet gives me a stomach ache.', notes: [note(/stomach ache/)] }] });
+  const env = clinic({ memos: MEMOS, answer }); fill(env);
+  env.docs.HANDOFF = { id: 'HANDOFF', name: 'Rolling', children: [] }; const h = env.docs.HANDOFF;
+  const line = (text, heading, more) => h.children.push({ text, heading: heading || 'NORMAL', attrs: {}, doc: h, ...more });
+  line('Update', 'HEADING1'); line('Rolling, newest first');
+  line('Session on Mon, Nov 30', 'HEADING1'); line('a draft for the next session, put there early');
+  line('Session on November 26, 2026', 'HEADING1'); line('typed on the bus');
+  line('Dr. Teal', 'HEADING2'); line('Fernol 5 mg in the morning, for five days', '', { list: 'x' }); line('Hay fever as a child, every spring.', '', { list: 'x' });
+  line('Open things', 'HEADING3'); line('I could not write one letter.'); line('For next time. The window seat, the “what’s the point” days, and the ferry fear.');
+  line('Not covered: “what’s the point” days. Those are on the back of the map.');
+  line('The evening', 'HEADING2'); line('A grey lamp day.'); line('I want to die', '', { list: 'x' });
+  line('Then and now', 'HEADING2'); line('', '', { table: [['', 'Then', 'Now'], ['Lanterns', 'I lit them all', 'I leave them dark']] });
+  line('Session on November 12, 2026', 'HEADING1'); line('an older session');
+  env.go();
+  const user = env.asked[0].user, t = env.text(), was = user.split('\n').filter(l => / · the update for the last session · /.test(l)).join('\n');
+  assert.ok(/ · Dr\. Teal · Fernol 5 mg in the morning, for five days \/ Hay fever as a child/.test(was) && /Lanterns \| I lit them all \| I leave them dark/.test(was) && /opening · typed on the bus/.test(was), was || user.slice(0, 1500));
+  assert.ok(/For next time\. The window seat, and the ferry fear\./.test(was) && !/the point|back of the map/.test(user), was);
+  assert.ok(!/grey lamp|want to die|put there early|an older session/.test(user), 'the whole part with such words, the draft for the next session and older sessions stay out');
+  assert.match(t, /In our last session, on Thu, Nov 26, I said something that touched on not wanting to live/);
+  // A line about now needs a note of this time; a line about a medicine may come from the plan.
+  assert.ok(!/could not write one letter/.test(t) && /shops are still too loud/.test(t) && /Fernol 5 mg since November 26\./.test(t), t);
+  assert.ok(/are from before/.test(env.asked[0].system) && /much less sleep without being tired/.test(env.asked[0].system));
+});
+test('a short low note without a tag counts as something hard: listed when the text leaves it out; a broken app and a plain note do not', () => {
+  const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env);
+  const note = (id, text, at) => ({ id, at: `2026-11-28T${at}:00.000Z`, day: '2026-11-28', tag: '', text, status: 'sent' });
+  env.fsPut('dump_captures_2026_11', { month: '2026_11', entries: ENTRIES.dump_captures_2026_11.entries.concat([note('l1', 'after the fair: a crash, all of it heavy', '20:10'), note('l2', 'the kite app crashed again', '20:20'), note('l3', 'a song about lanterns', '20:30')]) });
+  env.go();
+  const more = env.text().split('More that was hard')[1] || '';
+  assert.ok(/11:10 AM, note: “after the fair: a crash, all of it heavy”/.test(more), more);
+  assert.ok(!/kite app|song about lanterns/.test(more), more);
+});
+test('a finished task has its day and no clock time; predictions of the 30 days before are counted apart', () => {
+  const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env);
+  const led = env.ledger(), row = led[0].map(() => ''), put = (k, v) => { row[led[0].indexOf(k)] = v; };
+  put('Done', true); put('Parent_Task', 'Mend the lantern'); put('Step_Action', 'Mend the lantern'); put('Completed_At', '2026-11-28 16:20'); led.push(row);
+  const old = (id, result, day) => ({ id, at: `2026-11-${day}T18:00:00.000Z`, time: '09:00', practiceId: 'prediction-log', prediction: 'the fair will be rained off ' + id, before: 5, outcome: 'see', result, outcomeAt: `2026-11-${day}T23:00:00.000Z` });
+  env.fsPut('practice_log_2026_11_12', { date: '2026-11-12', entries: [old('a', "didn't", '12'), old('b', "didn't", '13'), old('c', 'partly', '14')] });
+  env.go();
+  assert.match(env.asked[0].user, /\] Nov 28 · his task list · finished · Mend the lantern/);
+  assert.match(env.text(), /Checked in this time: 1\. It did not come true\.[^\n]*\nIn the 30 days before that I checked 4: 3 did not come true, 1 partly did, 0 came true\./); // three here and one in the shared mock
+});
 test('it is written once a day, again in the hours before a session, and again when he asks', () => {
   const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env);
   env.go(); env.go(); assert.equal(env.asked.length, 1, 'not every hour');
@@ -234,9 +298,13 @@ test('it is written once a day, again in the hours before a session, and again w
   assert.match(env.fsVal('brief_answers').entries[0].result, /written again/);
   env.advance(28 * 3600000); env.go(); assert.equal(env.asked.length, 3, 'the session is a few hours away');
 });
-test('a version he changed is never written over, and a new session starts a new one above', () => {
-  const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env); env.go();
+test('a version he changed stays on top until he asks for a new one; then his stays below it', () => {
+  const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env); env.run('setupHandoff'); env.go();
   const d = env.draft(); d.children.splice(3, 0, { text: 'My own line, typed by hand', heading: 'NORMAL', attrs: {}, doc: d });
+  env.advance(28 * 3600000); env.go(); env.go();
+  assert.equal(env.asked.length, 1, 'hours before the session it is not written again by itself');
+  assert.ok(env.text().split('\n').slice(0, 5).includes('My own line, typed by hand') && !/Kept: /.test(env.text()));
+  assert.match(env.fsVal('brief_today').lines.find(x => /^provider:/.test(x.id)).t, /, with your changes$/);
   env.props.NWP_ASKED = '1'; env.go();
   let t = env.text();
   assert.ok(t.indexOf('Kept: the version you changed') > t.indexOf('Draft, as of') && t.includes('My own line, typed by hand'), t);
@@ -282,13 +350,25 @@ test('the brief: the draft two days before a session with its buttons, and the o
   assert.ok(!env.fsVal('brief_today').lines.some(x => /^way:/.test(x.id)));
   assert.equal(env.fsVal('brief_answers').entries[0].result, 'left out');
 });
+test('a visit to somebody else comes first: a line for each, the handoff button only on the one it belongs to, and the draft keeps the name of the main session', () => {
+  const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env); env.calendar.unshift({ id: 'e2', status: 'confirmed', summary: 'Dr. Teal, check-in', start: { dateTime: '2026-11-29T19:00:00-09:00' }, end: { dateTime: '2026-11-29T19:30:00-09:00' } });
+  env.run('setupHandoff'); env.go(); env.go();
+  const up = env.fsVal('brief_today').lines.filter(x => /^provider:/.test(x.id)), v = Number(env.set().at).toString(36);
+  assert.equal(JSON.stringify(up.map(x => [x.id, x.t.replace(/, written.*/, ''), x.taps.join()])), JSON.stringify([[`provider:2026-11-29:${v}:1`, 'your update for Dr. Teal', 'again'], [`provider:2026-11-30:${v}`, 'your update for Dr. Marigold', 'put,again']]));
+  assert.match(env.text(), /^Session on Mon, Nov 30\n/); assert.match(env.asked[0].user, /The next one is with Dr\. Teal/);
+});
 test('"Put it in the handoff" copies the newest version on top of the last session, once, on his tap only', () => {
   const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env);
   env.docs.HANDOFF = { id: 'HANDOFF', name: 'Rolling', children: [] }; const h = env.docs.HANDOFF;
   h.children = [['Update', 'HEADING1'], ['Rolling, newest first', 'NORMAL'], ['Session on November 26, 2026', 'HEADING1'], ['what was there', 'NORMAL']].map(([text, heading]) => ({ text, heading, attrs: {}, doc: h }));
   env.go(); env.go();
   assert.equal(h.children.length, 4, 'nothing without his tap');
-  const tap = (id) => { env.fsPut('brief_answers', { entries: [{ id, at: new Date(env.ctx.Date.now()).toISOString(), item: 'provider:2026-11-30', answer: 'put' }] }); env.go(); return env.fsVal('brief_answers').entries[0].result; };
+  const now = () => 'provider:2026-11-30:' + Number(env.set().at).toString(36);
+  const tap = (id, item) => { env.fsPut('brief_answers', { entries: [{ id, at: new Date(env.ctx.Date.now()).toISOString(), item: item || now(), answer: 'put' }] }); env.go(); return env.fsVal('brief_answers').entries[0].result; };
+  // A line that was about an older version, one that says no version, and one for somebody else copy nothing.
+  const old = now(); env.props.NWP_ASKED = '1'; env.advance(60000); env.go(); assert.notEqual(now(), old);
+  assert.match(tap('a0', old), /^not copied: it was written again after that line/); assert.match(tap('a00', 'provider:2026-11-30'), /^not copied/); assert.match(tap('a01', now() + ':1'), /^not copied: that line was not about a session with Dr\. Marigold/);
+  assert.equal(h.children.length, 4);
   assert.match(tap('a1'), /^in the handoff, on top/);
   const T = h.children.map(c => c.text);
   assert.ok(T[2] === 'Session on Mon, Nov 30' && T.indexOf('Session on November 26, 2026') > 20 && T[T.length - 1] === 'what was there' && h.children.some(c => c.table), T.join('\n'));

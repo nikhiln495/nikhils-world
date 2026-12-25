@@ -494,6 +494,15 @@ test('after 3 days without a change it offers something else, and the new time h
   answer(env, [{ id: 'a2', at: '2026-12-02T22:05:00Z', item: 'row:zzzz', answer: 'drop' }]); go(env);
   assert.equal(L(env)[0].Bucket, LIFE, 'only something that was in the brief can be answered');
 });
+test('a thing finished in a mail from his work address is a work row also when nobody named its place: no name of it in the handoff or the brief', () => {
+  const env = withDoc(); day(env); env.props.CONSOLIDATE_OWN_ADDRESSES = 'nik@alaska.edu';
+  env.addMail({ id: 'wm1', from: 'Nikhil <nik@alaska.edu>', to: 'Marlow <marlow@alaska.edu>', headers: { 'Authentication-Results': 'mx.google.com; dmarc=pass header.from=alaska.edu' }, subject: 'Lantern room', body: 'I added the two guests to your lantern room for the fall.' });
+  env.say(/lantern room for the fall/, [done({ quote: 'I added the two guests to your lantern room for the fall', what: "Add the two guests to Marlow's lantern room", said: 'plain', confidence: 0.95 })]);
+  go(env); go(env);
+  const row = L(env).find(r => /lantern room/.test(r.Step_Action));
+  assert.ok(row && row.Done === true && /^Work\b/.test(row.Domain), JSON.stringify([row, env.rows().slice(-2).map(r => r.Went_To)]));
+  assert.ok(!/Marlow|lantern/.test(docText(env) + JSON.stringify(env.fsVal('brief_today'))), docText(env)); assert.match(docText(env), /a work task/);
+});
 test('one tap for yes on "Probably done?", and Undo on what was marked', () => {
   const env = withDoc(); day(env);
   type(env, 'mended the strap ' + AT);

@@ -546,6 +546,15 @@ test('a recap adds no finished thing that was no task of his, no task for what w
   assert.match(r(0).Went_To, /does not say who did it/); assert.match(r(1).Went_To, /does not say that this is still to be done/); assert.match(r(2).Went_To, /it was for Nov 28, 2026, which is over/);
   assert.equal(r(3).Status, 'check', 'another day is named, so it goes on to the calendar rules: ' + r(3).Went_To);
 });
+test('a recap of a talk among relatives holds everybody\'s errands: a line of it is his task only when it says so (Dec 25, 2026)', () => {
+  const env = world({}), G = env.gd, lines = ['Lamps to be picked up from the shop', 'You need to call the harbour', 'Glue needed for the hats'], text = 'Boat Day and Family Tension\n\nLamps, a boat, who pays\n\n• ' + lines.join('\n• ');
+  G.put({ id: 'r1', name: text + '.txt', mime: 'text/plain', text });
+  env.say(/Family Tension/, [taskItem({ title: 'Pick up the lamps', steps: [{ action: 'Pick them up' }], quote: lines[0] }), taskItem({ title: 'Call the harbour', steps: [{ action: 'Call' }], quote: lines[1] }), taskItem({ title: 'Buy glue', steps: [{ action: 'Buy glue' }], quote: lines[2] })]);
+  env.go();
+  const names = env.ledgerObjs().map(x => x.Parent_Task);
+  assert.ok(names.includes('Call the harbour') && !names.some(n => /lamps|glue/i.test(n)), names.join());
+  assert.match(env.rows().find(x => x.Quote === lines[0]).Went_To, /does not say whose this is; Correct_To "task" files it/);
+});
 test('the whole recap can be in the file name only; his own note in brackets says when nothing in it is his; big things wait for his yes; "tomorrow" has no sure date', () => {
   const env = world({ props: { CONSOLIDATE_CALENDAR: 'true' } }), G = env.gd;
   G.put({ id: 'r1', name: '[a video I watched] Paying Bills and Dinner\n\nPaid the electric bill yesterday; dinner with Pat tomorrow at 7:00 PM\n\nMoney\n• Paid the electric bill yesterday\n• Dinner with Pat tomorrow at 7:00 PM.txt', mime: 'text/plain', text: 'Paying Bills and Dinner' });
