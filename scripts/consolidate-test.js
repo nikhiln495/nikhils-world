@@ -1272,7 +1272,8 @@ t('RC5. editing a Brain Dump paragraph (a typo fixed) does not file its reps aga
   env.bd.children[1].text = line('helped').replace('at the store', 'at the shop');
   env.go();
   ok(reps() === 2, 'a word in the quote itself changed: no new reps (the same practice, nearly the same words, the same day)');
-  ok(env.rows().some(r => r.Kind === 'rep' && r.Status === 'check' && /nearly the same words/.test(r.Went_To)), 'Dec 14: ...and that near match is a check row for him to look at, not a silent skip → ' + env.rows().filter(r => r.Kind === 'rep').map(r => r.Status + ': ' + r.Went_To).join(' | '));
+const reprow = env.rows().filter(r => r.Kind === 'rep');
+  ok(reprow.length === 1 && reprow[0].Status === 'filed' && /at the shop/.test(reprow[0].Quote) && /; changed .* with his edit$/.test(reprow[0].Went_To), 'Dec 25: ...and its row has the new words, with nothing for him to check (Edits.gs) → ' + JSON.stringify(reprow.map(r => [r.Status, r.Quote, r.Went_To])));
   ok(env.rows().filter(r => r.Kind === 'rep' && r.Status === 'ignored' && /already logged that day/.test(r.Went_To)).length >= 0 && reps() === 2, 'an edited paragraph whose extracted quote did not change is still skipped (exact match)');
   const e2 = drive(), put = (t, at) => e2.gd.put({ id: 'prac', name: 'Practice notes', mime: DOC, tabs: [{ lines: ['I keep my practice notes here', t] }], modified: at });
   put('I did the Pause, Contain, Return twice at the store today, it helpd.', '2026-11-29T21:00:00Z');
