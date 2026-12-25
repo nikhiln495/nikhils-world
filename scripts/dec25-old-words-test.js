@@ -161,7 +161,7 @@ test('mail he sent: a formal line is no fear, a real one is; the codes in mail t
   env.go();
   assert.match(log(env, /harbour office/).Went_To, /what he wrote to someone, not a fear or an expectation/);
   assert.equal(log(env, /won’t float & the paddles/).Status, 'filed', log(env, /won’t float/).Went_To);
-  assert.equal(inCtx(env, "nwcEntities_('a &lt;b&gt; &#x27;c&#39; &nope; &quot;d&quot; 5 &euro;')"), 'a <b> \'c\' &nope; "d" 5 €');
+  assert.equal(inCtx(env, "nwdEntities_('a &lt;b&gt; &#x27;c&#39; &nope; &quot;d&quot; 5 &euro;')"), 'a <b> \'c\' &nope; "d" 5 €');
 });
 test('in a chat with an assistant: more ways to ask it something, a question about a line he quoted, and what he only asks about', () => {
   const env = world(), there = env.ctx.nwcAskedThere_, only = env.ctx.nwcOnlyAsks_, about = env.ctx.nwcAskedAbout_;

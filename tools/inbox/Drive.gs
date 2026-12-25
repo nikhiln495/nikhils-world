@@ -277,10 +277,17 @@ function nwdLines_(text) {
   });
   return out;
 }
+function nwdEntities_(s) {
+  var named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', ndash: '–', mdash: '—', hellip: '…', bull: '•', middot: '·', copy: '©', deg: '°', euro: '€', pound: '£' };
+  return String(s).replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]{2,8}));/gi, function (all, hex, dec, name) {
+    if (name) return named[name.toLowerCase()] || all;
+    try { return String.fromCodePoint(hex ? parseInt(hex, 16) : Number(dec)); } catch (e) { return ' '; }
+  });
+}
 // Cells of a table in one line: "a | b".
 function nwdBars_(t) { return t.replace(/[ \t]*\|[ \t|]*(?=\n|$)/g, '').replace(/[ \t]*\|[ \t]*/g, ' | '); }
 function nwdHtml_(s) {
-  return nwdBars_(nwcEntities_(String(s).replace(/<!--[\s\S]*?-->/g, ' ').replace(/<(script|style|head|svg|noscript|template)\b[\s\S]*?<\/\1\s*>/gi, ' ').replace(/[\r\n]+/g, ' ')
+  return nwdBars_(nwdEntities_(String(s).replace(/<!--[\s\S]*?-->/g, ' ').replace(/<(script|style|head|svg|noscript|template)\b[\s\S]*?<\/\1\s*>/gi, ' ').replace(/[\r\n]+/g, ' ')
     .replace(/<li\b[^>]*>/gi, '\n• ').replace(/<\/t[dh]\s*>/gi, ' | ').replace(/<(?:br|hr)\b[^>]*>|<\/(?:p|div|li|ul|ol|h[1-6]|tr|table|section|article|header|footer|blockquote|pre)\s*>/gi, '\n').replace(/<[^>]+>/g, '')));
 }
 function nwdRtf_(s) {
@@ -336,8 +343,8 @@ function nwdZipText_(f, re) {
   return '';
 }
 function nwdPart_(zip, name) { return zip[name] ? zip[name].getDataAsString('UTF-8') : ''; }
-function nwdBare_(xml) { return nwcEntities_(xml.replace(/<[^>]+>/g, '')); }
-function nwdAttr_(tag, name) { var m = new RegExp('(?:^|\\s)' + name + '="([^"]*)"').exec(tag); return m ? nwcEntities_(m[1]) : ''; }
+function nwdBare_(xml) { return nwdEntities_(xml.replace(/<[^>]+>/g, '')); }
+function nwdAttr_(tag, name) { var m = new RegExp('(?:^|\\s)' + name + '="([^"]*)"').exec(tag); return m ? nwdEntities_(m[1]) : ''; }
 function nwdWordText_(x) { // what was deleted with "track changes" and field codes are left out
   return nwdBars_(nwdBare_(x.replace(/<w:(instrText|delText|delInstrText)\b[^>]*>[\s\S]*?<\/w:\1>/g, '').replace(/<w:tc[ >][\s\S]*?<\/w:tc>/g, function (c) { return c.replace(/<\/w:p>/g, ' ') + ' | '; })
     .replace(/<w:(?:br|cr)\b[^>]*>|<\/w:(?:p|tr)>/g, '\n').replace(/<w:tab\b[^>]*>/g, ' ')));
@@ -371,7 +378,7 @@ function nwdBook_(zip) {
       (r.match(/<c\b[^>]*?(?:\/>|>[\s\S]*?<\/c>)/g) || []).forEach(function (c) {
         var tag = c.slice(0, c.indexOf('>')).replace(/\/$/, ''), kind = nwdAttr_(tag, 't'), col = 0, v = (/<v\b[^>]*>([\s\S]*?)<\/v>/.exec(c) || ['', ''])[1];
         (nwdAttr_(tag, 'r').match(/^[A-Z]+/) || [''])[0].split('').forEach(function (ch) { col = col * 26 + ch.charCodeAt(0) - 64; });
-        v = kind === 's' ? texts[Number(v)] || '' : kind === 'inlineStr' ? nwdBare_(c.replace(/<f\b[\s\S]*?<\/f>/g, '')) : kind === 'b' ? (v === '1' ? 'TRUE' : v ? 'FALSE' : '') : nwcEntities_(v);
+        v = kind === 's' ? texts[Number(v)] || '' : kind === 'inlineStr' ? nwdBare_(c.replace(/<f\b[\s\S]*?<\/f>/g, '')) : kind === 'b' ? (v === '1' ? 'TRUE' : v ? 'FALSE' : '') : nwdEntities_(v);
         var how = dates[Number(nwdAttr_(tag, 's')) || 0];
         if (!kind && how && v !== '' && isFinite(v) && Number(v) > 0 && Number(v) < 80000) v = nwdDate_(Number(v) + late, how === 't');
         else if ((!kind || kind === 'n') && /^-?\d+\.\d{6,}$/.test(v)) v = String(Math.round(Number(v) * 10000) / 10000);
@@ -557,7 +564,7 @@ function nwdComments_(f, from) {
     var r = nwdGet_('files/' + encodeURIComponent(f.id) + '/comments?pageSize=100&startModifiedTime=' + encodeURIComponent(new Date(from).toISOString()) + '&fields=nextPageToken,comments(id,createdTime,content,author(displayName,me),quotedFileContent/value,replies(id,createdTime,content,author(displayName,me)))' + (page ? '&pageToken=' + encodeURIComponent(page) : ''));
     (r.comments || []).forEach(function (c) {
       var say = function (x, on) { if (String(x.content || '').trim()) out.push({ t: String(x.content).replace(/\s+/g, ' ').trim(), by: (x.author || {}).me ? 'me' : 'other', name: (x.author || {}).displayName || '', at: new Date(x.createdTime), id: x.id, on: nwcClip_(on, 200), gap: true, comment: true }); };
-      say(c, nwcEntities_((c.quotedFileContent || {}).value || ''));
+      say(c, nwdEntities_((c.quotedFileContent || {}).value || ''));
       (c.replies || []).forEach(function (x) { say(x, c.content); });
     });
     page = r.nextPageToken || '';

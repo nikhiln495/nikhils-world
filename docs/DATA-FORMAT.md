@@ -544,6 +544,8 @@ after a plain space only in capitals); the Saved bar says **Marked as addressed*
 **Mark DONE** (` - DONE`). A worry closed earlier with a done mark stays closed and shows Addressed; its words are not changed. A capture
 tagged `task: worry:` keeps the task controls. A worry the NW Inbox found typed straight into the Doc carries `docPara` (that paragraph as
 it is) and `docBody` (his words in it): its edits change only his words inside that paragraph, so Mark as addressed adds just the mark.
+Since Dec 25, 2026 that also holds for a worry inside a longer line of an earlier day, which gets no `worry:` line of its own in the Doc. `docKeep: true`: its words
+are inside a longer text there (a pasted chat, a piece of a long entry), so an edit in the app leaves the Doc as it is.
 
 The `task:` and `worry:` tags share the same controls in Brain Dump and History. Each nonblank typed line starts as a
 separate item. A multiline paste starts as one item. For example, two typed worries show **2 worries** and the choices
@@ -1015,8 +1017,10 @@ moved or dropped, on today's brief or an earlier one), and Claude's answers.
 - Claude's: `{ id, at, day, item, who: "claude", to, text, changes?, u, device }`. `changes: [{ do, value, asked, ans?, go?, done? }]`: `do` is `done`, `not_done`,
   `time`, `drop`, `step`, `reword`, `first` or `task`. `asked: true` was what he told it, and is carried out at once; the rest waits for "Do it". `ans` is the
   id of the tap it became in `brief:answers` (`done`, `not_done`, `time`, `drop`); `go` (a time) says the consolidator should make it.
-- The consolidator (`nwcTalk_`) puts his comment into the row's `Comments` once (`Dec 24, 9:40 PM: <his words>`), changes or removes that line when he edits or
-  deletes the comment, and makes the changes with `go`. `led` (a hash of the line, `kept`, `gone` or `none`) and `done` (in words) are its notes.
+- His comment stands in the row's `Comments` once (`Dec 24, 9:40 PM: <his words>`), and that line follows an edit or a delete. Since Dec 25, 2026 the app writes it
+  itself the moment he sends it, when Google is signed in on that device (`nwbLedgerNow`, then `led: "app"`); else the consolidator does with its next run
+  (`nwcTalk_`), and it also makes the changes with `go`. `led` (`app`, a hash of the line, `kept`, `gone` or `none`) says who put it there; `done` (in words) is the
+  consolidator's note. A line he took out in the sheet himself is not put back.
 - **Work stays on the device**: a comment on a work line is in `__nw_brief_talk` there, and goes into the Ledger row's `Comments` straight from the app.
 - The facts Claude gets are put together on the device (the Ledger rows of the task, lines he wrote in the last weeks with the same words). The saved
   `practice:asks` record (`kind: "brief"`) has only what the call cost.

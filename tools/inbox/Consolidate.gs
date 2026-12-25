@@ -5104,16 +5104,9 @@ function nwcMailText_(payload, messageId) {
     }
     (p.parts || []).forEach(walk);
   })(payload);
-  if (plain) return nwcEntities_(plain); // some senders put &#39; in the plain text too (Dec 25, 2026)
-  return nwcEntities_(html.replace(/<(style|script)[\s\S]*?<\/\1>/gi, ' ').replace(/<br\s*\/?>|<\/p>|<\/div>/gi, '\n').replace(/<[^>]+>/g, ' ')).replace(/[ \t]+/g, ' ');
-}
-// "I&#39;ll" is "I'll": the signs web pages and mail write as codes, as they read.
-function nwcEntities_(s) {
-  var named = { amp: '&', lt: '<', gt: '>', quot: '"', apos: "'", nbsp: ' ', rsquo: '’', lsquo: '‘', rdquo: '”', ldquo: '“', ndash: '–', mdash: '—', hellip: '…', bull: '•', middot: '·', copy: '©', deg: '°', euro: '€', pound: '£' };
-  return String(s).replace(/&(?:#x([0-9a-f]{1,6})|#(\d{1,7})|([a-z]{2,8}));/gi, function (all, hex, dec, name) {
-    if (name) return named[name.toLowerCase()] || all;
-    try { return String.fromCodePoint(hex ? parseInt(hex, 16) : Number(dec)); } catch (e) { return ' '; }
-  });
+  // Dec 25, 2026: "I&#39;ll" is "I'll" (nwdEntities_ in Drive.gs reads the codes); some senders put them in the plain text too.
+  if (plain) return nwdEntities_(plain);
+  return nwdEntities_(html.replace(/<(style|script)[\s\S]*?<\/\1>/gi, ' ').replace(/<br\s*\/?>|<\/p>|<\/div>/gi, '\n').replace(/<[^>]+>/g, ' ')).replace(/[ \t]+/g, ' ');
 }
 // Quoted replies and signatures are cut before anything is sent to the model.
 function nwcStripMail_(text) {
