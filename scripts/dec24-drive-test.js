@@ -27,7 +27,7 @@ function world(o = {}) {
   const json = (v) => ({ code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify(v) }] } }], usageMetadata: {} } });
   env.gemReply = (c) => {
     const parts = c.body.contents[0].parts, text = parts.map(p => p.text || '').join('\n');
-    if (parts.some(p => p.inlineData && p.inlineData.mimeType === 'application/pdf')) { env.pdfCalls.push(env.gemCalls.pop()); return json(env.pdf(Number(/pages (\d+) to/.exec(text)[1]))); }
+    if (parts.some(p => (p.inlineData || p.fileData || {}).mimeType === 'application/pdf')) { const call = env.gemCalls.pop(), said = env.pdf(Number(/pages (\d+) to/.exec(text)[1]), parts[1]); env.pdfCalls.push(call); return said.code ? said : json(said); }
     if (/^A [^\n]* in Nikhil's Google Drive, named/.test(text)) { env.whoCalls.push(env.gemCalls.pop()); return json(env.who ? env.who(text) : { who: 'unsure', sure: 0.3 }); }
     return before(c);
   };
@@ -230,24 +230,65 @@ test('web pages, tables with commas in the cells, RTF, Markdown, subtitles and o
 test('a PDF is copied out ten pages at a time, its words are read as whoever wrote it, and a long one goes on in the next run', () => {
   const env = world(), G = env.gd;
   env.pdf = (from) => (from > 21 ? { text: '', pages: 23 } : { text: `Page ${from}: your balance of the garden club is due on 2026-12-20\nplease bring your key`, pages: 23, ...(from === 1 ? { who: 'company', sure: 0.95, about: 'a letter of a garden club' } : {}) });
-  G.put({ id: 'f1', name: 'letter.pdf', mime: 'application/pdf', bytes: Buffer.from('%PDF made up') });
+  G.put({ id: 'f1', name: 'letter.pdf', mime: 'application/pdf', bytes: Buffer.from('%PDF made up'), modified: '2026-11-29T20:00:00Z' });
   env.say(/Page 1: your balance/, [taskItem({ title: 'Pay the garden club', steps: [{ action: 'Pay' }], quote: 'your balance of the garden club is due on 2026-12-20' })]);
   env.go();
   assert.equal(env.pdfCalls.length, 3); assert.equal(calls(env).length, 3);
   assert.match(calls(env)[0], /that a person or a company wrote\. None of it is his words/);
   assert.equal(file(env, 'f1').how, 'read whole'); assert.match(file(env, 'f1').what, /^a letter of a garden club/); assert.equal(file(env, 'f1').whose, "someone else's");
   assert.ok(env.ledgerObjs().some(r => /\[Suggested · /.test(r.Comments) && /garden club/i.test(r.Parent_Task)), 'like a mail to him it can become a suggested task: ' + JSON.stringify(env.rows().slice(-2)));
-  G.put({ id: 'f2', name: 'book.pdf', mime: 'application/pdf', size: 15000000, text: 'x' });
   env.pdf = (from) => ({ text: 'Chapter ' + from + ' of the made up book about boats', pages: 300, who: 'company', sure: 0.9, about: 'a book about boats' });
-  G.put({ id: 'f3', name: 'boats.pdf', mime: 'application/pdf', text: '%PDF' });
+  G.put({ id: 'f3', name: 'boats.pdf', mime: 'application/pdf', text: '%PDF' }); G.put({ id: 'f4', name: 'film.pdf', mime: 'application/pdf', size: 60000000, text: 'x', modified: '2026-11-29T20:00:00Z' });
+  const n = env.pdfCalls.length; env.go();
+  assert.equal(env.pdfCalls.length, n, "one that just landed waits until Drive's own search has its words"); assert.match(file(env, 'f4').what, /over 50 MB/);
   next(env);
-  assert.match(file(env, 'f2').what, /over 14 MB/); assert.equal(file(env, 'f3').how, 'read partly'); assert.match(file(env, 'f3').what, /pages 1 to 50 of 300/);
+  assert.equal(file(env, 'f3').how, 'read partly'); assert.match(file(env, 'f3').what, /pages 1 to 50 of 300/);
+});
+test('a PDF over 14 MB goes through the temporary bucket; one that is locked is tried in three runs, said once, and holds nothing up', () => {
+  const env = world(), G = env.gd, was = env.route, put = []; let made = 0;
+  env.route = (c) => {
+    if (/^https:\/\/storage\.googleapis\.com\/storage\/v1\/b(?:\?|\/)/.test(c.url)) { made++; return { code: 200, body: '{}' }; }
+    if (/^https:\/\/storage\.googleapis\.com\/upload\//.test(c.url)) return { code: 200, body: '', headers: { Location: 'https://upload.test/x' } };
+    if (c.url === 'https://upload.test/x') { const m = /bytes \d+-(\d+)\/(\d+)/.exec(c.headers['Content-Range']); put.push(m[0]); return { code: Number(m[1]) + 1 === Number(m[2]) ? 200 : 308, body: '' }; }
+    return was(c);
+  };
+  G.put({ id: 'big', name: 'atlas.pdf', mime: 'application/pdf', size: 18000000, text: 'x', modified: '2026-11-29T20:00:00Z' });
+  G.put({ id: 'lock', name: 'statement.pdf', mime: 'application/pdf', text: 'locked', modified: '2026-11-29T21:00:00Z' });
+  env.pdf = (from, part) => (part.fileData ? { text: from === 1 ? 'A made up atlas of small lakes' : '', pages: 4, who: 'company', sure: 0.9, about: 'an atlas' } : { code: 400, body: { error: { message: 'The document has no pages.' } } });
+  env.go();
+  assert.equal(put.length, 3, put.join(' | ')); assert.ok(made >= 1);
+  assert.match(env.pdfCalls.find(c => c.body.contents[0].parts[1].fileData).body.contents[0].parts[1].fileData.fileUri, /^gs:\/\/[^/]+\/drive-[0-9a-f]{24}\.pdf$/);
+  assert.equal(file(env, 'big').how, 'read whole'); assert.ok(!file(env, 'lock'), 'it is tried again');
+  next(env); next(env); next(env);
+  assert.match(file(env, 'lock').what, /could not be read: it may be locked with a password, or damaged/);
+  assert.equal(env.pdfCalls.filter(c => c.body.contents[0].parts[1].inlineData).length, 3);
+});
+test("a PDF or a picture with work words in it never reaches a model: Drive's own search is asked first; nor does what people sent in through a form", () => {
+  const env = world(), G = env.gd; env.pdf = () => { throw new Error('a model saw it'); };
+  G.put({ id: 'w1', name: 'scan 7.pdf', mime: 'application/pdf', text: 'x', inside: 'a list of teachers and rooms', modified: '2026-11-29T20:00:00Z' });
+  G.put({ id: 'w2', name: 'photo 9.png', mime: 'image/png', text: 'y', inside: 'Lab Bench rota', modified: '2026-11-29T20:01:00Z' });
+  G.folder('foForm', 'Please send your photo here (File responses)', null); G.put({ id: 'w3', name: 'IMG_1 - Pat Lee.jpeg', mime: 'image/jpeg', text: 'z', parent: 'foForm', owner: 'pat@x.com', modified: '2026-11-29T20:02:00Z' });
+  const before = env.gemCalls.length; env.go();
+  assert.equal(env.gemCalls.length, before);
+  for (const id of ['w1', 'w2']) assert.match(file(env, id).what, /^there are work words in it/, id);
+  assert.match(file(env, 'w3').what, /^sent in through a form/);
+  const at = G.calls.length; next(env); assert.ok(!G.calls.slice(at).some(c => /fullText/.test(c)), 'and it is asked once');
+});
+test("when Drive no longer knows the place in its list of changes, what changed since then is listed again; a shared drive he was taken out of holds nothing up", () => {
+  const env = world({ drives: [{ id: 'sd1', name: 'Boat club' }] }), G = env.gd, was = env.route; let lost = '';
+  G.put({ id: 'n1', name: 'garden list.txt', mime: 'text/plain', text: NOTE, modified: '2026-11-29T20:00:00Z' }); env.go();
+  assert.equal(calls(env).length, 1); env.advance(HOUR);
+  G.put({ id: 'n2', name: 'boat list.txt', mime: 'text/plain', text: 'I have to paint my boat and I like my oars' });
+  env.route = (c) => { if (/\/changes\?/.test(c.url) && !lost) { lost = c.url; return { code: 400, body: { error: { message: 'Invalid Value' } } }; } if (/driveId=sd1/.test(c.url)) return { code: 404, body: { error: { message: 'Shared drive not found: sd1' } } }; return was(c); };
+  env.go(); next(env);
+  assert.ok(lost); assert.equal(calls(env).length, 2); assert.ok(file(env, 'n2')); assert.match(content(env), /paint my boat/);
+  const pos = JSON.parse(env.props.CONSOLIDATE_DRIVE_POS); assert.ok(pos.at[''].next && !pos.at[''].list && !pos.at[''].from && pos.at[''].ok);
 });
 test('a picture is read by the screenshot reader, inside its number a day; recordings, videos, archives and code are listed and left alone', () => {
   const env = world({ props: { CONSOLIDATE_SCREENS_DAILY: '1' } }), G = env.gd, was = env.gemReply; let seen = 0;
   env.gemReply = (c) => { const parts = c.body.contents[0].parts; if (parts.some(p => p.inlineData && /^image/.test(p.inlineData.mimeType))) { seen++; env.gemCalls.pop(); return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ app: '', lines: [{ who: 'screen', text: 'Your swim class starts on 2026-12-07 at 9:00 AM' }] }) }] } }] } }; } return was(c); };
-  G.put({ id: 'i1', name: 'poster.png', mime: 'image/png', text: 'png' }); G.put({ id: 'i2', name: 'poster 2.png', mime: 'image/png', text: 'png2' });
-  for (const [id, name, mime] of [['a1', 'memo.m4a', 'audio/mp4'], ['v1', 'clip.mov', 'video/quicktime'], ['z1', 'WhatsApp Chat - Pat.zip', 'application/zip'], ['j1', 'data.json', 'application/json'], ['g1', 'tool.gs', 'text/plain'], ['o1', 'letter.doc', 'application/msword'], ['k1', 'form', 'application/vnd.google-apps.form'], ['l1', 'link', 'application/vnd.google-apps.shortcut']]) G.put({ id, name, mime, text: 'x' });
+  G.put({ id: 'i1', name: 'poster.png', mime: 'image/png', text: 'png', modified: '2026-11-29T20:00:00Z' }); G.put({ id: 'i2', name: 'poster 2.png', mime: 'image/png', text: 'png2', modified: '2026-11-29T20:01:00Z' });
+  for (const [id, name, mime] of [['a1', 'memo.m4a', 'audio/mp4'], ['v1', 'clip.mov', 'video/quicktime'], ['z1', 'photos.zip', 'application/zip'], ['j1', 'data.json', 'application/json'], ['g1', 'tool.gs', 'text/plain'], ['o1', 'letter.doc', 'application/msword'], ['k1', 'form', 'application/vnd.google-apps.form'], ['l1', 'link', 'application/vnd.google-apps.shortcut']]) G.put({ id, name, mime, text: 'x' });
   env.go();
   assert.equal(seen, 1); assert.match(content(env), /Your swim class starts/);
   assert.equal(files(env).filter(f => /^i/.test(f.id)).length, 1, 'the second picture waits for tomorrow');
@@ -354,6 +395,20 @@ test('work files and union documents are left out by the shared drive, the folde
   for (const [id, re] of [['w2', /work file/], ['w3', /work file/], ['w5', /work file/], ['u2', /union document/]]) { assert.equal(file(env, id).how, 'left out'); assert.match(file(env, id).what, re); }
   assert.ok(!file(env, 'w1') && !file(env, 'u1') && !G.calls.some(c => /driveId=d[WU]/.test(c)), 'nothing is even asked from a work or union drive');
 });
+test("a file out of a shared drive he isn't a member of is read, and what he opened in a work drive stays out; words in a shared drive are never his; a file of his other address is", () => {
+  const env = world({ drives: [{ id: 'dW', name: 'Lab bench 2026' }, { id: 'dC', name: 'Chess club' }], names: { union: ['rowers union', 'd/dHid'], work: ['lab bench', 'f/foShut'] }, props: { CONSOLIDATE_WORK_DOMAINS: 'school.example', CONSOLIDATE_OWN_ADDRESSES: 'me@school.example' } }), G = env.gd;
+  const mine = 'I have to call my aunt about my boat\nI like my boat and I paint my oars';
+  G.put({ id: 'o1', name: 'energy group notes', mime: F.DOC, driveId: 'dOther', parent: 'dOther', tabs: [{ lines: mine.split('\n') }] });
+  G.put({ id: 'o2', name: 'agenda', mime: F.DOC, driveId: 'dHid', parent: 'dHid', tabs: [{ lines: ['a meeting'] }] });
+  G.put({ id: 'o3', name: 'rota.txt', mime: 'text/plain', text: NOTE, driveId: 'dW', parent: 'dW', opened: true });
+  G.put({ id: 'o4', name: 'openings.txt', mime: 'text/plain', text: mine, driveId: 'dC', parent: 'dC', opened: true });
+  G.folder('foShut', 'Things'); G.put({ id: 'o5', name: 'stuff.txt', mime: 'text/plain', text: NOTE, parent: 'foShut' });
+  G.put({ id: 'o6', name: 'my boat list', mime: F.DOC, owner: 'me@school.example', shared: true, tabs: [{ lines: mine.split('\n') }] });
+  env.advance(1200000); env.go();
+  const said = calls(env).map(t => [(/File name: ([^\n]+)/.exec(t) || [])[1], /His words|HE WROTE|He wrote it: his own words/i.test(t.split('<<<CONTENT')[0]) && !/None of it is his words/.test(t)]).sort();
+  assert.deepEqual(said, [['energy group notes', false], ['my boat list', true], ['openings', false]]);
+  assert.match(file(env, 'o2').what, /union document/); assert.ok(!file(env, 'o3'), 'a work drive is left out whole'); assert.match(file(env, 'o5').what, /work file/); assert.equal(file(env, 'o6').whose, 'his'); assert.equal(file(env, 'o4').whose, "someone else's");
+});
 test('a file that is mostly about work is left out whole; one that may be a union document waits for his answer, and is read when he says so', () => {
   const env = world(), G = env.gd;
   G.put({ id: 'w1', name: 'week.txt', mime: 'text/plain', text: 'I met the teachers\nthe students were late\nmy mentors list is done\nI ate my lunch\nI like my lunch' });
@@ -389,6 +444,19 @@ test('an export: the messages of the last week the first time, then only new one
   // The same chat saved as another file is not read twice.
   G.put({ id: 'w2', name: 'Pat Lee (1).txt', mime: 'text/plain', parent: 'foChats', text: chat(v1.concat(['[11/29/26, 15:00:00] Pat Lee: please bring your blue cup'])) }); next(env);
   assert.equal(calls(env).length, 2); assert.match(file(env, 'w2').what, /nothing new/);
+});
+test('an export that lands as a zip with its photos: only the chat\'s own bytes are fetched, and the same chat as a text file is the same chat', () => {
+  const env = world(), G = env.gd, chat = '[28/11/26, 7:02:11 PM] Pat Lee: Can you bring my drill on Sunday?\n[28/11/26, 7:05:00 PM] Nikhil: I will bring it, and I have to buy screws for it';
+  const photo = require('crypto').randomBytes(300000);
+  G.put({ id: 'z1', name: 'WhatsApp Chat - Pat Lee.zip', mime: 'application/zip', bytes: F.zip({ 'IMG-1.jpg': photo, '_chat.txt': chat, 'notes.pdf': 'x' }), modified: '2026-11-29T20:00:00Z' });
+  env.say(/buy screws/, [taskItem({ title: 'Buy screws for the drill', quote: 'I have to buy screws for it' })]);
+  const ask = env.log.fetches.length; env.go();
+  assert.ok(tasks(env).includes('Buy screws for the drill'), JSON.stringify(files(env)));
+  assert.match(file(env, 'z1').what, /^WhatsApp chat "Pat Lee": 2 new messages of 2/); assert.equal(file(env, 'z1').kind, 'WhatsApp export (zip)');
+  const got = env.log.fetches.slice(ask).filter(c => /files\/z1\?alt=media/.test(c.url)); assert.ok(got.length >= 2 && got.every(c => /^bytes=/.test(c.headers.Range)), JSON.stringify(got.map(c => c.headers)));
+  assert.ok(got.every(c => { const m = /=(\d+)-(\d+)/.exec(c.headers.Range); return m[2] - m[1] < 66100; }), 'never the whole file');
+  const n = calls(env).length; G.put({ id: 't1', name: 'Pat Lee.txt', mime: 'text/plain', text: chat }); G.put({ id: 'z2', name: 'WhatsApp Chat - Pat Lee (1).zip', mime: 'application/zip', bytes: F.zip({ 'IMG-1.jpg': 'x' }) }); next(env);
+  assert.equal(calls(env).length, n); assert.match(file(env, 't1').what, /nothing new/); assert.match(file(env, 'z2').what, /no chat text/);
 });
 test('both date orders and clocks, names nobody saved, the same message twice, a group, and an answer he pasted into the chat', () => {
   const env = world(), run = (x) => JSON.parse(JSON.stringify(inCtx(env, 'nwdMessages_')(x)));

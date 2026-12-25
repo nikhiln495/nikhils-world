@@ -212,7 +212,7 @@ function makeEnv(opts = {}) {
     Utilities: {
       formatDate: (d, z, p) => fmt(d, z, p), parseDate: (s, z) => parseLocal(s, z), sleep: (ms) => log.sleeps.push(ms),
       base64Encode: (b) => Buffer.from(b).toString('base64'),
-      newBlob: (t) => ({ getBytes: () => Array.from(Buffer.from(String(t))) }),
+      newBlob: (t, type, name) => blobOf(Array.isArray(t) ? Buffer.from(t) : Buffer.from(String(t)), name),
       getUuid: () => require('crypto').randomUUID(),
       unzip: (b) => require('./drive-fake.js').unzip(b._buf).map(f => blobOf(f.data, f.name)),
       computeDigest: (alg, s) => Array.from(require('crypto').createHash('sha256').update(String(s)).digest()).map(b => (b > 127 ? b - 256 : b)),

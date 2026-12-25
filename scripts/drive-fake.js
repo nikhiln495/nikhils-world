@@ -101,6 +101,8 @@ function installDrive(env, o = {}) {
     if (meta && G.files[meta[1]]) return { code: 200, body: { sheets: Object.keys(env.gs[meta[1]].tabs).map(t => ({ properties: { title: t, sheetType: 'GRID', gridProperties: { rowCount: 1000 } } })) } };
     if (!D && !docs && !rev) return null;
     G.calls.push(c.method + ' ' + c.url.replace('https://www.googleapis.com/drive/v3/', ''));
+    // What his own list shows: his Drive, what is shared with him, and single files out of a shared drive he isn't a member of. Of a drive he is in, only what he opened.
+    const his = (d, id, all) => !d || (all && (!G.drives.some(x => x.id === d) || (G.files[id] || {}).opened));
     const wrong = G.busy && G.busy(c);
     if (wrong) return wrong;
     const none = { code: 404, body: { error: { message: 'File not found.' } } };
@@ -112,13 +114,15 @@ function installDrive(env, o = {}) {
     if (D[1] === 'changes/startPageToken') return { code: 200, body: { startPageToken: String(G.changes.length) } };
     if (D[1] === 'changes') {
       const of = q.get('driveId') || '', from = Number(q.get('pageToken')), part = G.changes.slice(from, from + G.page), next = from + part.length;
-      const body = { changes: part.filter(y => y.drive === of).map(y => ({ changeType: 'file', fileId: y.id, removed: !G.files[y.id], file: G.files[y.id] && shown(G.files[y.id]) })) };
+      const body = { changes: part.filter(y => (of ? y.drive === of : his(y.drive, y.id, q.get('includeItemsFromAllDrives') === 'true'))).map(y => ({ changeType: 'file', fileId: y.id, removed: !G.files[y.id], file: G.files[y.id] && shown(G.files[y.id]) })) };
       if (next < G.changes.length) body.nextPageToken = String(next); else body.newStartPageToken = String(next);
       return { code: 200, body };
     }
     if (D[1] === 'files') {
-      const s = q.get('q'), of = q.get('driveId') || '', all = Object.values(G.files).filter(y => !y.trashed && y.id !== 'ROOT' && (y.driveId || '') === of); let list;
+      const s = q.get('q'), of = q.get('driveId') || '', all = Object.values(G.files).filter(y => !y.trashed && y.id !== 'ROOT' && (of ? y.driveId === of : his(y.driveId, y.id, q.get('includeItemsFromAllDrives') === 'true'))); let list;
       if (/'root' in parents/.test(s)) list = all.filter(y => (y.parents || [])[0] === 'ROOT' && y.mime === 'text/plain');
+      // Drive's own search in the words of a file (inside: the words in a picture or a PDF), for one moment of change.
+      else if (/fullText contains/.test(s)) { const a = Date.parse(/modifiedTime > '([^']+)'/.exec(s)[1]), b = Date.parse(/modifiedTime < '([^']+)'/.exec(s)[1]), words = [...s.matchAll(/fullText contains '([^']*)'/g)].map(m => m[1].replace(/"/g, '')); list = all.filter(y => y.modified > a && y.modified < b && words.some(w => new RegExp('(^|\\W)' + w + '(\\W|$)', 'i').test(y.name + '\n' + (y.inside || '')))); }
       else { const a = Date.parse(/modifiedTime > '([^']+)'/.exec(s)[1]), b = Date.parse(/modifiedTime < '([^']+)'/.exec(s)[1]); if (!/createdTime > '/.test(s) || !/trashed = false/.test(s)) throw new Error('unknown list: ' + s); list = all.filter(y => y.mime !== FOLDER && ((y.modified > a && y.modified < b) || y.created > a)).sort((m, n) => m.modified - n.modified); }
       const from = Number(q.get('pageToken') || 0), body = { files: list.slice(from, from + G.page).map(shown) };
       if (from + G.page < list.length) body.nextPageToken = String(from + G.page);
@@ -127,7 +131,7 @@ function installDrive(env, o = {}) {
     if (parts[0] !== 'files' || !x || x.trashed) return none;
     if (c.method === 'patch') { G.moves.push({ id: x.id, add: q.get('addParents'), remove: q.get('removeParents'), body: c.payload }); x.parents = [q.get('addParents')]; G.changes.push({ id: x.id, drive: '' }); return { code: 200, body: { id: x.id } }; }
     if (c.method !== 'get') throw new Error('the fake Drive only knows reading and moving: ' + c.method + ' ' + c.url);
-    if (parts.length === 2 && q.get('alt') === 'media') return { code: 200, bytes: bytes(x) };
+    if (parts.length === 2 && q.get('alt') === 'media') { const part = /bytes=(\d+)-(\d+)/.exec((c.headers || {}).Range || ''); return part ? { code: 206, bytes: bytes(x).subarray(Number(part[1]), Number(part[2]) + 1) } : { code: 200, bytes: bytes(x) }; }
     if (parts.length === 2) return { code: 200, body: shown(x) };
     if (parts[2] === 'export') return /spreadsheetml/.test(q.get('mimeType')) ? { code: 200, bytes: xlsx(env.gs[x.id].tabs) } : /presentationml/.test(q.get('mimeType')) ? { code: 200, bytes: x.bytes } : { code: 200, body: plain(x) };
     if (parts[2] === 'revisions' && parts[3]) { const p = (x.past || []).find(y => y.id === parts[3]); return p ? { code: 200, bytes: bytes(p) } : none; }

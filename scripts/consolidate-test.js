@@ -181,9 +181,8 @@ function cEnv(opts = {}) {
   const prev = env.route, sheets = installSheets(env), gmail = installGmail(env);
   env.route = (c) => sheets(c) || gmail(c) || prev(c);
   env.makeLedger(opts.rows, opts.head);
-  const U = env.ctx.Utilities, oldBlob = U.newBlob;
+  const U = env.ctx.Utilities;
   U.base64DecodeWebSafe = (x) => Array.from(Buffer.from(String(x).replace(/-/g, '+').replace(/_/g, '/'), 'base64')).map(b => (b > 127 ? b - 256 : b));
-  U.newBlob = (x) => { const b = oldBlob(Array.isArray(x) ? '' : x), buf = Array.isArray(x) ? Buffer.from(x.map(v => (v + 256) % 256)) : null; if (buf) { b.getBytes = () => x; } b.getDataAsString = () => (buf ? buf.toString('utf8') : String(x)); return b; };
   env.model = []; env.gemMs = 0; env.pdfText = 'PDF text.';
   // Dec 24, 2026: the second look ("is this the same thing as one of his tasks?", nwcSame_) is a call of its own. It is kept in env.sameCalls,
   // not in env.gemCalls, and answers what env.same(prompt) returns: [{ item, ids, sure }]. Without it, nothing is the same.
