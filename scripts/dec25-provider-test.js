@@ -289,9 +289,13 @@ test('it is written once a day, again in the hours before a session, and again w
   assert.match(env.fsVal('brief_answers').entries[0].result, /written again/);
   env.advance(28 * 3600000); env.go(); assert.equal(env.asked.length, 3, 'the session is a few hours away');
 });
-test('a version he changed is never written over, and a new session starts a new one above', () => {
-  const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env); env.go();
+test('a version he changed stays on top until he asks for a new one; then his stays below it', () => {
+  const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env); env.run('setupHandoff'); env.go();
   const d = env.draft(); d.children.splice(3, 0, { text: 'My own line, typed by hand', heading: 'NORMAL', attrs: {}, doc: d });
+  env.advance(28 * 3600000); env.go(); env.go();
+  assert.equal(env.asked.length, 1, 'hours before the session it is not written again by itself');
+  assert.ok(env.text().split('\n').slice(0, 5).includes('My own line, typed by hand') && !/Kept: /.test(env.text()));
+  assert.match(env.fsVal('brief_today').lines.find(x => /^provider:/.test(x.id)).t, /, with your changes$/);
   env.props.NWP_ASKED = '1'; env.go();
   let t = env.text();
   assert.ok(t.indexOf('Kept: the version you changed') > t.indexOf('Draft, as of') && t.includes('My own line, typed by hand'), t);

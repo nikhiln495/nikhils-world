@@ -17,7 +17,8 @@
 //     says only the date and time, first, and asks him to add them if he wants them there.
 //   - What the rolling handoff says for the last session is read too (medicine, history, what was decided, what was open): only as how it was then. A line
 //     about now needs a note of this time.
-//   - A version he edited is never written over: the new one goes on top and his stays under it. The same at a new session.
+//   - A version he edited is never written over and stays the one on top, so his is what "Put it in the handoff" copies. A new one goes above it only when he
+//     asks ("Write it again") or after the session.
 // Settings: the row "provider:set" of the State tab in the private log sheet, as JSON: { people: [{ name, find, handoff? }], since?, may?, doc?, model? }. find: a word
 // that is in the name of the calendar event and of the saved transcript; handoff: the id of the rolling handoff Doc; since: the start of the first period; may: things about other people he said can be in it, in words; model: a Gemini model for this text.
 // Without that row nothing runs. No names and no ids in this file: the repo is public.
@@ -391,6 +392,11 @@ function nwpWrite_(set, ses, parts, now) {
   var full = DocumentApp.openById(set.doc).getBody().getText(), cut = full.search(/(?:^|\n)Kept: /);
   set.kept = cut < 0 ? 0 : full.length - cut; set.sig = sig(cut < 0 ? full : full.slice(0, cut)); set.period = ses.period; set.at = now.getTime();
 }
+// True when he typed in the version on top.
+function nwpEdited_(set) {
+  if (!set.doc || !set.sig) return false;
+  try { var t = DocumentApp.openById(set.doc).getBody().getText(); return !!t.trim() && nwcHash_(nwcNorm_(t.slice(0, Math.max(0, t.length - (set.kept || 0)))), 24) !== set.sig; } catch (e) { return false; }
+}
 function nwpDue_(set, ses, now) {
   var last = Number(set.at) || 0, ago = now.getTime() - last, soon = ses.next ? ses.next.at - now.getTime() : Infinity, today = nwcDay_(now);
   if (nwiProp_('NWP_ASKED')) return true;
@@ -403,8 +409,9 @@ function nwpRun_() {
   if (!nwcIsLive_()) return;
   var set = nwpSet_(); if (!set) return;
   var now = new Date(), ses = nwpSessions_(set, now);
-  var known = function () { nwcPut_('NWP_NEXT', JSON.stringify({ next: ses.next, doc: set.doc || '', at: Number(set.at) || 0, handoff: !!set.people[0].handoff })); }; known();
+  var known = function () { nwcPut_('NWP_NEXT', JSON.stringify({ next: ses.next, doc: set.doc || '', at: Number(set.at) || 0, mine: Number(set.mine) || 0, handoff: !!set.people[0].handoff })); }; known();
   if (!nwpDue_(set, ses, now)) return;
+  if (!nwiProp_('NWP_ASKED') && set.period === ses.period && nwpEdited_(set)) { if (!set.mine) { set.mine = now.getTime(); nwpKeep_(set); known(); } return; }
   if (NWC_DEADLINE && NWC_DEADLINE - Date.now() < NWP_NEED_MS) { NWC.notes.push('the provider update waits for the next run'); return; }
   var notes = nwpNotes_(set, ses, now);
   if (!notes.some(function (x) { return !x.was; })) return; // nothing new to write about
@@ -420,7 +427,7 @@ function nwpRun_() {
   if (!d.now.length && !d.happened.length && !d.harder.length && !d.easier.length) { NWC.notes.push('provider update: nothing in the answer could be checked; tried again next run'); return; }
   nwpOthers_(set, d); set.model = model;
   nwpWrite_(set, ses, nwpText_(set, ses, d, nwpCareTimes_(ses.last), now), now);
-  nwpKeep_(set); nwiPropDrop_('NWP_ASKED');
+  set.mine = 0; nwpKeep_(set); nwiPropDrop_('NWP_ASKED');
   nwcStateText_('provider:last', JSON.stringify({ period: ses.period, base: base, cur: { at: nwcDay_(now), now: d.now.map(function (x) { return x.t; }), harder: d.harder.map(function (x) { return x.t; }).slice(0, 12), compare: d.compare.map(function (x) { return [x.what, x.now]; }), watch: d.watch.map(function (x) { return [x.t, x.look]; }) } }));
   nwiSetBigJson_('NWP_WAY', d.way ? { t: nwcClip_(d.way.t, 110), step: nwcClip_(d.way.step, 110), worked: nwcClip_(d.way.worked, 140), at: now.getTime(), id: 'way:' + nwcHash_(nwcNorm_(d.way.t), 8) } : null);
   known();
@@ -433,7 +440,7 @@ function nwpBrief_(now) {
   var out = [], w = nwiBigJson_('NWP_WAY', null), no = nwiBigJson_('NWP_WAY_NO', []);
   if (w && w.t && now.getTime() - w.at < 3 * 86400000 && no.indexOf(w.id) < 0 && !nwcWorkText_([w.t, w.step, w.worked].join('\n'))) out.push({ rank: 1.5, key: '0', line: { k: 'Most in the way', id: w.id, t: nwcHandoffClean_(w.t), first: nwcHandoffClean_(w.step), helped: nwcHandoffClean_(w.worked), taps: ['not'] } });
   var p = nwcGetJson_('NWP_NEXT', {}), n = p.next;
-  if (p.doc && n && n.at > now.getTime() && n.at - now.getTime() < 48 * 3600000) out.push({ rank: 3.5, key: '0', line: { k: 'Read', id: 'provider:' + nwcDay_(new Date(n.at)), when: nwcHandoffLabel_(nwcDay_(new Date(n.at))) + ', ' + nwcHandoffClock_(nwiFmt_(new Date(n.at), 'HH:mm')), t: 'your update for ' + n.name + (p.at ? ', written ' + nwpStamp_(p.at) : ''), url: 'https://docs.google.com/document/d/' + p.doc + '/edit', taps: (p.handoff ? ['put'] : []).concat(['again']) } });
+  if (p.doc && n && n.at > now.getTime() && n.at - now.getTime() < 48 * 3600000) out.push({ rank: 3.5, key: '0', line: { k: 'Read', id: 'provider:' + nwcDay_(new Date(n.at)), when: nwcHandoffLabel_(nwcDay_(new Date(n.at))) + ', ' + nwcHandoffClock_(nwiFmt_(new Date(n.at), 'HH:mm')), t: 'your update for ' + n.name + (p.at ? ', written ' + nwpStamp_(p.at) : '') + (p.mine ? ', with your changes' : ''), url: 'https://docs.google.com/document/d/' + p.doc + '/edit', taps: (p.handoff ? ['put'] : []).concat(['again']) } });
   return out;
 }
 // "Not this", "Put it in the handoff", "Write it again".

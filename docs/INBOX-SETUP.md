@@ -1386,7 +1386,7 @@ the rolling handoff for that session (his medicines with dose and plan, his hist
 | what others told him about themselves or each other | stays out, also as the reason for a feeling of his; a second look at every line takes out what slipped through and says how many. What he said may be in it goes in `may` in the settings. In memos nobody is told apart, so only what is clearly his is used |
 | work, `private:` lines, what he can't talk about | never read into it; work is only counted |
 | words about dying or hurting himself | in no list, Doc or model. The draft starts with the date and time and asks him to add them if he wants. When they were said in the last session, it asks to come back to them, also on a better day. A part of the handoff with such words is not read |
-| his own changes | a version he edited, and the last version of an earlier session, stay in the Doc under "Kept: …" |
+| his own changes | a version he edited stays the one on top, and "Put it in the handoff" copies it. A new one goes above it when he taps "Write it again" or after the session; his stays in the Doc under "Kept: …" |
 
 Nobody else can open the draft and nothing is sent. In the two days before a session the brief has a line for it with "Open", "Put it in the handoff" (copies the newest
 version on top of the rolling handoff he shares, only on that tap) and "Write it again". The same check gives the brief its line "Most in the way": the one open thing that
