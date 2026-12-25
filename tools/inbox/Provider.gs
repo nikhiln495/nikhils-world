@@ -176,7 +176,7 @@ function nwpNotes_(set, ses, now) {
     var key = nwcNorm_(text).slice(0, 200); if (!key || seen[key]) return; seen[key] = 1;
     out.push({ at: at, src: src, kind: kind, hard: !!hard, good: !!good, text: text });
   };
-  NWP = { work: 0, care: 0, done: [], open: [], memosCut: false };
+  NWP = { work: 0, care: 0, careLast: false, done: [], open: [], memosCut: false };
   nwpApp_(from, now, put); nwpLedger_(set, from, now, put);
   var size = out.reduce(function (n, x) { return n + x.text.length + 40; }, 0);
   nwpMemos_(from, now, put, Math.max(20000, NWP_ROOM - size));
@@ -184,6 +184,7 @@ function nwpNotes_(set, ses, now) {
   // The last session, for what was agreed. Both speak in it.
   if (ses.file) try {
     var said = nwdLines_(nwdText_(nwdExport_(ses.file, 'text/plain'))).map(function (l) { return l.t; }).join('\n');
+    NWP.careLast = nwiCare_(said) === 'now';
     nwcPieces_(nwpWords_(said, 1e6).slice(0, 30000), 1200).forEach(function (p) { out.push({ at: ses.last, src: 'the last session', kind: 'both speak', text: p }); });
   } catch (e) { NWC.notes.push('provider update: the last session\'s transcript could not be read'); }
   out.forEach(function (x, i) { x.n = i + 1; });
@@ -216,7 +217,7 @@ function nwpSystem_(set) {
     'In recordings the speakers are not told apart (S1, S2, S?) and the words come from a machine. Use only what is clearly his: his own feelings, body, medicine, plans and actions. When it could be someone else\'s, leave it out. What other people told him about themselves or about each other stays out, also when he repeats it, and also as the reason for a feeling of his: then write only his feeling, without the person and the reason.',
     'now: how he is at the end of this time, 1 to 3 lines, with what is still hard in it. compare: 4 to 8 things that matter to them (mood, starting things, being with people, worry, body, sleep, plans, a person or a place), each with how it was at the last session ("before": from the notes marked "the last session" or the update for it, never from a later note) and what the later notes say now; write "nothing in my notes since" when that is so. happened: the main events, in order, with day and time.',
     'easier: what got easier or better. harder: everything that is still hard, or got harder, also when it was only one line, also on a good day. A thought of giving up, of not wanting plans or of being a burden is always there, with its day and time. behind: what he says is behind the change, and separately what else changed in the same days (medicine, place, people, sleep), without choosing one. body: medicine with each dose he names, side effects, sleep, energy, pain, food: what he said and when, and what he did not write down (for example if he took a dose).',
-    'watch: what to wait and watch for, 3 to 7 lines: whether a change lasts, a drop he expects or had before, a medicine that is new (then also sleep and energy in both directions, less and more than usual), a thing that comes up soon. "look" is what one would see, and by when. Start from the last list of things to watch and say what came of each. agreed: what was agreed in the last session and whether the notes show it was done. well: 3 to 10 things that went well, joys and wins in his words.',
+    'watch: what to wait and watch for, 3 to 7 lines: whether a change lasts, a drop he expects or had before, a medicine that is new (then also sleep and energy in both directions, less and more than usual), a thing that comes up soon. "look" is what one would see, and by when. When there is a list from the update for the last session, start from it and say what came of each; when there is none, say nothing about that. agreed: what was agreed in the last session and whether the notes show it was done. well: 3 to 10 things that went well, joys and wins in his words.',
     'ask: questions and topics for each person by name, from what he asked himself, from what is not resolved, and from what they need to decide. Not a treatment idea of your own.',
     'way: the one open thing that takes the most room in his mind right now, only when the notes show it on two days or he says so himself: "t" names it in under 12 words, "step" is the smallest next step in under 14 words that starts with a verb, "worked" is what helped with something like it before, from the notes, or an empty text. Leave "way" out when nothing stands out, and never for something about his body, medicine or another person\'s private matter.',
     nwpMay_(set).trim(),
@@ -290,7 +291,8 @@ function nwpText_(set, ses, d, first, now) {
   P.push(['h1', next && next.main ? 'Session on ' + day(next.at) : 'Since our session on ' + day(ses.last)]);
   P.push(['p', 'Draft, as of ' + day(now.getTime()) + ', ' + nwcHandoffClock_(nwiFmt_(now, 'HH:mm')) + '. Everything since ' + nwpStamp_(ses.last) + '.']);
   h('How I am now');
-  if (first.length) P.push(['p', 'Please start with this. On ' + first.map(nwpStamp_).join(', and on ') + ' I said something about not wanting to go on. My words are not copied here. [Add them if you want ' + main + ' to have them, or say it in the session.]']);
+  if (first.length) P.push(['p', 'Please start with this. On ' + first.map(nwpStamp_).join(', and on ') + ' I said something that touched on not wanting to live. My words are not copied here. [Add them if you want ' + main + ' to have them, or say it in the session.]']);
+  if (NWP.careLast) P.push(['p', (first.length ? 'Also in' : 'Please start with this. In') + ' our last session, on ' + day(ses.last) + ', I said something that touched on not wanting to live. My words are not copied here.' + (first.length ? '' : ' My notes have nothing about it since.') + ' Please ask me about it, also when I seem better.']);
   li(d.now, null, 'p');
   if (d.compare.length) { h('Before and now'); P.push(['table', [['', 'Before', 'Now']].concat(d.compare.map(function (x) { return [x.what, x.before, x.now]; }))]); }
   if (d.happened.length) { h('What happened'); li(d.happened); }

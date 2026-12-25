@@ -1380,7 +1380,7 @@ list (a session counts when its transcript was saved). It reads what he logged i
 | numbers | predictions and tasks are counted by the script; a prediction counts when it was checked in this time, also an older one |
 | what others told him about themselves or each other | stays out, also as the reason for a feeling of his; a second look at every line takes out what slipped through and says how many. What he said may be in it goes in `may` in the settings. In memos nobody is told apart, so only what is clearly his is used |
 | work, `private:` lines, what he can't talk about | never read into it; work is only counted |
-| words about dying or hurting himself | in no list, Doc or model. The draft starts with the date and time and asks him to add them if he wants |
+| words about dying or hurting himself | in no list, Doc or model. The draft starts with the date and time and asks him to add them if he wants. When they were said in the last session, it asks to come back to them, also on a better day |
 | his own changes | a version he edited, and the last version of an earlier session, stay in the Doc under "Kept: …" |
 
 Nobody else can open the draft and nothing is sent. In the two days before a session the brief has a line for it with "Open", "Put it in the handoff" (copies the newest

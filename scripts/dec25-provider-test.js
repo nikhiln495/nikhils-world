@@ -261,6 +261,16 @@ test('words about hurting himself: the date and time first, never a word of it',
   const t = env.text();
   assert.match(t.split('\n').slice(0, 5).join('\n'), /Please start with this\. On Nov 28, 12:00 PM I said something/);
   assert.ok(!/want to die/.test(t + env.asked[0].user + JSON.stringify(env.rows())), 'the words are nowhere');
+  assert.ok(!/our last session, on/.test(t), 'nothing about a session without such words');
+});
+test('such words in the last session: the draft asks to come back to them, also on a better day; the words stay out', () => {
+  const env = clinic({ now: '2026-12-01T22:30:00Z', memos: '', answer: ANSWER,
+    saved: [{ id: 'T1', name: '2026-11-30 — Session with Dr. Marigold', text: 'Nikhil: there is no strength left in me to keep living\nDr. Marigold: ' + 'the lamp is warm today. '.repeat(40) + 'We agree on one quilt square a day' }] });
+  env.fsPut('practice_joy_2026_12', { month: '2026_12', entries: [{ id: 'k1', at: '2026-12-01T20:00:00.000Z', time: '11:00', what: 'I feel lighter in crowds', who: [], win: true }] });
+  fill(env); env.go();
+  const t = env.text();
+  assert.match(t, /Please start with this\. In our last session, on Mon, Nov 30, I said something that touched on not wanting to live\. My words are not copied here\. My notes have nothing about it since\. Please ask me about it, also when I seem better\./);
+  assert.ok(!/strength left in me/.test(t + env.asked[0].user) && /one quilt square a day/.test(env.asked[0].user), 'the rest of the session is read');
 });
 test('the brief: the draft two days before a session with its buttons, and the one thing most in the way until he says it is not', () => {
   const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env); env.run('setupHandoff'); env.go(); env.go();
