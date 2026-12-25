@@ -438,7 +438,7 @@ and attribution corrections do not create those rules on their own.
 | `CONSOLIDATE_BUDGET_MINUTES` | `45` | minutes of consolidator run time a day before runs are skipped |
 | `CONSOLIDATE_REPLAY_BATCH` | `40` | older dry-run rows filed a run after the dry run is switched off (oldest first) |
 | `CONSOLIDATE_BD_WAIT_BEFORE` | unset | optional `YYYY-MM-DD`: Brain Dump lines of days before it wait, unseen, and are read in the first run after it is cleared |
-| `CONSOLIDATE_WORK_DOMAINS` | `alaska.edu` | mail from these sender domains counts as work (never to Firestore) |
+| `CONSOLIDATE_WORK_DOMAINS` | `alaska.edu` | mail from these sender domains counts as work (never to Firestore); a row made from it gets a `Work` Domain when nobody named one, so its name stays out of the brief and the handoff Doc |
 | `CONSOLIDATE_OWN_ADDRESSES` | unset | his other email addresses, comma-separated (his UAF address, which bcc's his sent mail here). Mail from one of them is his own words once Gmail confirms the sender's domain (`dmarc=pass`); the Calendar rules stay with this account only |
 | `CONSOLIDATE_LEDGER_ID` | original Ledger verified by its ID hash | Set privately to the existing spreadsheet ID before upgrading, especially if its name changed. |
 | `CONSOLIDATE_PASTES_DOC_ID` | not set | a fallback id for the Pastes doc (it is found by its name, "Brain Dump Pastes <Mon yyyy>") |

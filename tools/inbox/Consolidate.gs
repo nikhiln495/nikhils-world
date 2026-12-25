@@ -57,7 +57,7 @@ var NWC_WRITE_COLS = ['Parent_Task', 'Step_Num', 'Step_Action', 'First_Physical_
 // Dec 22, 2026 (his decision): AI_Queue is written only on a row added for a request to an AI (nwcTask_, item.ai; the row carries
 // __ai: true), with the value his own rows use for that AI (nwcAiValue_). Never in a cell of a row that is there (nwcSetCells_).
 // Work words: a source that has one is work. Work never goes to Firestore (appdata is publicly readable).
-var NWC_WORK_RE = /\b(VINE|ASMP|STARR|RTI|IRB)\b|\bstudy data\b|\bparticipants?\b|\bstudents?\b|\bteachers?\b|\bmentors?\b|\bmentees?\b|\bconsent forms?\b/i;
+var NWC_WORK_RE = /\b(VINE|ASMP|STARR|RTI|IRB|MSMP|Edthena|Teachstone)\b|\bcaseloads?\b|\bstudy data\b|\bparticipants?\b|\bstudents?\b|\bteachers?\b|\bmentors?\b|\bmentees?\b|\bconsent forms?\b/i;
 // "union" is the labor union; these are other kinds of union. Since Nov 30, 2026 those words are taken out first and the rest is checked,
 // so "credit union" or "Union Station" in a mail no longer turns the rule off for the whole mail.
 var NWC_UNION_RE = /\bunion\b/i, NWC_UNION_NOT = /\b(western|european|soviet|credit|student) union\b|\bunion (station|square|county|city|army)\b/gi;
@@ -1074,6 +1074,8 @@ function nwcItemId_(u, it) { return u.idBase + ':' + it.kind + ':' + nwcHash_(nw
 function nwcFsItemId_(prefix, seed) { return prefix + 'c' + nwcHash_(seed, 10); }
 // Checked again before every write to Nikhil's World (Firestore is publicly readable): the source's own work flag (set from the whole
 // source: the full email, the whole Drive file, the whole Brain Dump paragraph or paste), the model's flag, and the words themselves.
+// The Domain of a work thing when none was named, so its row is known as work (its name stays out of the brief in the app and the handoff Doc).
+function nwcWorkPlace_(st) { return st.domains.filter(function (d) { return /^work$/i.test(d); })[0] || st.domains.filter(function (d) { return /^work\b/i.test(d); })[0] || 'Work'; }
 function nwcIsWork_(u, it) {
   return !!(u.work || it.is_work || nwcWorkText_([it.quote, it.what, it.prediction, it.outcome, it.summary, it.wentBetter, it.label].concat(it.who || [], it.tags || []).join('\n')));
 }
@@ -2687,7 +2689,7 @@ function nwcTask_(u, it, live) {
   if (already) return { status: 'ignored', went: 'already filed', note: 'this task is already in the Ledger' };
   var st = nwcLedgerStyle_(L), bucket = nwcBucketList_(L), notes = [];
   var pri = st.priorities.filter(function (p) { return p.toLowerCase() === it.priority.toLowerCase(); })[0] || '';
-  var dom = st.domains.filter(function (d) { return d.toLowerCase() === it.domain.toLowerCase(); })[0] || '';
+  var dom = st.domains.filter(function (d) { return d.toLowerCase() === it.domain.toLowerCase(); })[0] || (nwcIsWork_(u, it) ? nwcWorkPlace_(st) : '');
   var deadline = '';
   if (/^\d{4}-\d{2}-\d{2}$/.test(it.deadline) && it.deadline_quote && nwcNorm_(u.text).indexOf(nwcNorm_(it.deadline_quote)) >= 0) deadline = it.deadline;
   if (suggestion) pri = dom = deadline = '';
@@ -3098,7 +3100,7 @@ function nwcDoneNew_(L, u, it, live, o) {
   u.jobs = u.jobs || {};
   var jk = nwcNorm_(job), mine = u.jobs[jk] || '', name = mine || nwcFreeName_(L, job, o.when.at), st = nwcLedgerStyle_(L), log = nwcBucketList_(L).done;
   var n = mine ? nwcLastStepNum_({ all: L.rows.filter(function (r) { return nwcNorm_(r.Parent_Task) === nwcNorm_(name); }) }) : 0;
-  var dom = st.domains.filter(function (d) { return d.toLowerCase() === String(it.domain || '').toLowerCase(); })[0] || '', mins = (it.steps[0] || {}).minutes;
+  var dom = st.domains.filter(function (d) { return d.toLowerCase() === String(it.domain || '').toLowerCase(); })[0] || (nwcIsWork_(u, it) ? nwcWorkPlace_(st) : ''), mins = (it.steps[0] || {}).minutes;
   var row = { Parent_Task: name, Step_Num: nwcStepValue_(st, n + 1), Step_Action: what, Domain: dom, Bucket: log, Done: true, Completed_At: o.when.stamp,
     Hands_On_Mins: mins && new RegExp('(^|[^\\d.])' + mins + '\\s*(?:-\\s*)?m(?:in|\\b)', 'i').test(u.text) ? (st.minsWord ? mins + ' mins' : mins) : '', Comments: nwcDoneLine_(u, it, o.conf, o.when.guess) };
   var res = nwcDoneRow_(L, u, it, live, row, { words: it.quote, at: o.when.stamp, never: true });
