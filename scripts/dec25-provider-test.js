@@ -200,6 +200,21 @@ test('a second look takes out what is somebody else\'s, counts it, and lets thro
   const bad = clinic({ memos: MEMOS, answer: ANSWER, lookFails: true }); fill(bad); bad.go();
   assert.ok(!bad.set().doc && !Object.values(bad.docs).some(d => /Provider update/.test(d.name)), 'no Doc without the second look');
 });
+test('"before" is how it was at the last session: an earlier version of the same time is not given as that, the one for the last session is', () => {
+  const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env);
+  env.fsPut('dump_captures_2026_11', { month: '2026_11', entries: ENTRIES.dump_captures_2026_11.entries.concat([{ id: 'dx', at: '2026-11-28T18:00:00.000Z', day: '2026-11-28', tag: 'worry:', text: 'the attic will flood tonight', status: 'removed' }]) });
+  env.go(); env.props.NWP_ASKED = '1'; env.go();
+  assert.equal(env.asked.length, 2);
+  assert.ok(env.asked.every(a => /there is none, so "before" comes from the notes of the last session/.test(a.user)), 'nothing of this morning\'s version');
+  assert.ok(!/attic will flood/.test(env.asked[0].user), 'a line he took back is not a note');
+  assert.ok(/never from a later note/.test(env.asked[0].system) && /A thought of giving up/.test(env.asked[0].system));
+  // After the next session, the last version written for it is the "before".
+  env.saved.push({ id: 'T9', name: '2026-11-30 — Session with Dr. Marigold', text: 'Dr. Marigold: one quilt square a day' });
+  env.fsPut('practice_joy_2026_12', { month: '2026_12', entries: [{ id: 'k1', at: '2026-12-01T20:00:00.000Z', time: '11:00', what: 'felt lighter in crowds at the market', who: [], win: true }] });
+  env.advance(2 * 86400000 + 3600000); env.go();
+  const last = env.asked[env.asked.length - 1].user;
+  assert.ok(env.asked.length > 2 && /The last session was on Nov 30/.test(last) && /"compare":\[\["Crowds"/.test(last) && !/there is none/.test(last), last.slice(0, 900));
+});
 test('a prediction from before this time that was checked in it counts and is a note; old ones do not', () => {
   const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env);
   env.fsPut('practice_log_2026_11_20', { date: '2026-11-20', entries: [
