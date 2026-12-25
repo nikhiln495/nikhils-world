@@ -1,0 +1,153 @@
+// Dec 24, 2026 build (NW Inbox), his feedback on the brief: a line says its step and what is new about it; what he writes on a line goes into the
+// Ledger once and follows his edits; what he asks for is changed there; every day's brief is kept; his comments are read like his other words.
+// The app side: scripts/dec24-brief-talk-test.js. Run: NODE_PATH=$(npm root -g) node scripts/dec24-brief-script-test.js
+// Every Google service is mocked (scripts/consolidate-test.js, scripts/inbox-test.js). Invented entries only.
+const assert = require('node:assert/strict');
+const vm = require('vm');
+const { cEnv, item, taskItem } = require('./consolidate-test');
+let passed = 0, failed = 0;
+const quiet = (fn) => { const log = console.log; console.log = () => {}; try { return fn(); } finally { console.log = log; } };
+function test(name, fn) { try { quiet(fn); console.log('  ✓', name); passed++; } catch (e) { console.log('  ✗', name, '→', String(e.stack || e.message).split('\n').slice(0, 9).join(' | ')); failed++; } }
+const inCtx = (env, src) => vm.runInContext(src, env.ctx);
+const LIFE = '5. 🌱 PERSONAL / LIFE', WEEK = '2. 🔥 THIS WEEK', WORK = '1. 💼 WORK', LOG = '7. 🎉 DONE LOG', STALE = '8. 📦 STALE';
+// The fake day is Sun Nov 29, 2026, 1:30 PM in Anchorage.
+const row = (o) => ({ Done: false, Bucket: LIFE, Domain: 'Personal · Home', Step_Num: 'Step 1', Hands_On_Mins: '5 mins', Comments: '', ...o });
+const HEAD = ['Done', 'Auto_Status', 'Bucket', 'Domain', 'Parent_Task', 'Step_Num', 'Step_Action', 'First_Physical_Step', 'Hands_On_Mins', 'Waiting_Time', 'Deadline', 'Priority_Labels', 'Completed_At', 'Status_Flags', 'Recurrence_Or_Dependency', 'Comments', 'My_Notes'];
+const ROWS = [
+  row({ Parent_Task: '🚲 After the bike class', Step_Action: 'Send Pat the list of parts. I said I would', First_Physical_Step: 'Open the list and tap share', Deadline: '2026-11-29 10:00', Bucket: WEEK }),
+  row({ Parent_Task: '🚲 After the bike class', Step_Num: 'Step 2', Step_Action: 'Order the parts Pat picks', Bucket: WEEK }),
+  row({ Parent_Task: 'Fix the lamp', Step_Action: 'Buy a bulb for the hall lamp', First_Physical_Step: 'Read the size on the old bulb', Deadline: '2026-11-29', Comments: 'the shop closes at 6\nFrom Gmail, Nov 29, 9:10 AM: "the bulbs are back, https://example.com/bulb" (consolidator)\nFrom Gmail, Nov 20, 9:10 AM: "the bulbs are gone" (consolidator)' }),
+  row({ Parent_Task: 'Send the counts', Step_Action: 'Send the counts for teacher Jo Example', Bucket: WORK, Domain: 'Work · Reports', Deadline: '2026-11-29 15:00', Comments: 'From Gmail, Nov 29, 9:20 AM: "Jo Example is waiting" (consolidator)' }),
+];
+function world(o = {}) {
+  const env = cEnv({ rows: o.rows || ROWS, head: HEAD, props: { CONSOLIDATE_SUGGESTIONS: 'true', ...(o.props || {}) } });
+  env.bucketList = ['1. 🎯 TODAY SPARK (Max 3)', WORK, WEEK, LIFE, LOG, STALE];
+  env.setup(); env.setBd([{ h: 'Sunday, Nov 29, 2026' }]);
+  env.ctx.setupHandoff();
+  env.go();
+  return env;
+}
+const L = (env) => env.ledgerObjs(), appOf = (env, id) => env.fsVal(id) || null;
+const lines = (env) => appOf(env, 'brief_today').lines, lineOf = (env, t) => lines(env).find(l => l.t.includes(t));
+const KEY = 'brief_talk_2026_11';
+const talk = (env) => (appOf(env, KEY) || { entries: [] }).entries;
+const put = (env, id, v) => env.fsPut(id, v);
+let n = 0;
+const me = (env, t, text, o = {}) => { const l = typeof t === 'string' ? lineOf(env, t) : t; return { id: 'bt_' + (++n), at: '2026-11-29T22:40:00.000Z', happenedAt: '2026-11-29T22:40:00.000Z', day: '2026-11-29', item: l.id, who: 'me', text, t: l.t, row: l.row, u: 1000 + n, device: 'Test', ...o }; };
+const claude = (to, text, changes, o = {}) => ({ id: 'bt_' + (++n), at: '2026-11-29T22:41:00.000Z', day: to.day, item: to.item, who: 'claude', to: to.id, text, changes, u: 1000 + n, device: 'Test', ...o });
+const say = (env, entries) => put(env, KEY, { month: '2026_11', entries: talk(env).filter(e => !entries.some(x => x.id === e.id)).concat(entries) });
+const later = (env, ms = 600000) => { env.advance(ms); env.go(); };
+const GO = '2026-11-29T22:41:30.000Z';
+
+test('a line says what the step is, and what is new about it since yesterday; the Doc says the step too', () => {
+  const env = world(), bike = lineOf(env, 'After the bike class'), lamp = lineOf(env, 'Fix the lamp');
+  assert.equal(bike.s, 'Send Pat the list of parts. I said I would'); assert.equal(bike.first, 'Open the list and tap share');
+  assert.equal(lamp.up, 'Gmail, Nov 29, 9:10 AM: the bulbs are back, (link in the Ledger)', 'the newest news, with no link');
+  assert.ok(!bike.up && !lines(env).find(l => l.work).up, 'none when there is none, and none for work');
+  const doc = env.docs[env.props.HANDOFF_DOC_ID].children.map(c => c.text).join('\n');
+  assert.match(doc, /- Do, was for 10:00 AM: 🚲 After the bike class: Send Pat the list of parts\. I said I would\. First: Open the list and tap share/);
+});
+test('comments go into the row once, follow his edits, and what he takes out of the sheet stays out', () => {
+  const env = world(), c = me(env, 'After the bike class', 'Pat wants it\nbefore six');
+  say(env, [c]); later(env);
+  const LINE = 'Nov 29, 1:40 PM: Pat wants it / before six';
+  assert.equal(L(env)[0].Comments, LINE); assert.ok(talk(env)[0].led);
+  later(env); assert.equal(L(env)[0].Comments, LINE, 'once');
+  const now = talk(env)[0];
+  say(env, [{ ...now, text: 'Pat wants it before seven', edits: [{ at: 'x', text: c.text, happenedAt: c.happenedAt }], u: 5000 }]); later(env);
+  assert.equal(L(env)[0].Comments, 'Nov 29, 1:40 PM: Pat wants it before seven', 'an edit changes the line that is there');
+  say(env, [{ ...talk(env)[0], deleted: true, u: 6000 }]); later(env);
+  assert.equal(L(env)[0].Comments, '', 'a deleted one is taken out');
+});
+test('what stands around a comment stays as it is; one he removed in the sheet is not put back', () => {
+  const env = world(), c = me(env, 'Fix the lamp', 'the old one hums');
+  say(env, [c]); later(env);
+  const cell = L(env)[2].Comments;
+  assert.ok(cell.startsWith('the shop closes at 6\nFrom Gmail') && cell.endsWith('\nNov 29, 1:40 PM: the old one hums'), cell);
+  const at = env.ledger().findIndex(r => r.includes('Fix the lamp')); env.ledger()[at][HEAD.indexOf('Comments')] = 'only this';
+  later(env); later(env);
+  assert.equal(L(env)[2].Comments, 'only this');
+  say(env, [{ ...talk(env)[0], text: 'the old one hums a lot', edits: [{ text: c.text, happenedAt: c.happenedAt }], u: 7000 }]); later(env);
+  assert.equal(L(env)[2].Comments, 'only this', 'also not when he edits it later');
+});
+test("what he can't say, and private words, go nowhere", () => {
+  const env = world();
+  say(env, [me(env, 'Fix the lamp', "there's something about this i can't talk about"), me(env, 'Fix the lamp', 'private: the lamp was a gift'), me(env, 'After the bike class', 'x', { text: 'my own words', quiet: true })]);
+  const cell = L(env)[2].Comments; later(env); later(env, 3600000);
+  assert.equal(L(env)[2].Comments, cell); assert.equal(L(env)[0].Comments, '');
+  const seen = JSON.stringify(env.gemCalls.map(x => x.body)) + JSON.stringify(env.rows());
+  assert.ok(!/can't talk about|was a gift/.test(seen), 'not to a model and not to the log');
+});
+test('other words for a step, another first step: changed, and the old words are kept', () => {
+  const env = world(), c = me(env, 'After the bike class', 'which list?'), a = claude(c, 'The parts list.', [{ do: 'reword', value: 'Send Pat the parts list from the bike class', asked: false, go: GO }, { do: 'first', value: 'Open the notes', asked: false }, { do: 'step', value: 'Never asked for', asked: false }]);
+  say(env, [c, a]); later(env);
+  let r = L(env)[0];
+  assert.equal(r.Step_Action, 'Send Pat the parts list from the bike class'); assert.equal(r.First_Physical_Step, 'Open the list and tap share', 'only what he said yes to');
+  assert.match(r.Comments, /Nov 29, 1:41 PM: the step was "Send Pat the list of parts\. I said I would"/);
+  assert.equal(talk(env)[1].changes[0].done, 'changed'); assert.ok(!talk(env)[1].changes[1].done && L(env).length === 4);
+  // The line has a new tag now: the same thread still finds its row, by the row and the task's name.
+  assert.notEqual(lineOf(env, 'After the bike class').id, c.item);
+  say(env, [{ ...talk(env)[1], changes: talk(env)[1].changes.map((x, i) => (i === 1 ? { ...x, go: GO } : x)), row: c.row, t: c.t, u: 8000 }, me(env, { id: c.item, t: c.t, row: c.row }, 'sent him a hint')]); later(env);
+  r = L(env)[0];
+  assert.equal(r.First_Physical_Step, 'Open the notes'); assert.match(r.Comments, /the first step was "Open the list and tap share"/); assert.match(r.Comments, /Nov 29, 1:40 PM: sent him a hint/);
+  // The row went away: said, not guessed.
+  const gone = claude(c, 'x', [{ do: 'reword', value: 'Something else', asked: true, go: GO }], { item: 'row:zzzz', row: 3, t: 'Another task' });
+  say(env, [gone]); later(env);
+  assert.equal(talk(env).find(e => e.id === gone.id).changes[0].done, 'that step is not in the Ledger any more'); assert.ok(!L(env).some(x => x.Step_Action === 'Something else'));
+});
+test('one more step, and a new task', () => {
+  const env = world(), c = me(env, 'After the bike class', 'also ask about the bell, and I need new gloves'), a = claude(c, 'Noted.', [{ do: 'step', value: 'Ask Pat about the bell', asked: true, go: GO }, { do: 'task', value: 'Buy new bike gloves', asked: true, go: GO }]);
+  say(env, [c, a]); later(env);
+  const step = L(env).find(r => r.Step_Action === 'Ask Pat about the bell'), task = L(env).find(r => r.Parent_Task === 'Buy new bike gloves');
+  assert.deepEqual([step.Parent_Task, step.Step_Num, step.Bucket, step.Domain], ['🚲 After the bike class', 'Step 3', WEEK, 'Personal · Home']);
+  assert.ok(task && !task.Done); assert.match(task.Comments, /^From the brief, Nov 29, 1:41 PM/);
+  const done = talk(env)[1].changes.map(x => x.done); assert.match(done[0], /^added, row \d+$/); assert.equal(done[1], 'added');
+  const count = L(env).length; say(env, [{ ...talk(env)[1], changes: talk(env)[1].changes.map(({ done, ...x }) => x), u: 9000 }]); later(env);
+  assert.equal(L(env).length, count, 'a run that stopped halfway adds nothing twice');
+  assert.ok(env.rows().some(r => r.Item_Id === 'talk:' + a.id + ':1' && r.Status === 'filed'), 'the new task is in the log, so it can be corrected');
+});
+test('a comment on something that was marked done goes to its row', () => {
+  const env = world(), id = lineOf(env, 'Fix the lamp').id;
+  env.advance(600000); put(env, 'brief_answers', { entries: [{ id: 'ba1', at: '2026-11-29T22:39:00.000Z', item: id, answer: 'yes', u: 1 }] }); env.go();
+  const mark = appOf(env, 'brief_today').marked.find(m => /lamp/.test(m.t));
+  say(env, [me(env, { id: mark.id, t: mark.t }, 'took two tries'), me(env, { id, t: 'Fix the lamp', row: 4 }, 'and a ladder')]); later(env);
+  const r = L(env).find(x => x.Parent_Task === 'Fix the lamp');
+  assert.equal(r.Done, true); assert.match(r.Comments, /took two tries/); assert.match(r.Comments, /and a ladder/);
+});
+test('every day is kept with everything that was on it, with no work names, and written only when something changed', () => {
+  const env = world(), id = lineOf(env, 'Fix the lamp').id, days = () => (appOf(env, 'brief_days_2026_11') || { entries: [] }).entries;
+  assert.equal(days().length, 1); assert.equal(days()[0].day, '2026-11-29'); assert.equal(days()[0].lines.length, lines(env).filter(l => !/^(maybe|marked)$/.test(l.id)).length);
+  const u = days()[0].u; later(env, 3600000); assert.equal(days()[0].u, u, 'nothing new, nothing written');
+  put(env, 'brief_answers', { entries: [{ id: 'ba1', at: '2026-11-29T23:39:00.000Z', item: id, answer: 'yes', u: 1 }] }); later(env);
+  assert.ok(!lines(env).some(l => l.id === id), 'done, so it left the brief');
+  assert.ok(days()[0].lines.some(l => l.id === id) && days()[0].marked.some(m => /lamp/.test(m.t)), 'and it is still on that day, with what was marked done');
+  assert.ok(!/Jo Example|counts/.test(JSON.stringify(days())), 'work has no names there');
+  env.advance(86400000); env.go();
+  assert.deepEqual(days().map(d => d.day), ['2026-11-29', '2026-11-30']);
+  assert.ok(!days()[1].marked.some(m => /lamp/.test(m.t)), 'the next day has only its own marks');
+  assert.ok(!env.driveFiles || !JSON.stringify(Object.values(env.driveFiles).map(f => f.name)).includes('brief_days'), 'no backup file for it');
+});
+test('a line of weeks ago can still be answered', () => {
+  const env = world({ rows: [row({ Parent_Task: 'Return the drill', Step_Action: 'Walk it over', Deadline: '2026-11-29 17:00' })] }), id = lineOf(env, 'Return the drill').id;
+  for (let i = 0; i < 5; i++) { env.advance(8 * 86400000); env.go(); }
+  put(env, 'brief_answers', { entries: [{ id: 'ba9', at: '2027-01-08T22:00:00.000Z', item: id, answer: 'time', value: '2027-02-01 10:00', u: 1 }] }); later(env);
+  assert.equal(L(env)[0].Deadline, '2027-02-01 10:00');
+});
+test('his comments are read like his other words: once they are quiet for half an hour, with the answers next to them, and no second update of the same task', () => {
+  const env = world(), c = me(env, 'After the bike class', 'he has it now. we need milk too', { at: '2026-11-29T22:45:00.000Z', happenedAt: '2026-11-29T22:45:00.000Z' }), a = claude(c, 'Then this step is done, and you should buy cheese.', [{ do: 'done', value: '', asked: true, ans: 'ba7' }], { at: '2026-11-29T22:46:00.000Z' });
+  env.say(/he has it now/, [taskItem({ quote: 'we need milk too', title: 'Buy milk', steps: [{ action: 'Buy milk' }] }), taskItem({ quote: 'you should buy cheese', title: 'Buy cheese' }), item({ kind: 'task_update', quote: 'he has it now', summary: 'Pat has the list', match_tasks: ['🚲 After the bike class'] }), item({ kind: 'done', quote: 'he has it now', what: 'Send Pat the list', match_tasks: ['🚲 After the bike class'], confidence: 0.95 })]);
+  env.advance(3600000); // the reader's first run was before this
+  say(env, [{ ...c, at: '2026-11-29T23:30:00.000Z', happenedAt: '2026-11-29T23:30:00.000Z' }, { ...a, at: '2026-11-29T23:31:00.000Z' }]); env.go();
+  const calls = () => env.gemCalls.map(x => x.body.contents[0].parts[0].text).filter(t => /he has it now/.test(t));
+  assert.equal(calls().length, 0, 'the talk may still be going on');
+  later(env, 3600000);
+  assert.equal(calls().length, 1);
+  assert.match(calls()[0], /APP \(the line of his brief he wrote on\): 🚲 After the bike class · brief of 2026-11-29/); assert.match(calls()[0], /APP \(already carried out\): done/);
+  assert.match(calls()[0], /HIS WORDS \(his comment, 2:30 PM\): he has it now/); assert.match(calls()[0], /CLAUDE, not his words \(the answer\): Then this step is done/);
+  const tasks = L(env).map(r => r.Parent_Task);
+  assert.ok(tasks.includes('Buy milk') && !tasks.includes('Buy cheese'), tasks.join());
+  assert.equal((L(env)[0].Comments.match(/he has it now/g) || []).length, 1, 'his words are on the task once'); assert.notEqual(L(env)[0].Done, true, 'the tap does the marking, not the reading');
+  later(env, 3600000); assert.equal(calls().length, 1, 'read once');
+});
+console.log('\n' + passed + ' passed, ' + failed + ' failed');
+process.exitCode = failed ? 1 : 0;

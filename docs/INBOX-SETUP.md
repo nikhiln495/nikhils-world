@@ -1210,3 +1210,17 @@ same readers. A project with no earlier app reading starts a week back.
 | `app:docs` | when each app document last changed, so an unchanged one costs nothing (one list request a run) |
 | `app:all-from` | since when entries are read this way |
 | `app:doc:<id>` | what was read of a document: entries and their hashes |
+
+## Dec 24, 2026: writing on a line of the brief
+
+His feedback: a line had only the task's name and the first physical step, so he couldn't tell what it was about; he wants to write back on any line, at
+any time, and to look at earlier days.
+
+- **A line says its step** (`s`), in the app and in the handoff Doc, and what the consolidator put on that task since yesterday (`up`).
+- **What he writes on a line** (`brief:talk:<month>`) goes into the Ledger row's `Comments` once, as `Dec 24, 9:40 PM: <his words>`. An edit in the app changes that
+  line, a delete takes it out, and a line he removed in the sheet is not put back. This happens right after his taps, at the start of every run.
+- **Changes he asked for in the app** and Claude listed there: other words for the step or its first step (the old words are kept in `Comments`), one more step
+  of the task, a new task (with a row in the log, so `Correct_To` works on it). Done, a new time and dropping are taps, as before.
+- **His comments are read like his other words** (once quiet for 30 minutes), without a second update of the same task.
+- **Each day's brief is kept** in `brief:days:<month>`: everything that was on it, and what was marked done that day. Lines of the last 60 days can be answered.
+- What he says he can't talk about, private words and words that call for the card stay where he wrote them. Work is never in these documents.

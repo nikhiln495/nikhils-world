@@ -968,16 +968,18 @@ and nothing is written here by the app). `from`: `flow`, `what-now`, `ledger`, `
 (Practice, Today) or `{ type: "quick", id }` (opens that quick panel). One card only; Hide and Done set `card` to null. How
 often Open was tapped is counted on the device only (`__nw_return_opens`) and shown on the System tab.
 
-## The brief (brief:today, brief:answers)
+## The brief (brief:today, brief:answers, brief:talk, brief:days)
 
 Since Dec 24, 2026. The consolidator writes `brief:today` (one small doc, made again from the Ledger on every run, so no backup is kept of it);
 the app only reads it. The app writes `brief:answers`; the consolidator carries the answers out on its next run.
 
 `brief:today` = `{ day, tz, at, u, device, lines, marked, maybe, first? }`
 
-- `lines` (at most 12, the most urgent first): `{ k, id, t, when?, first?, mins?, tip?, see?, old?, url?, row?, work?, taps?, n? }`. `k` is `Do`,
+- `lines` (at most 12, the most urgent first): `{ k, id, t, s?, when?, first?, up?, mins?, tip?, see?, old?, url?, row?, work?, taps?, n? }`. `k` is `Do`,
   `Answer`, `Read`, `Ready to send`, `New rule`, `Probably done?` (`id` `maybe`) or `Marked done since yesterday` (`id` `marked`). `id` is
-  `row:<tag>` for a Ledger row, `drafts:…`, or the log's `Item_Id`. `when` is in words ("3:00 PM", "today", "was for Mon, Dec 21"). `first` is the
+  `row:<tag>` for a Ledger row, `drafts:…`, or the log's `Item_Id`. `when` is in words ("3:00 PM", "today", "was for Mon, Dec 21"). `s` is
+  the step itself, when the name and the first step don't say it already. `up` is the newest thing the consolidator put on the task since
+  yesterday (`Gmail, Dec 24, 9:10 AM: …`). `first` is the
   first physical step, `tip` the suggested answer, `see: 1` says the link or number is only in the Ledger (row `row`), `old` is the days it has
   been there with nothing changed (from 3).
 - `marked`: what was marked done since the start of yesterday, `{ id, t, at: "YYYY-MM-DD HH:mm", n, s?, q?, never?, work?, tag? }`. `n` steps, `s` the
@@ -991,9 +993,29 @@ the app only reads it. The app writes `brief:answers`; the consolidator carries 
 `brief:answers` = `{ entries: [{ id, at, item, answer, value?, u, device, deleted?, applied?, result? }] }`, merged by `id` like the practice
 entries. `item` is a line's `id`, a `marked` or `maybe` id, `first:<id>` (seen) or `run` ("Check everything now"). `answer`: `yes`, `no`, `undo`,
 `drop`, `time` (with `value` `YYYY-MM-DD HH:mm`), `seen` or `now`. The consolidator sets `applied` and `result` (in words). Undo before that sets
-`deleted: true`; after that it is a new answer `undo` for `tap:<answer id>`. Answers carried out more than two weeks ago are taken off.
+`deleted: true`; after that it is a new answer `undo` for `tap:<answer id>`. Answers carried out more than two weeks ago are taken off
+when there are more than 100.
 
-On this device only: `__nw_brief_hidden` (the day he hid it for), `__nw_care` (times he typed such words here, never the words),
+`brief:talk:<YYYY_MM>` = `{ month, entries: [...] }`, merged by `id`: what he writes on a line of the brief, at any time (before or after it is done,
+moved or dropped, on today's brief or an earlier one), and Claude's answers.
+
+- His: `{ id, at, happenedAt, day, item, row?, t, who: "me", text, edits?, quiet?, led?, u, device, deleted?, deletedAt?, restoredAt? }`. `day` is the day of
+  the brief he wrote on, `item` the line's `id` (for something marked done from a tap: the line it was), `t` the task's name then. An edit keeps the old
+  words in `edits: [{ at, text, happenedAt }]`. `quiet: true`: he wrote that he can't say or talk about it, so it is not sent to Claude and not copied.
+- Claude's: `{ id, at, day, item, who: "claude", to, text, changes?, u, device }`. `changes: [{ do, value, asked, ans?, go?, done? }]`: `do` is `done`, `not_done`,
+  `time`, `drop`, `step`, `reword`, `first` or `task`. `asked: true` was what he told it, and is carried out at once; the rest waits for "Do it". `ans` is the
+  id of the tap it became in `brief:answers` (`done`, `not_done`, `time`, `drop`); `go` (a time) says the consolidator should make it.
+- The consolidator (`nwcTalk_`) puts his comment into the row's `Comments` once (`Dec 24, 9:40 PM: <his words>`), changes or removes that line when he edits or
+  deletes the comment, and makes the changes with `go`. `led` (a hash of the line, `kept`, `gone` or `none`) and `done` (in words) are its notes.
+- **Work stays on the device**: a comment on a work line is in `__nw_brief_talk` there, and goes into the Ledger row's `Comments` straight from the app.
+- The facts Claude gets are put together on the device (the Ledger rows of the task, lines he wrote in the last weeks with the same words). The saved
+  `practice:asks` record (`kind: "brief"`) has only what the call cost.
+
+`brief:days:<YYYY_MM>` = `{ month, entries: [{ id, day, at, tz, lines, marked, maybe, u, device }] }`, written by the consolidator: everything that was in a
+day's brief, also what left it, and what was marked done on that day. The app shows it under "Earlier days" with where each line stands now, and the
+same buttons. Lines of the last 60 days can be answered. A device keeps its own copy of the briefs it showed (`__nw_cache:brief-days`, a cache).
+
+On this device only: `__nw_brief_talk`, `__nw_brief_hidden` (the day he hid it for), `__nw_care` (times he typed such words here, never the words),
 `__nw_care_seen`, `__nw_care_small`, `__nw_care_person` (`{ name, phone }`).
 
 ## Feedback for the app (feedback:app)

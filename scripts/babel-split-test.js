@@ -12,13 +12,17 @@ const ok = (cond, label) => { if (cond) { passes++; console.log('  ✓', label);
   const r = await ctx.page.evaluate(() => [...document.querySelectorAll('script[type="text/babel"]')].map(s => {
     const src = s.textContent;
     const out = Babel.transform(src, { presets: ['env', 'react'], compact: true }).code;
-    return { len: src.length, second: src.startsWith('\nconst { useState, useEffect, useRef, useMemo, useCallback } = React;') && /BUILD v3 · PART 4/.test(src), excluded: /var _excluded\d*=/.test(out) };
+    return { len: src.length, second: src.startsWith('\nconst { useState, useEffect, useRef, useMemo, useCallback } = React;') && /BUILD v3 · PART 4/.test(src), excluded: /var _excluded\d*=/.test(out), names: out.match(/\b_excluded\d*=\[[^\]]*\]/g) || [] };
   }));
   ok(r.length >= 9, `the page has ${r.length} Babel scripts`);
   ok(r.every(x => x.len < 500000), 'every Babel script is under 500,000 characters → ' + r.map(x => x.len).join(', '));
   const second = r.filter(x => x.second);
   ok(second.length === 1, 'the second Practice part is found');
   ok(second.length === 1 && !second[0].excluded, 'the second Practice part has no object-rest pattern (no _excluded)');
+  // Every script shares those global names, so only one script may have the pattern at all (Dec 24, 2026: one in the brief's script, which comes
+  // later, made Undo of a delete keep `deleted: true` again).
+  const withIt = r.map((x, i) => [i + 1, x.names]).filter(x => x[1].length);
+  ok(withIt.length <= 1, 'at most one script has an object-rest pattern' + (withIt.length > 1 ? ' → ' + withIt.map(x => `script ${x[0]}: ${x[1].join(' ')}`).join('; ') : ''));
   const errs = ctx.errors.filter(e => !/Failed to load resource|net::ERR/.test(e));
   ok(errs.length === 0, 'no console errors' + (errs.length ? ' → ' + errs.join(' | ').slice(0, 400) : ''));
   await ctx.browser.close();

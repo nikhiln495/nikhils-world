@@ -69,6 +69,9 @@ module.exports = { DAY, at, docs: {
     revisions: [{ at: at('21:40'), text: 'the blue button hides behind the bar', status: 'planned' }, { at: at('21:50'), status: 'done', answer: 'It sits above the bar now.' }] },
     { id: 'f_2', at: at('21:35'), date: DAY, screen: 'Play', text: 'let me sort the catch list', status: 'planned' },
     { id: 'f_3', at: at('21:36'), date: DAY, screen: 'Play', text: 'the font is tiny', status: 'new', revisions: [{ at: at('21:55'), resolution: 'made the letters bigger' }] }] },
+  ['brief:talk:' + M]: { month: M, entries: [
+    { id: 'bt_1', at: at('20:10'), happenedAt: at('20:05'), day: '2026-11-29', item: 'row:abc', row: 4, who: 'me', t: 'Return the ladder', text: 'Moss Lane wants the ladder back by noon', u: 1, device: 'x', led: 'h1' },
+    { id: 'bt_2', at: at('20:11'), day: '2026-11-29', item: 'row:abc', who: 'claude', to: 'bt_1', text: 'Then carry it over before the soup.', u: 1, device: 'x', changes: [{ do: 'step', value: 'Wipe the ladder first', asked: true, go: at('20:12'), done: 'added, row 9' }] }] },
   'creative-log-v2': [{ date: at('22:00'), happenedAt: at('21:58'), type: 'roulette', category: 'Voice', prompt: 'Speak as a door.', notes: 'I open for cats and for weather' }, { date: at('22:02'), type: 'huh', category: 'huh', prompt: 'Huh.', notes: 'the kettle hums in G' }],
   'creative-log': [{ date: at('22:05'), type: 'huh', category: 'huh', prompt: 'Huh.', notes: 'a gull laughed at my hat' }],
   'creative-catch': [{ id: 'c_1', date: at('22:10'), happenedAt: at('22:09'), kind: 'text', text: 'moss on the north side only' }, { id: 'c_2', date: at('22:20'), kind: 'session', text: 'drums, slow', fileLink: JSON.stringify({ _sessionType: 'Rowan', _oneWordEmotion: 'amber', _assignment: 'hum while walking', _transcriptLink: 'https://example.com/t' }) }],
