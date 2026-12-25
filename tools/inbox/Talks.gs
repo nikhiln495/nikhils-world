@@ -6,12 +6,13 @@
 //   1. Who is who (one model call): which voice is he, who the others are, and whether it was a call. Every answer comes with words that have to stand in the
 //      text. What is not sure about one of the people who treat him is asked once in the brief.
 //   2. His words in it are read like a chat: his lines are his, the lines of the others were said to him. The transcription of the same recording that
-//      comes later (Voice.gs) then gives nothing a second time (nwiConsolidateVoice_).
+//      comes later (Voice.gs) then gives nothing a second time (nwiSortOne_, nwiConsolidateVoice_).
 //   3. A talk with one of the people who treat him is when they last spoke, and so are messages: a WhatsApp chat he exported to Drive, or one he pasted into
 //      the Brain Dump. Their update (Provider.gs) begins with what is new since then.
 // A recording with one voice is a memo and is read as before (Voice.gs, Sort.gs).
 // State rows: talk:queue (file id | since, minutes | tries), talk:log (JSON, the last 120 talks: nwkLog_), talk:met (JSON: the last messages with each of the
 // people who treat him). Names stay in that private log sheet; none are in this file.
+// Script Property TALKS_HERE: the recordings that are read here, for the voice sorter.
 var NWK_NAME_RE = /^(\d{8}T\d{6}Z_watch_[A-Za-z0-9]+)\.transcript\.txt$/, NWK_LINE_RE = /^\[(\d{1,2}):(\d\d):(\d\d)\]\s*(S\d+|Speaker \d+):\s*(.*)$/i;
 var NWK_HIM = 0.85, NWK_WHO = 0.8, NWK_MAYBE = 0.35; // how sure it has to be: that a voice is his, who somebody is, that it is worth a question
 var NWK_ROOM = 7000, NWK_KEEP = 120, NWK_OLD_MS = 7 * 86400000;
@@ -37,7 +38,14 @@ function nwkLog_() {
   if (!NWC.talks) { try { NWC.talks = JSON.parse(nwcStateRead_('talk:log').list.join(',') || '[]'); } catch (e) { NWC.talks = []; } if (!Array.isArray(NWC.talks)) NWC.talks = []; }
   return NWC.talks;
 }
-function nwkLogSave_() { NWC.talks = nwkLog_().slice(-NWK_KEEP); nwcStateText_('talk:log', JSON.stringify(NWC.talks)); }
+function nwkLogSave_() {
+  NWC.talks = nwkLog_().slice(-NWK_KEEP); nwcStateText_('talk:log', JSON.stringify(NWC.talks));
+  // The voice sorter runs apart from the hourly run and has no State: the recordings that are read here are in a property of their own.
+  var here = JSON.stringify(NWC.talks.filter(function (t) { return t.me && t.how !== 'played' && t.st !== 'seen'; }).map(function (t) { return t.g; }).slice(-60));
+  if (here !== JSON.stringify(nwiBigJson_('TALKS_HERE', []))) nwiSetBigJson_('TALKS_HERE', JSON.parse(here));
+}
+// Asked by the voice sorter (nwiSortOne_): is this recording read here? key: the recording's name.
+function nwkHere_(key) { return nwiBigJson_('TALKS_HERE', []).indexOf(nwiSortHash_(key)) >= 0; }
 function nwkKey_(t) { return 'talk:' + nwcHash_(t.b, 10); }
 
 // ── The text ──
@@ -139,12 +147,20 @@ function nwkRead_(t, turns) {
   else if (typeof nwpCareAt_ === 'function') clean.now.forEach(function (g) { nwpCareAt_(+g.at); });
   var f = { id: t.id, name: (t.how === 'call' ? 'Phone call with ' : 'Talk with ') + nwkWith_(t), modifiedTime: new Date(t.end).toISOString(), folder: '', folderId: '', ownedByMe: true, webViewLink: '' };
   var o = { label: 'Recorded talk', labels: true, chat: true, talk: true, desc: 'his own ' + nwkWhat_(t) + ' with ' + nwkWith_(t) + ', recorded by his watch. A machine wrote it down, so a word here and there is wrong. HIS WORDS: what he said. Every other line was said to him by the person named in it' +
-    '. When he tells how his day was, take it like a diary: something he got done or dared although it was hard for him is a win, something he enjoyed is a joy, what drained him, stopped him or takes hours of his day is a challenge, what he is afraid of is a worry. What he did before the talk is done; a plan for later is a task only when he says he will do it, or agrees when the other asks him to. What the other told him about somebody else, and how a talk goes ("okay", "let me ask you"), gives no item' };
+    '. When he tells how his day was, take it like a diary: something he got done or dared although it was hard for him is a win, something he enjoyed is a joy, what drained him, stopped him or takes hours of his day is a challenge, what he is afraid of is a worry. What he did before the talk is done; a plan for later is a task only when he says he will do it, or agrees when the other asks him to. What the other told him about somebody else, what he tells about years ago or about the private life of somebody else, and how a talk goes ("okay", "let me ask you"), gives no item' };
   for (var i = Number(t.k) || 0; i < groups.length; i++) {
     if (NWC.stop || nwcOut_() || !nwcHandleUnit_(nwdUnit_(f, o, groups[i]))) return false;
     t.k = i + 1; nwcFlush_(); nwkLogSave_();
   }
   return true;
+}
+// What he says in a talk and still stays in the private log sheet: words about sex, abuse or a disorder (anybody can read the app's data), and what he tells
+// about years ago, which would be filed as a moment of today. Correct_To files it anyway. Asked by nwcDecide_.
+var NWK_INTIMATE_RE = /\b(?:sex(?:ual\w*|y|ting)?|dating apps?|tinder|bumble|hinge|grindr|hook(?:ed|ing)?[- ]?ups?|naked|nudes?|porn\w*|kinks?|fetish\w*|abus(?:e|ed|er|ers|ive|ing)|assault\w*|raped?|(?:eating |bipolar |personality |dysmorphic )?disorders?|\w*dysmorphi\w*|anorexi\w*|bulimi\w*|addict(?:ed|ion|s)?|hiv|stds?|stis?)\b/i;
+var NWK_LONG_AGO_RE = /\b(?:years ago|back (?:then|in (?:the )?(?:19|20)?\d\ds?)|when i was (?:a (?:kid|child|teen(?:ager)?|boy)|little|young(?:er)?|in (?:school|college|(?:high|middle) school|\d))|for (?:like |about )?(?:[\w'’-]+,? ){0,4}years)\b/i;
+function nwkKeep_(it) {
+  if (NWK_INTIMATE_RE.test(it.quote)) return 'intimate words from a talk: kept in this log only';
+  return /^(?:joy|win|challenge|worry|prediction|went_wrong|rep)$/.test(it.kind) && NWK_LONG_AGO_RE.test(it.quote) ? 'something from years ago, told in a talk: kept in this log only' : '';
 }
 // One waiting recording. { done } or { wait }.
 function nwkOne_(q) {

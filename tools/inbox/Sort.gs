@@ -654,6 +654,11 @@ function nwiSortOne_(key, it, manual, strict) {
     skip = nwiIsWorkMemo_(opening) ? 'work' : nwiSpokenTag_(opening) === 'private' ? 'private' : '';
   }
   if (skip) { note('(not sorted into Nikhil\'s World: ' + skip + ' memo)'); nwiLog_(key, '', '', '', 'sort: not sorted (' + skip + ' memo)'); return { done: true, found: got }; }
+  // Dec 25, 2026: his words in a talk are read from the recorder's own transcript, where the voices are known (Talks.gs), and not from this one too.
+  if (typeof nwkHere_ === 'function' && nwkHere_(key)) {
+    note('(not sorted into Nikhil\'s World: read from the recorder\'s own transcript)'); nwiLog_(key, '', '', '', 'sort: not sorted here: read from the recorder\'s own transcript');
+    return { done: true, found: got };
+  }
   // Dec 22, 2026: the same recording can come twice in different files (by hand and through Recly). The second one is not filed again.
   var whole = text, twin = late.length ? '' : nwiSortTwin_(key, whole);
   if (twin) {

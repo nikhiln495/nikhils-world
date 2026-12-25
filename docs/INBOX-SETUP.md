@@ -1474,7 +1474,8 @@ is read in the next hourly run.
 | who is who | one model call: which voice is his, who the others are, a call or in the same room. Each answer comes with words that have to stand in the text; without them it counts for little. His calendar at that time, the recorder's summary, the people of `provider:set` with their `role`, and the names in his joys help |
 | not sure | when it may have been one of the people who treat him, the brief asks once: "Who was it?" with "It was" and "It was not" |
 | his words | his lines are read as his, the others as said to him: something done although it was hard is a win, what drained him is a challenge, what he agreed to do is a task. The log says "Recorded talk"; entries in the app carry no link to the recording |
-| nothing twice | the transcription that comes later (Voice.gs) still goes into the transcript Doc, and nothing is filed from it a second time. When that one was read first, this one files nothing |
+| nothing twice | the transcription that comes later (Voice.gs) still goes into the transcript Doc, and nothing is filed from it a second time: neither by the voice sorter (it writes "not sorted into Nikhil's World: read from the recorder's own transcript") nor by the hourly run. When that one was read first, this one files nothing |
+| what stays in the log | intimate words (sex, abuse, a disorder) and stories from years ago. Anybody can read the app's data, and an old story would be filed as a moment of today. `Correct_To` files it anyway |
 | when they last spoke | a talk with one of the people who treat him is when they last spoke, and so are WhatsApp messages (an exported chat in Drive, or messages pasted the way WhatsApp copies them). The brief says so for a day ("Heard"), with "Not this" when it was somebody else |
 
 **Without the recorder's transcript** (its allowance was used up, or it wrote nothing) the project's own transcription is asked who was in it, when it is there. Its speakers
@@ -1490,6 +1491,7 @@ words, the app's card is not shown for them.
 | `State` row `talk:queue` | recordings that wait: file id, since when, tries |
 | `State` row `talk:log` | the last 120 talks: when, whose voice is whose, how sure, a call or not |
 | `State` row `talk:met` | the time of the last messages with each of the people who treat him |
+| Script Property `TALKS_HERE` | the recordings that are read here, for the voice sorter, which runs apart |
 
 It takes one short model call for each talk, and one for every few pages of it.
 

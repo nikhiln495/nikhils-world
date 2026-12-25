@@ -715,6 +715,7 @@ function nwdUnit_(f, o, segs) {
   var title = nwcClip_(f.name.split('\n')[0].replace(/\.\w{2,5}$/, ''), 100), mine = segs.filter(function (g) { return g.by === 'me'; }), text = 'File name: ' + title + '\n\n' + segs.map(line).join('\n');
   var u = { label: o.label || 'Drive', from_label: o.label || 'Drive', srcKey: 'drive', srcId: 'drive:' + f.id, idBase: o.idBase || 'drive:' + f.id, link: f.webViewLink || '', folder: f.folder || '', folderId: f.folderId || '', from: '', domain: '', subject: title, head: '',
     desc: o.desc, text: text, when: o.when || new Date(f.modifiedTime), undated: true, own: !!mine.length, saved: nwdHis_(f), work: false, kept: true, logEmpty: false, openLines: [], recap: !!o.recap, hisDone: mine.length > 0, kinds: o.recap ? NWD_RECAP_KINDS : mine.length ? nwdHisKinds_() : NWD_OTHER_KINDS };
+  if (o.talk) u.talk = true; // a talk his watch recorded (Talks.gs)
   if (o.unsure) { u.speakerUncertain = true; u.reviewOnly = true; }
   u.noRecall = !mine.length || !!o.recap || !!o.chat; // the second look for missed dates is for his own notes
   u.paras = segs.filter(function (g) { return g.t && (g.by === 'me' || g.by === 'other'); }).map(function (g) { return { text: g.t, h: (g.h || [])[0] }; });

@@ -1451,7 +1451,7 @@ function nwcDecide_(u, it, mode) {
     if (kind === 'follow_up') return nwcFollowupPlan_(u,it,live,mode);
     if (kind === 'rule') return nwcRule_(u, it, live, mode);
     if (u.reviewOnly && !it.suggested && it.kind !== 'outcome') return { status:'check', went:'', note:'Check whose words and action these are' };
-    var talk = nwcVoiceTalk_(u, it);
+    var talk = nwcVoiceTalk_(u, it) || (u.talk && typeof nwkKeep_ === 'function' ? nwkKeep_(it) : '');
     if (talk) return { status: 'ignored', went: talk, note: 'Correct_To "' + (/^(?:task|event|reminder)$/.test(kind) ? kind : 'my words') + '" files it' };
     var issue = it.suggested && nwcSuggestionGuard_(u,it);
     if (issue) return { status:'check', went:'', note:issue };
@@ -4108,7 +4108,7 @@ function nwcUnitPlan_(v) {
   return { speakerChecked: !!v.paras, mixedChat: !!v.mixedChat, label: v.label, from_label: v.from_label, srcKey: v.srcKey, link: v.link, idBase: v.idBase, from: v.from || '', domain: v.domain || '', folder: v.folder || '', folderId: v.folderId || '',
     work: !!v.work, own: !!v.own, automated: !!v.automated, proven: !!v.proven, chatTurn: !!v.chatTurn, srcId: v.srcId || '', appOrigin: v.appOrigin, voiceOrigin: v.voiceOrigin,
     speaker: v.speaker, speakerUncertain: v.speakerUncertain, otherChat: v.otherChat, reviewOnly: !!v.reviewOnly, pasted: !!v.pasted,
-    threadId: v.threadId, sheetOrigin: v.sheetOrigin, ffOrigin: v.ffOrigin, recap: v.recap || undefined, hisDone: v.hisDone || undefined, chat: v.chat || undefined, saved: v.saved || undefined, dated: v.dated || undefined, mailPart: v.mailPart, said: v.said || undefined, undated: !!v.undated, ticked: !!v.ticked, when: v.when.toISOString(), text: nwcClip_(v.text, 600) };
+    threadId: v.threadId, sheetOrigin: v.sheetOrigin, ffOrigin: v.ffOrigin, recap: v.recap || undefined, talk: v.talk || undefined, hisDone: v.hisDone || undefined, chat: v.chat || undefined, saved: v.saved || undefined, dated: v.dated || undefined, mailPart: v.mailPart, said: v.said || undefined, undated: !!v.undated, ticked: !!v.ticked, when: v.when.toISOString(), text: nwcClip_(v.text, 600) };
 }
 function nwcUnitFromPlan_(p) {
   var u = {}; Object.keys(p).forEach(function (k) { u[k] = p[k]; });
