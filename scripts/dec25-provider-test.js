@@ -341,13 +341,25 @@ test('the brief: the draft two days before a session with its buttons, and the o
   assert.ok(!env.fsVal('brief_today').lines.some(x => /^way:/.test(x.id)));
   assert.equal(env.fsVal('brief_answers').entries[0].result, 'left out');
 });
+test('a visit to somebody else comes first: a line for each, the handoff button only on the one it belongs to, and the draft keeps the name of the main session', () => {
+  const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env); env.calendar.unshift({ id: 'e2', status: 'confirmed', summary: 'Dr. Teal, check-in', start: { dateTime: '2026-11-29T19:00:00-09:00' }, end: { dateTime: '2026-11-29T19:30:00-09:00' } });
+  env.run('setupHandoff'); env.go(); env.go();
+  const up = env.fsVal('brief_today').lines.filter(x => /^provider:/.test(x.id)), v = Number(env.set().at).toString(36);
+  assert.equal(JSON.stringify(up.map(x => [x.id, x.t.replace(/, written.*/, ''), x.taps.join()])), JSON.stringify([[`provider:2026-11-29:${v}:1`, 'your update for Dr. Teal', 'again'], [`provider:2026-11-30:${v}`, 'your update for Dr. Marigold', 'put,again']]));
+  assert.match(env.text(), /^Session on Mon, Nov 30\n/); assert.match(env.asked[0].user, /The next one is with Dr\. Teal/);
+});
 test('"Put it in the handoff" copies the newest version on top of the last session, once, on his tap only', () => {
   const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env);
   env.docs.HANDOFF = { id: 'HANDOFF', name: 'Rolling', children: [] }; const h = env.docs.HANDOFF;
   h.children = [['Update', 'HEADING1'], ['Rolling, newest first', 'NORMAL'], ['Session on November 26, 2026', 'HEADING1'], ['what was there', 'NORMAL']].map(([text, heading]) => ({ text, heading, attrs: {}, doc: h }));
   env.go(); env.go();
   assert.equal(h.children.length, 4, 'nothing without his tap');
-  const tap = (id) => { env.fsPut('brief_answers', { entries: [{ id, at: new Date(env.ctx.Date.now()).toISOString(), item: 'provider:2026-11-30', answer: 'put' }] }); env.go(); return env.fsVal('brief_answers').entries[0].result; };
+  const now = () => 'provider:2026-11-30:' + Number(env.set().at).toString(36);
+  const tap = (id, item) => { env.fsPut('brief_answers', { entries: [{ id, at: new Date(env.ctx.Date.now()).toISOString(), item: item || now(), answer: 'put' }] }); env.go(); return env.fsVal('brief_answers').entries[0].result; };
+  // A line that was about an older version, one that says no version, and one for somebody else copy nothing.
+  const old = now(); env.props.NWP_ASKED = '1'; env.advance(60000); env.go(); assert.notEqual(now(), old);
+  assert.match(tap('a0', old), /^not copied: it was written again after that line/); assert.match(tap('a00', 'provider:2026-11-30'), /^not copied/); assert.match(tap('a01', now() + ':1'), /^not copied: that line was not about a session with Dr\. Marigold/);
+  assert.equal(h.children.length, 4);
   assert.match(tap('a1'), /^in the handoff, on top/);
   const T = h.children.map(c => c.text);
   assert.ok(T[2] === 'Session on Mon, Nov 30' && T.indexOf('Session on November 26, 2026') > 20 && T[T.length - 1] === 'what was there' && h.children.some(c => c.table), T.join('\n'));

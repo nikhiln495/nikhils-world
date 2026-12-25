@@ -1389,9 +1389,11 @@ the rolling handoff for that session (his medicines with dose and plan, his hist
 | words about dying or hurting himself | in no list, Doc or model. The draft starts with the date and time and asks him to add them if he wants. When they were said in the last session, it asks to come back to them, also on a better day. A part of the handoff with such words is not read |
 | his own changes | a version he edited stays the one on top, and "Put it in the handoff" copies it. A new one goes above it when he taps "Write it again" or after the session; his stays in the Doc under "Kept: …" |
 
-Nobody else can open the draft and nothing is sent. In the two days before a session the brief has a line for it with "Open", "Put it in the handoff" (copies the newest
-version on top of the rolling handoff he shares, only on that tap) and "Write it again". The same check gives the brief its line "Most in the way": the one open thing that
-takes the most room, its smallest step, and what helped with something like it before. "Not this" takes it off for good.
+Nobody else can open the draft and nothing is sent. In the two days before a session the brief has a line for it with "Open", "Put it in the handoff" (copies that version
+on top of the rolling handoff he shares, only on that tap) and "Write it again". The handoff belongs to the first person of the settings, so only the line for a session with
+that person has the button; a visit to somebody else gets its own line without it. When the draft was written again after the line he tapped, nothing is copied and the
+answer says so. The same check gives the brief its line "Most in the way": the one open thing that takes the most room, its smallest step, and what helped with something
+like it before. "Not this" takes it off for good.
 
 Settings: one row in the `State` tab of the log sheet. `Key` is `provider:set`, `Value` is JSON (names and ids stay in that private sheet):
 

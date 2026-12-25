@@ -5,7 +5,8 @@
 // Once a day, and again in the hours before a session, one private Doc ("NW Provider update (private draft)") is written with everything since the last
 // session: how he is now, before and now, what happened, what got easier, what is still hard, medicine and sleep as he said it, what to wait and watch
 // for, predictions, tasks, what went well and what to ask each of them. It is a draft: nobody else can open it, and nothing is sent. "Put it in the
-// handoff" in the brief copies it into the rolling handoff of the first person on the list, on his tap only.
+// handoff" in the brief copies it into the rolling handoff of the first person on the list, on his tap only. That button is only on the line for a session
+// with that person, and a tap copies only the version the line was about: when it was written again since, nothing is copied.
 //
 // How it stays honest:
 //   - Gemini gets numbered notes (his entries in the app, his memos, his tasks, the last session) and has to name the notes behind every line. A line without
@@ -34,17 +35,18 @@ function nwpKeep_(set) { nwcStateText_('provider:set', JSON.stringify(set)); }
 
 // ── Sessions ──
 // A saved transcript says that a session was held (a calendar row alone does not); its day is in the file's name. The calendar gives the clock
-// time, and the next session. { last: ms, period, next: { at, name, main } | null, file: the last transcript's id }
+// time, and the next session. { last: ms, period, next: { at, name, who, main } | null, main: the next one with the first person | null, file: the last transcript's id }
 function nwpSessions_(set, now) {
-  var out = { last: nwaMs_(set.since), period: '', next: null, file: '' }, main = set.people[0], list = [], held = '';
+  var out = { last: nwaMs_(set.since), period: '', next: null, main: null, file: '' }, main = set.people[0], list = [], held = '';
   try {
     list = nwcAgendaList_('singleEvents=true&orderBy=startTime&maxResults=250&timeMin=' + encodeURIComponent(new Date(now.getTime() - 14 * 86400000).toISOString()) + '&timeMax=' +
       encodeURIComponent(new Date(now.getTime() + 10 * 86400000).toISOString()), 'summary,status,start,end').items.map(function (e) {
       var who = e && e.status !== 'cancelled' && e.start && e.start.dateTime && set.people.filter(function (p) { return nwcNorm_(e.summary).indexOf(nwcNorm_(p.find)) >= 0; })[0];
-      return who ? { at: Date.parse(e.start.dateTime), end: Date.parse((e.end || {}).dateTime || e.start.dateTime), name: who.name, main: who === main } : null;
+      return who ? { at: Date.parse(e.start.dateTime), end: Date.parse((e.end || {}).dateTime || e.start.dateTime), name: who.name, who: set.people.indexOf(who), main: who === main } : null;
     }).filter(Boolean);
   } catch (e) { NWC.notes.push('provider update: the calendar could not be read'); }
   out.next = list.filter(function (e) { return e.at > now.getTime(); })[0] || null;
+  out.main = list.filter(function (e) { return e.main && e.at > now.getTime(); })[0] || null;
   var folder = nwiProp_('FIREFLIES_FOLDER_ID');
   if (!folder) try { folder = nwiFfFolder_().getId(); } catch (e) { folder = ''; } // the property is optional
   if (folder) try {
@@ -327,8 +329,8 @@ function nwpCounts_(from, now) { // predictions checked in this time, also older
 // The Doc as parts: ['h1' | 'h2' | 'p' | 'li' | 'table', text or rows].
 function nwpText_(set, ses, d, first, now) {
   var main = set.people[0].name, day = function (ms) { return nwcHandoffLabel_(nwcDay_(new Date(ms))); }, P = [], h = function (t) { P.push(['h2', t]); }, li = function (list, f, kind) { list.forEach(function (x) { P.push([kind || 'li', f ? f(x) : x.t]); }); };
-  var next = ses.next, c = nwpCounts_(ses.last, now), checked = c["didn't"] + c.partly + c['came true'], b = c.before, earlier = b["didn't"] + b.partly + b['came true'];
-  P.push(['h1', next && next.main ? 'Session on ' + day(next.at) : 'Since our session on ' + day(ses.last)]);
+  var c = nwpCounts_(ses.last, now), checked = c["didn't"] + c.partly + c['came true'], b = c.before, earlier = b["didn't"] + b.partly + b['came true'];
+  P.push(['h1', ses.main ? 'Session on ' + day(ses.main.at) : 'Since our session on ' + day(ses.last)]);
   P.push(['p', 'Draft, as of ' + day(now.getTime()) + ', ' + nwcHandoffClock_(nwiFmt_(now, 'HH:mm')) + '. Everything since ' + nwpStamp_(ses.last) + '.']);
   h('How I am now');
   if (first.length) P.push(['p', 'Please start with this. On ' + first.map(nwpStamp_).join(', and on ') + ' I said something that touched on not wanting to live. My words are not copied here. [Add them if you want ' + main + ' to have them, or say it in the session.]']);
@@ -409,7 +411,7 @@ function nwpRun_() {
   if (!nwcIsLive_()) return;
   var set = nwpSet_(); if (!set) return;
   var now = new Date(), ses = nwpSessions_(set, now);
-  var known = function () { nwcPut_('NWP_NEXT', JSON.stringify({ next: ses.next, doc: set.doc || '', at: Number(set.at) || 0, mine: Number(set.mine) || 0, handoff: !!set.people[0].handoff })); }; known();
+  var known = function () { nwcPut_('NWP_NEXT', JSON.stringify({ list: [ses.next, ses.main].filter(function (n, i) { return n && (!i || n.at !== ses.next.at || n.who !== ses.next.who); }), doc: set.doc || '', at: Number(set.at) || 0, mine: Number(set.mine) || 0, handoff: !!set.people[0].handoff })); }; known();
   if (!nwpDue_(set, ses, now)) return;
   if (!nwiProp_('NWP_ASKED') && set.period === ses.period && nwpEdited_(set)) { if (!set.mine) { set.mine = now.getTime(); nwpKeep_(set); known(); } return; }
   if (NWC_DEADLINE && NWC_DEADLINE - Date.now() < NWP_NEED_MS) { NWC.notes.push('the provider update waits for the next run'); return; }
@@ -439,26 +441,32 @@ function nwpRun_() {
 function nwpBrief_(now) {
   var out = [], w = nwiBigJson_('NWP_WAY', null), no = nwiBigJson_('NWP_WAY_NO', []);
   if (w && w.t && now.getTime() - w.at < 3 * 86400000 && no.indexOf(w.id) < 0 && !nwcWorkText_([w.t, w.step, w.worked].join('\n'))) out.push({ rank: 1.5, key: '0', line: { k: 'Most in the way', id: w.id, t: nwcHandoffClean_(w.t), first: nwcHandoffClean_(w.step), helped: nwcHandoffClean_(w.worked), taps: ['not'] } });
-  var p = nwcGetJson_('NWP_NEXT', {}), n = p.next;
-  if (p.doc && n && n.at > now.getTime() && n.at - now.getTime() < 48 * 3600000) out.push({ rank: 3.5, key: '0', line: { k: 'Read', id: 'provider:' + nwcDay_(new Date(n.at)), when: nwcHandoffLabel_(nwcDay_(new Date(n.at))) + ', ' + nwcHandoffClock_(nwiFmt_(new Date(n.at), 'HH:mm')), t: 'your update for ' + n.name + (p.at ? ', written ' + nwpStamp_(p.at) : '') + (p.mine ? ', with your changes' : ''), url: 'https://docs.google.com/document/d/' + p.doc + '/edit', taps: (p.handoff ? ['put'] : []).concat(['again']) } });
+  // A line for each session in the next two days. Its id has the day, the version it is about, and the person when it is not the first one.
+  var p = nwcGetJson_('NWP_NEXT', {});
+  if (p.doc) (p.list || []).forEach(function (n) {
+    if (n.at <= now.getTime() || n.at - now.getTime() >= 48 * 3600000) return;
+    out.push({ rank: 3.5, key: '0', line: { k: 'Read', id: 'provider:' + nwcDay_(new Date(n.at)) + ':' + Number(p.at || 0).toString(36) + (n.main ? '' : ':' + n.who), when: nwcHandoffLabel_(nwcDay_(new Date(n.at))) + ', ' + nwcHandoffClock_(nwiFmt_(new Date(n.at), 'HH:mm')), t: 'your update for ' + n.name + (p.at ? ', written ' + nwpStamp_(p.at) : '') + (p.mine ? ', with your changes' : ''), url: 'https://docs.google.com/document/d/' + p.doc + '/edit', taps: (p.handoff && n.main ? ['put'] : []).concat(['again']) } });
+  });
   return out;
 }
 // "Not this", "Put it in the handoff", "Write it again".
 function nwpAnswer_(item, answer) {
   if (item.indexOf('way:') === 0) { if (answer !== 'not') return ''; nwiSetBigJson_('NWP_WAY_NO', nwiBigJson_('NWP_WAY_NO', []).filter(function (x) { return x !== item; }).concat([item]).slice(-40)); return 'left out'; }
   if (answer === 'again') { nwiSet_('NWP_ASKED', '1'); return 'written again with this check'; }
-  return answer === 'put' ? nwpPut_() : '';
+  return answer === 'put' ? nwpPut_(item) : '';
 }
-// Copies the newest version into the rolling handoff of the first person: under its opening lines, above the session that is there on top.
-function nwpPut_() {
-  var set = nwpSet_(), id = set && set.people[0].handoff; if (!id || !set.doc) return 'there is no handoff Doc in the settings';
+// Copies the version his tap was about into the rolling handoff of the first person: under its opening lines, above the session that is there on top.
+function nwpPut_(item) {
+  var set = nwpSet_(), id = set && set.people[0].handoff, m = /^provider:[\d-]+:([0-9a-z]+)(:\d+)?$/.exec(item || ''); if (!id || !set.doc) return 'there is no handoff Doc in the settings';
+  if (m && m[2]) return 'not copied: that line was not about a session with ' + set.people[0].name;
+  if (!m || m[1] !== Number(set.at || 0).toString(36)) return 'not copied: it was written again after that line. Open the new one and tap there';
   var from = DocumentApp.openById(set.doc).getBody(), doc = DocumentApp.openById(id), to = doc.getBody(), n = from.getNumChildren(), at = -1, T = DocumentApp.ElementType, title = '';
   for (var i = 0; i < to.getNumChildren() && at < 0; i++) { var el = to.getChild(i); if (el.getType() === T.PARAGRAPH && el.asParagraph().getHeading() === DocumentApp.ParagraphHeading.HEADING1 && /^Session on /.test(el.asParagraph().getText())) at = i; }
   if (at < 0) return 'the handoff Doc has no "Session on …" heading to go above';
   for (var k = 0; k < n; k++) {
     var c = from.getChild(k), type = c.getType(), text = nwpHead_(c);
     if (k && /^Kept: /.test(text)) break;
-    if (!k) { title = text; if (to.getChild(at).asParagraph().getText() === text) return '"' + text + '" is already in the handoff'; }
+    if (!k) { title = text; if (to.getChild(at).asParagraph().getText() === text) return '"' + text + '" is already in the handoff. Take it out there first if you want this one'; }
     if (type === T.PARAGRAPH) to.insertParagraph(at++, c.asParagraph().copy()); else if (type === T.LIST_ITEM) to.insertListItem(at++, c.asListItem().copy()).setGlyphType(c.asListItem().getGlyphType()); else if (type === T.TABLE) to.insertTable(at++, c.asTable().copy());
   }
   doc.saveAndClose();
