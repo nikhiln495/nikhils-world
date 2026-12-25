@@ -79,6 +79,12 @@ function nwpDays_(from, now) { // 'yyyy_MM_dd', the oldest first, 60 at most
   for (var i = 0; i < 90 && nwcDay_(day) <= nwcDay_(now); i++, day = new Date(day.getTime() + 86400000)) out.push(nwcDay_(day).replace(/-/g, '_'));
   return out.slice(-60);
 }
+// A short note that says he is low, or that it is too much, counts as something hard also without a tag, so it is listed when the text leaves it out.
+var NWP_LOW_RE = new RegExp('\\b(?:' + [
+  'crash(?:ed|ing)?', 'mood (?:is |was )?(?:\\w+ )?(?:down|low|bad|gone|awful)', "(?:feel\\w*|felt|i[\u2019']?m|am|was|so|really|totally) (?:down(?! (?:for|to|with|at|in|by|the)\\b)|low(?! on\\b)|awful|terrible|empty|numb|hopeless|worthless|useless|sad|horrible|miserable|lost|alone|lonely|stuck|anxious|ashamed|triggered|like (?:shit|crap|garbage|a failure))",
+  'overwhelm\\w*', 'exhausted', 'panic\\w*', 'spiral(?:l?ing|l?ed)', 'shut(?:ting)? ?down', 'melt(?:ing)? ?down', '(?:cried|crying)(?! (?:laughing|with (?:joy|laughter))\\b)', 'burn(?:ed|t)? ?out', 'dread\\w*', 'depress(?:ed|ing)', '(?:give|giving|gave) up', '(?:fall|break)ing (?:apart|down)', 'hate myself',
+  "can(?:no|n?[\u2019']?)t (?:cope|breathe|do this|take (?:it|this))", "(?:can|will|i[\u2019']?ll) never(?! forget\\b)"].join('|') + ')\\b', 'i'), NWP_MACHINE_RE = /\b(?:app|site|page|tab|mac|laptop|computer|phone|browser|script|server|car|flight|gmail|chrome)\b[^.!?\n]{0,25}\b(?:crash|shut|down)/i;
+function nwpLow_(t) { return String(t || '').length <= 400 && NWP_LOW_RE.test(t) && !NWP_MACHINE_RE.test(t); }
 var NWP_LOOK_BACK = 30 * 86400000; // a prediction checked in this time can be from before it
 function nwpChecked_(e, day) { var t = e.result ? nwaMs_(e.outcomeAt) || nwiEntryMs_(e, day) : 0; return isFinite(t) ? t : 0; }
 function nwpApp_(from, now, put) {
@@ -102,7 +108,7 @@ function nwpApp_(from, now, put) {
       var tag = String(e.tag || '').toLowerCase();
       if (e.status === 'removed') return;
       if (!sure(e) && e.attribution !== 'mine' || /predict|joy|win|wrong|task|done|feedback|class|geog|stagecraft|email|link/.test(tag) || /^https?:\S+$/.test(String(e.text || '').trim())) return;
-      var worry = /worry/.test(tag), w = nwpWords_(e.text); if (w) put(at(e, e.day || nwaDayOf_(m) + '-01'), worry ? 'app' : 'Brain Dump', worry ? 'worry' : /waking/.test(tag) ? 'waking up' : 'note', worry && !/- ?(?:ADDRESSED|DONE)\s*$/i.test(e.text), false, quote(w));
+      var worry = /worry/.test(tag), w = nwpWords_(e.text); if (w) put(at(e, e.day || nwaDayOf_(m) + '-01'), worry ? 'app' : 'Brain Dump', worry ? 'worry' : /waking/.test(tag) ? 'waking up' : 'note', worry ? !/- ?(?:ADDRESSED|DONE)\s*$/i.test(e.text) : nwpLow_(w), false, quote(w));
     });
   });
   var forecast = function (e, day, when) {
@@ -128,7 +134,7 @@ function nwpApp_(from, now, put) {
       var key = name + ':' + d, v = nwcFsGet_(key); if (!v) return;
       NWA_READ[name + ':<day>'](key, d, v, 0).filter(Boolean).forEach(function (b) {
         nwaReady_(b); var w = b.held ? '' : nwpWords_(nwaHisText_(b), 500);
-        if (w) put(b.when.getTime(), 'app', name === 'notes' ? 'note' : 'asked for help in the app', false, false, quote(w));
+        if (w) put(b.when.getTime(), 'app', name === 'notes' ? 'note' : 'asked for help in the app', nwpLow_(w), false, quote(w));
       });
     });
   });

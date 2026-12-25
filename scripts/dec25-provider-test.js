@@ -271,6 +271,15 @@ test('the handoff\'s part for the last session is read as how it was then: medic
   assert.ok(!/could not write one letter/.test(t) && /shops are still too loud/.test(t) && /Fernol 5 mg since November 26\./.test(t), t);
   assert.ok(/are from before/.test(env.asked[0].system) && /much less sleep without being tired/.test(env.asked[0].system));
 });
+test('a short low note without a tag counts as something hard: listed when the text leaves it out; a broken app and a plain note do not', () => {
+  const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env);
+  const note = (id, text, at) => ({ id, at: `2026-11-28T${at}:00.000Z`, day: '2026-11-28', tag: '', text, status: 'sent' });
+  env.fsPut('dump_captures_2026_11', { month: '2026_11', entries: ENTRIES.dump_captures_2026_11.entries.concat([note('l1', 'after the fair: a crash, all of it heavy', '20:10'), note('l2', 'the kite app crashed again', '20:20'), note('l3', 'a song about lanterns', '20:30')]) });
+  env.go();
+  const more = env.text().split('More that was hard')[1] || '';
+  assert.ok(/11:10 AM, note: “after the fair: a crash, all of it heavy”/.test(more), more);
+  assert.ok(!/kite app|song about lanterns/.test(more), more);
+});
 test('a finished task has its day and no clock time; predictions of the 30 days before are counted apart', () => {
   const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env);
   const led = env.ledger(), row = led[0].map(() => ''), put = (k, v) => { row[led[0].indexOf(k)] = v; };

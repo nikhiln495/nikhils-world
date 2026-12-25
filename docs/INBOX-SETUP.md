@@ -1382,7 +1382,7 @@ the rolling handoff for that session (his medicines with dose and plan, his hist
 |---|---|
 | nothing made up | every line has to name the notes it comes from, and words in quotes have to be in them; a line without that is left out and counted at the end |
 | nothing old as new | a line about how it is now needs a note of this time; what comes only from the last session can be in "before", the medicine plan, what to watch and what to ask |
-| nothing hard left out | each hard entry that the text did not use is listed under "More that was hard", with its time and his words |
+| nothing hard left out | each hard entry that the text did not use is listed under "More that was hard", with its time and his words; a short low note without a tag ("a crash", "I give up") counts as one |
 | numbers | predictions and tasks are counted by the script; a prediction counts when it was checked in this time, also an older one; those of the 30 days before are counted apart |
 | what others told him about themselves or each other | stays out, also as the reason for a feeling of his; a second look at every line takes out what slipped through and says how many. What he said may be in it goes in `may` in the settings. In memos nobody is told apart, so only what is clearly his is used |
 | work, `private:` lines, what he can't talk about | never read into it; work is only counted |
