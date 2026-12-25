@@ -277,13 +277,13 @@ test('complementary labels attach to the original win once, preserving the words
 
 test('manual category edits during a dry run prevent stale labels from being added on replay', () => {
   const env = afterActivation({ dry: true });
-  const source = { id: 'walk', at: later, what: 'I loved finishing a hard walk' };
+  const source = { id: 'walk', at: later, what: 'I loved finishing a hard walk', kind: 'challenge', facets: ['challenge'] };
   env.fsPut('practice_joy_2026_11', { entries: [source] });
-  env.say(/hard walk/, ['win', 'challenge'].map(kind => item({ kind, quote: source.what })));
+  env.say(/hard walk/, ['win', 'joy'].map(kind => item({ kind, quote: source.what })));
   env.go();
   const rows = () => env.rows().filter(r => r.Source === "Nikhil's World").map(r => r.Status);
   assert.deepEqual(rows(), ['dry-run', 'dry-run']);
-  const edited = { ...source, kind: 'joy', edits: [{ from: { facets: ['joy', 'win'] } }] };
+  const edited = { ...source, edits: [{ from: { facets: ['challenge', 'win'] } }] };
   env.fsPut('practice_joy_2026_11', { entries: [edited] });
   env.props.CONSOLIDATE_DRY_RUN = 'false';
   env.go();
