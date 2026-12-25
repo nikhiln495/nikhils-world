@@ -120,7 +120,9 @@ function installDrive(env, o = {}) {
     }
     if (D[1] === 'files') {
       const s = q.get('q'), of = q.get('driveId') || '', all = Object.values(G.files).filter(y => !y.trashed && y.id !== 'ROOT' && (of ? y.driveId === of : his(y.driveId, y.id, q.get('includeItemsFromAllDrives') === 'true'))); let list;
-      if (/'root' in parents/.test(s)) list = all.filter(y => (y.parents || [])[0] === 'ROOT' && y.mime === 'text/plain');
+      const at = /^'([^']+)' in parents and trashed = false and name (=|contains) '([^']+)'( and mimeType contains 'audio')?$/.exec(s); // one file beside another (Talks.gs)
+      if (at) list = all.filter(y => (y.parents || [])[0] === at[1] && (at[2] === '=' ? y.name === at[3] : y.name.includes(at[3])) && (!at[4] || /^audio/.test(y.mime)));
+      else if (/'root' in parents/.test(s)) list = all.filter(y => (y.parents || [])[0] === 'ROOT' && y.mime === 'text/plain');
       // Drive's own search in the words of a file (inside: the words in a picture or a PDF), for one moment of change.
       else if (/fullText contains/.test(s)) { const a = Date.parse(/modifiedTime > '([^']+)'/.exec(s)[1]), b = Date.parse(/modifiedTime < '([^']+)'/.exec(s)[1]), words = [...s.matchAll(/fullText contains '([^']*)'/g)].map(m => m[1].replace(/"/g, '')); list = all.filter(y => y.modified > a && y.modified < b && words.some(w => new RegExp('(^|\\W)' + w + '(\\W|$)', 'i').test(y.name + '\n' + (y.inside || '')))); }
       else { const a = Date.parse(/modifiedTime > '([^']+)'/.exec(s)[1]), b = Date.parse(/modifiedTime < '([^']+)'/.exec(s)[1]); if (!/createdTime > '/.test(s) || !/trashed = false/.test(s)) throw new Error('unknown list: ' + s); list = all.filter(y => y.mime !== FOLDER && ((y.modified > a && y.modified < b) || y.created > a)).sort((m, n) => m.modified - n.modified); }

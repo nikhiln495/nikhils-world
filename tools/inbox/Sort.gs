@@ -971,11 +971,16 @@ function nwiConsolidateVoice_() {
     var o = jobs[i], when = new Date(o.at), id = nwiVoiceSource_(o);
     if (+when <= from) { done[o.hash] = true; continue; }
     if (!isFinite(+when) || +when > Date.now()) continue;
+    // Dec 25, 2026: a talk whose voices the recorder told apart is read from that text (Talks.gs), not twice.
+    var here = typeof nwkHas_ === 'function' ? nwkHas_(o.group) : '';
+    if (here === 'read') { done[o.hash] = true; continue; }
+    if (here === 'wait') { held++; continue; }
     var state = nwcStateRead_(id).list, next = state[0] === o.hash ? state[1] : '';
     if (next === 'done') { done[o.hash] = true; continue; }
     o.covered = Number(state[2] || 0);
     var body = nwiVoiceRead_(o);
     if (!body || body.waitForSort) { held++; continue; }
+    if (typeof nwkDraft_ === 'function') try { nwkDraft_(o, +when); } catch (e) { if (e.retry || e.cap) throw e; NWC.notes.push('who was in a recording was not worked out: ' + e.message); } // Talks.gs
     for (var j = Number(next || 0); j < body.pieces.length && !NWC.stop && !nwcOut_(); j++) {
       var piece = body.pieces[j], g = piece.group;
       var u = { label: 'Voice memo', from_label: 'Voice memo', srcKey: 'voice', own: !g.speaker, srcId: id,

@@ -271,7 +271,7 @@ function nwdArrived_(id, f) {
   var p = nwdPlace_(f);
   D.meta[id] = f;
   if (p.quiet) return;
-  if (p.own) { D.own++; return; }
+  if (p.own) { D.own++; if (typeof nwkArrived_ === 'function') nwkArrived_(f); return; } // the recorder's own transcript of a talk (Talks.gs)
   if (p.why) { nwdSay_(f, { how: 'left out', what: p.why }); return; }
   nwdWait_(f);
 }
@@ -735,7 +735,7 @@ function nwdUnit_(f, o, segs) {
     v.currentAgendaText = o.labels || best.comment || best.quoted ? best.t : segs.filter(function (g) { return g.t && g.by !== 'old'; }).map(function (g) { return g.t; }).join('\n');
     if (!v.own) { v.speaker = best.name || ''; if (o.chat || best.comment) { v.reviewOnly = true; v.chat = true; } }
     if (v.own && o.chatTurn) v.chatTurn = true;
-    if (v.own && o.chat) v.pasted = true; // a message he sent
+    if (v.own && o.chat && !o.talk) v.pasted = true; // a message he sent
     return v;
   };
   u.sift = function (items) { return items.filter(function (it) { return nwdSift_(u, o, it); }); };
@@ -767,13 +767,13 @@ function nwdMade_(id) {
 function nwdMadeText_(made) { return made.length ? '. Items already made from this file: ' + JSON.stringify(made.slice(0, 15).map(function (x) { return [x.kind, x.task || nwcClip_(x.quote, 80)]; })) + '. When a line only changes one of these, return task_update for it, never a second item' : ''; }
 // The lines of a file, cut into calls: up to NWD_ROOM characters of new lines each, with the lines just before a new one (read before, or an
 // AI's) so it can be understood.
-function nwdGroups_(segs) {
+function nwdGroups_(segs, room) {
   var out = [], cur = [], size = 0, near = [], tab = null, shown = null;
   segs.forEach(function (g) {
     if (g.tab) { tab = g; near = []; return; }
     if (!g.t || g.by === 'none') return;
     if (g.old || (g.by !== 'me' && g.by !== 'other')) { near.push(Object.assign({}, g, { t: nwcClip_(g.t, g.by === 'ai' ? 220 : 160), by: g.by === 'ai' ? 'ai' : 'old', h: [] })); near = near.slice(-2); return; }
-    if (size && size + g.t.length > NWD_ROOM) {
+    if (size && size + g.t.length > (room || NWD_ROOM)) {
       near = cur.filter(function (x) { return x.t; }).slice(-2).map(function (x) { return Object.assign({}, x, { t: nwcClip_(x.t, 200), by: x.by === 'ai' ? 'ai' : 'old', h: [] }); }).concat(near).slice(-3);
       out.push(cur); cur = []; size = 0; shown = null;
     }
@@ -841,6 +841,7 @@ function nwdChat_(f, text) {
   });
   list.sort(function (a, b) { return a.at - b.at || a.i - b.i; });
   var segs = [], fresh = 0, people = {}, seen = {};
+  if (list.length && typeof nwkMet_ === 'function') nwkMet_([name].concat(list.map(function (c) { return c.name; })).filter(function (x, i, l) { return l.indexOf(x) === i; }), +list[list.length - 1].at);
   list.forEach(function (c) {
     if (seen[c.h]) return; seen[c.h] = 1; // the same message twice: two exports in one file
     var mine = NWD_HIM_RE.test(c.name), old = !!st.has[c.h];
@@ -1086,6 +1087,7 @@ function nwdRun_() {
     nwdPos_();
     nwdAnswers_();
     nwdListen_();
+    if (typeof nwkRun_ === 'function') nwkRun_(); // talks his watch recorded: who was in them, and his words (Talks.gs)
     nwdReadWaiting_();
     nwdMoves_();
   } finally {

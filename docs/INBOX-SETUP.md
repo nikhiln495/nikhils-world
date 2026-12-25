@@ -1102,7 +1102,9 @@ written it. The day's seconds are saved as the run goes on.
 (or, for new rows, the whole sheet) are still read again. Sheets allows 60 reads a minute.
 
 **Where to look.** In "NW Inbox log" each consolidator line ends with the seconds of its steps, the longest first, and the number of sheet reads:
-`run: 96.4 s; 3 log rows; time: Older Brain Dump days 41, Brain Dump 18, …; 31 sheet reads`. The voice runs write one line an hour: `time: Dec 24, 3 AM,
+`run: 96.4 s; 3 log rows; time: Older Brain Dump days 41, Brain Dump 18, …; model calls: Brain Dump 4 (38k in, 2k out), …; 31 sheet reads` (model calls and
+their tokens by step since Dec 25, 2026; the two token columns have the run's sums). In each call what is the same for every text of a run (the rules, his corrections, the
+open tasks) stands first, because Google charges a tenth for the start of a message it has just seen; the line says how much that was. The voice runs write one line an hour: `time: Dec 24, 3 AM,
 4 runs, 41 s (looking for recordings 12, Brain Dump lines 9, …)`.
 
 **Voice: how recordings are found.** Every run: a new recording folder of the last days, by its name, and the folders of recordings that began in
@@ -1375,8 +1377,15 @@ Also since that day:
 **The update for the people who treat him.** Once a day from 5 PM, and again in the six hours before a session, `Provider.gs` writes one private Doc, "NW Provider
 update (private draft)": how he is now, before and now, what happened, what got easier, what is still hard, what may be behind it, medicine and sleep as he said it,
 what to wait and watch for, predictions, tasks, what went well, and what to ask each person. It covers the time since the last session with the first person on the
-list (a session counts when its transcript was saved). It reads what he logged in the app, the memos' transcripts, his tasks, the last session's transcript and the part of
-the rolling handoff for that session (his medicines with dose and plan, his history, what was decided and what was open; only as how it was then).
+list (a session counts when its transcript was saved, or when his watch recorded it at the time it has in his calendar). It reads what he wrote on every page of the app,
+the memos' transcripts, talks whose voices are known, what he typed into the Brain Dump, his calendar, what was filed from his mail, files and messages, his tasks, the last
+session's transcript and the part of the rolling handoff for that session (his medicines with dose and plan, his history, what was decided and what was open; only as how it was then).
+
+**What they don't know yet comes first.** When the first person and he spoke or wrote after the last session, the draft starts with "New since we last spoke (day, time)", then
+"From before that, and not said in it", and then the whole picture as before. Counted as contact: a talk his watch recorded (Talks.gs), WhatsApp messages (a chat exported to
+Drive, or messages pasted into the Brain Dump), and a message or call to them that is ticked in the Ledger with its time ("Text Dr. A the times"). A new contact has the draft
+written again in the next run. The script decides where a line goes, by the notes the line names: a note from after the contact makes it new, a note of the contact itself
+means it was told.
 
 | What keeps it honest | How |
 |---|---|
@@ -1384,25 +1393,28 @@ the rolling handoff for that session (his medicines with dose and plan, his hist
 | nothing old as new | a line about how it is now needs a note of this time; what comes only from the last session can be in "before", the medicine plan, what to watch and what to ask |
 | nothing hard left out | each hard entry that the text did not use is listed under "More that was hard", with its time and his words; a short low note without a tag ("a crash", "I give up") counts as one |
 | numbers | predictions and tasks are counted by the script; a prediction counts when it was checked in this time, also an older one; those of the 30 days before are counted apart |
-| what others told him about themselves or each other | stays out, also as the reason for a feeling of his; a second look at every line takes out what slipped through and says how many. What he said may be in it goes in `may` in the settings. In memos nobody is told apart, so only what is clearly his is used |
-| work, `private:` lines, what he can't talk about | never read into it; work is only counted |
+| what others told him about themselves or each other | stays out unless `in` has `others`, also as the reason for a feeling of his; a second look at every line takes out what slipped through and says how many. What he said may be in it goes in `may` in the settings. In memos nobody is told apart, so only what is clearly his is used |
+| work, what he can't talk about | left out unless `in` has `work` or `cant`. With `work`: his own words about it; names of work tasks are only counted, and teachers, students and schools get no name. With `cant`: his words that he can't talk about something are copied by the script as he wrote them, with the time, and never given to the model, so nothing is guessed about them |
+| `private:` lines | never read into it |
 | words about dying or hurting himself | in no list, Doc or model. The draft starts with the date and time and asks him to add them if he wants. When they were said in the last session, it asks to come back to them, also on a better day. A part of the handoff with such words is not read |
 | his own changes | a version he edited stays the one on top, and "Put it in the handoff" copies it. A new one goes above it when he taps "Write it again" or after the session; his stays in the Doc under "Kept: …" |
 
 Nobody else can open the draft and nothing is sent. In the two days before a session the brief has a line for it with "Open", "Put it in the handoff" (copies that version
 on top of the rolling handoff he shares, only on that tap) and "Write it again". The handoff belongs to the first person of the settings, so only the line for a session with
 that person has the button; a visit to somebody else gets its own line without it. When the draft was written again after the line he tapped, nothing is copied and the
-answer says so. The same check gives the brief its line "Most in the way": the one open thing that takes the most room, its smallest step, and what helped with something
+answer says so. A newer version for the same session goes above the one that is there, as "Session on …, update of <time>", so nothing that was read or commented on is lost.
+With no session in sight, the line is there for a day after the draft was written. The same check gives the brief its line "Most in the way": the one open thing that takes the most room, its smallest step, and what helped with something
 like it before. "Not this" takes it off for good.
 
 Settings: one row in the `State` tab of the log sheet. `Key` is `provider:set`, `Value` is JSON (names and ids stay in that private sheet):
 
 ```json
-{ "people": [{ "name": "Dr. A", "find": "word in the event and transcript names", "handoff": "id of the rolling handoff Doc" }, { "name": "Dr. B", "find": "…" }],
-  "since": "2026-01-05T17:00:00.000Z", "may": ["what he said may be in it about other people, in words"], "model": "a Gemini model for these texts, optional" }
+{ "people": [{ "name": "Dr. A", "find": "word in the event and transcript names", "role": "his therapist", "handoff": "id of the rolling handoff Doc" }, { "name": "Dr. B", "find": "…", "role": "…" }],
+  "since": "2026-01-05T17:00:00.000Z", "in": ["others", "work", "cant"], "may": ["what he said may be in it about other people, in words"], "model": "a Gemini model for these texts, optional" }
 ```
 
-`since` is the start of the first period. The script adds `doc`, `sig`, `kept`, `period` and `at`. Without the row nothing runs.
+`since` is the start of the first period. `role` helps to tell voices apart (Talks.gs). `in` lets in what stays out otherwise: only what he said himself may be in it, for whom it is.
+The script adds `doc`, `sig`, `kept`, `period`, `at`, `con` and `fresh`. Without the row nothing runs.
 
 ### Install steps (about 5 minutes; estimates, not measured)
 
@@ -1447,3 +1459,39 @@ line is never part of an entry's words.
 
 1. Add the file `Edits` with `tools/inbox/Edits.gs`, then replace Consolidate.gs. Save once, when both are in.
 2. Nothing else to set. The next run does the first look.
+
+## Dec 25, 2026: who was in a recording (Talks.gs)
+
+His question: can it tell by itself that a recording was a phone call, and with whom, before the transcription of this project is there? The recorder on his watch saves a
+transcript of its own, with the voices told apart, and a summary next to the audio, about three minutes after a recording ends. When two or more people speak in it, that text
+is read in the next hourly run.
+
+| Step | What happens |
+|---|---|
+| who is who | one model call: which voice is his, who the others are, a call or in the same room. Each answer comes with words that have to stand in the text; without them it counts for little. His calendar at that time, the recorder's summary, the people of `provider:set` with their `role`, and the names in his joys help |
+| not sure | when it may have been one of the people who treat him, the brief asks once: "Who was it?" with "It was" and "It was not" |
+| his words | his lines are read as his, the others as said to him: something done although it was hard is a win, what drained him is a challenge, what he agreed to do is a task. The log says "Recorded talk"; entries in the app carry no link to the recording |
+| nothing twice | the transcription that comes later (Voice.gs) still goes into the transcript Doc, and nothing is filed from it a second time. When that one was read first, this one files nothing |
+| when they last spoke | a talk with one of the people who treat him is when they last spoke, and so are WhatsApp messages (an exported chat in Drive, or messages pasted the way WhatsApp copies them). The brief says so for a day ("Heard"), with "Not this" when it was somebody else |
+
+**Without the recorder's transcript** (its allowance was used up, or it wrote nothing) the project's own transcription is asked who was in it, when it is there. Its speakers
+are numbered anew in every section, so only the names, call or not, and the time are taken from it. His words are read as before that, and what the memo Doc has of a talk with
+the first person counts as told in the draft.
+
+A recording with one voice is a memo and is read as before. What he only listened to (a class, a show, an announcement) gives nothing. A recording older than 7 days is only
+named in the log. Private words, words he says he can't talk about, work and words about hurting himself are handled as everywhere else; when the person who treats him heard such
+words, the app's card is not shown for them.
+
+| Where it is kept | What it holds |
+|---|---|
+| `State` row `talk:queue` | recordings that wait: file id, since when, tries |
+| `State` row `talk:log` | the last 120 talks: when, whose voice is whose, how sure, a call or not |
+| `State` row `talk:met` | the time of the last messages with each of the people who treat him |
+
+It takes one short model call for each talk, and one for every few pages of it.
+
+### Install steps (about 10 minutes together with the update for the people who treat him; estimates, not measured)
+
+1. Add the file `Talks` with `tools/inbox/Talks.gs`. Replace Sort.gs, Drive.gs, Consolidate.gs and Provider.gs. Save once, when all are in.
+2. In the `State` tab, add `role` and, if he wants them in, `in` to the row `provider:set`.
+3. To have older recordings read too, put them in a row `talk:queue`, separated by commas: `<id of the .transcript.txt file>|0|0`.

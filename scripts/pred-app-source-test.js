@@ -5,7 +5,7 @@ const { cEnv: anyEnv, item, taskItem } = require('./consolidate-test');
 const cEnv = (o) => { const env = anyEnv(o); env.ctx.NWC_APP_BATCH = 1; return env; };
 const at = '2026-11-29T20:00:00Z';
 const note = (id, text, extra) => ({ id, text, at, ...extra });
-const calls = env => env.gemCalls.map(c => c.body.contents[0].parts[0].text).filter(t => t.startsWith("Source: his own entry in Nikhil's World"));
+const calls = env => env.gemCalls.map(c => c.body.contents[0].parts[0].text).filter(t => /^Source: his own entry in Nikhil's World/m.test(t));
 const sentText = env => calls(env).map(t => t.split('<<<CONTENT')[1]).join('\n');
 const predictions = (env, key = 'practice_log_2026_11_29') =>
   (env.fsVal(key)?.entries || []).filter(e => e.practiceId === 'prediction-log' && e.source === 'app');

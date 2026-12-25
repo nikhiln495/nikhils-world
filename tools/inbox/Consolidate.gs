@@ -121,7 +121,8 @@ function nwcPutsFlush_() {
 }
 // A line for the NW Inbox log; in the dry run it goes to the State tab of the consolidator log instead.
 function nwcInboxLog_(minutes, status) {
-  if (nwcIsLive_() || !NWC || !nwcLogId_()) { nwiLog_('consolidator', minutes, '', '', status); return; }
+  var use = Object.keys((NWC && NWC.use) || {}).map(function (k) { return NWC.use[k]; }), sum = function (i) { return use.length ? use.reduce(function (n, u) { return n + u[i]; }, 0) : ''; };
+  if (nwcIsLive_() || !NWC || !nwcLogId_()) { nwiLog_('consolidator', minutes, sum(1), sum(2), status); return; }
   try { nwcStateText_('run:last', nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm:ss') + ' ' + status); } catch (e) { Logger.log(status); }
 }
 function nwcIsLive_() { return !(NWC && NWC.previewOnly) && nwcCfg_('CONSOLIDATE_DRY_RUN') === 'false'; } // previewReplay() never writes (Dec 21, 2026)
@@ -878,6 +879,16 @@ function nwcCall_(parts, system, schema, late) {
 // The day's model calls (CONSOLIDATE_DAILY_MAX). Dec 25, 2026: the older things (a pile of old Brain Dump lines, old mail, dry-run rows) leave this many for every hour
 // still to come, so what is new is always read; and runs by hand have a count of their own (that day six of them and the pile had used up all 300 by noon).
 var NWC_KEEP_CALLS = 8, NWC_CALLS_KEPT = 'older mail, Brain Dump days and dry-run rows wait: the rest of today\'s model calls is kept for what is new';
+// Dec 25, 2026: what the model calls of a run took, by step: { step: [calls, tokens in, tokens out with its thinking, those of "in" that Google had just seen] }. The run's line in the log says it, so
+// what each step costs can be looked up and is no guess.
+function nwcUse_(u) {
+  var k = NWC.step || 'other', t = (NWC.use = NWC.use || {})[k] = NWC.use[k] || [0, 0, 0, 0];
+  t[0]++; t[1] += Number((u || {}).promptTokenCount) || 0; t[2] += (Number((u || {}).candidatesTokenCount) || 0) + (Number((u || {}).thoughtsTokenCount) || 0); t[3] += Number((u || {}).cachedContentTokenCount) || 0;
+}
+function nwcUseText_() {
+  var use = NWC.use || {}, k = function (n) { return n < 950 ? String(n) : Math.round(n / 1000) + 'k'; };
+  return Object.keys(use).sort(function (a, b) { return use[b][1] - use[a][1]; }).map(function (s) { return s + ' ' + use[s][0] + ' (' + k(use[s][1]) + ' in, ' + (use[s][3] ? k(use[s][3]) + ' of it at a tenth of the price, ' : '') + k(use[s][2]) + ' out)'; }).join(', ');
+}
 function nwcAsk_(parts, system, schema, room, temperature, late) {
   // No new model call once the run's time is up (Nov 30, 2026: a call could start after a slow fetch had used the last of it).
   // Dec 25, 2026: when only this step's share of it is over (nwcShare_), the step ends and the ones after it still run (step). Until then the whole run
@@ -904,6 +915,7 @@ function nwcAsk_(parts, system, schema, room, temperature, late) {
   if (code === 429 || code >= 500) { var b = new Error('Gemini busy (' + code + '); tried again next run'); b.retry = true; throw b; }
   if (code >= 300) { var f = new Error('Gemini ' + code + ': ' + r.getContentText().slice(0, 200)); f.retry = true; f.bad = code === 400; throw f; } // bad: maybe this one file cannot be opened
   var d = JSON.parse(r.getContentText()), cand = d.candidates && d.candidates[0];
+  nwcUse_(d.usageMetadata);
   var text = ((cand && cand.content && cand.content.parts) || []).map(function (p) { return p.text || ''; }).join('');
   if (!text && !(cand && cand.finishReason === 'MAX_TOKENS')) { var n = new Error('Gemini gave no answer'); n.retry = true; throw n; }
   try { return { ok: true, value: JSON.parse(text) }; } catch (x) { return { ok: false }; }
@@ -938,25 +950,25 @@ function nwcPrompt_(u) {
   var st = nwcLedgerStyle_(L);
   var corr = nwcCorrections_().slice(-50);
   var hints = NWC.rules.filter(function (r) { return r.type === 'hint'; }).map(function (r) { return r.text; });
+  // Dec 25, 2026: what is the same for every text of a run stands first and in the same words, then what belongs to this text. Google charges a tenth for the start
+  // of a message it has just seen (implicit caching), and that start is more than half of each one. Nothing was taken out.
   return [
-    'Source: ' + u.desc + '.' + (u.srcKey === 'app' ? ' Return only these additional categories: ' + u.appOrigin.categories.join(', ') + '.' : ''),
     nwcSuggestions_() ? 'High recall. Include plausible or uncertain items even in other people’s words. Report speaker_role (mine, to_me, other, uncertain) separately from about (me, shared, other, uncertain). Do not mistake the person being addressed for the speaker. Keep each assignment clause separate. Given "Mary has to contact Josh. Two weeks later I have to send the report", only the second task belongs to the writer. Mentioning another person does not disqualify a task, success or prediction. Include likely invitations, possible events, and implicit reminders with literal title and time when available. Mark ambiguity with a lower confidence. Never invent dates, commitments, ratings or actions.' : '',
-    'Now: ' + nwiFmt_(new Date(), 'EEEE, MMM d, yyyy, h:mm a') + '. The source is dated ' + nwiFmt_(u.when, 'EEEE, MMM d, yyyy, h:mm a') + '.',
     'The Ledger\'s Rules tab: ' + JSON.stringify(L.rules.slice(0, 40)),
+    'His rules for every AI (follow them; a rule he states now may change one of these): ' + JSON.stringify(nwcRulesNow_()),
+    'Learned rules: ' + JSON.stringify(hints.concat(nwcSuggestions_() ? nwcAgendaHints_().concat(Object.keys(NWC.attributionHints || {})) : [])),
+    'Corrections (his last corrections of earlier items; follow them as examples): ' + JSON.stringify(corr),
+    'Names he uses: ' + JSON.stringify(ctx.names) + '. His prediction tags: ' + JSON.stringify(ctx.tags),
+    'Allowed Priority_Labels: ' + JSON.stringify(st.priorities) + '. Allowed Domain names: ' + JSON.stringify(st.domains),
     'Open Ledger tasks (exact names): ' + JSON.stringify(tasks),
-    'Open steps of the tasks this text may be about (name, steps): ' + JSON.stringify(steps),
     'Finished in the last 14 days (name, when): ' + JSON.stringify(lately),
+    'Source: ' + u.desc + '.' + (u.srcKey === 'app' ? ' Return only these additional categories: ' + u.appOrigin.categories.join(', ') + '.' : ''),
+    'Now: ' + nwiFmt_(new Date(), 'EEEE, MMM d, yyyy, h:mm a') + '. The source is dated ' + nwiFmt_(u.when, 'EEEE, MMM d, yyyy, h:mm a') + '.',
+    'Open steps of the tasks this text may be about (name, steps): ' + JSON.stringify(steps),
     'Open task lines in the Brain Dump (id, day, text): ' + JSON.stringify((u.openLines || []).map(function (l) { return [l.id, l.day, nwcClip_(l.text, 200)]; })),
     predictions
   ].concat(nwcReplies_(u.text).length ? ['Replies to quoted lines in the content, in order ("Re the quote" 1, 2, …), each with the open Ledger rows its quoted words may name (Parent_Task, Step_Num, Step_Action, row id): ' +
-    JSON.stringify(nwcReplies_(u.text).slice(0, 12).map(function (r, i) { return [i + 1, nwcReplyRows_(L, r.quoted)]; }))] : []).concat(nwiPracticeLines_(ctx.practices, u.text)).concat([ // Dec 12: with "when" and "now"; a big playbook shortlisted (Sort.gs)
-    'Names he uses: ' + JSON.stringify(ctx.names) + '. His prediction tags: ' + JSON.stringify(ctx.tags),
-    'Allowed Priority_Labels: ' + JSON.stringify(st.priorities) + '. Allowed Domain names: ' + JSON.stringify(st.domains),
-    'Learned rules: ' + JSON.stringify(hints.concat(nwcSuggestions_() ? nwcAgendaHints_().concat(Object.keys(NWC.attributionHints || {})) : [])),
-    'Corrections (his last corrections of earlier items; follow them as examples): ' + JSON.stringify(corr),
-    'His rules for every AI (follow them; a rule he states now may change one of these): ' + JSON.stringify(nwcRulesNow_()),
-    ''
-  ], content).join('\n');
+    JSON.stringify(nwcReplies_(u.text).slice(0, 12).map(function (r, i) { return [i + 1, nwcReplyRows_(L, r.quoted)]; }))] : []).concat(nwiPracticeLines_(ctx.practices, u.text), [''], content).join('\n'); // the practices (Dec 12): with "when" and "now"; a big playbook shortlisted (Sort.gs)
 }
 // A reply can arrive on a later preview run. Rebuild pending targets from the private
 // log's most recent plans. Check their evidence again and never store simulated entries in Firestore.
@@ -4867,6 +4879,8 @@ function nwcBdScan_(doc, paras, emit) {
     return raw;
   });
   var markerFor = nwcBdMarkers_(doc, linesByIndex, days);
+  // Messages with one of the people who treat him, pasted here in the last days: when they last spoke (Talks.gs).
+  if (typeof nwkPasted_ === 'function') { var lately = nwcDay_(new Date(Date.now() - 2 * 86400000)); linesByIndex.forEach(function (raw, i) { if (days[i] >= lately && raw.indexOf(']') > 0) nwkPasted_(raw, days[i]); }); }
   paras.forEach(function (p, i) {
     var raw = linesByIndex[i], t = raw.trim(), day = days[i];
     if (!t) return;
@@ -6458,12 +6472,12 @@ function nwaWithout_(text, test) {
 // work. What he says he can't say, and words about dying or hurting himself, are taken out, and Claude's answer to them with it (Code.gs,
 // nwiKeepOut_). A line about his work or the union is taken out by itself and the rest is read. b.held says why nothing is left.
 var NWA_MARK_RE = /\b(?:private|confidential)\s*:/i, NWA_WORK_MARK_RE = /(?:^|\n)\s*(?:\w+:\s*)*work\s*:/i;
-function nwaReady_(b) {
+function nwaReady_(b, workIn) { // workIn: his words about work stay in (the draft for the people who treat him, when his settings say so)
   if (b.ready) return b;
   b.ready = true; b.gone = []; b.held = ''; b.care = '';
   var own = b.parts.filter(function (p) { return p.by !== 'ai'; }).map(function (p) { return p.text; }).concat([b.e && b.e.what, b.e && b.e.note, b.e && b.e.ref && b.e.ref.what].map(nwaStr_)).join('\n');
-  if (b.locked || nwcPrivateLine_(own) || NWA_MARK_RE.test(own) || /(?:^|[\s,])(?:private|confidential)(?:$|[\s,])/i.test(b.tags)) { b.held = 'private'; b.parts = []; return b; }
-  if (NWA_WORK_MARK_RE.test(own) || /(?:^|[\s,])work(?:$|[\s,:])/i.test(b.tags)) { b.held = 'work'; b.gone = [own]; b.parts = []; return b; }
+  if ((workIn ? (b.e || {}).private || (b.e || {}).confidential : b.locked) || nwcPrivateLine_(own) || NWA_MARK_RE.test(own) || /(?:^|[\s,])(?:private|confidential)(?:$|[\s,])/i.test(b.tags)) { b.held = 'private'; b.parts = []; return b; }
+  if (!workIn && (NWA_WORK_MARK_RE.test(own) || /(?:^|[\s,])work(?:$|[\s,:])/i.test(b.tags))) { b.held = 'work'; b.gone = [own]; b.parts = []; return b; }
   var hushed = false, parts = [];
   b.parts.forEach(function (p) {
     var his = p.by === 'me' || p.by === 'did';
@@ -6475,7 +6489,7 @@ function nwaReady_(b) {
       if (/\b(?:assistant|ChatGPT|Claude|Codex|Gemini|AI(?: draft)?)\s*:/i.test(p.text)) p.text = '';
       if (chat && !p.text) p = { by: 'ai', label: 'a chat he pasted', text: nwcClip_(lines.join(' '), 600) };
     } else if (p.by === 'ai' && hushed) return;
-    var w = nwaWithout_(p.text, nwcWorkText_);
+    var w = workIn ? { text: p.text, out: [] } : nwaWithout_(p.text, nwcWorkText_);
     if (w.out.length && his) b.gone = b.gone.concat(w.out);
     p.text = w.text.trim();
     if (p.text) parts.push(p);
@@ -7214,6 +7228,7 @@ function nwcAnswer_(item, answer, value, e) {
   if (item.indexOf('row:') === 0) return nwcAnswerRow_(item.slice(4), answer, value, e || {});
   if (/^(?:way|provider):/.test(item)) return typeof nwpAnswer_ === 'function' ? nwpAnswer_(item, answer) : ''; // Provider.gs
   if (item.indexOf('gone:') === 0) return typeof nweAnswer_ === 'function' ? nweAnswer_(item, answer) : ''; // Edits.gs
+  if (item.indexOf('talk:') === 0) return typeof nwkAnswer_ === 'function' ? nwkAnswer_(item, answer) : ''; // Talks.gs
   var ask = nwcAsks_().filter(function (a) { return a.i === item; })[0], mark = nwcMarks_().filter(function (m) { return m.i === item; })[0];
   var r = NWC.logRows.filter(function (x) { return x.Item_Id === item && x.Status !== 'stale'; })[0];
   if (!r) return 'not found in the log';
@@ -7432,6 +7447,7 @@ function nwcBrief_(L, now) {
   var moves = typeof nwdBriefLine_ === 'function' ? nwdBriefLine_() : null; if (moves) put(8, '1', moves);
   if (typeof nwpBrief_ === 'function') nwpBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Provider.gs (Dec 25, 2026)
   if (typeof nweBrief_ === 'function') nweBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Edits.gs: what he took out of his words
+  if (typeof nwkBrief_ === 'function') nwkBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Talks.gs: who was in a recorded talk
   var marked = nwcBriefMarked_(now), tail = [];
   if (maybe.length) tail.push({ k: 'Probably done?', id: 'maybe', t: maybe.map(function (a) { return a.w ? 'a work task' : nwcClip_(nwcHandoffClean_(a.t), 60); }).slice(-5).join('; '), n: maybe.length });
   if (marked.length) tail.push({ k: 'Marked done since yesterday', id: 'marked', t: String(marked.length), n: marked.length });
@@ -8619,7 +8635,7 @@ function nwcRun_(fromTrigger, maxMs) {
   // The day's seconds are saved as the run goes on, not only at its end: a run Google stops at 6 minutes still counts (Dec 24, 2026). A run by hand
   // does not count (Dec 25, 2026): Google's 90 minutes a day are for runs a timer starts, and three runs by hand had left the later hours too little.
   var count = function () { var s = (Date.now() - t0) / 1000; if (fromTrigger) nwcAddUsed_(s - counted); counted = s; };
-  var timed = function (name, fn) { var at = Date.now(); try { return fn(); } finally { times[name] = (times[name] || 0) + (Date.now() - at) / 1000; } };
+  var timed = function (name, fn) { var at = Date.now(), was = NWC.step; NWC.step = name; try { return fn(); } finally { NWC.step = was; times[name] = (times[name] || 0) + (Date.now() - at) / 1000; } };
   try { nwiPropsHold_(true); } catch (e) { nwiPropsHold_(false); } // read one by one when the store cannot be read at once
   try {
     if (nwiProp_(NWI_CONS_WAITS)) nwiPropDrop_(NWI_CONS_WAITS);
@@ -8706,7 +8722,7 @@ function nwcRun_(fromTrigger, maxMs) {
   finally {
     var secs = (Date.now() - t0) / 1000;
     try { count(); nwcPutsFlush_(); } catch (e) { /* the log has the time */ }
-    if (NWC && NWC.made !== undefined) nwcInboxLog_(Math.round(secs / 6) / 10, 'run: ' + (Math.round(secs * 10) / 10) + ' s; ' + NWC.made + ' log rows' + (nwcIsLive_() ? '' : ' (dry run)') + '; time: ' + nwiStepText_(times) + (NWC.reads ? '; ' + NWC.reads + ' sheet reads' : '') + (NWC.notes.length ? '; ' + NWC.notes.join('; ') : '') + note);
+    if (NWC && NWC.made !== undefined) nwcInboxLog_(Math.round(secs / 6) / 10, 'run: ' + (Math.round(secs * 10) / 10) + ' s; ' + NWC.made + ' log rows' + (nwcIsLive_() ? '' : ' (dry run)') + '; time: ' + nwiStepText_(times) + (NWC.use ? '; model calls: ' + nwcUseText_() : '') + (NWC.reads ? '; ' + NWC.reads + ' sheet reads' : '') + (NWC.notes.length ? '; ' + NWC.notes.join('; ') : '') + note);
     NWC_STEP_DEADLINE = 0; nwiPropsHold_(false);
     lock.releaseLock();
   }

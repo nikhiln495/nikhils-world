@@ -1,0 +1,160 @@
+// Dec 25, 2026 build (NW Inbox, tools/inbox/Talks.gs): the recorder's own transcript of a talk says who was in it a few minutes after it ends; his words in
+// it are read as his, once; a talk or messages with somebody who treats him is when they last spoke.
+// Run: NODE_PATH=$(npm root -g) node scripts/dec25-talks-test.js
+// Every Google service is mocked (scripts/consolidate-test.js, scripts/inbox-test.js, scripts/drive-fake.js). Invented people and talks only.
+const assert = require('node:assert/strict');
+const { item, taskItem } = require('./consolidate-test');
+const D = require('./dec24-drive-test'), { inCtx } = D;
+let passed = 0, failed = 0;
+const quiet = (fn) => { const log = console.log; console.log = () => {}; try { return fn(); } finally { console.log = log; } };
+function test(name, fn) { if (process.argv[2] && !name.includes(process.argv[2])) return; try { quiet(fn); console.log('  ✓', name); passed++; } catch (e) { console.log('  ✗', name, '→', String(e.stack || e.message).split('\n').slice(0, 9).join(' | ')); failed++; } }
+const HOUR = 3600000, BASE = '20261129T213000Z_watch_01ABCDEF'; // it began at 12:30 PM in Anchorage; the first run is at 1:30 PM
+const CALL = ['[00:00:01] S1: Hello, thanks for calling back.', '[00:00:04] S2: Of course. How has it been since our session?', '[00:00:08] S1: So on Friday I carried the big shelf up the stairs all by myself, and-', '[00:00:15] S2: Mm-hmm.',
+  '[00:00:16] S1: ... and I did not stop once. But the drums at the parade wore me out until bedtime.', '[00:00:27] S2: Dr. Plum wrote me that your new drops are there.', '[00:00:33] S1: Yeah. I have to call her front desk on Monday.', '[00:00:39] S2: Could you bring the sleep diary to our next session?',
+  '[00:00:43] S1: Yes, I will bring the sleep diary.', '[00:00:46] S2: Good. Bye.', '[00:00:47] S1: Bye.'].join('\n');
+const WHO = { me: 'S1', me_sure: 0.97, me_proof: 'I carried the big shelf up the stairs all by myself', people: [{ label: 'S2', name: 'Dr. Fig', sure: 0.92, proof: 'How has it been since our session' }], how: 'call', how_sure: 0.9 };
+const SET = { people: [{ name: 'Dr. Fig', find: 'fig', role: 'his therapist' }, { name: 'Dr. Plum', find: 'plum', role: 'gives him the drops' }] };
+const state = (env, key, text) => env.gs[env.logId()].tabs.State.push([key, '', '2026-11-29T00:00:00Z', 1, text]);
+const row = (env, key) => (env.gs[env.logId()].tabs.State.find(r => r[0] === key) || [])[4] || '';
+const log = (env) => JSON.parse(row(env, 'talk:log') || '[]'), said = (env) => env.rows().filter(r => r.Source === 'Recorded talk');
+function world(o = {}) {
+  const env = D.world({ ...o, props: { RECLY_ROOT_FOLDER_ID: 'foRec', ...(o.props || {}) } }), G = env.gd;
+  if (o.set !== null) state(env, 'provider:set', JSON.stringify(o.set || SET));
+  G.folder('foRec', 'Recorder'); G.folder('foMonth', '2026-11', 'foRec'); G.folder('foOne', BASE, 'foMonth');
+  env.talk = o.who || (() => WHO); env.talkAsks = [];
+  const before = env.gemReply;
+  env.gemReply = (c) => {
+    const sys = JSON.stringify(c.body.systemInstruction || {});
+    if (!/was written down by a machine that told the voices apart/.test(sys)) return before(c);
+    env.talkAsks.push(env.gemCalls.pop()); return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify(env.talk(c.body.contents[0].parts[0].text)) }] } }], usageMetadata: {} } };
+  };
+  env.record = (text, more = {}) => {
+    const b = more.base || BASE, at = more.at || '2026-11-29T21:35:00Z', dir = more.dir || 'foOne';
+    G.put({ id: 'a_' + b, name: b + '_p001_mono.m4a', mime: 'audio/mp4', parent: dir, bytes: Buffer.from('x'), modified: at });
+    if (more.sum !== null) { G.put({ id: 'n_' + b, name: b + '.notes.json', mime: 'application/json', parent: dir, text: JSON.stringify({ overview: more.sum || 'They spoke about the week.', items: [{ text: 'a shelf' }] }), modified: at }); G.put({ id: 'm_' + b, name: b + '.meta.json', mime: 'application/json', parent: dir, text: JSON.stringify({ title: 'Weekly check' }), modified: at }); }
+    G.put({ id: 't_' + b, name: b + '.transcript.txt', mime: 'text/plain', parent: dir, text, modified: at });
+  };
+  return env;
+}
+const asked = (env, n = -1) => env.talkAsks.slice(n)[0].body.contents[0].parts[0].text;
+const tell = (env, ...items) => { env.model.length = 0; env.model.push({ re: /[\s\S]/, items: (p) => { const c = String(p).split('<<<CONTENT')[1] || ''; return items.filter(it => c.includes(it.quote)); } }); };
+const win = item({ kind: 'win', quote: 'I carried the big shelf up the stairs all by myself, and I did not stop once.', what: 'x' }), hard = item({ kind: 'challenge', quote: 'the drums at the parade wore me out until bedtime', what: 'x' });
+const desk = taskItem({ title: 'Call the front desk', quote: 'I have to call her front desk on Monday', steps: [{ action: 'Call the front desk', first: '' }] });
+const joys = (env) => ((env.fsVal('practice_joy_2026_11') || {}).entries || []).filter(e => !e.deleted && e.consolidator);
+
+console.log('\n[Who was in it]');
+test('a call is known as one minutes after it ends: who he is, who the other is, from words that are in it; his words are read as his', () => {
+  const env = world(); env.record(CALL); tell(env, win, hard, desk); env.go();
+  const t = log(env)[0]; assert.equal(log(env).length, 1); assert.deepEqual([t.me, t.how, t.st, t.ps], ['S1', 'call', 'read', [{ l: 'S2', n: 'Dr. Fig', s: 0.92, p: 0 }]]);
+  assert.equal(new Date(t.at).toISOString(), '2026-11-29T21:30:00.000Z');
+  assert.match(asked(env), /The people who treat him: Dr\. Fig \(his therapist\); Dr\. Plum \(gives him the drops\)/); assert.match(asked(env), /title and summary: Weekly check\nThey spoke about the week\. a shelf/);
+  assert.deepEqual(joys(env).map(e => [e.what, !!e.win, e.kind || '']).sort(), [['I carried the big shelf up the stairs all by myself, and I did not stop once.', true, ''], ['the drums at the parade wore me out until bedtime', false, 'challenge']].sort(), JSON.stringify(said(env)));
+  assert.equal(joys(env)[0].time, '12:30'); assert.ok(!joys(env).some(e => (e.consolidator || {}).link), 'no link to the recording in the app');
+  const r = env.ledgerObjs().find(x => x.Parent_Task === 'Call the front desk'); assert.match(r.Comments, /^From Recorded talk, Nov 29, 12:30 PM: "I have to call her front desk on Monday"/);
+  assert.match(env.rows().find(x => /^talk:[0-9a-f]+$/.test(x.Item_Id)).Went_To, /^a phone call with Dr\. Fig \(S2, 92% sure\), Sun, Nov 29, 12:30 PM, 1 min; his voice is S1$/);
+  const c = D.calls(env).find(x => /File name: Phone call with Dr\. Fig/.test(x)); assert.match(c, /HIS WORDS: So on Friday I carried the big shelf/); assert.match(c, /Dr\. Fig: Could you bring the sleep diary/); assert.ok(!/Mm-hmm/.test(c));
+  const n = () => D.calls(env).filter(x => /File name: Phone call/.test(x)).length + env.talkAsks.length, was = n(); D.next(env); assert.deepEqual([was, n()], [2, 2], 'read once');
+  assert.ok(!D.files(env).some(f => /watch/.test(f.file)), "it is no line of the Files tab: " + JSON.stringify(D.files(env)));
+});
+test('the same talk is not read a second time from the other transcript', () => {
+  const env = world(), base = '20261129T224000Z_watch_04LATER'; tell(env, win); env.go(); // what was recorded before the first run is not for the other reader anyway
+  env.record(CALL, { base, at: '2026-11-29T22:45:00Z' }); D.next(env);
+  const g = inCtx(env, `nwiSortHash_('${base}')`), job = (o) => ({ late: [], at: '2026-11-29T22:40:00.000Z', ...o }); assert.equal(log(env)[0].g, g); assert.equal(inCtx(env, `nwiPartOf_('${base}_p001_mono.m4a').base`), base);
+  env.props.VOICE_FACETS = JSON.stringify([job({ group: g, ids: ['a_' + base], hash: 'h1' }), job({ group: 'other', ids: ['a_9'], hash: 'h2' })]);
+  D.next(env); assert.deepEqual(JSON.parse(env.props.VOICE_FACETS).map(j => j.hash), ['h2']);
+  // And the other way round: his voice was known there and read first.
+  const e2 = world(); e2.props.VOICE_HIM = JSON.stringify({ ['a_' + BASE]: 'Speaker 1' }); state(e2, inCtx(e2, `nwiVoiceSource_({ ids: ['a_${BASE}'] })`), 'h9,done,1');
+  e2.record(CALL); tell(e2, win); e2.go(); assert.deepEqual([log(e2)[0].st, log(e2)[0].me, joys(e2).length], ['seen', 'S1', 0]);
+});
+test('a memo with one voice, a silent recording and something he only listens to make no talk of his', () => {
+  const env = world(), alone = '[00:00:01] S1: I have to call the baker about the bread for Sunday.\n[00:00:20] S2: Hm.'; tell(env, win, desk);
+  env.record(alone); env.go(); assert.deepEqual([log(env).length, env.talkAsks.length, said(env).length], [0, 0, 0]);
+  env.record('', { base: '20261129T213500Z_watch_02EMPTY' }); D.next(env); assert.equal(env.talkAsks.length, 0); assert.equal(row(env, 'talk:queue'), '');
+  env.talk = () => ({ ...WHO, how: 'played' }); env.record(CALL, { base: '20261129T213800Z_watch_03SHOW' }); D.next(env);
+  assert.deepEqual([log(env)[0].st, joys(env).length], ['seen', 0]); assert.match(env.rows().slice(-1)[0].Went_To, /^something he listened to/);
+});
+test('it waits a little for the summary, and goes on without it', () => {
+  const env = world(); env.record(CALL, { sum: null, at: '2026-11-29T22:26:00Z' }); tell(env); env.go(); assert.equal(env.talkAsks.length, 0); assert.match(row(env, 'talk:queue'), /^t_/);
+  D.next(env); assert.equal(log(env).length, 1); assert.ok(!/title and summary/.test(asked(env))); assert.equal(row(env, 'talk:queue'), '');
+});
+test('answers that are not in the words count for nothing: a made-up proof, a name nobody knows, a voice that is not there', () => {
+  const env = world({ who: () => ({ me: 'S1', me_sure: 0.99, me_proof: 'I went to the moon by train', people: [{ label: 'S2', name: 'Zork', sure: 0.99, proof: 'Of course. How has it been' }, { label: 'S7', name: 'Dr. Fig', sure: 0.99, proof: 'Of course. How has it been' }], how: 'call', how_sure: 0.9 }) });
+  env.record(CALL); tell(env, win); env.go();
+  const t = log(env)[0]; assert.deepEqual([t.me, t.st, t.ps], ['', 'seen', [{ l: 'S2', n: '', s: 0, p: -1 }]]); assert.equal(joys(env).length, 0);
+  assert.match(env.rows().slice(-1)[0].Went_To, /which voice is his is not sure/);
+});
+test('when it may have been somebody who treats him, the brief asks once; yes and no are both kept', () => {
+  for (const yes of [true, false]) {
+    const env = world({ who: () => ({ ...WHO, people: [{ label: 'S2', name: 'Dr. Fig', sure: 0.6, proof: 'How has it been since our session' }] }) }); env.ctx.setupHandoff(); env.record(CALL); tell(env); env.go();
+    const b = () => env.fsVal('brief_today').lines.filter(l => /^talk:/.test(l.id)); assert.deepEqual(b().map(l => [l.k, l.t, l.taps]), [['Who was it?', 'Your recorded phone call of Sun, Nov 29, 12:30 PM, 1 minutes: was that Dr. Fig?', ['it was', 'it was not']]]);
+    assert.equal(inCtx(env, 'NWC = nwcFresh_(); JSON.stringify(nwkLast_(0, 0))'), 'null');
+    env.fsPut('brief_answers', { entries: [{ id: 'x1', at: new Date(env.ctx.Date.now()).toISOString(), item: b()[0].id, answer: yes ? 'it was' : 'it was not' }] }); D.next(env);
+    assert.match(env.fsVal('brief_answers').entries[0].result, yes ? /^added: that was Dr\. Fig$/ : /^left out/); assert.deepEqual(b().map(l => l.k), yes ? ['Heard'] : []);
+    const last = JSON.parse(inCtx(env, 'NWC = nwcFresh_(); JSON.stringify(nwkLast_(0, 0))')); assert.equal(!!last, yes); if (yes) assert.equal(last.how, 'call');
+  }
+});
+test('a voice that calls somebody Nikhil is not him, whatever the answer says', () => {
+  const env = world(), calls = (t) => inCtx(env, `nwkCallsHim_(${JSON.stringify(t)})`);
+  for (const t of ["No, because, um, Nikhil, he is late.\nIt was a long day, Nikhil.", 'Nikhil, look at this. Do you see it, Nikhil?']) assert.equal(calls(t), true, t);
+  for (const t of ['Hello, this is Nikhil. I am calling about the lamp.\nYes, Nikhil here.', 'She said "Nikhil is late" and Nikhil likes lamps.', 'So I told them, Nikhil, slow down.']) assert.equal(calls(t), false, t);
+  env.record(CALL.replace("So on Friday I carried", 'Nikhil, on Friday I carried').replace('Yes, I will bring the sleep diary.', 'Yes, I will bring the sleep diary, Nikhil.')); tell(env, win); env.go();
+  assert.deepEqual([log(env)[0].me, log(env)[0].st, said(env).length], ['', 'seen', 1]);
+});
+test('a session in his calendar at that time settles who it was', () => {
+  const env = world({ who: () => ({ ...WHO, people: [{ label: 'S2', name: 'Dr. Fig', sure: 0.55, proof: 'How has it been since our session' }] }) }), prev = env.route;
+  env.route = (c) => (/calendar\/v3\/calendars\/primary\/events\?/.test(c.url) ? { code: 200, body: { kind: 'calendar#events', items: [{ summary: 'Session with Dr. Fig', status: 'confirmed', start: { dateTime: '2026-11-29T12:30:00-09:00' }, end: { dateTime: '2026-11-29T13:20:00-09:00' } }] } } : prev(c));
+  env.record(CALL); tell(env); env.go(); assert.equal(log(env)[0].ps[0].s, 0.95); assert.match(asked(env), /In his calendar at that time: "Session with Dr\. Fig"/);
+});
+test('private words, work and words that call for the card are not read; the one who treats him has heard them, anybody else has not', () => {
+  const text = CALL + '\n[00:00:50] S1: private: the thing with the key.\n[00:00:58] S1: I do not want to be alive anymore.\n[00:01:10] S1: The VINE mentors need their list.';
+  for (const name of ['Dr. Fig', 'Kristy']) {
+    const env = world({ who: () => ({ ...WHO, people: [{ label: 'S2', name, sure: 0.95, proof: 'How has it been since our session' }] }) }); env.record(text); tell(env); env.go();
+    assert.ok(!/key|alive|VINE/.test(D.calls(env).join())); assert.equal(((env.fsVal('brief_today') || {}).first || []).length, name === 'Kristy' ? 1 : 0, name);
+    assert.equal(JSON.parse(env.props.NWP_CARE || '[]').length, 1);
+  }
+});
+
+console.log('\n[When they last spoke]');
+test('messages count too: a WhatsApp chat he exported, and one he pasted into the Brain Dump', () => {
+  const env = world(), met = () => JSON.parse(row(env, 'talk:met') || '{}');
+  env.gd.put({ id: 'wa1', name: 'WhatsApp Chat with Dr Fig.txt', mime: 'text/plain', text: '[11/29/26, 12:10:03 PM] Nikhil: see you soon\n[11/29/26, 12:12:09 PM] Dr Fig: see you', modified: '2026-11-29T21:20:00Z' }); tell(env); env.go();
+  assert.equal(new Date(met().fig).toISOString(), '2026-11-29T21:12:00.000Z');
+  env.setBd([{ h: 'Sunday, Nov 29, 2026' }, '[1:40 PM, 11/29/2026] Dr Fig: thanks for the note\n[1:42 PM, 11/29/2026] Nikhil: any time', '[1:50 PM, 11/29/2026] Rob: lunch?']); D.next(env);
+  assert.equal(new Date(met().fig).toISOString(), '2026-11-29T22:42:00.000Z'); assert.deepEqual(Object.keys(met()), ['fig']);
+  assert.equal(JSON.parse(inCtx(env, 'NWC = nwcFresh_(); JSON.stringify(nwkLast_(0, 0))')).how, 'messages'); assert.equal(inCtx(env, 'NWC = nwcFresh_(); JSON.stringify(nwkLast_(1, 0))'), 'null');
+});
+test("without the recorder's transcript this project's own says who was in it, for when they last spoke; his words are read as before", () => {
+  const { cEnv } = require('./consolidate-test'), DRAFT = CALL.replace(/^\[[^\]]+\] S(\d):/gm, 'Speaker $1:');
+  const run = (files, set) => {
+    const env = cEnv({ props: { CONSOLIDATE_SUGGESTIONS: 'true' } }).setup(); if (set !== null) state(env, 'provider:set', JSON.stringify(SET)); env.go(); env.advance(3 * 60000); env.who = 0;
+    env.route = ((was) => (c) => (/\/files\/[^/?]+\?fields=id(?:,|%2C)parents/.test(c.url) ? { code: 200, body: { id: 'x', parents: ['foOne'] } } : /\/files\?q=/.test(c.url) && /'foOne' in parents.*transcript\.txt/.test(decodeURIComponent(c.url)) ? { code: 200, body: { files } } : was(c)))(env.route);
+    env.gemReply = ((was) => (c) => { if (!/told the voices apart/.test(JSON.stringify(c.body.systemInstruction || {}))) return was(c); env.who++; return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ ...WHO, people: [{ ...WHO.people[0], label: 'Speaker 2' }] }) }] } }], usageMetadata: {} } }; })(env.gemReply);
+    env.addAudio('20261129 133100-New.m4a', DRAFT, 60); env.twoRuns(); env.go(); env.go(); return env;
+  };
+  const env = run([]), t = log(env)[0]; assert.deepEqual([env.who, log(env).length, t.id, t.me, t.st, t.how, t.ps.map(p => [p.n, p.p])], [1, 1, '', '', 'seen', 'call', [['Dr. Fig', 0]]]);
+  assert.equal(new Date(t.at).toISOString(), '2026-11-29T22:31:00.000Z'); assert.ok(t.end - t.at >= 30000); assert.equal(JSON.parse(inCtx(env, 'NWC = nwcFresh_(); JSON.stringify(nwkLast_(0, 0))')).how, 'call');
+  assert.match(env.rows().find(r => r.Source === 'Recorded talk').Went_To, /^a phone call with Dr\. Fig \(Speaker 2, 92% sure\).*for the names only$/); assert.ok(env.rows().some(r => r.Source === 'Voice memo'), 'his words are still read');
+  // When the recorder's own is there it is read there; with nobody in the settings nothing is asked.
+  assert.deepEqual([run([{ id: 'r1', name: 'x.transcript.txt', size: '900' }]).who, run([{ id: 'r1', name: 'x.transcript.txt', size: '0' }]).who, run([], null).who], [0, 1, 0]);
+});
+test('turns: a "mm-hmm" in between does not cut his sentence in two; an answer to a question stays', () => {
+  const env = world(), T = (l) => JSON.parse(inCtx(env, `JSON.stringify(nwkTurns_(${JSON.stringify(l.join('\n'))}))`)).map(x => x.l + ': ' + x.t);
+  assert.deepEqual(T(['[00:00:01] S1: I went to the-', '[00:00:03] S2: Uh-huh', '[00:00:04] S1: ...shop and-', '[00:00:06] S2: Right.', '[00:00:07] S1: ...bought a lamp.', '[00:00:09] S2: Did it fit?', '[00:00:10] S1: Yes.', '[00:00:12] S2: Okay.', 'and the rest of that line']), ['S1: I went to the shop and bought a lamp.', 'S2: Did it fit?', 'S1: Yes.', 'S2: Okay. and the rest of that line']);
+  assert.deepEqual(T(['[00:00:01] S1: One thing-', '[00:00:02] S2: No wait, let me say this first please', '[00:00:09] S1: ...is the lamp.']), ['S1: One thing-', 'S2: No wait, let me say this first please', 'S1: ...is the lamp.']);
+});
+
+test('a run says in the log what its model calls took, by step, so what each costs can be looked up', () => {
+  const env = world(); env.record(CALL); tell(env, win);
+  env.gemReply = ((was) => (c) => { const r = was(c); r.body.usageMetadata = { promptTokenCount: 1200, candidatesTokenCount: 80, thoughtsTokenCount: 20 }; return r; })(env.gemReply); env.go();
+  const line = env.logRows().filter(r => /^run: /.test(String(r[5]))).pop(), n = Number(/; model calls: [^;]*Drive (\d+) \((\d+)k in, (\d+) out\)/.exec(line[5])[1]);
+  assert.ok(n >= 2, line[5]); assert.deepEqual([Number(line[3]) % 1200, Number(line[4]) % 100, Number(line[3]) >= 2400], [0, 0, true]);
+});
+test('what is the same for every text of a run stands first in each call, word for word, and his lists are all still in it', () => {
+  const env = world(); env.record(CALL); tell(env); env.setBd([{ h: 'Sunday, Nov 29, 2026' }, "the lamp shop has a cat (from Nikhil's World, 11:00 AM)"]); env.go();
+  const all = env.gemCalls.map(c => c.body.contents[0].parts[0].text).filter(t => /^Open Ledger tasks/m.test(t)), start = (t) => t.slice(0, t.search(/^Source: /m)); assert.ok(all.length >= 2);
+  assert.equal(new Set(all.map(start)).size, 1); assert.match(start(all[0]), /^High recall\.[\s\S]*\nCorrections[\s\S]*\nOpen Ledger tasks \(exact names\): \[[\s\S]*\nFinished in the last 14 days/);
+  for (const t of all) assert.match(t.slice(start(t).length), /^Source: [^\n]+\nNow: [^\n]+\nOpen steps[^\n]+\nOpen task lines[^\n]+\nWaiting predictions[\s\S]*<<<CONTENT/);
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);
