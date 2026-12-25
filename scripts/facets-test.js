@@ -218,7 +218,7 @@ for (const ignore of ['joy', 'win']) {
 
 const filler = 'Calm day. '.repeat(700);
 const mailBlocks = env => env.gemCalls.map(c => c.body.contents[0].parts[0].text)
-  .filter(t => t.startsWith('Source: an email')).map(t => t.split(/<<<CONTENT \w+\n/)[1].split(/\nCONTENT \w+>>>/)[0]);
+  .filter(t => /^Source: an email/m.test(t)).map(t => t.split(/<<<CONTENT \w+\n/)[1].split(/\nCONTENT \w+>>>/)[0]);
 
 test('long sent mail resumes after a daily cap and files a repeated request and later labels just once', () => {
   const env = cEnv({ props: { CONSOLIDATE_DAILY_MAX: '1' } }).setup();

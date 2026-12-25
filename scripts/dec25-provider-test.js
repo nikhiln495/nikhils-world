@@ -7,7 +7,7 @@ const vm = require('vm');
 const { cEnv, item } = require('./consolidate-test');
 let passed = 0, failed = 0;
 const quiet = (fn) => { const log = console.log; console.log = () => {}; try { return fn(); } finally { console.log = log; } };
-function test(name, fn) { try { quiet(fn); console.log('  ✓', name); passed++; } catch (e) { console.log('  ✗', name, '→', String(e.stack || e.message).split('\n').slice(0, 9).join(' | ')); failed++; } }
+function test(name, fn) { if (process.argv[2] && !name.includes(process.argv[2])) return; try { quiet(fn); console.log('  ✓', name); passed++; } catch (e) { console.log('  ✗', name, '→', String(e.stack || e.message).split('\n').slice(0, 9).join(' | ')); failed++; } }
 const inCtx = (env, src) => vm.runInContext(src, env.ctx);
 // The fake day is Sun Nov 29, 2026, 1:30 PM in Anchorage.
 const TODAY = 'Sunday, Nov 29, 2026', st = (t) => `(from Nikhil's World, ${t})`, AT = (h) => new Date(Date.parse('2026-11-29T09:00:00Z') + h * 3600000).toISOString();
@@ -297,6 +297,11 @@ test('it is written once a day, again in the hours before a session, and again w
   env.go(); assert.equal(env.asked.length, 2, 'he asked');
   assert.match(env.fsVal('brief_answers').entries[0].result, /written again/);
   env.advance(28 * 3600000); env.go(); assert.equal(env.asked.length, 3, 'the session is a few hours away');
+  // Written by hand at 1:30 PM: what happened after that is in it from 5 PM on, once.
+  const day = clinic({ memos: MEMOS, answer: ANSWER, calendar: [] }); fill(day); day.go(); day.advance(3 * 3600000); day.go(); assert.equal(day.asked.length, 1);
+  day.advance(3600000); day.go(); assert.equal(day.asked.length, 2, 'after 5 PM'); day.advance(3600000); day.go(); assert.equal(day.asked.length, 2);
+  // The evening's runs had no time for it: the first one after midnight writes it, and the morning's do not write it again.
+  const night = clinic({ memos: MEMOS, answer: ANSWER, calendar: [] }); fill(night); night.go(); night.advance(11 * 3600000); night.go(); assert.equal(night.asked.length, 2); night.advance(8 * 3600000); night.go(); assert.equal(night.asked.length, 2);
 });
 test('a version he changed stays on top until he asks for a new one; then his stays below it', () => {
   const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env); env.run('setupHandoff'); env.go();
@@ -380,6 +385,136 @@ test('a model that Google does not have falls back to the usual one', () => {
   const reply = env.gemReply; env.gemReply = (c) => (/gemini-none/.test(c.url) ? { code: 404, body: { error: { message: 'not found' } } } : reply(c));
   env.go();
   assert.equal(env.asked.length, 1); assert.ok(!/gemini-none/.test(env.asked[0].url)); assert.match(env.text(), /How I am now/);
+});
+
+// ── What she doesn't know yet comes first (Talks.gs) ──
+// A call on Saturday from 5:00 to 5:20 PM, after the session of Thursday. S2 is the first person of the settings.
+const CALL_TEXT = ['[00:00:01] S1: I flew the red kite this morning.', '[00:00:09] S2: And the quilt?', '[00:00:12] S1: Still on the table, I have not touched it.', '[00:00:20] S2: Bring one square on Monday.'].join('\n');
+const CALLED = { id: 'CALL1', b: '20261129T020000Z_watch_01CALL', g: 'g1', at: Date.parse('2026-11-29T02:00:00Z'), end: Date.parse('2026-11-29T02:20:00Z'), me: 'S1', ps: [{ l: 'S2', n: 'Dr. Marigold', s: 0.95, p: 0 }], how: 'call', st: 'read', k: 1 };
+function called(o = {}) {
+  const env = clinic({ memos: MEMOS, ...o }), before = env.route, state = env.gs[env.logId()].tabs.State;
+  env.talks = (list) => { const r = state.find(x => x[0] === 'talk:log'); if (r) r[4] = JSON.stringify(list); else state.push(['talk:log', '', '', list.length, JSON.stringify(list)]); };
+  env.met = (all) => { const r = state.find(x => x[0] === 'talk:met'); if (r) r[4] = JSON.stringify(all); else state.push(['talk:met', '', '', 1, JSON.stringify(all)]); };
+  if (o.talk !== null) env.talks(o.talks || [CALLED]);
+  env.route = (c) => (/\/files\/CALL\d\?alt=media/.test(c.url) ? { code: 200, bytes: Buffer.from(o.said || CALL_TEXT) } : before(c));
+  return env;
+}
+const parts = (t) => { const out = {}; let k = ''; t.split('\n').forEach(l => { if (/^(?:New since |From before that|How I am now$|What happened$|What got easier$|What is still hard|Tasks$|Medicine, body|What went well$|What I said I can't|Predictions$|More that was hard$|What may be|What to wait)/.test(l)) out[k = l] = []; else if (k) out[k].push(l); }); return out; };
+test('after a call the draft begins with what is new since then, then what was not said in it; what was said in it stays in the whole picture', () => {
+  const answer = (note) => ({ ...ANSWER(note), happened: [{ t: 'On November 28 I “flew the red kite with Fig”.', notes: [note(/red kite with Fig/), note(/Nikhil: I flew the red kite this morning/)] }], well: [{ t: 'Laughed the whole time with Fig.', notes: [note(/red kite with Fig/)] }],
+    body: [], agreed: [{ t: 'One quilt square on Monday', state: 'open', notes: [note(/Bring one square on Monday/)] }] });
+  const env = called({ answer }); fill(env); env.go();
+  const t = env.text(), P = parts(t), user = env.asked[0].user, first = P['New since we last spoke (Sat, Nov 28, 5:20 PM, on the phone)'];
+  assert.match(t, /^Session on Mon, Nov 30\nDraft, as of Sun, Nov 29, 1:30 PM\. Everything since Nov 26, 7:00 PM; what you don't know yet comes first\.\nNew since we last spoke/);
+  assert.deepEqual(first, ['Hard: “shops are still too loud”', 'Easier: Crowds are easier since the kite day.', 'Maybe behind it: My theory: “I think the kite day was in the way”.'], t);
+  assert.deepEqual(P['From before that, and not said in it'], ['Went well: Laughed the whole time with Fig.'], t);
+  assert.deepEqual(P['What happened'], ['On November 28 I “flew the red kite with Fig”.'], 'told in the call'); assert.ok(P['How I am now'].length && !P['What got easier'] && !P['What went well'], t);
+  assert.ok(P.Tasks.includes('From our phone call: One quilt square on Monday (not done yet).'), JSON.stringify(P.Tasks));
+  // What the model gets: who said what, with the names, and that she knows it.
+  assert.match(user, /The last session was on Nov 26, 7:00 PM\. After it: a phone call that ended Nov 28, 5:20 PM\./);
+  assert.match(user, /Nov 28, 5:00 PM · told in our phone call · who says it stands before the words · Nikhil: I flew the red kite this morning\. \/ Dr\. Marigold: And the quilt\?/);
+  assert.match(env.asked[0].system, /After the last session Dr\. Marigold and he were in touch again: a phone call that ended Nov 28, 5:20 PM\./);
+  assert.ok(!/in touch again/.test((() => { const e = clinic({ memos: MEMOS, answer: ANSWER }); fill(e); e.go(); return e.asked[0].system; })()), 'without one nothing is said about it');
+});
+test('a call whose voices nobody told apart: what the memo Doc has of it was told too', () => {
+  const memos = [MEMOS.split('\nFri, Nov 20')[0], 'Sat, Nov 28, 2026', '(voice memo, 5:00 PM, 20 min 0 s, automatic draft, speakers as heard)', 'Speaker 1: the quilt is still on the table and I have not touched it', 'Speaker 2: bring one square on Monday', '(voice memo, 6:30 PM, 20 s, automatic draft, speakers as heard)', 'Speaker 1: the soup was too salty', 'Fri, Nov 20, 2026'].join('\n');
+  const env = called({ memos, talks: [{ ...CALLED, id: '', me: '', st: 'seen' }], answer: (note) => ({ ...ANSWER(note), harder: [{ t: 'The quilt is still on the table.', notes: [note(/the quilt is still on the table/)] }, { t: 'The soup was too salty.', notes: [note(/the soup was too salty/)] }] }) }); fill(env); env.go();
+  assert.match(env.asked[0].user, /Nov 28, 5:00 PM · told in our phone call · both speak · S1: the quilt is still on the table and I have not touched it \/ S2: bring one square on Monday/); assert.match(env.asked[0].user, /Nov 28, 6:30 PM · memo · recording · S1: the soup/);
+  const P = parts(env.text()); assert.deepEqual(P['What is still hard, or got harder'], ['The quilt is still on the table.']); assert.ok(P['New since we last spoke (Sat, Nov 28, 5:20 PM, on the phone)'].includes('Hard: The soup was too salty.'), env.text());
+});
+test('messages count as the last time they were in touch too; with nothing new since then the draft says so', () => {
+  const env = called({ talk: null, answer: ANSWER }); fill(env); env.met({ marigold: Date.parse('2026-11-29T22:00:00Z') }); env.go();
+  const P = parts(env.text());
+  assert.deepEqual(P['New since our last messages (Sun, Nov 29, 1:00 PM)'], ['Nothing new in my notes since then.'], env.text());
+  assert.ok(P['From before that'].includes('Hard: “shops are still too loud”'), env.text());
+  assert.match(env.asked[0].user, /After it: messages, the last one on Nov 29, 1:00 PM\./);
+  // Messages from before the session say nothing.
+  const old = called({ talk: null, answer: ANSWER }); fill(old); old.met({ marigold: Date.parse('2026-11-26T22:00:00Z'), teal: Date.parse('2026-11-29T22:00:00Z') }); old.go();
+  assert.ok(!/New since|From before that/.test(old.text()) && !/After it/.test(old.asked[0].user));
+  // Something he sent her and ticked in his Ledger counts, with the time he did it; a recorded call from later says more.
+  const add = (env, name, at) => { const led = env.ledger(), head = led[0]; led.push(head.map(k => ({ Done: true, Parent_Task: name, Step_Action: name, Completed_At: at })[k] || '')); };
+  const sent = called({ talk: null, answer: ANSWER }); fill(sent); add(sent, 'Text Dr. Marigold the new times', '2026-11-28 08:45'); add(sent, 'Mend the lamp before the session with Dr. Marigold', '2026-11-29 12:45'); add(sent, 'Send Dr. Marigold a card', '2026-11-29'); sent.go();
+  assert.match(sent.asked[0].user, /After it: messages, the last one on Nov 28, 8:45 AM\./); assert.match(sent.text(), /New since our last messages \(Sat, Nov 28, 8:45 AM\)/);
+  const both = called({ answer: ANSWER }); fill(both); add(both, 'Text Dr. Marigold the new times', '2026-11-28 08:45'); both.go(); assert.match(both.asked[0].user, /After it: a phone call that ended Nov 28, 5:20 PM\./);
+  const rang = called({ talk: null, answer: ANSWER }); fill(rang); add(rang, 'Call Dr. Marigold', '2026-11-29 08:45'); rang.go(); assert.match(rang.text(), /New since we last spoke \(Sun, Nov 29, 8:45 AM, on the phone\)/); assert.match(rang.text(), /\nFrom before that\n/);
+});
+test('with "in": what others told him and his words about work are in it, what he can\'t talk about is copied by the script and never sent; private: stays out', () => {
+  const env = called({ talk: null, answer: (note) => ({ ...ANSWER(note), harder: [{ t: 'The survey is late and that weighs on me.', notes: [note(/teacher survey is late/)] }] }), set: { in: ['others', 'work', 'cant'] } }); fill(env);
+  const led = env.ledger(), head = led[0], add = (o) => led.push(head.map(k => (k in o ? o[k] : '')));
+  add({ Done: true, Domain: 'Work', Parent_Task: 'Write to the Oakfern school', Step_Action: 'Write to the Oakfern school', Completed_At: '2026-11-28 10:00' });
+  env.fsPut('notes_2026_11_29', { date: '2026-11-29', notes: [{ id: 'n1', at: AT(9), text: "I still can't talk about it, and I am tired of holding it" }] });
+  env.go();
+  const t = env.text(), P = parts(t), user = env.asked[0].user;
+  assert.equal(env.looked.length, 0, 'no second look that takes lines out'); assert.match(env.asked[0].system, /as something he was told \("Rae told me that …"\)/); assert.match(env.asked[0].system, /Never a name of a teacher, a student or a school/);
+  assert.ok(/the VINE teacher survey is late/.test(user) && P['What is still hard, or got harder'].includes('The survey is late and that weighs on me.'), t);
+  assert.deepEqual(P["What I said I can't talk about"].slice(1), ["Nov 28, 8:30 AM: “there is something I can't talk about”", "Nov 29, 9:00 AM: “I still can't talk about it, and I am tired of holding it”"], t);
+  assert.ok(!/can't talk about/.test(user), 'the model never gets those words'); assert.ok(!/for nobody/.test(user + t), 'a private: line');
+  assert.ok(!/Oakfern/.test(user + t) && P.Tasks.includes('Finished in this time: 1 for work.'), t);
+  assert.match(t, /Work is in it in my own words; names of work tasks are only counted/); assert.ok(!/Work is left out/.test(t));
+});
+test('his typed lines of the Brain Dump, his calendar and what was filed from his mail are notes too', () => {
+  const env = called({ talk: null, answer: ANSWER, calendar: [{ summary: 'Session with Dr. Marigold', status: 'confirmed', start: { dateTime: '2026-11-30T19:00:00-09:00' }, end: { dateTime: '2026-11-30T20:00:00-09:00' } },
+    { summary: 'Kite fair', status: 'confirmed', start: { dateTime: '2026-11-28T10:00:00-09:00' }, end: { dateTime: '2026-11-28T12:00:00-09:00' } }, { summary: 'Dentist', status: 'confirmed', start: { dateTime: '2026-12-02T10:00:00-09:00' }, end: { dateTime: '2026-12-02T11:00:00-09:00' } },
+    { summary: 'VINE teacher call', status: 'confirmed', start: { dateTime: '2026-11-28T13:00:00-09:00' }, end: { dateTime: '2026-11-28T14:00:00-09:00' } }, { summary: 'Cancelled tea', status: 'cancelled', start: { dateTime: '2026-11-28T15:00:00-09:00' }, end: { dateTime: '2026-11-28T16:00:00-09:00' } }] }); fill(env);
+  env.setBd([{ h: TODAY }, 'my knees hurt after the stairs again', "joy: the band (from Nikhil's World, 10:00 AM)", 'Kite chat, 9:00 AM (verbatim)', 'Nikhil, 9:05 AM: I keep comparing my kite with everybody else and it wears me out', 'Reply:', 'You could rest for an hour, I think.', { h: 'Friday, Nov 20, 2026' }, 'I typed this long before the last session']);
+  const L = env.gs[env.logId()].tabs.Log, head = L[0], row = (o) => L.push(head.map(k => o[k] || ''));
+  row({ Time: '2026-11-28 12:00:00', Source: 'WhatsApp', Kind: 'worry', Quote: 'I am afraid the string will snap', Went_To: 'Brain Dump: worry · your words', Status: 'filed', Item_Id: 'w1' });
+  row({ Time: '2026-11-28 12:01:00', Source: 'email', Kind: 'event', Quote: 'Your table for two is booked', Went_To: 'Calendar', Status: 'filed', Item_Id: 'w2' });
+  row({ Time: '2026-11-28 12:02:00', Source: 'WhatsApp', Kind: 'worry', Quote: 'she is afraid of the dark', Went_To: 'suggested', Status: 'filed', Item_Id: 'w3' });
+  row({ Time: '2026-11-28 12:03:00', Source: 'WhatsApp', Kind: 'win', Quote: 'this one was not mine at all', Went_To: 'joy · your words', Status: 'corrected', Correct_To: 'not mine', Item_Id: 'w4' });
+  env.go(); const user = env.asked[0].user;
+  assert.match(user, /Nov 29, 9:05 AM · typed in the Brain Dump · note · “I keep comparing my kite with everybody else and it wears me out”/); assert.match(user, /typed in the Brain Dump · note · “my knees hurt after the stairs again”/);
+  assert.ok(!/You could rest|\(verbatim\)|typed in the Brain Dump[^\n]*the band|long before the last session/.test(user), "an assistant's lines, the title of a chat, what the app put there and older days are not: " + user);
+  assert.match(user, /· his calendar · was planned \(that it took place is not sure\) · Kite fair, Sat, Nov 28, 10:00 AM/); assert.match(user, /\] now · his calendar · coming up · Dentist, Wed, Dec 2, 10:00 AM/); assert.ok(!/VINE|Cancelled tea/.test(user));
+  assert.match(user, /· WhatsApp · worry · “I am afraid the string will snap”/); assert.match(user, /· his mail · said to him, event · “Your table for two is booked”/); assert.ok(!/afraid of the dark|not mine at all/.test(user), user);
+});
+test('every page he writes on in the app is in it: homework, what he wants to bring up, his three, Play as something he made; with "in", also entries that may be somebody else\'s, marked so', () => {
+  const run = (set) => {
+    const env = called({ talk: null, answer: ANSWER, set }); fill(env);
+    env.fsPut('practice_homework', { items: [{ id: 'h1', title: 'One quilt square a day', status: 'open', updates: [{ date: '2026-11-28', by: 'Nikhil', text: 'I did two squares and then I hid the box' }, { date: '2026-11-20', by: 'Nikhil', text: 'an update from long ago' }, { date: '2026-11-28', by: 'Deep Pass', text: 'a line the pass wrote' }] }] });
+    env.fsPut('practice_shobha-queue', { items: [{ item: 'why I hide the box', since: '2026-11-25', status: 'open' }, { item: 'the ferry again', since: '2026-11-25', status: 'covered', coveredOn: '2026-11-26' }] });
+    env.fsPut('practice_three_2026_11', { month: '2026_11', entries: [{ id: 't1', at: '2026-11-29T17:00:00.000Z', date: '2026-11-29', kind: 'appreciate', text: 'that I went out in the rain at all' }] });
+    env.fsPut('creative-log-v2', [{ id: 'c1', date: '2026-11-28T21:00:00.000Z', prompt: 'A door', notes: 'The captain hated every gull he ever met', type: 'story' }, { id: 'c2', date: '2026-11-10T21:00:00.000Z', prompt: 'A door', notes: 'an older story about a door', type: 'story' }]);
+    env.go(); return env.asked[0].user;
+  };
+  const user = run({});
+  assert.match(user, /Nov 28 · app · what he wrote about a homework from Dr\. Shobha · “I did two squares and then I hid the box” \(about: One quilt square a day/); assert.match(user, /\] now · app · something he put on the list to bring up with Dr\. Shobha · “why I hide the box”/);
+  assert.match(user, /· app · what he appreciates that he did · “that I went out in the rain at all”/); assert.match(user, /· app · something he wrote in Play \(story[^)]*\) · “The captain hated every gull he ever met” \(about: A door\)/);
+  assert.ok(!/long ago|the pass wrote|the ferry again|older story|somebody else said/.test(user), user);
+  assert.match(run({ in: ['others'] }), /· app · win, not sure that these are his words · “maybe somebody else said this”/);
+});
+test('a recording at the time of a session in his calendar is that session: a new period begins, and its words are what was agreed until the saved transcript is there', () => {
+  const o = { now: '2026-12-01T20:30:00Z', memos: '', talks: [{ ...CALLED, how: 'call', at: Date.parse('2026-12-01T04:02:00Z'), end: Date.parse('2026-12-01T04:55:00Z') }], said: '[00:00:01] S2: Let us agree on one quilt square a day.\n[00:00:09] S1: One square a day, yes.',
+    answer: (note) => ({ happened: [{ t: 'I flew the green kite.', notes: [note(/green kite/)] }], agreed: [{ t: 'One quilt square a day', state: 'open', notes: [note(/one quilt square a day/)] }] }) };
+  const env = called(o), kite = { month: '2026_12', entries: [{ id: 'k1', at: '2026-12-01T19:00:00.000Z', time: '10:00', what: 'flew the green kite', who: [], win: true }] };
+  env.fsPut('practice_joy_2026_12', kite); fill(env); env.go();
+  const user = env.asked[0].user;
+  assert.match(user, /The last session was on Nov 30, 7:55 PM\.(?! After it)/); assert.ok(!/red kite/.test(user), 'what was before it is not in this time');
+  assert.match(user, /· the last session · both speak · Dr\. Marigold: Let us agree on one quilt square a day\. \/ Nikhil: One square a day, yes\./);
+  assert.match(env.text(), /From the last session: One quilt square a day \(not done yet\)\./); assert.ok(!/New since/.test(env.text()));
+  // A few minutes, or a talk at another time, is no session.
+  const short = called({ ...o, talks: [{ ...o.talks[0], end: Date.parse('2026-12-01T04:12:00Z') }] }); short.fsPut('practice_joy_2026_12', kite); fill(short); short.go();
+  assert.match(short.asked[0].user, /The last session was on Nov 26, 7:00 PM\. After it: a phone call that ended Nov 30, 7:12 PM\./);
+});
+test('a talk after it was written has it written again; with no session in sight the brief has a line for it for a day, with the handoff button', () => {
+  const env = called({ talk: null, answer: ANSWER, calendar: [] }); fill(env); env.run('setupHandoff'); env.go(); env.go();
+  assert.equal(env.asked.length, 1);
+  const line = () => env.fsVal('brief_today').lines.find(x => /^provider:/.test(x.id));
+  assert.match(line().t, /^your update for Dr\. Marigold, written Nov 29, \d+:\d\d PM$/); assert.equal(line().taps.join(), 'put,again');
+  env.talks([CALLED]); env.go(); env.go(); assert.equal(env.asked.length, 2, 'once for that call'); assert.match(env.text(), /New since we last spoke/); assert.equal(env.set().con, CALLED.end);
+  assert.match(line().t, /, 4 new since you last spoke$/); // hard, easier, his theory and the memo
+  env.advance(26 * 3600000); env.props.NWP_ASKED = ''; env.asked.length = 0; env.route = ((r) => (c) => (/generateContent/.test(c.url) ? { code: 500, body: {} } : r(c)))(env.route); env.go();
+  assert.ok(!line(), 'a day later that line is gone');
+});
+test('"Put it in the handoff" puts a newer version for the same session above the one that is there, with its time', () => {
+  const env = called({ talk: null, answer: ANSWER }); fill(env); env.docs.HANDOFF = { id: 'HANDOFF', name: 'Rolling', children: [] }; const h = env.docs.HANDOFF;
+  h.children = [['Update', 'HEADING1'], ['Session on November 26, 2026', 'HEADING1'], ['what was there', 'NORMAL']].map(([text, heading]) => ({ text, heading, attrs: {}, doc: h })); env.go();
+  const tap = (id) => { env.fsPut('brief_answers', { entries: [{ id, at: new Date(env.ctx.Date.now()).toISOString(), item: 'provider:2026-11-30:' + Number(env.set().at).toString(36), answer: 'put' }] }); env.go(); return env.fsVal('brief_answers').entries[0].result; };
+  assert.equal(tap('a1'), 'in the handoff, on top: "Session on Mon, Nov 30"');
+  env.advance(3600000); env.talks([CALLED]); env.go(); assert.equal(env.asked.length, 2);
+  assert.match(tap('a2'), /^in the handoff, on top: "Session on Mon, Nov 30, update of Nov 29, \d+:\d\d PM"$/);
+  const heads = h.children.filter(c => c.heading === 'HEADING1').map(c => c.text.replace(/, \d+:\d\d PM$/, ''));
+  assert.deepEqual(heads, ['Update', 'Session on Mon, Nov 30, update of Nov 29', 'Session on Mon, Nov 30', 'Session on November 26, 2026']); assert.equal(h.children[h.children.length - 1].text, 'what was there');
 });
 
 console.log(`${passed} passed, ${failed} failed`);
