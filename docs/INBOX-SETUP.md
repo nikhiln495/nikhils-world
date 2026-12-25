@@ -1364,6 +1364,7 @@ Also since that day:
 - What a chat already saved for him (`source: "chat"`, with the passage it came from) is not filed again when that chat is logged in the Brain Dump.
 - A line under a tag of his own is his, the tag is no part of the words, and a heading over a list ("Joys today:") is no win.
 - "Check if I sewed it right" is nothing finished. "I checked it" is.
+- An update that was put together for the people who treat him ("Provider update …", "Dr. A update …") is not read from Drive as new words of his.
 - "I hope the bread is still warm" is no prediction, unless he also says what he thinks will happen or tags it `predict:`.
 - Old words that fit no task ask nothing, and old mail by somebody else gives no row to look at.
 
@@ -1376,8 +1377,8 @@ list (a session counts when its transcript was saved). It reads what he logged i
 |---|---|
 | nothing made up | every line has to name the notes it comes from, and words in quotes have to be in them; a line without that is left out and counted at the end |
 | nothing hard left out | each hard entry that the text did not use is listed under "More that was hard", with its time and his words |
-| numbers | predictions, tasks and open ones are counted by the script |
-| what others told him | stays out; in memos nobody is told apart, so only what is clearly his is used |
+| numbers | predictions and tasks are counted by the script; a prediction counts when it was checked in this time, also an older one |
+| what others told him about themselves or each other | stays out, also as the reason for a feeling of his; a second look at every line takes out what slipped through and says how many. What he said may be in it goes in `may` in the settings. In memos nobody is told apart, so only what is clearly his is used |
 | work, `private:` lines, what he can't talk about | never read into it; work is only counted |
 | words about dying or hurting himself | in no list, Doc or model. The draft starts with the date and time and asks him to add them if he wants |
 | his own changes | a version he edited, and the last version of an earlier session, stay in the Doc under "Kept: …" |
@@ -1390,13 +1391,13 @@ Settings: one row in the `State` tab of the log sheet. `Key` is `provider:set`, 
 
 ```json
 { "people": [{ "name": "Dr. A", "find": "word in the event and transcript names", "handoff": "id of the rolling handoff Doc" }, { "name": "Dr. B", "find": "…" }],
-  "since": "2026-12-23T17:00:00.000Z", "model": "a Gemini model for this one text, optional" }
+  "since": "2026-12-23T17:00:00.000Z", "may": ["what he said may be in it about other people, in words"], "model": "a Gemini model for these texts, optional" }
 ```
 
 `since` is the start of the first period. The script adds `doc`, `sig`, `kept`, `period` and `at`. Without the row nothing runs.
 
 ### Install steps (about 5 minutes; estimates, not measured)
 
-1. Replace Consolidate.gs, then add the file `Provider` with `tools/inbox/Provider.gs`. Save.
+1. Replace Consolidate.gs and Drive.gs, then add the file `Provider` with `tools/inbox/Provider.gs`. Save.
 2. Put the row `provider:set` in the `State` tab.
 3. Pick `providerUpdateNow` and Run, once. It writes the first draft and prints its link.

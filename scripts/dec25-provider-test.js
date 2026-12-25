@@ -112,7 +112,14 @@ function clinic(o = {}) {
     return base(c);
   };
   const reply = env.gemReply;
+  env.looked = [];
   env.gemReply = (c) => {
+    // The second look: which lines pass on something private about someone else.
+    if (/^These numbered lines are from a draft update/.test(c.body.systemInstruction.parts[0].text)) {
+      const lines = c.body.contents[0].parts[0].text.split('\n'); env.looked.push({ lines, url: c.url, system: c.body.systemInstruction.parts[0].text });
+      if (o.lookFails) return { code: 503, body: {} };
+      return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ others: lines.filter(l => o.others && o.others.test(l)).map(l => Number(/^\[(\d+)\]/.exec(l)[1])) }) }] } }], usageMetadata: {} } };
+    }
     if (!/You write a draft update/.test(c.body.systemInstruction.parts[0].text)) return reply(c);
     const user = c.body.contents[0].parts[0].text; env.asked.push({ user, system: c.body.systemInstruction.parts[0].text, url: c.url });
     const note = (re) => { const l = user.split('\n').find(y => /^\[\d+\]/.test(y) && re.test(y)); return l ? Number(/^\[(\d+)\]/.exec(l)[1]) : 9999; };
@@ -168,7 +175,7 @@ test('the draft has both directions, his words, counts made by the script, and e
   assert.match(t, /^Session on Mon, Nov 30\nDraft, as of Sun, Nov 29/);
   for (const x of ['How I am now', 'What got easier', 'What is still hard, or got harder', 'What may be behind it', 'Medicine, body and sleep', 'What to wait and watch for', 'Predictions', 'Tasks', 'What went well', 'What I would like from the session', 'For Dr. Teal', 'More that was hard']) assert.ok(t.split('\n').includes(x), x + '\n' + t);
   assert.ok(!/wonderful now|I sleep well/.test(t) && /2 lines were left out because my notes do not have those words/.test(t), t);
-  assert.match(t, /Checked in this time: 1\. 1 did not come true, 0 partly did, 0 came true\. 1 more has no outcome yet, so it counts neither way\./);
+  assert.match(t, /Checked in this time: 1\. It did not come true\. 1 more has no outcome yet, so it counts neither way\./);
   assert.ok(/the bus will leave without me/.test(t.split('More that was hard')[1]), 'a fear the model did not use is listed');
   // what the model gets
   assert.ok(/red kite/.test(user) && /his theory: “I think the kite day was in the way”/.test(user) && /less now, “the bakery was hard”/.test(user) && /stomach ache/.test(user), user);
@@ -176,6 +183,33 @@ test('the draft has both directions, his words, counts made by the script, and e
   assert.ok(!/can't talk about|VINE|for nobody/.test(user + t), 'nothing he can\'t say, nothing about work, nothing private');
   assert.match(t, /Work is left out \(1 line of my notes\)/);
   assert.ok(env.draft().children.some(c => c.table && c.table[1][0] === 'Crowds'), 'before and now is a table');
+});
+test('a second look takes out what is somebody else\'s, counts it, and lets through what he said may be in it', () => {
+  const answer = (note) => ({ ...ANSWER(note), harder: [{ t: '“shops are still too loud”', notes: [note(/lighter in crowds/)] }, { t: 'I am sour about how Fig was treated at the fair.', notes: [note(/red kite/)] }] });
+  const env = clinic({ memos: MEMOS, answer, others: /was treated at the fair|bus will leave/ }); fill(env);
+  env.go();
+  const t = env.text(), look = env.looked[0];
+  assert.equal(env.looked.length, 1); assert.ok(look.lines.length > 10 && look.lines.some(l => /bus will leave/.test(l)), 'the listed hard notes are looked at too');
+  assert.ok(!/was treated at the fair|bus will leave/.test(t) && /shops are still too loud/.test(t), t);
+  assert.match(t, /2 lines about something private of other people are left out\./);
+  // What he said may be in it reaches both texts for the model.
+  const may = clinic({ memos: MEMOS, answer: ANSWER, set: { ...SET, may: ['the loud lunch at Fig\'s'] } }); fill(may); may.go();
+  assert.ok(/this may be in the update: the loud lunch at Fig's\./.test(may.looked[0].system) && /this may be in the update: the loud lunch at Fig's\./.test(may.asked[0].system));
+  assert.ok(!/may be in the update/.test(env.asked[0].system));
+  // When that look fails, nothing is written, and the next run tries again.
+  const bad = clinic({ memos: MEMOS, answer: ANSWER, lookFails: true }); fill(bad); bad.go();
+  assert.ok(!bad.set().doc && !Object.values(bad.docs).some(d => /Provider update/.test(d.name)), 'no Doc without the second look');
+});
+test('a prediction from before this time that was checked in it counts and is a note; old ones do not', () => {
+  const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env);
+  env.fsPut('practice_log_2026_11_20', { date: '2026-11-20', entries: [
+    { id: 'o1', at: '2026-11-20T18:00:00.000Z', time: '09:00', practiceId: 'prediction-log', prediction: 'the lantern walk will be cancelled', before: 6, outcome: 'it was on, with music', result: "didn't", outcomeAt: '2026-11-28T03:00:00.000Z' },
+    { id: 'o2', at: '2026-11-20T19:00:00.000Z', time: '10:00', practiceId: 'prediction-log', prediction: 'the soup will burn', before: 4, outcome: 'it did', result: 'came true', outcomeAt: '2026-11-21T03:00:00.000Z' },
+    { id: 'o3', at: '2026-11-20T20:00:00.000Z', time: '11:00', practiceId: 'prediction-log', prediction: 'nobody will write back', before: 8 }] });
+  env.go();
+  const t = env.text(), user = env.asked[0].user;
+  assert.match(t, /Checked in this time: 2\. None of them came true\. 1 more has no outcome yet/);
+  assert.ok(/the lantern walk will be cancelled/.test(user) && /it was on, with music/.test(user) && !/the soup will burn|nobody will write back/.test(user), user);
 });
 test('it is written once a day, again in the hours before a session, and again when he asks', () => {
   const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env);

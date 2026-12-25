@@ -146,6 +146,9 @@ var NWD_CLASS_RE = /\b(?:class|course|lab \d+|syllabus|homework|assignments?|lec
 // Sign-in details: a file named like a list of them is never opened, and a line with one in it is taken out like a private line.
 var NWD_SECRET_NAME = /\b(?:passwords?|passcodes?|(?:log|sign)[ -]?ins? (?:info(?:rmation)?|details?|list)|credentials?|recovery codes?|backup codes?|2fa|api keys?|private keys?|seed phrases?)\b/i;
 var NWD_SECRET_LINE = /\b(?:password|passcode|passphrase|otp|one[- ]time code|cvv|recovery code|backup code|secret key|api key|access token)s?\b[^\S\n]*(?:is|are|:|=|[-–—>]+)[^\S\n]*\S{4,}|\bpin(?: code| number)?[^\S\n]*(?:is|:|=)[^\S\n]*\d{4}\b/i;
+// An update put together for the people who treat him ("Provider update, draft for Dr. …"). A draft that a chat had made from his notes was read as new words of
+// his (Dec 25, 2026): its dates became events and its lines worries.
+var NWD_UPDATE_RE = /\b(?:provider update|(?:draft|update|hand-?off) for dr\b|dr\.? [\p{L}'’-]+ (?:update|hand-?off))/iu;
 // { own } this project's own · { quiet } in a shared drive that is left out whole · { why } left out and why · { kind } to be read. Fills in
 // f.folder, f.folderId, f.path.
 function nwdPlace_(f) {
@@ -157,6 +160,7 @@ function nwdPlace_(f) {
   if (nwdOwn_(f, chain)) return { own: true };
   if (chain.some(function (x) { return /\(File responses\)\s*$/i.test(x.name); })) return { why: "sent in through a form: other people's files, often for work" };
   if (NWD_SECRET_NAME.test(String(f.name).split('\n')[0])) return { why: 'sign-in details, by its name: never opened here' };
+  if (nwdHis_(f) && NWD_UPDATE_RE.test(String(f.name).split('\n')[0])) return { why: 'an update put together from his notes: the notes themselves are read' };
   // The title of a Siri recap names everything it is about, so its lines are looked at one by one instead.
   var title = /[\n•]/.test(f.name) ? '' : f.name, names = chain.map(function (x) { return x.name; }).concat([title, drive]), mails = (f.owners || []).map(function (o) { return o.emailAddress; }), ids = chain.map(function (x) { return 'f/' + x.id; }).concat(f.driveId ? ['d/' + f.driveId] : []);
   if (nwdNamed_(D.set.union, names, mails, ids)) return { why: 'a union document: left out for now' };

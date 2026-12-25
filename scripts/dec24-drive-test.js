@@ -382,6 +382,16 @@ test("what he says he can't say, and words about wanting to die, never reach a m
   assert.ok(/buy milk/.test(seen) && /I like my cat/.test(seen));
   assert.ok((env.fsVal('brief_today') || {}).first && env.fsVal('brief_today').first.length === 1, 'the card with people to call comes up once');
 });
+test('an update put together for the people who treat him is not read as new words of his; a note of his about them is (Dec 25, 2026)', () => {
+  const env = world(), G = env.gd;
+  const doc = (id, name, line) => G.put({ id, name, mime: F.DOC, tabs: [{ lines: [line] }] });
+  doc('u1', 'Provider update, draft for Dr. Marigold on December 28 (private)', 'I plan to climb the ladder on Saturday');
+  doc('u2', 'Dr. Teal update (Dec 22)', 'I plan to climb the ladder on Saturday');
+  doc('u3', 'Questions for Dr. Marigold', 'I have to ask her about the lanterns');
+  env.advance(1200000); env.go();
+  assert.match(file(env, 'u1').what, /^an update put together from his notes/); assert.match(file(env, 'u2').what, /^an update put together from his notes/);
+  assert.ok(!/^an update/.test(file(env, 'u3').what), file(env, 'u3').what);
+});
 test('sign-in details never reach a model: a file named like a list of them is not opened, a line with one is taken out', () => {
   const env = world(), G = env.gd;
   G.put({ id: 'p1', name: 'My accounts and login information', mime: F.DOC, tabs: [{ lines: ['I have to change my mail box'] }] });
