@@ -90,5 +90,26 @@ test('when only a step\'s share of the time is over, the step ends and the run g
   assert.ok(share.done === false && share.stop === false && !share.notes.length, JSON.stringify(share));
   assert.ok(all.done === false && all.stop === true && /time limit reached/.test(all.notes.join()), JSON.stringify(all));
 });
+test('the older lines leave model calls for the hours still to come: what is new is read, the pile waits and says so; a run by hand counts on its own', () => {
+  const OLD = 'Tuesday, Nov 10, 2026', pile = Array.from({ length: 60 }, (_, i) => `old line ${i + 1} about the canoe ${st('9:10 AM')}`);
+  const day = (n) => { // 1:30 PM: ten hours to come keep 80 of the day's 100 calls
+    const env = world({ props: { CONSOLIDATE_FROM: '2026-10-01', CONSOLIDATE_DAILY_MAX: '100', CONSOLIDATE_BUDGET_MINUTES: '80' } });
+    env.props.CONSOLIDATE_CALLS = JSON.stringify({ day: inCtx(env, 'nwcDay_(new Date())'), n });
+    env.setBd([{ h: TODAY }, `new line about the lamp ${st('11:00 AM')}`, { h: OLD }, ...pile]);
+    return env;
+  };
+  const late = day(40); late.run('runConsolidator');
+  const calls = JSON.parse(late.props.CONSOLIDATE_CALLS);
+  assert.ok(calls.n >= 41 && calls.n <= 44 && !calls.hand, JSON.stringify(calls));
+  const said = late.logRows().map(r => String(r[5])).filter(t => /^run: /.test(t)).pop();
+  assert.ok(/rest of today's model calls is kept for what is new/.test(said) && !/daily model cap/.test(said), 'the run says why the older ones wait: ' + said);
+  const early = day(5); early.run('runConsolidator');
+  assert.ok(JSON.parse(early.props.CONSOLIDATE_CALLS).n >= 5 + 1 + 5, 'with calls to spare the pile is read: ' + early.props.CONSOLIDATE_CALLS);
+  const hand = day(100); hand.go();
+  const h = JSON.parse(hand.props.CONSOLIDATE_CALLS);
+  assert.ok(h.n === 100 && h.hand >= 6, JSON.stringify(h));
+  const full = day(100); full.run('runConsolidator');
+  assert.equal(JSON.parse(full.props.CONSOLIDATE_CALLS).n, 100, 'the day\'s limit itself holds');
+});
 console.log(`${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

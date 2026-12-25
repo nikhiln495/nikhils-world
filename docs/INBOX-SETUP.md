@@ -415,7 +415,7 @@ and attribution corrections do not create those rules on their own.
   voice trigger share one lock, so a voice run that starts while the consolidator is working waits 10 seconds and then skips (it runs
   at the next 15-minute step).
 - **Cost.** Gemini text only, one call per message part, file chunk, app excerpt, eligible personal input or group of up to 8 Brain Dump paragraphs,
-  each up to 6,000 characters, at most `CONSOLIDATE_DAILY_MAX` calls a day (default 300). Newsletters, job alerts, union mail and learned
+  each up to 6,000 characters, at most `CONSOLIDATE_DAILY_MAX` calls a day (default 300; since Dec 25, 2026 runs by hand have the same number of their own). Newsletters, job alerts, union mail and learned
   ignores never reach the model.
 
 ### Script Properties
@@ -434,7 +434,7 @@ and attribution corrections do not create those rules on their own.
 | `CONSOLIDATE_FROM` | `2026-11-16` | first day read from the Brain Dump and Gmail |
 | `CONSOLIDATE_DRIVE_SINCE` | the first run | from when on Drive is read, as an ISO time |
 | `CONSOLIDATE_MODEL` | `SORT_MODEL` (the model `Sort.gs` uses) | the Gemini model |
-| `CONSOLIDATE_DAILY_MAX` | `300` | model calls a day |
+| `CONSOLIDATE_DAILY_MAX` | `300` | model calls a day for the timed runs, and the same number again for runs by hand (Dec 25, 2026). The older things (old mail, old Brain Dump days, dry-run rows) leave 8 for every hour still to come, so what is new is always read |
 | `CONSOLIDATE_BUDGET_MINUTES` | `45` | minutes of consolidator run time a day before runs are skipped |
 | `CONSOLIDATE_REPLAY_BATCH` | `40` | older dry-run rows filed a run after the dry run is switched off (oldest first) |
 | `CONSOLIDATE_BD_WAIT_BEFORE` | unset | optional `YYYY-MM-DD`: Brain Dump lines of days before it wait, unseen, and are read in the first run after it is cleared |

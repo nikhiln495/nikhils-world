@@ -126,6 +126,7 @@ function nwcInboxLog_(minutes, status) {
 }
 function nwcIsLive_() { return !(NWC && NWC.previewOnly) && nwcCfg_('CONSOLIDATE_DRY_RUN') === 'false'; } // previewReplay() never writes (Dec 21, 2026)
 function nwcOut_() { // at the limit is past it (Nov 30, 2026: it was >)
+  if (NWC && NWC.callsKept) return true; // an older step that has no model call left (nwcAsk_)
   var d = NWC_STEP_DEADLINE && (!NWC_DEADLINE || NWC_STEP_DEADLINE < NWC_DEADLINE) ? NWC_STEP_DEADLINE : NWC_DEADLINE;
   return !!d && Date.now() >= d;
 }
@@ -868,6 +869,9 @@ function nwcCall_(parts, system, schema, late) {
   if (again.ok) return again.value;
   var g = new Error('Gemini\'s answer could not be read (twice)'); g.garbled = true; throw g;
 }
+// The day's model calls (CONSOLIDATE_DAILY_MAX). Dec 25, 2026: the older things (a pile of old Brain Dump lines, old mail, dry-run rows) leave this many for every hour
+// still to come, so what is new is always read; and runs by hand have a count of their own (that day six of them and the pile had used up all 300 by noon).
+var NWC_KEEP_CALLS = 8, NWC_CALLS_KEPT = 'older mail, Brain Dump days and dry-run rows wait: the rest of today\'s model calls is kept for what is new';
 function nwcAsk_(parts, system, schema, room, temperature, late) {
   // No new model call once the run's time is up (Nov 30, 2026: a call could start after a slow fetch had used the last of it).
   // Dec 25, 2026: when only this step's share of it is over (nwcShare_), the step ends and the ones after it still run (step). Until then the whole run
@@ -876,10 +880,15 @@ function nwcAsk_(parts, system, schema, room, temperature, late) {
     var share = !(NWC_DEADLINE && Date.now() >= NWC_DEADLINE), o = new Error(share ? 'this step\'s share of the time is over; carried on later' : 'time limit reached; carried on next run');
     o.retry = true; o.step = share; throw o;
   }
-  var day = nwcDay_(new Date()), calls = nwcGetJson_('CONSOLIDATE_CALLS', {});
-  if (calls.day !== day) calls = { day: day, n: 0 };
-  if (calls.n >= Number(nwcCfg_('CONSOLIDATE_DAILY_MAX'))) { var e = new Error('daily model cap'); e.cap = true; throw e; }
-  calls.n++; nwcPut_('CONSOLIDATE_CALLS', JSON.stringify(calls));
+  var day = nwcDay_(new Date()), calls = nwcGetJson_('CONSOLIDATE_CALLS', {}), max = Number(nwcCfg_('CONSOLIDATE_DAILY_MAX')), count = NWC.byHand ? 'hand' : 'n';
+  if (calls.day !== day) calls = { day: day, n: 0, hand: 0 };
+  if ((calls[count] || 0) >= max) { var e = new Error('daily model cap'); e.cap = true; throw e; }
+  if (NWC.older && !NWC.byHand && !late && calls.n >= max - NWC_KEEP_CALLS * nwcHoursLeft_()) {
+    if (NWC.notes.indexOf(NWC_CALLS_KEPT) < 0) NWC.notes.push(NWC_CALLS_KEPT);
+    NWC.callsKept = true; // this older step is over (nwcOut_), the ones after it still get their turn
+    var w = new Error(NWC_CALLS_KEPT); w.retry = true; w.step = true; throw w;
+  }
+  calls[count] = (calls[count] || 0) + 1; nwcPut_('CONSOLIDATE_CALLS', JSON.stringify(calls));
   var r = UrlFetchApp.fetch(nwcGeminiUrl_(), {
     method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() },
     payload: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: parts }],
@@ -8438,7 +8447,7 @@ function nwcRun_(fromTrigger, maxMs) {
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) { if (fromTrigger) { try { PropertiesService.getScriptProperties().setProperty(NWI_CONS_WAITS, String(Date.now())); } catch (e) { /* the next hourly run comes by itself */ } } return; }
   var t0 = Date.now(), note = '', counted = 0, times = {};
-  NWC = nwcFresh_(); NWC.timing = t0; NWC_STEP_DEADLINE = 0;
+  NWC = nwcFresh_(); NWC.timing = t0; NWC.byHand = !fromTrigger; NWC_STEP_DEADLINE = 0;
   // The day's seconds are saved as the run goes on, not only at its end: a run Google stops at 6 minutes still counts (Dec 24, 2026). A run by hand
   // does not count (Dec 25, 2026): Google's 90 minutes a day are for runs a timer starts, and three runs by hand had left the later hours too little.
   var count = function () { var s = (Date.now() - t0) / 1000; if (fromTrigger) nwcAddUsed_(s - counted); counted = s; };
@@ -8493,7 +8502,7 @@ function nwcRun_(fromTrigger, maxMs) {
       try { timed(s[0], s[1]); } catch (e) { if (e.retry || e.cap) NWC.notes.push(e.message); else NWC.notes.push(s[0] + ': ' + e.message); }
       finally {
         if (NWC_STEP_DEADLINE && Date.now() >= NWC_STEP_DEADLINE && !(NWC_DEADLINE && Date.now() >= NWC_DEADLINE)) stopped.push(s);
-        NWC_STEP_DEADLINE = 0;
+        NWC_STEP_DEADLINE = 0; NWC.callsKept = false;
       }
       if (Date.now() - at >= 1000) console.log(s[0] + (again ? ' (second pass)' : '') + ': ' + (Date.now() - at) + ' ms');
       try { nwcFlush_(); } catch (e) { NWC.notes.push('log: ' + e.message); }
@@ -8511,9 +8520,11 @@ function nwcRun_(fromTrigger, maxMs) {
     room = olderRoom();
     if (room >= enough) {
       var olderEnd = Date.now() + room;
+      NWC.older = true;
       older.forEach(function (s, i) { runStep(s, i < older.length - 1, false, olderEnd); });
       var rest = stopped; stopped = [];
       rest.forEach(function (s) { runStep(s, false, true, olderEnd); });
+      NWC.older = false;
     } else if (fromTrigger && Date.now() < NWC_DEADLINE) NWC.notes.push('older mail, Brain Dump days and dry-run rows wait: the rest of today\'s run time is kept for what is new');
     third.forEach(function (s) { runStep(s, false, true); });
     if (NWC.made !== made) handoff();

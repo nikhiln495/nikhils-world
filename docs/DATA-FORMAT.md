@@ -968,7 +968,7 @@ quoted words name, and its comment ends `(re: "<quoted words, 140 characters at 
 **Script Properties it keeps:** `CONSOLIDATE_CUR_GMAIL` (ms of the last message handled) and `CONSOLIDATE_GMAIL_TAIL` (ids handled at exactly that ms),
 `CONSOLIDATE_DRIVE_POS` (`{ since, day, drives, at }`: the place in Drive's list of changes, for My Drive and each shared drive), `CONSOLIDATE_RECAP_SLOT` (the last turn
 of moving recaps), `CONSOLIDATE_RECAP_FAILS` (`{ n, why, at }`), `CONSOLIDATE_USED` (`{ day, seconds }`),
-`CONSOLIDATE_CALLS` (`{ day, n }`), `CONSOLIDATE_CORRECTIONS_LIST` (since Nov 30, 2026, in pieces: the last 50, `{ at, kind, to, was (100
+`CONSOLIDATE_CALLS` (`{ day, n, hand }`: the day's model calls of the timed runs, and of runs by hand), `CONSOLIDATE_CORRECTIONS_LIST` (since Nov 30, 2026, in pieces: the last 50, `{ at, kind, to, was (100
 characters at most), quote, from, domain, folder, source }`; the older single `CONSOLIDATE_CORRECTIONS` is still read). In the dry run these are
 in the State tab (`prop:<name>`); when it goes live a value only there is carried over.
 

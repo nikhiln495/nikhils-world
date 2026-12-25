@@ -65,7 +65,7 @@
 // 42. dec25-app-test.js — Dec 25 build (app), his feedback: Home lists the days without a wake-up, and a tap opens one to enter; an edit of a paste changes
 //     its full text in the Pastes doc and its line in the Brain Dump
 // 43. dec25-many-inbox-test.js — Dec 25 build (NW Inbox half of "several at once"): a joy counts as a win too, unless Win is turned off for it; "All one win"
-//     is one win; a step whose share of the time is over ends by itself and the steps after it still run.
+//     is one win; a step whose share of the time is over ends by itself and the steps after it still run; older things leave model calls for what is new.
 // 37. dec24-coverage-test.js — runs last: every key and field the browser tests saved (scripts/p1-check.js writes them down) is in the
 //     consolidator's list, and every field that is read reaches the text the model gets.
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
