@@ -1341,6 +1341,9 @@ function nwcDayOver_(u, it) {
 }
 // Siri's recaps tell what was talked about and done. A line is a task only when it says that something is still to be done ("needed", "plans to", "by Friday").
 var NWC_RECAP_TODO = /\b(?:need(?:s|ed|ing)?|to be \w+|plan(?:s|ned|ning)? (?:to|for|on)|will|should|must|remember|remind(?:er)?s?|follow[- ]?up|pending|deadline|due|next steps?|to[- ]do|ha(?:s|ve) to|consider(?:s|ing)?|aim(?:s|ing)? (?:to|for)|want(?:s|ing)? to|hop(?:es|ing) to|going to|intend(?:s|ing)? to|decid(?:e|es|ing) (?:between|whether|on|if)|still (?:open|left|missing)|not (?:yet|done)|by (?:the )?(?:end of|mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec|\d))/i;
+// Dec 25, 2026: a recap of a talk among relatives or of a quarrel ("Family Tension") holds everybody's errands. Without a word that says it is his, a line of it is no
+// task: what he said himself is in his memos.
+var NWC_RECAP_TALK = /\bfamily (?:tensions?|conflicts?|disputes?|dynamics|drama|visits?|matters?|discussions?|arguments?|background)\b|\b(?:feeling|felt) (?:\w+ )?(?:hurt|unthanked|offended)\b|\boffen[cs]e taken\b|\bdisputes?\b/i, NWC_RECAP_HIS = /\b(?:Nikhil|I|[Mm]y|[Mm]e|[Yy]ou|[Yy]our)\b/;
 // Mail and chat messages he sent are written to someone. "If I don't hear back I will …" and "I expect the refund" are what he tells them, so an expectation or a fear is
 // filed from it only with the words for one (Dec 25, 2026: a line of a formal letter was filed as a prediction).
 var NWC_FEARS_IT = /\b(?:worr(?:y|ied|ies|ying)|afraid|scared|anxious|nervous|terrified|dread\w*|fears?|probably|likely|doubt|suspect|predict\w*|prediction|what if|knowing (?:me|my luck)|i(?:['’]?m| am) (?:not )?sure|i (?:just )?(?:think|bet|guess|feel)|i (?:kind of |kinda )?expect (?:it|that|them|they|him|he|her|she|this|there|to))\b/i;
@@ -1403,6 +1406,7 @@ function nwcDecide_(u, it, mode) {
     }
     if (/^(event|reminder)$/.test(kind) && nwcDayOver_(u, it)) return { status: 'ignored', went: 'it was for ' + nwcHandoffDate_(u.when) + ', which is over', note: 'Correct_To "task" files it as a task' };
     if (u.recap && kind === 'task' && !it.match_tasks.length && !NWC_RECAP_TODO.test(it.quote)) return { status: 'ignored', went: 'kept in this log only', note: 'the recap does not say that this is still to be done; Correct_To "task" files it' };
+    if (u.recap && kind === 'task' && !it.match_tasks.length && NWC_RECAP_TALK.test(u.text) && !NWC_RECAP_HIS.test(it.quote)) return { status: 'ignored', went: 'kept in this log only', note: 'the recap is of a talk of several people and does not say whose this is; Correct_To "task" files it' };
     // Dec 25, 2026: see "Old words".
     if (nwcOldWords_(u)) {
       if (kind === 'task' && !nwcAhead_(u, it) || kind === 'calendar_correction' || kind === 'note' && u.srcKey === 'email') return nwcOldRow_(u, it);

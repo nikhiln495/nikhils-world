@@ -1279,7 +1279,8 @@ words, the others were said to him. An answer from an AI that he pasted into a c
 
 **Siri recaps** are read in both places, at the top of My Drive and in their folder, also when the whole recap is in the file name. They are labelled "Siri
 recap": Siri's summary, not his exact words. They can give tasks and events, and mark everyday things done from 70% sure when the recap says so plainly. A
-recap that was saved twice is read once.
+recap that was saved twice is read once. A recap of a talk among relatives or of a quarrel ("Family Tension") holds everybody's errands, so a line of it is a task
+only when it says whose it is, or when it fits a task that is there.
 
 **Moving them.** From 9 AM and from 9 PM where he is, the recaps that were read go from the top of My Drive into their folder. Only a plain text file that lies
 at the top of My Drive and whose name is a title, an empty line and at least two lines that start with "•" is moved. Nothing is renamed, copied or deleted.
