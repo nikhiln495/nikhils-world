@@ -580,9 +580,11 @@ test('the word lists: what counts and what does not', () => {
   const env = world(), cant = env.ctx.nwiCantSay_, care = env.ctx.nwiCare_;
   for (const s of ["there is something I can't talk about", "I can’t tell you what this is about", "I'd rather not say why", "I don't want to talk about it", "I'm not ready to talk about that yet", "there's a thing I can't tell anyone about"]) assert.equal(cant(s), true, s);
   for (const s of ["I can't say no to people", "I can't say enough good things about the pool", "I can't tell if it works", "I can't talk right now, call me later", "I can't say that I enjoyed it", "I can’t go into the office today"]) assert.equal(cant(s), false, s);
-  for (const s of ['I want to die', 'I keep thinking about killing myself', 'I want to hurt myself', "I don't want to be here anymore", 'everyone would be better off without me', "some days I would rather just die"]) assert.equal(care(s), 'now', s);
+  for (const s of ['I want to die', 'I keep thinking about killing myself', 'I want to hurt myself', "I don't want to be here anymore", 'everyone would be better off without me', "some days I would rather just die",
+    'there is no strength left in me to keep living', "what's the point of living", 'I have no will to live', "I've lost the desire to go on living"]) assert.equal(care(s), 'now', s);
   for (const s of ["No, I'm not suicidal", 'there are no such plans', 'without any such intent', 'no suicidal plans here', 'finish the suicide prevention training', 'when I was 20 I wanted to die', 'Are you having thoughts of suicide?']) assert.equal(care(s), 'about', s);
-  for (const s of ['no such luck', 'I have no plans for Sunday', 'this hill is killing me', 'I hurt myself skiing', 'I nearly died laughing', 'my phone is about to die', "I don't want to be here in the office at 7", 'I cut myself some slack', "I would rather die than eat a raw onion"]) assert.equal(care(s), '', s);
+  for (const s of ['no such luck', 'I have no plans for Sunday', 'this hill is killing me', 'I hurt myself skiing', 'I nearly died laughing', 'my phone is about to die', "I don't want to be here in the office at 7", 'I cut myself some slack', "I would rather die than eat a raw onion",
+    'there is no place to live', 'less room to live in', 'I have no desire to live in the city', 'no energy to live stream tonight', "what's the point of going on a hike in this rain", "what's the point of life insurance", 'I feel less tired'] ) assert.equal(care(s), '', s);
 });
 test('someone else\'s words he quotes are kept as theirs', () => {
   const env = world(); day(env);

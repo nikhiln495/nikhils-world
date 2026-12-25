@@ -415,7 +415,7 @@ and attribution corrections do not create those rules on their own.
   voice trigger share one lock, so a voice run that starts while the consolidator is working waits 10 seconds and then skips (it runs
   at the next 15-minute step).
 - **Cost.** Gemini text only, one call per message part, file chunk, app excerpt, eligible personal input or group of up to 8 Brain Dump paragraphs,
-  each up to 6,000 characters, at most `CONSOLIDATE_DAILY_MAX` calls a day (default 300). Newsletters, job alerts, union mail and learned
+  each up to 6,000 characters, at most `CONSOLIDATE_DAILY_MAX` calls a day (default 300; since Dec 25, 2026 runs by hand have the same number of their own). Newsletters, job alerts, union mail and learned
   ignores never reach the model.
 
 ### Script Properties
@@ -434,7 +434,7 @@ and attribution corrections do not create those rules on their own.
 | `CONSOLIDATE_FROM` | `2026-11-16` | first day read from the Brain Dump and Gmail |
 | `CONSOLIDATE_DRIVE_SINCE` | the first run | from when on Drive is read, as an ISO time |
 | `CONSOLIDATE_MODEL` | `SORT_MODEL` (the model `Sort.gs` uses) | the Gemini model |
-| `CONSOLIDATE_DAILY_MAX` | `300` | model calls a day |
+| `CONSOLIDATE_DAILY_MAX` | `300` | model calls a day for the timed runs, and the same number again for runs by hand (Dec 25, 2026). The older things (old mail, old Brain Dump days, dry-run rows) leave 8 for every hour still to come, so what is new is always read |
 | `CONSOLIDATE_BUDGET_MINUTES` | `45` | minutes of consolidator run time a day before runs are skipped |
 | `CONSOLIDATE_REPLAY_BATCH` | `40` | older dry-run rows filed a run after the dry run is switched off (oldest first) |
 | `CONSOLIDATE_BD_WAIT_BEFORE` | unset | optional `YYYY-MM-DD`: Brain Dump lines of days before it wait, unseen, and are read in the first run after it is cleared |
@@ -970,7 +970,8 @@ mail and Drive files were never reached. In the live script one read of a Script
 read of its body (a sample of paragraphs is compared, and a mismatch reads them one by one as before). The replay of older dry-run
 rows may use half of the run; each source step (Brain Dump, app entries, voice memos, Gmail, Drive, Fireflies, personal sheets) may
 use half of the time left when it starts while steps come after it, and the time the later steps leave goes back to the source steps
-that stopped at their share, in order. Each step that takes a second or more prints its time in the execution log.
+that stopped at their share, in order. Each step that takes a second or more prints its time in the execution log. Since Dec 25, 2026 a step whose
+share is over right before a model call ends only itself; until then the whole run ended there, and the steps after it waited an hour.
 
 **Replies and requests to an AI (Dec 22, 2026).** In the Claude app he quotes a line of Claude's answer and replies to it; the Brain
 Dump keeps it as `Re the quote "<Claude's words>": <his reply>` (several in one paragraph at times). The quoted words are context, never
@@ -1342,5 +1343,61 @@ Also since that day:
   again, with the line that was written for it.
 - **Reference numbers** (an application, a claim, an order) are left out of the brief and the handoff Doc: "(number in the Ledger)".
 - Codes in the text of a mail (`&#39;`) are read as the signs they stand for.
+- **An update** goes on a task only when that task was there when he said it. With words older than a week, a task whose age nothing tells gets none.
+- **What an assistant is told to do** in a chat with it ("open each file in turn", "cut it in two if you like", "save this conversation") is no task of his.
+- **What somebody else promises him** ("I will be sending three sheets to you") is no task with their words as its name.
+- **"Scared about Monday"** is a worry. It is a prediction too only when it says what he thinks will happen.
+- **"Finished with all the stuff for today"** names nothing, so no done row is added.
+- A line older than a week that may be a rule is not asked about in the brief.
+- **A run by hand** (`consolidateNow`) takes nothing from the day's time (`CONSOLIDATE_BUDGET_MINUTES`): Google's 90 minutes a day are for runs a timer starts.
 
 Install: replace Consolidate.gs (Drive.gs has to be in the project). `CONSOLIDATE_BD_WAIT_BEFORE` can be taken out again when it was set.
+
+## Dec 25, 2026: what changed since something, and a draft for the people who treat him (Provider.gs)
+
+**What changed.** When his words say that something is easier or harder than before, the entry keeps the parts he gives: since when, his own theory, and what is
+still hard (`change` in `docs/DATA-FORMAT.md`). Each part goes in only when its words are in the source. "Still hard" makes it both a win and a challenge, so the hard
+part is an entry you can find and not a footnote. The app asks later if it is still like that; the answers are read as his words.
+
+Also since that day:
+
+- What a chat already saved for him (`source: "chat"`, with the passage it came from) is not filed again when that chat is logged in the Brain Dump.
+- A line under a tag of his own is his, the tag is no part of the words, and a heading over a list ("Joys today:") is no win.
+- "Check if I sewed it right" is nothing finished. "I checked it" is.
+- An update that was put together for the people who treat him ("Provider update …", "Dr. A update …") is not read from Drive as new words of his.
+- "I hope the bread is still warm" is no prediction, unless he also says what he thinks will happen or tags it `predict:`.
+- Old words that fit no task ask nothing, and old mail by somebody else gives no row to look at.
+
+**The update for the people who treat him.** Once a day from 5 PM, and again in the six hours before a session, `Provider.gs` writes one private Doc, "NW Provider
+update (private draft)": how he is now, before and now, what happened, what got easier, what is still hard, what may be behind it, medicine and sleep as he said it,
+what to wait and watch for, predictions, tasks, what went well, and what to ask each person. It covers the time since the last session with the first person on the
+list (a session counts when its transcript was saved). It reads what he logged in the app, the memos' transcripts, his tasks and the last session's transcript.
+
+| What keeps it honest | How |
+|---|---|
+| nothing made up | every line has to name the notes it comes from, and words in quotes have to be in them; a line without that is left out and counted at the end |
+| nothing hard left out | each hard entry that the text did not use is listed under "More that was hard", with its time and his words |
+| numbers | predictions and tasks are counted by the script; a prediction counts when it was checked in this time, also an older one |
+| what others told him about themselves or each other | stays out, also as the reason for a feeling of his; a second look at every line takes out what slipped through and says how many. What he said may be in it goes in `may` in the settings. In memos nobody is told apart, so only what is clearly his is used |
+| work, `private:` lines, what he can't talk about | never read into it; work is only counted |
+| words about dying or hurting himself | in no list, Doc or model. The draft starts with the date and time and asks him to add them if he wants. When they were said in the last session, it asks to come back to them, also on a better day |
+| his own changes | a version he edited, and the last version of an earlier session, stay in the Doc under "Kept: …" |
+
+Nobody else can open the draft and nothing is sent. In the two days before a session the brief has a line for it with "Open", "Put it in the handoff" (copies the newest
+version on top of the rolling handoff he shares, only on that tap) and "Write it again". The same check gives the brief its line "Most in the way": the one open thing that
+takes the most room, its smallest step, and what helped with something like it before. "Not this" takes it off for good.
+
+Settings: one row in the `State` tab of the log sheet. `Key` is `provider:set`, `Value` is JSON (names and ids stay in that private sheet):
+
+```json
+{ "people": [{ "name": "Dr. A", "find": "word in the event and transcript names", "handoff": "id of the rolling handoff Doc" }, { "name": "Dr. B", "find": "…" }],
+  "since": "2026-12-23T17:00:00.000Z", "may": ["what he said may be in it about other people, in words"], "model": "a Gemini model for these texts, optional" }
+```
+
+`since` is the start of the first period. The script adds `doc`, `sig`, `kept`, `period` and `at`. Without the row nothing runs.
+
+### Install steps (about 5 minutes; estimates, not measured)
+
+1. Replace Consolidate.gs and Drive.gs, then add the file `Provider` with `tools/inbox/Provider.gs`. Save.
+2. Put the row `provider:set` in the `State` tab.
+3. Pick `providerUpdateNow` and Run, once. It writes the first draft and prints its link.

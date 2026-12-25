@@ -692,7 +692,7 @@ const checks = {
     const whats = (await rows.allInnerTexts()).map(t => (t.match(/TEST[^\n]*/) || [''])[0]).filter(Boolean);
     ok(whats.join(' | ') === 'TEST the meeting did not go badly | TEST stayed calm in the call | TEST sent the form on time | TEST warm tea on the porch | TEST the call was short', 'newest first → ' + whats.join(' | '));
     const kinds = await page.locator('[data-nw-win-kind]').allInnerTexts();
-    ok(kinds.slice(0, 5).join('|') === "Didn't come true|Handled well|Win|Joy|Relief", 'kind labels: prediction is "Didn\'t come true", handled is "Handled well", win:true with no kind is Win, no kind is Joy → ' + kinds.join('|'));
+    ok(kinds.slice(0, 5).join('|') === "Didn't come true|Handled well|Win|Joy · Win|Relief", 'kind labels: prediction is "Didn\'t come true", handled is "Handled well", win:true with no kind is Win, no kind is a joy and so a win too (Dec 25) → ' + kinds.join('|'));
     const sources = await page.locator('[data-nw-win-source]').allInnerTexts();
     ok(sources.slice(0, 5).join('|') === 'app|app|mail|app|voice', 'sources: none = app, email shows as mail, voice → ' + sources.join('|'));
     const link = rows.nth(2).locator('a');
@@ -717,7 +717,7 @@ const checks = {
     await btn(kindBar, 'Joy').click();
     ok((await shown()).join('|') === 'TEST warm tea on the porch', 'kind: Joy → an entry with no kind');
     await btn(kindBar, 'Win').click();
-    ok((await shown()).join('|') === 'TEST sent the form on time', 'kind: Win → the consolidator win (win: true)');
+    ok((await shown()).filter(Boolean).join('|') === 'TEST sent the form on time|TEST warm tea on the porch', 'kind: Win → the consolidator win (win: true) and the joy, which counts as one (Dec 25) → ' + (await shown()).join('|'));
     await btn(srcBar, 'voice').click();
     ok((await shown()).length === 0 && /No wins match/.test(await page.locator('[data-nw-wins]').innerText()), 'Win + voice → none, with a plain line');
     await btn(kindBar, 'All kinds').click();
@@ -889,7 +889,7 @@ const checks = {
     const j = (await cloud(page, 'practice_joy_2026_12')).entries.find(x => x.what === 'TEST ate lunch outside');
     const jc = (await cloud(page, 'dump_captures_2026_12')).entries.find(x => x.id === j.bd);
     ok(!!j && !('kind' in j) && !('source' in j) && jc.tag === 'joy:' && jc.text === 'TEST ate lunch outside', 'a joy from the Joy button is saved exactly as before (no kind, no source, joy: line)');
-    ok(await page.locator('[data-nw-win]').filter({ hasText: 'TEST ate lunch outside' }).locator('[data-nw-win-kind]').innerText() === 'Joy', 'and it shows on the Wins tab as Joy');
+    ok(await page.locator('[data-nw-win]').filter({ hasText: 'TEST ate lunch outside' }).locator('[data-nw-win-kind]').innerText() === 'Joy · Win', 'and it shows on the Wins tab as a joy that is a win too');
     await finish(ctx, '3c');
   },
 
