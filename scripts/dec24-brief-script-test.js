@@ -59,6 +59,20 @@ test('comments go into the row once, follow his edits, and what he takes out of 
   say(env, [{ ...talk(env)[0], deleted: true, u: 6000 }]); later(env);
   assert.equal(L(env)[0].Comments, '', 'a deleted one is taken out');
 });
+test('a comment the app put into the row itself is not added again; an edit and a delete there are followed', () => {
+  const env = world(), c = me(env, 'After the bike class', 'Pat wants it\nbefore six', { led: 'app' }), LINE = 'Nov 29, 1:40 PM: Pat wants it / before six';
+  const cell = (v) => { const at = env.ledger().findIndex(r => r.includes('🚲 After the bike class')); if (v !== undefined) env.ledger()[at][HEAD.indexOf('Comments')] = v; return L(env)[0].Comments; };
+  cell(LINE); say(env, [c]); later(env);
+  assert.equal(cell(), LINE); assert.notEqual(talk(env)[0].led, 'app', 'noted with its own mark');
+  // The app wrote the line, and the note that it did is lost: the line itself is enough.
+  const c2 = me(env, 'Fix the lamp', 'it hums'), at2 = env.ledger().findIndex(r => r.includes('Fix the lamp')); env.ledger()[at2][HEAD.indexOf('Comments')] += '\nNov 29, 1:40 PM: it hums';
+  say(env, [c2]); later(env); assert.equal(L(env)[2].Comments.split('it hums').length, 2);
+  // Edited and deleted in the app, with the row changed there already.
+  cell('Nov 29, 1:40 PM: Pat wants it before seven'); say(env, [{ ...talk(env)[0], text: 'Pat wants it before seven', led: 'app', edits: [{ text: c.text, happenedAt: c.happenedAt }], u: 5000 }]); later(env);
+  assert.equal(cell(), 'Nov 29, 1:40 PM: Pat wants it before seven');
+  cell(''); say(env, [{ ...talk(env)[0], deleted: true, led: 'app', u: 6000 }]); later(env); later(env);
+  assert.equal(cell(), '', 'a deleted one is not put back');
+});
 test('what stands around a comment stays as it is; one he removed in the sheet is not put back', () => {
   const env = world(), c = me(env, 'Fix the lamp', 'the old one hums');
   say(env, [c]); later(env);

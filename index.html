@@ -14433,8 +14433,12 @@ async function nwLedgerApply(op) {
     return;
   }
   if (op.kind === 'comment') {
-    const cur = String(row.Comments || '');
-    await nwLedgerBatchWrite(id, parsed, [{ col: 'Comments', row: row.row, value: cur ? `${cur}\n${op.line}` : op.line }]);
+    // from (Dec 25, 2026): the line this one replaces (an edited comment); with no new line it is taken out. A line that is there is not added again,
+    // and one he took out in the sheet himself is not put back.
+    const cur = String(row.Comments || ''), lines = cur ? cur.split('\n') : [], at = op.from ? lines.lastIndexOf(op.from) : -1;
+    if (op.from ? at < 0 : !op.line || lines.includes(op.line)) return;
+    const next = op.from ? (op.line ? lines.map((l, i) => (i === at ? op.line : l)) : lines.filter((_, i) => i !== at)).join('\n') : cur ? `${cur}\n${op.line}` : op.line;
+    await nwLedgerBatchWrite(id, parsed, [{ col: 'Comments', row: row.row, value: next }]);
   }
 }
 // Offline: the change waits on this device; "Send to Ledger" sends it when back online.
@@ -15711,8 +15715,9 @@ async function nwCapEdit(c0, next) {
   // earlier delivery, so finishing that delivery never discards this edit and the next send can replace its own marked paragraphs.
   if (c.status === 'device' && !c.onlyHere) { const after = { ...c, ...next }; nwCapSendPrep(after, nwCapMe(), true); patch.send = after.send; }
   // What the app wrote to the Doc is kept the first time, so a later edit still looks for those words, not the edited ones.
-  if (c.status === 'sent' && !Array.isArray(c.sentParas) && !c.pasted) patch.sentParas = nwCapSentParas(c);
-  if (c.status === 'sent') {
+  // docKeep (Dec 25, 2026): its words are inside a longer text in the Doc (a pasted chat), which an edit here never changes.
+  if (c.status === 'sent' && !Array.isArray(c.sentParas) && !c.pasted && !c.docKeep) patch.sentParas = nwCapSentParas(c);
+  if (c.status === 'sent' && !c.docKeep) {
     const after = { ...c, ...next };
     const shaped = nwCapShapeParas(after);
     if (shaped.paste || (c.pasted && !nwCapIsConf(c))) patch.docEdit = { at, status: 'not-changed', why: 'this capture is a paste, and the app does not change pasted text in the Docs' };
@@ -19910,6 +19915,25 @@ async function nwbTalkPut(m, dev) {
   const month = nwbMonth(nwISODate(new Date(m.at)));
   return nwbSaveTo(nwbTalkKey(month), () => NWB.talk[month] || [], list => (list.some(e => e.id === m.id) ? list.map(e => (e.id === m.id ? { ...e, ...m } : e)) : list.concat([m])), next => { NWB.talk = { ...NWB.talk, [month]: next }; }, { month });
 }
+// Dec 25, 2026 (his ask: "have the comments go as i enter them"): with Google signed in on this device a comment goes into the row's Comments at once,
+// worded the way the consolidator writes it (nwcTalkLine_), and `led` on the message tells the consolidator that it is there. Without a sign-in, a link
+// to the Ledger or internet it goes there with the next check, as before. An edit, a delete and Undo change the same line.
+const nwbLedgerLine = (m) => {
+  const t = String((m && m.text) || '').replace(/\s*[\n\r\v]+\s*/g, ' / ').trim(), d = new Date(nwbWhen(m)), h = d.getHours();
+  return t && Number.isFinite(d.getTime()) ? `${d.toLocaleDateString('en-US', { month: 'short' })} ${d.getDate()}, ${h % 12 || 12}:${String(d.getMinutes()).padStart(2, '0')} ${h < 12 ? 'AM' : 'PM'}: ${t}` : '';
+};
+const nwbLedgerReady = () => pOnline() && !!nwDev.get('__nw_ledger_link', '') && !!(window.nwGoogle && window.nwGoogle.token());
+// m: the message as it is now; was: as it stood in the Ledger (an edit, a delete). True when the Ledger holds what it should.
+async function nwbLedgerNow(x, r, m, was) {
+  if (m.quiet || !r || !nwbLedgerReady()) return false;
+  const kept = Object.values(NWB.talk).reduce((a, l) => a.concat(l), []).concat(nwDev.get(NWB_TALK_DEV, [])).find(e => e && e.id === m.id), there = !!((kept && kept.led) || m.led);
+  if (was && !there) { if (m.deleted) return true; was = null; } // it never got there
+  try { await nwLedgerApply({ kind: 'comment', ...nwLedgerIdentity(r), row: r.row, line: m.deleted ? '' : nwbLedgerLine(m), from: was ? nwbLedgerLine(was) : '' }); }
+  catch (_) { return false; }
+  await nwbTalkPut({ ...m, led: 'app', u: Date.now() }, !!x.work);
+  nwLedgerLoad().catch(() => {});
+  return true;
+}
 const NWB_TALK_RULE = [
   'He opened one line of his brief (the short list of what needs him today, made from the Ledger, his task sheet) and wrote to you about it.',
   '- answer: 1 to 3 short plain sentences, the answer itself first: what it is, who it is for, where it is, when. Use only the facts you were given. When they do not say it, say that in one sentence and name the one place to look or the one thing to ask.',
@@ -20021,17 +20045,26 @@ function NwBriefLedger({ r, L }) {
     </div>
   );
 }
-function NwBriefMsg({ m, x }) {
+function NwBriefMsg({ m, x, r: row }) {
   const [edit, setEdit] = React.useState(false), [text, setText] = React.useState(''), [when, setWhen] = React.useState('');
   const [busy, wrap] = window.useBusy();
   const mine = m.who === 'me', dev = !!x.work, small = { ...nwbBtn, minHeight: 32, padding: '2px 10px', fontSize: 13 };
   const save = wrap(async () => {
     const t = text.trim(); if (!t) return;
     const at = when ? new Date(when).toISOString() : m.happenedAt;
-    const r = await window.nwLog({ tab: 'home', what: 'Comment edited', run: async () => ({ where: await nwbTalkPut({ ...m, text: t, happenedAt: at, edits: (m.edits || []).concat([{ at: new Date().toISOString(), text: m.text, happenedAt: m.happenedAt }]), u: Date.now() }, dev), undo: () => nwbTalkPut({ ...m, u: Date.now() }, dev), undoDone: 'Put back' }) });
+    // The Ledger line follows at once when it can (nwbLedgerNow); else the consolidator brings it up to date with the next check.
+    const put = async (next, was) => { const where = await nwbTalkPut(next, dev); if (where) await nwbLedgerNow(x, row, next, was); return where; };
+    const next = { ...m, text: t, happenedAt: at, edits: (m.edits || []).concat([{ at: new Date().toISOString(), text: m.text, happenedAt: m.happenedAt }]), u: Date.now() };
+    const r = await window.nwLog({ tab: 'home', what: 'Comment edited', run: async () => ({ where: await put(next, m), undo: () => put({ ...m, u: Date.now() }, next), undoDone: 'Put back' }) });
     if (r && r.where) setEdit(false);
   });
-  const remove = async () => window.nwLog({ tab: 'home', what: 'Comment deleted', run: async () => ({ where: await nwbTalkPut({ ...m, deleted: true, deletedAt: new Date().toISOString(), u: Date.now() }, dev), savedLabel: 'Deleted', undoDone: 'Put back', undo: () => nwbTalkPut({ ...m, deleted: false, restoredAt: new Date().toISOString(), u: Date.now() }, dev) }) });
+  const remove = async () => {
+    const gone = { ...m, deleted: true, deletedAt: new Date().toISOString(), u: Date.now() };
+    return window.nwLog({ tab: 'home', what: 'Comment deleted', run: async () => {
+      const where = await nwbTalkPut(gone, dev); if (where) await nwbLedgerNow(x, row, gone, m);
+      return { where, savedLabel: 'Deleted', undoDone: 'Put back', undo: async () => { const back = { ...m, deleted: false, restoredAt: new Date().toISOString(), u: Date.now() }, w = await nwbTalkPut(back, dev); if (w) await nwbLedgerNow(x, row, back); return w; } };
+    } });
+  };
   if (edit) return (
     <div data-nw-talk-edit style={{ marginBottom: 10 }}>
       <textarea aria-label="Edit your comment" rows={2} value={text} onChange={e => setText(e.target.value)} style={nwbInput} />
@@ -20076,15 +20109,21 @@ function NwBriefTalk({ x, L, day }) {
     const m = nwbDevice({ id: nwNewId('bt'), at: now, happenedAt: now, day, item: id, who: 'me', text: t, u: Date.now() });
     if (!x.work) { m.t = String(nwbName(x, L)).slice(0, 200); if (x.row) m.row = x.row; }
     if (quiet) m.quiet = true; // he can't say more about it: his words stay here, with no question, no answer and no copy
+    let inLedger = false;
     const res = await window.nwLog({ tab: 'home', what: `Comment on ${x.work ? 'a work task' : nwbName(x, L)}`, scope: 'brief-talk', sig: `${id}|${t}`,
-      run: async () => ({ where: await nwbTalkPut(m, !!x.work), savedLabel: quiet ? 'Saved. It stays here' : x.work ? 'Saved on this device' : r || /^row:/.test(id) ? 'Saved. It goes into the Ledger with the next check' : 'Saved', undoDone: 'Taken back', undo: () => nwbTalkPut({ ...m, deleted: true, deletedAt: new Date().toISOString(), u: Date.now() }, !!x.work), ref: { id: m.id } }) });
+      run: async () => {
+        const where = await nwbTalkPut(m, !!x.work);
+        if (where) inLedger = await nwbLedgerNow(x, r, m);
+        return { where, savedLabel: quiet ? 'Saved. It stays here' : inLedger ? 'Saved, and in the Ledger' : x.work ? 'Saved on this device' : r || /^row:/.test(id) ? 'Saved. It goes into the Ledger with the next check' : 'Saved', undoDone: 'Taken back', ref: { id: m.id },
+          undo: async () => { const gone = { ...m, ...(inLedger ? { led: 'app' } : {}), deleted: true, deletedAt: new Date().toISOString(), u: Date.now() }, w = await nwbTalkPut(gone, !!x.work); if (w) await nwbLedgerNow(x, r, gone, m); return w; } };
+      } });
     if (!res || !res.where) return;
     clearText();
     if (quiet) { setState(''); return; }
     let note = '';
-    if (x.work && r) {
-      const op = { kind: 'comment', ...nwLedgerIdentity(r), row: r.row, line: `${nwStamp(new Date(now))}: ${t}` }, s = await nwLedgerSend(op);
-      if (!s.ok || s.where !== 'cloud') { if (!s.ok) nwLedgerQueue(op); note = 'Your comment waits on this device for the Ledger. It goes there with "Send to Ledger" on the Practice tab.'; }
+    if (r && !inLedger) {
+      if (x.work) { nwLedgerQueue({ kind: 'comment', ...nwLedgerIdentity(r), row: r.row, line: nwbLedgerLine(m) }); note = 'Your comment waits on this device for the Ledger. It goes there with "Send to Ledger" on the Practice tab.'; }
+      else if (pOnline()) note = 'Your comment goes into the Ledger with the next check. With Google signed in here it goes at once.';
     }
     await ask();
     if (note) setState(v => v || note);
@@ -20093,7 +20132,7 @@ function NwBriefTalk({ x, L, day }) {
   return (
     <div data-nw-brief-talk style={{ marginTop: 10, padding: '10px 12px', background: '#12141c', border: '1px solid #2a2e3d', borderRadius: 10 }}>
       {r ? <NwBriefLedger r={r} L={L} /> : !nwbAllRows(L).length && /^row:/.test(id) ? <div style={{ ...nwbSmall, marginBottom: 8 }}>The Ledger isn't on this device, so Claude only sees the line itself. <button style={{ ...nwbBtn, minHeight: 32, padding: '2px 10px', fontSize: 13 }} onClick={() => { const g = window.nwGoogle; if (g) g.connect().then(() => (nwDev.get('__nw_ledger_link', '') ? nwLedgerLoad() : nwLedgerAutoFind())).catch(() => setState("Google sign-in didn't work. Try again.")); }}>Connect Google</button></div> : null}
-      {msgs.map(m => <NwBriefMsg key={m.id} m={m} x={x} />)}
+      {msgs.map(m => <NwBriefMsg key={m.id} m={m} x={x} r={r} />)}
       {state === 'asking' ? <div role="status" style={{ ...nwbSmall, marginBottom: 8 }}>Claude is reading it…</div> : state ? <div role="status" style={{ ...nwbSmall, color: '#fbbf24', marginBottom: 8, overflowWrap: 'anywhere' }}>{state}</div> : null}
       {waits && state !== 'asking' && !busy && <button style={{ ...nwbBtn, minHeight: 36, marginBottom: 8 }} onClick={wrap(ask)}>Ask Claude</button>}
       <textarea aria-label={`Comment on ${nwbName(x, L)}`} rows={2} value={text} onChange={e => setText(e.target.value)} placeholder="Ask, correct or add anything" style={nwbInput} />
