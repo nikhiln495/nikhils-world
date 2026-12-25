@@ -1144,8 +1144,8 @@ function nwcOwnTag_(text, q) {
   var m = NWC_OWN_TAG.exec(text.slice(Math.max(text.lastIndexOf('\n', at), text.lastIndexOf('\r', at), text.lastIndexOf('\v', at)) + 1, at + 12));
   return m ? m[1].toLowerCase().replace(/s$/, '') : '';
 }
-// His tags in front of the words are not the words ("wins: medication;" was saved with its tag), and "wins: here are some great things:" or
-// "those are all wins :)" only says that a list comes or came: no moment (Dec 25, 2026).
+// His tags in front of the words are not the words ("wins: the garden" was saved with its tag), and "wins: here are three good things:" or
+// "that was the list" only says that a list comes or came: no moment (Dec 25, 2026).
 var NWC_LEAD_TAGS = /^\s*(?:(?:edit|wins?|joys?|note|challenge)\s*:\s*)+/i;
 function nwcOffTag_(t) { return String(t || '').replace(NWC_LEAD_TAGS, '').trim() || String(t || '').trim(); }
 var NWC_HEADING_RE = /^(?:(?:and |also |so |ok(?:ay)?,? )?(?:here|these|those|this|that|the following)\b(?:['’]s| is| are| were| was)?\s*)?(?:(?!not\b)[\p{L}'’]+\s+){0,4}?(?:wins?|joys?|things?|ones|highlights?|list)\s*[:;,.!)(\s\p{Extended_Pictographic}–-]*$/iu;
@@ -1309,6 +1309,13 @@ var NWC_EXPECTS = /\b(?:will|won['’]?t|gonna|going to|would|might|may|probably
 // "Scared about Monday" is a worry. A prediction says what he thinks will happen (Dec 25, 2026: the same line had become both).
 var NWC_WORRY_WORD = /\b(?:worr(?:y|ied|ies|ying)|scared|anxious|nervous|afraid)\b/i;
 var NWC_SAYS_WHAT = /\b(?:will|won['’]?t|gonna|going to|would(?:n['’]?t)?|might|may|could|probably|likely|maybe|expect\w*|predict\w*|bet|guess|hop(?:e|ing)|always|never|what if|(?:worried|scared|anxious|nervous|afraid|worry) (?:that|i|i['’]m|it|he|she|they|we|you|of)|think (?:i|it|he|she|they|we|that|this|the|there)|about [^.,;!?]*[a-z]{2,}ing)\b|['’]ll\b|\d ?%/i;
+// "I hope the bread is still warm" says what he would like, not what he thinks will happen (Dec 25, 2026). A line with its own reason to expect something
+// next to the hope stays a prediction, and so does anything under his predict: tag.
+function nwcOnlyHope_(u, quote) {
+  if (!/\bhop(?:e|es|ing)\b/i.test(quote) || /^\W*(?:(?:edit|note|life|private):\s*)*predict/i.test(String(u.text || ''))) return false;
+  var rest = String(quote).replace(/\b(?:i(?:['’]?m| am)? (?:just |really |still )?)?hop(?:e|es|ing)\b[^.!?;\n]*?(?=\b(?:but|because|although|though|since|and i)\b|[.!?;\n]|$)/ig, ' ');
+  return !NWC_SAYS_WHAT.test(rest) && !NWC_WORRY_WORD.test(rest);
+}
 // Recorded talk where nobody is told apart (Dec 25, 2026: an evening among friends gave him "Go pee" and "Drink water" as tasks, and their jokes and hunger as
 // wins, fears and predictions of his). Feelings of an unknown voice stay in the log. A plan that can be his stays a suggestion, as before; in a long talk
 // (more than six such sentences) only one with a time that comes later, or a "remind me". What somebody does right then is never a task.
@@ -1372,6 +1379,7 @@ function nwcDecide_(u, it, mode) {
       return { status: 'ignored', went: 'automated mail: kept in this log only' };
     if (u.own && /^(prediction|worry)$/.test(kind) && NWC_ORDER_FIRST.test(it.quote) && !NWC_EXPECTS.test(it.quote))
       return { status: 'ignored', went: 'an instruction, not a fear or an expectation' };
+    if (kind === 'prediction' && nwcOnlyHope_(u, it.quote)) return { status: 'ignored', went: 'a hope, not a prediction' };
     if (u.own && kind === 'prediction' && NWC_WORRY_WORD.test(it.quote) && !NWC_SAYS_WHAT.test(it.quote))
       return { status: 'ignored', went: 'a worry, with no word of what will happen' };
     if (u.own && (u.srcKey === 'email' || u.srcKey === 'drive' && u.pasted) && /^(prediction|worry)$/.test(kind) && !NWC_FEARS_IT.test(it.quote))
@@ -2792,7 +2800,7 @@ var NWC_FINISHED_RE = /\b(?:done|did|finished|completed|sent|paid|made|took|went
 // it" after "I will check it" is the same plan: a part with no finished word of its own takes over the one before it.
 function nwcSaidParts_(quote) {
   var out = [];
-  // "to check if I did it right" stays in one piece: whether he did it is what he wants to know (Dec 25, 2026; it had become a finished thing).
+  // "to see if I sewed it right" stays in one piece: whether he did it is what he wants to know (Dec 25, 2026; it had become a finished thing).
   String(quote || '').replace(/(?<!\b(?:if|whether|unless))\s+(?=(?:i|it|he|she|they|we|you)(?:['’](?:ll|m|d|ve|s|re))?\s)/gi, '\n').split(/[.!?;:,\n\r\v]+/).forEach(function (clause) {
     var before = false;
     clause.split(/\b(but|and|then|so|because|though)\b/i).forEach(function (p, i, all) {
@@ -5727,7 +5735,7 @@ var NWA_FIELDS = {
     ['his', 'entries[]', 'what myNote change.since change.why change.still change.checks[].note'],
     ['read', 'entries[]', 'who[] at happenedAt approx kind facets[] win change.dir change.checks[].how change.checks[].at'],
     ['use', '', 'month'],
-    ['use', 'entries[]', 'change.checks[].id change.checks[].u change.checks[].day change.checks[].deleted'],
+    ['use', 'entries[]', 'change.checks[].id change.checks[].u change.checks[].deleted change.quiet'],
     ['use', 'entries[]', 'id time source by device u deleted deletedAt restoredAt seeded bd edits[] suggested confirmedMine addedAt pred'],
     ['else', 'entries[]', 'voice consolidator consolidatorCorrection link', NWA_BY_SCRIPT],
   ],
@@ -6164,7 +6172,7 @@ function nwaJoy_(key, period, v) {
   return nwaLive_(v.entries).filter(function (e) { return e.id; }).map(function (e) {
     var mine = nwaInApp_(e), at = function (f) { return nwaWhen_(e, f, first); }, kind = e.kind === 'challenge' ? 'a challenge' : e.kind && e.kind !== 'joy' || e.win ? 'a win' : 'a joy';
     var facts = [e.kind ? 'kind: ' + e.kind : '', nwaArr_(e.facets).length ? 'labels: ' + e.facets.join(', ') : '', nwaList_(e.who) ? 'with: ' + nwaList_(e.who) : '', e.approx ? 'the time is a guess' : ''].filter(Boolean).join(' · ');
-    return nwaBlock_(key, e, '', first, { name: kind + ' he saved', facets: nwcAppFacets_('joy', e), parts: [nwaPart_('app', 'the form', facts), mine && !e.bd ? nwaPart_('me', kind, e.what, at('what')) : nwaPart_('app', kind, 'its words are read where they came from'), nwaPart_('me', 'his note on it', e.myNote, at('myNote'))].concat(nwaChange_(e, mine, at)) });
+    return nwaBlock_(key, e, '', first, { name: kind + ' he saved', facets: nwcAppFacets_('joy', e), parts: [nwaPart_('app', 'the form', facts), mine && !e.bd ? nwaPart_('me', kind, e.what, at('what')) : nwaPart_('app', kind, 'its words are read where they came from'), nwaPart_('me', 'his note on it', e.myNote, at('myNote'))].concat(nwaChange_(e, mine && !e.bd, at)) });
   });
 }
 // What changed: what he ties it to, his theory, what is still hard, and each time he said if it is still like that.

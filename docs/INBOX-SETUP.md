@@ -1352,3 +1352,51 @@ Also since that day:
 - **A run by hand** (`consolidateNow`) takes nothing from the day's time (`CONSOLIDATE_BUDGET_MINUTES`): Google's 90 minutes a day are for runs a timer starts.
 
 Install: replace Consolidate.gs (Drive.gs has to be in the project). `CONSOLIDATE_BD_WAIT_BEFORE` can be taken out again when it was set.
+
+## Dec 25, 2026: what changed since something, and a draft for the people who treat him (Provider.gs)
+
+**What changed.** When his words say that something is easier or harder than before, the entry keeps the parts he gives: since when, his own theory, and what is
+still hard (`change` in `docs/DATA-FORMAT.md`). Each part goes in only when its words are in the source. "Still hard" makes it both a win and a challenge, so the hard
+part is an entry you can find and not a footnote. The app asks later if it is still like that; the answers are read as his words.
+
+Also since that day:
+
+- What a chat already saved for him (`source: "chat"`, with the passage it came from) is not filed again when that chat is logged in the Brain Dump.
+- A line under a tag of his own is his, the tag is no part of the words, and a heading over a list ("Joys today:") is no win.
+- "Check if I sewed it right" is nothing finished. "I checked it" is.
+- "I hope the bread is still warm" is no prediction, unless he also says what he thinks will happen or tags it `predict:`.
+- Old words that fit no task ask nothing, and old mail by somebody else gives no row to look at.
+
+**The update for the people who treat him.** Once a day from 5 PM, and again in the six hours before a session, `Provider.gs` writes one private Doc, "NW Provider
+update (private draft)": how he is now, before and now, what happened, what got easier, what is still hard, what may be behind it, medicine and sleep as he said it,
+what to wait and watch for, predictions, tasks, what went well, and what to ask each person. It covers the time since the last session with the first person on the
+list (a session counts when its transcript was saved). It reads what he logged in the app, the memos' transcripts, his tasks and the last session's transcript.
+
+| What keeps it honest | How |
+|---|---|
+| nothing made up | every line has to name the notes it comes from, and words in quotes have to be in them; a line without that is left out and counted at the end |
+| nothing hard left out | each hard entry that the text did not use is listed under "More that was hard", with its time and his words |
+| numbers | predictions, tasks and open ones are counted by the script |
+| what others told him | stays out; in memos nobody is told apart, so only what is clearly his is used |
+| work, `private:` lines, what he can't talk about | never read into it; work is only counted |
+| words about dying or hurting himself | in no list, Doc or model. The draft starts with the date and time and asks him to add them if he wants |
+| his own changes | a version he edited, and the last version of an earlier session, stay in the Doc under "Kept: …" |
+
+Nobody else can open the draft and nothing is sent. In the two days before a session the brief has a line for it with "Open", "Put it in the handoff" (copies the newest
+version on top of the rolling handoff he shares, only on that tap) and "Write it again". The same check gives the brief its line "Most in the way": the one open thing that
+takes the most room, its smallest step, and what helped with something like it before. "Not this" takes it off for good.
+
+Settings: one row in the `State` tab of the log sheet. `Key` is `provider:set`, `Value` is JSON (names and ids stay in that private sheet):
+
+```json
+{ "people": [{ "name": "Dr. A", "find": "word in the event and transcript names", "handoff": "id of the rolling handoff Doc" }, { "name": "Dr. B", "find": "…" }],
+  "since": "2026-12-23T17:00:00.000Z", "model": "a Gemini model for this one text, optional" }
+```
+
+`since` is the start of the first period. The script adds `doc`, `sig`, `kept`, `period` and `at`. Without the row nothing runs.
+
+### Install steps (about 5 minutes; estimates, not measured)
+
+1. Replace Consolidate.gs, then add the file `Provider` with `tools/inbox/Provider.gs`. Save.
+2. Put the row `provider:set` in the `State` tab.
+3. Pick `providerUpdateNow` and Run, once. It writes the first draft and prints its link.

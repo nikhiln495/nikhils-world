@@ -273,7 +273,10 @@ Practice log entries may also carry (all optional, copied as given):
   **Days without a wake-up** (Dec 25, 2026; on Home, under Wake up): tapping a day opens "What did you do?" for that day, with only the clock time he got
   up and, if he wants, the time his eyes opened. The entry has the same shape, saved under that day; `eyesOpen` is `{ kind: "time", at }` there. Until it
   is logged it is a draft of its own, `waking:<YYYY-MM-DD>` in `practice:drafts`. A day counts as having a wake-up when it has a `waking-ladder` entry
-  that is not "Going back to sleep" and comes from the waking flow or has level 4; read when he opens the list, never before.
+  that is not "Going back to sleep" and comes from the waking flow or has level 4; read when he opens the list, never before. The two clock times are on
+  the clock of where he was that day: the offset most of that day's entries have (see "The clock where he was"), else the nearest day's within a week, else
+  the device's; it is shown and can be changed. `happenedAt`, `wake.upAt` and `eyesOpen.at` are the moments, `time` is the clock time he typed. Eyes open
+  later on the clock than getting up is the evening before when the two are at most 12 hours apart that way, else it is left out.
   **Since Dec 11, 2026** every "I'm up and moving" (any step screen too) opens "What did you do?", and `wakeDone` lists every
   step of that morning's routine, each with a status: `how: did | tried | none | unmarked` (`none` is Not done; `unmarked` is a
   step he did not mark, saved so History shows what was and was not done). Steps tapped Done in the flow are `did`; steps he
@@ -356,6 +359,14 @@ severity (how bad, 0 to 10, or null) }], corrects?: { update, field, index?, fro
 - Ratings in an update are his only (`speaker: "mine"`); someone else's message can add what happened, never a number.
 - Two copies of an entry merge `updates` by `id` (the newer `u` wins), in the storage layer and in the Inbox writer.
 
+### The clock where he was
+
+`time` (`HH:MM`) is what the clock said when a practice entry, joy, win or Went wrong entry was saved or edited, and `happenedAt` is the moment. Their
+difference is that place's offset from UTC. Since Dec 25, 2026 the app shows such an entry on the day and at the time of its own clock (`pOwnOffset`), wherever
+the device is: an entry of 10:30 AM in Alaska stays 10:30 AM on that day when the phone is in India. Edit forms start from that clock and save on it. An
+entry without both, or whose difference is no quarter of an hour, is shown on the device's clock, as before. Whoever writes `happenedAt` writes the
+`time` that belongs to it.
+
 ## Joys (practice:joy:<YYYY_MM>)
 
 `{ "month", "entries": [{ id, at (ISO), time (HH:MM), what, who: [names], approx?, seeded? }] }`. One doc per
@@ -372,7 +383,8 @@ appear under all three filters. A source filter can narrow any category. Keep th
 | --- | --- |
 | `facets` | Optional array of distinct category names. The main categories are `joy`, `win` and `challenge`. A challenge means a difficulty or struggle. It can stand alone, even when nothing went wrong. |
 | `kind` | Optional primary kind or more specific win type. Values include `joy`, `win`, `challenge`, `done`, `handled` ("Handled well"), `progress`, `relief`, `prediction` ("Didn't come true") and `entry` (no primary category). |
-| `win` | The existing `true` flag still marks a win. Adding another category preserves a specific win type. |
+| `win` | The existing `true` flag still marks a win. Adding another category preserves a specific win type. **Since Dec 25, 2026 a joy counts as a win too, with nothing written for it**: it shows the Win label and is under the Win filter. `win: false` on a joy means he turned that off. |
+| `change` | Optional. What is different for him since something: see "What changed" below. |
 | `source` | `app` (default), `voice`, `braindump`, `email`, `drive`, `chat`, `fireflies` or `sheet`. An HTTPS `link` or `consolidator.link` opens the original when available. |
 | `consolidator.attribution` | Optional. Wins, Joys and History show `to_me` as "Said to me", `other` as "Someone else" and `uncertain` as "Who said this?". The badge contains no sender name or evidence. `mine` and older entries without attribution have no badge. |
 | `pred` | Optional `{ id, day }` pointing to a prediction in the practice log for `day` (`YYYY-MM-DD`). "Open prediction" uses this link for either the Prediction category or the "Didn't come true" win type. |
@@ -391,8 +403,27 @@ appears as Challenge in Wins and History and stays out of Joys.
 
 **Humor without a tap (Dec 22, 2026).** An entry whose words say it was funny (`NW_FUNNY`: "laughed", "joke", "lol", 😂) shows the Humor
 label, older entries too. Nothing is written for it. Labels he chose himself win: `facets` the app saved, or an edit with `from.facets`.
-The Joy and Win forms have "Also: Humor · Improvement" and save the choice in `facets`. On an entry that already has its main label, the
+The Joy form has "Also: Win · Humor · Improvement", the Win form the last two; the choice is saved in `facets` (and `win: false` for a joy with Win off). On an entry that already has its main label, the
 consolidator can add either one by itself (`edits: [{ field: "facets", inboxFacet }]`), never over labels he chose.
+
+**What changed (Dec 25, 2026).** `change` on an entry says what is different for him since something:
+`{ dir, since?, why?, still?, checks?, quiet? }`. The entry's `what` is the difference in his words.
+
+- `dir`: `easier`, `harder` or `both` (easier, and some of it still hard). `since`: what he ties it to. `why`: his own theory. `still`: what is still hard; with
+  it `easier` becomes `both`. Only his words go in; an empty part is not saved.
+- Easier and both are a win and an improvement; harder and both are a challenge, so the hard part is never only a footnote of a win. Harder alone has
+  `kind: "challenge"` and no win.
+- It comes from "What changed" on the Wins tab (`source: "app"`), from "+ What changed" in the edit form of any entry there, or from the consolidator, which
+  adds it to the win, joy or challenge it files (each part only when its words are in the source), or to one that was there without it.
+- `checks`: his answers to "Is it still like that?", which Home asks after 3, 10 and 30 days, one entry at a time and at most two a day:
+  `[{ id, at, how, note?, u, deleted? }]`. `how` is `still`, `more` (more of it: even easier, or harder), `less` or `gone`; after `gone` it stops asking. Undo sets
+  `deleted: true` on the answer. `quiet: true`: he tapped "Don't ask about this one". "Not now" stays on the device (`__nw_change_later`).
+  An entry whose words may be someone else's is not asked about until he says they are his. The consolidator reads the answers and never writes one.
+- Its Brain Dump line has all of it: `wins: <what> · since: … · why, I think: … · still hard: … (win)`, or `note: …` for one that is harder.
+
+**Several at once (Dec 25, 2026).** The Joy, Win, Went wrong, Predict and Feedback boxes take several: a line each, split by a marker line or words like
+"next joy" (as `task:` and `worry:` in the Dump), or all as one, his choice. Each is an entry of its own with its own `id` and `bd`, a millisecond apart in the order
+written, saved together; one Undo takes all of them back. Several predictions each have their own rating.
 
 **`wins:` lines (Dec 22, 2026).** The Wins tab also lists Brain Dump captures tagged `wins:` that have no entry yet: none came from the
 capture (`bd`) and none holds its words. They can't be edited there. The consolidator gives each its entry, and then only that shows.
@@ -1004,9 +1035,10 @@ the app only reads it. The app writes `brief:answers`; the consolidator carries 
 
 `brief:today` = `{ day, tz, at, u, device, lines, marked, maybe, first? }`
 
-- `lines` (at most 12, the most urgent first): `{ k, id, t, s?, when?, first?, up?, mins?, tip?, see?, old?, url?, row?, work?, taps?, n? }`. `k` is `Do`,
-  `Answer`, `Read`, `Ready to send`, `New rule`, `Probably done?` (`id` `maybe`) or `Marked done since yesterday` (`id` `marked`). `id` is
-  `row:<tag>` for a Ledger row, `drafts:…`, or the log's `Item_Id`. `when` is in words ("3:00 PM", "today", "was for Mon, Dec 21"). `s` is
+- `lines` (at most 12, the most urgent first): `{ k, id, t, s?, when?, first?, up?, mins?, tip?, helped?, see?, old?, url?, row?, work?, taps?, n? }`. `k` is `Do`,
+  `Most in the way` (since Dec 25, 2026: the one open thing that takes the most room in his mind; `first` its smallest step, `helped` what worked before, both from
+  his records), `Answer`, `Read`, `Ready to send`, `New rule`, `Probably done?` (`id` `maybe`) or `Marked done since yesterday` (`id` `marked`). `id` is
+  `row:<tag>` for a Ledger row, `drafts:…`, `way:<hash>` for what is most in the way, `provider:<day of the session>` for the draft update for the people who treat him, or the log's `Item_Id`. `when` is in words ("3:00 PM", "today", "was for Mon, Dec 21"). `s` is
   the step itself, when the name and the first step don't say it already. `up` is the newest thing the consolidator put on the task since
   yesterday (`Gmail, Dec 24, 9:10 AM: …`). `first` is the
   first physical step, `tip` the suggested answer, `see: 1` says the link or number is only in the Ledger (row `row`), `old` is the days it has
@@ -1021,7 +1053,8 @@ the app only reads it. The app writes `brief:answers`; the consolidator carries 
 
 `brief:answers` = `{ entries: [{ id, at, item, answer, value?, u, device, deleted?, applied?, result? }] }`, merged by `id` like the practice
 entries. `item` is a line's `id`, a `marked` or `maybe` id, `first:<id>` (seen) or `run` ("Check everything now"). `answer`: `yes`, `no`, `undo`,
-`drop`, `time` (with `value` `YYYY-MM-DD HH:mm`), `seen` or `now`. The consolidator sets `applied` and `result` (in words). Undo before that sets
+`drop`, `time` (with `value` `YYYY-MM-DD HH:mm`), `seen`, `now`, `not` (this is not what is in the way), `put` (copy the provider update into the handoff he shares) or
+`again` (write it again). The consolidator sets `applied` and `result` (in words). Undo before that sets
 `deleted: true`; after that it is a new answer `undo` for `tap:<answer id>`. Answers carried out more than two weeks ago are taken off
 when there are more than 100.
 

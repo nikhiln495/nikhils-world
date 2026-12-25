@@ -66,6 +66,12 @@
 //     its full text in the Pastes doc and its line in the Brain Dump
 // 43. dec25-many-inbox-test.js — Dec 25 build (NW Inbox half of "several at once"): a joy counts as a win too, unless Win is turned off for it; "All one win"
 //     is one win; a step whose share of the time is over ends by itself and the steps after it still run; older things leave model calls for what is new.
+// 44. dec25-provider-test.js — Dec 25 build (NW Inbox): what changed since something, with its parts in his words; the private draft for the people who treat him:
+//     every line checked against his notes, everything hard listed, his own version kept, in the handoff only on his tap; what is most in the way.
+// 45. dec25-many-test.js — Dec 25 build (app): several joys, wins, things that went wrong, predictions and pieces of feedback in one box, each its own
+//     entry and line with one Undo; a joy counts as a win unless he turns that off.
+// 46. dec25-changed-test.js — Dec 25 build (app): the "What changed" form and its parts later, "Is it still like that?" on Home, the brief's new lines, and
+//     entries that keep the day and clock of where he was, also the wake-up of an earlier day.
 // 37. dec24-coverage-test.js — runs last: every key and field the browser tests saved (scripts/p1-check.js writes them down) is in the
 //     consolidator's list, and every field that is read reaches the text the model gets.
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
@@ -155,6 +161,9 @@ const steps = [
   ['Dec 25 build: old words make no new task (NW Inbox)', ['dec25-old-words-test.js']],
   ['Dec 25 build: the days without a wake-up, and an edit of a paste that changes the Docs', ['dec25-app-test.js']],
   ['Dec 25 build: a joy is a win too, all one win, a step\'s share of the time (NW Inbox)', ['dec25-many-inbox-test.js']],
+  ['Dec 25 build: what changed since something, and the draft for the people who treat him (NW Inbox)', ['dec25-provider-test.js']],
+  ['Dec 25 build: several at once in the other boxes too, and a joy counts as a win (app)', ['dec25-many-test.js']],
+  ['Dec 25 build: what changed, "Is it still like that?", and the clock of where he was (app)', ['dec25-changed-test.js']],
 ];
 // After all the others: it looks at what the pages saved while they ran.
 const LAST = ['Dec 24 build: every key and field the app saves is in the consolidator\'s list', ['dec24-coverage-test.js']];
@@ -165,7 +174,7 @@ const forced = (html.match(/(tool_choice|toolChoice)\s*:\s*\{\s*type\s*:\s*['"](
 
 // The files that take a minute or more, slowest first (seconds in CI). They start first, so none of them is left running alone at the end.
 const SLOW = { 'v3-test.js': 987, 'v5-test.js': 568, 'storage-test.js': 523, 'p1-test.js': 521, 'v4a-test.js': 427, 'notes-test.js': 386, 'review-fixes-test.js': 249, 'wake-log-test.js': 219,
-  'part2-test.js': 171, 'backup-test.js': 153, 'edit-entries-test.js': 143, 'sw-test.js': 136, 'dec22-app-test.js': 89, 'v6-test.js': 88, 'pred-dump-test.js': 88, 'v7-test.js': 84, 'delete-test.js': 74, 'dec24-app-test.js': 70, 'dec24-brief-talk-test.js': 75, 'dec25-app-test.js': 80, 'phase0-test.js': 61 };
+  'part2-test.js': 171, 'backup-test.js': 153, 'edit-entries-test.js': 143, 'sw-test.js': 136, 'dec22-app-test.js': 89, 'v6-test.js': 88, 'pred-dump-test.js': 88, 'v7-test.js': 84, 'delete-test.js': 74, 'dec24-app-test.js': 70, 'dec24-brief-talk-test.js': 75, 'dec25-app-test.js': 80, 'dec25-many-test.js': 90, 'dec25-changed-test.js': 120, 'phase0-test.js': 61 };
 
 const only = process.argv.slice(2);
 const picked = steps.filter(([, args]) => !only.length || only.some(w => args[0].includes(w)));

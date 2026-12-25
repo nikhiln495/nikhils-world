@@ -45,6 +45,8 @@ module.exports = { DAY, at, docs: {
     { id: 'j_1', at: at('20:00'), happenedAt: at('19:55'), time: '10:55', what: 'the heron stood on one leg', who: ['Aunt Fig'], approx: true, myNote: 'it looked at me first' },
     { id: 'j_2', at: at('20:10'), time: '11:10', what: 'fixed the squeaky gate', kind: 'done', facets: ['win', 'improvement'] },
     { id: 'j_3', at: at('20:12'), time: '11:12', what: 'said no to the third bun', win: true },
+    { id: 'j_4', at: at('20:14'), happenedAt: at('20:14'), time: '11:14', what: 'the attic ladder is easy to climb', facets: ['win', 'improvement', 'challenge'], win: true,
+      change: { dir: 'both', since: 'the new rungs', why: 'the old ones wobbled', still: 'coming down backwards', checks: [{ id: 'cc_1', at: at('20:20'), how: 'more', note: 'climbed it twice', u: 1 }] } },
   ] },
   ['practice:wrong:' + M]: { month: M, entries: [
     { id: 'w_1', at: at('20:20'), happenedAt: at('20:15'), time: '11:20', what: 'dropped the tray of cups', did: 'swept up the pieces', who: ['Bo'], part: 'I was carrying two trays', myNote: 'the blue cup survived',

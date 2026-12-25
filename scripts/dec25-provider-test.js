@@ -50,13 +50,13 @@ test('what changed: harder is a challenge, never a win by itself; it is added to
 // ── The small fixes of the same day ──
 test('a line under his own tag is his; the tag is not part of the words; a heading over a list is no win', () => {
   const env = world();
-  env.setBd([{ h: TODAY }, `wins: watered the ferns before work ${st('11:00 AM')}`, `wins: here are some great things: ${st('11:01 AM')}`, `wins: those are all wins :) ${st('11:02 AM')}`]);
+  env.setBd([{ h: TODAY }, `wins: watered the ferns before work ${st('11:00 AM')}`, `wins: here are three good things: ${st('11:01 AM')}`, `wins: those are all wins :) ${st('11:02 AM')}`]);
   tell(env, [item({ kind: 'win', quote: 'wins: watered the ferns before work', what: 'wins: watered the ferns before work', speaker_role: 'to_me' })]);
   env.go();
   assert.deepEqual(joys(env).map(e => e.what), ['watered the ferns before work'], JSON.stringify(env.rows().map(r => [r.Kind, r.Quote, r.Went_To, r.Status])));
   assert.equal(joys(env)[0].consolidator.attribution, 'mine');
   const only = (q) => inCtx(env, `nwcHeadingOnly_(${JSON.stringify(q)})`);
-  for (const q of ['here are some great things:', 'those are all wins :)', 'wins: these are my wins', 'today\'s wins:']) assert.equal(only(q), true, q);
+  for (const q of ['here are three good things:', 'those are all wins :)', 'wins: these are my wins', 'today\'s wins:']) assert.equal(only(q), true, q);
   for (const q of ['did a few things', 'got all the things done', 'this was not one of those things I like', 'sold the boat', 'here is the boat I sold']) assert.equal(only(q), false, q);
 });
 test('"check if I did it right" is nothing finished; "I checked it" is', () => {
@@ -64,6 +64,17 @@ test('"check if I did it right" is nothing finished; "I checked it" is', () => {
   assert.equal(says('include the photos to check if I did it right', 'Include the photos to check if it was done right'), false);
   assert.equal(says('ask Fig whether we sent the parcel', 'Send the parcel'), false);
   assert.equal(says('I checked it and I sent the parcel', 'Send the parcel'), true);
+});
+test('a hope is no prediction, unless he says what he thinks will happen or tags it', () => {
+  const env = world(), hope = (text, quote) => inCtx(env, `nwcOnlyHope_({ text: ${JSON.stringify(text)} }, ${JSON.stringify(quote || text)})`);
+  for (const t of ['I hope the bread is still warm', "I'm just hoping you are not going to skip the ferry", 'hope it hasn\'t rained on the kite yet. I saved the string']) assert.equal(hope(t), true, t);
+  for (const t of ['I hope the bread is warm but it will probably be cold', 'I hope Fig comes. I think she will forget', 'the ferry will be late', "I'm scared she won't come, I hope she does"]) assert.equal(hope(t), false, t);
+  assert.equal(hope('predict: I hope the bread is still warm', 'I hope the bread is still warm'), false);
+  env.setBd([{ h: TODAY }, 'I hope the bread is still warm', 'the ferry will be late again']);
+  tell(env, [item({ kind: 'prediction', quote: 'I hope the bread is still warm', what: 'the bread is still warm' }), item({ kind: 'prediction', quote: 'the ferry will be late again', what: 'the ferry will be late again' })]);
+  env.go();
+  const rows = env.rows().filter(r => r.Kind === 'prediction');
+  assert.ok(rows.some(r => /hope the bread/.test(r.Quote) && r.Status === 'ignored' && /a hope, not a prediction/.test(r.Went_To)) && !rows.some(r => /ferry/.test(r.Quote) && /hope/.test(r.Went_To)), JSON.stringify(rows.map(r => [r.Quote, r.Status, r.Went_To])));
 });
 test('old words that fit no task ask nothing', () => {
   const env = cEnv({ props: { CONSOLIDATE_SUGGESTIONS: 'true', CONSOLIDATE_FROM: '2026-11-01' } }).setup();
@@ -186,7 +197,7 @@ test('a version he changed is never written over, and a new session starts a new
 });
 test('a saved transcript starts a new period, and its words are there for what was agreed', () => {
   const env = clinic({ now: '2026-12-01T22:30:00Z', memos: '', answer: (note) => ({ happened: [{ t: 'I flew the green kite.', notes: [note(/green kite/)] }], agreed: [{ t: 'One quilt square a day', state: 'open', notes: [note(/one quilt square/)] }] }),
-    saved: [{ id: 'T1', name: '2026-11-30 — Session with Dr. Marigold — transcript', text: 'Dr. Marigold: let us agree on one quilt square a day' }, { id: 'T0', name: '2026-11-20 — Session with Dr. Marigold', text: 'old' }] });
+    saved: [{ id: 'T1', name: 'Fireflies_Transcript_-_2026-11-30_Dr_Marigold_session.md', text: 'Dr. Marigold: let us agree on one quilt square a day' }, { id: 'T0', name: '2026-11-20 — Session with Dr. Marigold', text: 'old' }] });
   env.fsPut('practice_joy_2026_12', { month: '2026_12', entries: [{ id: 'k1', at: '2026-12-01T20:00:00.000Z', time: '11:00', what: 'flew the green kite', who: [], win: true }] });
   fill(env); env.go();
   const user = env.asked[0].user;

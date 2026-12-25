@@ -42,9 +42,10 @@ function nwpSessions_(set, now) {
   } catch (e) { NWC.notes.push('provider update: the calendar could not be read'); }
   out.next = list.filter(function (e) { return e.at > now.getTime(); })[0] || null;
   var folder = nwiProp_('FIREFLIES_FOLDER_ID');
+  if (!folder) try { folder = nwiFfFolder_().getId(); } catch (e) { folder = ''; } // the property is optional
   if (folder) try {
     var files = nwdGet_('files?q=' + encodeURIComponent("'" + folder + "' in parents and trashed = false and name contains '" + String(main.find).replace(/['\\]/g, '\\$&') + "'") + '&orderBy=' + encodeURIComponent('createdTime desc') + '&pageSize=10&fields=files(id,name)').files || [];
-    files.forEach(function (f) { var d = (/\b(20\d\d-\d\d-\d\d)\b/.exec(f.name) || [])[1] || ''; if (d > held && d <= nwcDay_(now)) { held = d; out.file = f.id; } });
+    files.forEach(function (f) { var d = (/(?:^|\D)(20\d\d-\d\d-\d\d)(?!\d)/.exec(f.name) || [])[1] || ''; if (d > held && d <= nwcDay_(now)) { held = d; out.file = f.id; } });
   } catch (e) { NWC.notes.push('provider update: the saved transcripts could not be read'); }
   if (held) {
     var on = list.filter(function (e) { return e.main && nwcDay_(new Date(e.at)) === held && e.end <= now.getTime(); }).pop(), end = on ? on.end : nwcBdWhen_(held, '').getTime();

@@ -45,8 +45,8 @@ const parts = {
     const { page } = ctx;
     const row = (t) => page.locator('[data-nw-win]').filter({ hasText: t });
     const kind = (t) => row(t).locator('[data-nw-win-kind]').innerText();
-    ok(await kind('the dog sneezed') === 'Joy · Humor', 'an older joy whose words say it was funny shows Humor → ' + await kind('the dog sneezed'));
-    ok(await kind('warm tea') === 'Joy' && await kind('did not find funny') === 'Joy', 'a plain joy does not, and a label he took off stays off');
+    ok(await kind('the dog sneezed') === 'Joy · Win · Humor', 'an older joy whose words say it was funny shows Humor → ' + await kind('the dog sneezed'));
+    ok(await kind('warm tea') === 'Joy · Win' && await kind('did not find funny') === 'Joy · Win', 'a plain joy does not (it is a win too since Dec 25), and a label he took off stays off');
     ok(await kind('packed faster') === 'Win · Improvement', 'Improvement shows → ' + await kind('packed faster'));
     const lines = await page.locator('[data-nw-win-capture]').allInnerTexts();
     ok(lines.length === 1 && /swept under the bed/.test(lines[0]), 'only the wins: line that has no entry yet shows as a line → ' + JSON.stringify(lines));
@@ -65,7 +65,7 @@ const parts = {
     ok(await hum.getAttribute('aria-pressed') === 'true', 'Edit shows Humor as chosen');
     await hum.click();
     await btn(open1, 'Save edit').click(); await wait(page, 1500);
-    ok(await kind('the dog sneezed') === 'Joy', 'after a tap it is off → ' + await kind('the dog sneezed'));
+    ok(await kind('the dog sneezed') === 'Joy · Win', 'after a tap it is off → ' + await kind('the dog sneezed'));
     await finish(ctx, 'wins');
   },
   async add() {

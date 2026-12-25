@@ -362,7 +362,7 @@ async function part3() {
     ok(JSON.stringify(quick.slice(0, 5)) === JSON.stringify(['joy', 'wrong', 'predict', 'dump', 'feedback']), 'the quick row: Joy, Went wrong, Predict, Dump, Feedback → ' + JSON.stringify(quick));
     await page.locator('[data-nw-quick="wrong"]').click();
     ok(await page.locator('[data-nw-wrong]').getByRole('button', { name: 'Save' }).isDisabled(), 'What went wrong is the only required field');
-    await page.locator('input[aria-label="What went wrong"]').fill('Missed the 3:30 class');
+    await page.locator('textarea[aria-label="What went wrong"]').fill('Missed the 3:30 class');
     await page.locator('[data-nw-wrong]').getByRole('button', { name: 'Nothing yet' }).click();
     await page.locator('[data-nw-wrong]').getByRole('button', { name: 'Corky', exact: true }).click();
     await page.locator('input[aria-label="Which part"]').fill('Leaving the dorm');
@@ -372,7 +372,7 @@ async function part3() {
     ok(bar.includes('device only') && /undo/.test(bar), 'offline: the bar says on this device only, with Undo');
     ok((await page.locator('[data-nw-wrong-row]').first().innerText()).includes('Missed the 3:30 class'), 'the entry shows in the list you can read back');
     // Nobody is its own choice.
-    await page.locator('input[aria-label="What went wrong"]').fill('TEST VINE consent form had the wrong date');
+    await page.locator('textarea[aria-label="What went wrong"]').fill('TEST VINE consent form had the wrong date');
     await page.locator('[data-nw-wrong]').getByRole('button', { name: 'Nobody', exact: true }).click();
     await page.locator('[data-nw-wrong]').getByRole('button', { name: 'Save' }).click();
     await wait(page, 800);
@@ -738,7 +738,7 @@ async function part5() {
     ok(!/\bhidden\b/i.test(await page.evaluate(() => document.body.innerText)), 'no count or badge for what was hidden');
     // Went wrong with "Nothing yet" offers it too.
     await page.locator('[data-nw-quick="wrong"]').click();
-    await page.locator('input[aria-label="What went wrong"]').fill('Forgot the form at home');
+    await page.locator('textarea[aria-label="What went wrong"]').fill('Forgot the form at home');
     await page.locator('[data-nw-wrong]').getByRole('button', { name: 'Nothing yet' }).click();
     await page.locator('[data-nw-wrong]').getByRole('button', { name: 'Save' }).click();
     await wait(page, 600);

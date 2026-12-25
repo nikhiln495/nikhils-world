@@ -206,7 +206,7 @@ const checks = {
     ok(out2.includes("TEST it was open (didn't)"), 'a part he did not fill is left out → ' + JSON.stringify(out2));
     // Went wrong: which part, and a note.
     await page.locator('[data-nw-quick="wrong"]').click();
-    await page.locator('input[aria-label="What went wrong"]').fill('TEST missed the class');
+    await page.locator('textarea[aria-label="What went wrong"]').fill('TEST missed the class');
     await page.locator('[data-nw-wrong]').getByRole('button', { name: 'Nothing yet' }).click();
     await page.locator('input[aria-label="Which part"]').fill('Leaving the dorm');
     await page.locator('[data-nw-wrong]').getByRole('button', { name: 'Save' }).click();

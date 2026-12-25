@@ -2735,7 +2735,7 @@ function nwMovedPointers(key, list) {
     const add = (field, stamp) => {
       const d = new Date(stamp);
       if (!stamp || !Number.isFinite(d.getTime())) return;
-      const day = nwISODate(d);
+      const day = field === 'happenedAt' && window.nwWhenDay ? window.nwWhenDay(e, nwISODate(d)) : nwISODate(d);
       if (storeDay ? day !== storeDay : nwMovedMonth(day) !== storeMonth) out.push({ id: `${key}#${e.id}#${field}`, key, entryId: String(e.id), field, day });
     };
     add('happenedAt', e.happenedAt);
@@ -10626,7 +10626,26 @@ const pDayKey = (d = new Date()) => pLocalISO(d).replace(/-/g, '_');
 const pTimeHM = (d = new Date()) => `${pTwo(d.getHours())}:${pTwo(d.getMinutes())}`;
 const pDateTime = (d = new Date()) => Number.isFinite(d.getTime()) ? `${pLocalISO(d)}T${pTimeHM(d)}` : '';
 const pWhen = (e, day) => e.happenedAt || (day && pTimeOf(e) ? `${day}T${pTimeOf(e)}` : e.at);
-const pWhenDay = (e, day) => e.happenedAt ? pLocalISO(new Date(e.happenedAt)) : day;
+// The clock where he was (Dec 25, 2026). `time` is what the clock said when a practice entry, joy, win or Went wrong entry was saved or edited, and
+// `happenedAt` is the moment; their difference is that place's offset from UTC. So an entry made in Alaska keeps its own day and time while the phone is
+// in India, and the other way round, in lists, in History and in edit forms. An offset is minutes, as in +330; null means this device's own clock.
+const pClockOffset = (time, iso) => {
+  const m = typeof time === 'string' ? time.trim().match(/^(\d{1,2}):(\d{2})$/) : null, t = m ? Date.parse(iso || '') : NaN;
+  if (!Number.isFinite(t)) return null;
+  const d = new Date(t);
+  let off = +m[1] * 60 + +m[2] - d.getUTCHours() * 60 - d.getUTCMinutes();
+  if (off < -720) off += 1440; else if (off > 840) off -= 1440;
+  return off % 15 ? null : off;
+};
+const pDeviceOffset = (iso) => -new Date(iso).getTimezoneOffset();
+const pOwnOffset = (e) => {
+  const off = e && (e.practiceId || e.what) ? pClockOffset(e.time, e.happenedAt) : null;
+  return off == null || off === pDeviceOffset(e.happenedAt) ? null : off;
+};
+const pOnClock = (iso, off) => (off == null ? pDateTime(new Date(iso)) : Number.isFinite(Date.parse(iso)) ? new Date(Date.parse(iso) + off * 60000).toISOString().slice(0, 16) : '');
+const pFromClock = (v, off) => (off == null ? new Date(v) : new Date(Date.parse(`${String(v).slice(0, 16)}:00Z`) - off * 60000));
+const pWhenDay = (e, day) => e.happenedAt ? pOnClock(e.happenedAt, pOwnOffset(e)).slice(0, 10) || day : day;
+window.nwWhenDay = pWhenDay;
 const pAMPM = (time) => time ? new Date(`2000-01-01T${time}`).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' }) : '';
 function EntryDateTime({ value, onChange, label = 'Date and time', style = pInput, noTime = false }) {
   return <label style={{ display: 'block', fontSize: 13, margin: '6px 0' }}>{label}
@@ -10636,9 +10655,9 @@ function EntryDateTime({ value, onChange, label = 'Date and time', style = pInpu
 }
 // Where an edit form's date and time start: the entry's own stored time, else the day it is stored under (shown at
 // 12:00 PM), never now. `day` is YYYY-MM-DD.
-const pEditStart = (stamp, day) => {
+const pEditStart = (stamp, day, off) => {
   const d = stamp ? new Date(stamp) : null;
-  if (d && Number.isFinite(d.getTime())) return pDateTime(d);
+  if (d && Number.isFinite(d.getTime())) return pOnClock(d.toISOString(), off);
   return /^\d{4}-\d{2}-\d{2}$/.test(day || '') ? `${day}T12:00` : '';
 };
 // A form's date counts as edited only when he changed it from where it started.
@@ -10835,9 +10854,10 @@ function pLogClean(entry, when) {
   if (entry.outcome || entry.result) clean.outcomeAt = entry.outcomeAt || clean.happenedAt;
   return clean;
 }
+// opts.day: the day it belongs to, for an entry of a day in another time zone (its `time` comes with it); else the day of `when` here.
 function pAppendLog(entry, when = new Date(), opts = {}) {
-  const clean = pLogClean(entry, when);
-  return pUpdate(P_KEYS.log(pDayKey(when)), () => ({ date: pLocalISO(when), entries: [] }), (doc) => {
+  const clean = pLogClean(entry, when), day = opts.day || pLocalISO(when);
+  return pUpdate(P_KEYS.log(day.replace(/-/g, '_')), () => ({ date: day, entries: [] }), (doc) => {
     if (!Array.isArray(doc.entries)) doc.entries = [];
     const prev = doc.entries[doc.entries.length - 1];
     const prevMs = prev ? pEntryMs(prev, doc.date || pLocalISO(when)) : null;
@@ -10977,7 +10997,7 @@ const pLevel = (v) => {
 };
 // An entry's time as HH:MM, or '' when it has none (entries written outside the app may lack one).
 const pTimeOf = (e) => {
-  if (e?.happenedAt) return pTimeHM(new Date(e.happenedAt));
+  if (e?.happenedAt) { const off = pOwnOffset(e); return off == null ? pTimeHM(new Date(e.happenedAt)) : pOnClock(e.happenedAt, off).slice(11, 16); }
   const m = typeof e?.time === 'string' ? e.time.trim().match(/^(\d{1,2}):(\d{2})/) : null;
   return m && +m[1] < 24 && +m[2] < 60 ? `${pTwo(+m[1])}:${m[2]}` : '';
 };
@@ -11183,8 +11203,9 @@ function PracticeEntryEdit({ e, dayKey, index, onSave, onClose }) {
   const textKey = !e.note && typeof e.text === 'string' ? 'text' : 'note';
   const isWake = e.practiceId === 'waking-ladder' && e.source !== 'app-waking-sleep' && (!!e.wake || Array.isArray(e.wakeDone) || e.source === 'app-waking');
   const day = dayKey.replace(/_/g, '-');
-  const start = pEditStart(pWhen(e, day), day);
-  const countStart = (c) => pEditStart(c.happenedAt || c.at || pWhen(e, day), day);
+  const off = pOwnOffset(e); // the entry's own clock
+  const start = pEditStart(pWhen(e, day), day, off);
+  const countStart = (c) => pEditStart(c.happenedAt || c.at || pWhen(e, day), day, off);
   const [form, setForm, clear, stale] = useEntryDraft(`edit:${dayKey}:${e.id || index}`, {
     when: start,
     note: e[textKey] || '', myNote: e.myNote || '', words: e.words || '',
@@ -11193,13 +11214,13 @@ function PracticeEntryEdit({ e, dayKey, index, onSave, onClose }) {
     stepNotes: e.stepNotes || [],
     counts: (e.counts || []).map(c => ({ ...c, when: countStart(c) })),
     wakeDone: Array.isArray(e.wakeDone) ? e.wakeDone : (isWake ? [] : null),
-    eyes: isWake && e.eyesOpen && e.eyesOpen.at ? pEditStart(e.eyesOpen.at) : '',
+    eyes: isWake && e.eyesOpen && e.eyesOpen.at ? pEditStart(e.eyesOpen.at, '', off) : '',
   }, pred && e);
   const [busy, wrap] = window.useBusy();
   const f = form || {};
   // A waking entry's two times (Dec 12, 5v9gbh): "Up" is when he got up (the entry's own date and time); "Eyes open" is the first time
   // his eyes opened. Both are editable, and eyes open cannot be after up.
-  const eyesStart = isWake && e.eyesOpen && e.eyesOpen.at ? pEditStart(e.eyesOpen.at) : '';
+  const eyesStart = isWake && e.eyesOpen && e.eyesOpen.at ? pEditStart(e.eyesOpen.at, '', off) : '';
   const eyesAfterUp = isWake && !!f.eyes && !!f.when && new Date(f.eyes).getTime() > new Date(f.when).getTime();
   // A waking entry can be ticked against the routine's own steps afterward (his Dec 7 ask): every step of the routine is listed, with
   // what the entry already says, and a step he did not touch is not added.
@@ -11263,9 +11284,9 @@ function PracticeEntryEdit({ e, dayKey, index, onSave, onClose }) {
     {(f.stepNotes || []).map((step, i) => (!pred || ![1, 3, 4].includes(Number(step.step))) && <textarea key={i} aria-label={`Step ${step.step} note`} value={step.note} onChange={ev => setForm({ ...f, stepNotes: f.stepNotes.map((x, j) => j === i ? { ...x, note: ev.target.value } : x) })} style={pInput} />)}
     <div style={{ display: 'flex', gap: 8 }}>
       <button style={pBtn('solid', { flex: 1 })} disabled={busy || stale || !f.when || eyesAfterUp || (f.counts || []).some(c => !c.when || c.seconds === '' || Number(c.seconds) < 0)} onClick={wrap(async () => {
-        const when = new Date(f.when);
+        const when = pFromClock(f.when, off);
         // The date and time are saved only when he changed them (an entry with no stored time keeps none).
-        const patch = { ...(pWhenChanged(f.when, start) ? { happenedAt: when.toISOString(), time: pTimeHM(when) } : {}), [textKey]: (f.note || '').trim(), myNote: (f.myNote || '').trim() };
+        const patch = { ...(pWhenChanged(f.when, start) ? { happenedAt: when.toISOString(), time: f.when.slice(11, 16) } : {}), [textKey]: (f.note || '').trim(), myNote: (f.myNote || '').trim() };
         if (pred) {
           if (f.prediction !== (e.prediction || pStepNote(e, 1) || '')) patch.prediction = (f.prediction || '').trim();
           if (f.note === (e[textKey] || '')) delete patch[textKey];
@@ -11273,7 +11294,7 @@ function PracticeEntryEdit({ e, dayKey, index, onSave, onClose }) {
         }
         // Eyes open and up (waking entries): saved only when changed; the minutes from eyes open to up are worked out again from the two.
         if (isWake && f.eyes && (f.eyes !== eyesStart || patch.happenedAt)) {
-          const eyesAt = f.eyes !== eyesStart ? new Date(f.eyes).toISOString() : e.eyesOpen.at;
+          const eyesAt = f.eyes !== eyesStart ? pFromClock(f.eyes, off).toISOString() : e.eyesOpen.at;
           const upAt = patch.happenedAt || e.happenedAt || (e.wake && e.wake.upAt) || when.toISOString();
           if (f.eyes !== eyesStart) patch.eyesOpen = { kind: 'time', at: eyesAt };
           const mins = Math.round((Date.parse(upAt) - Date.parse(eyesAt)) / 60000);
@@ -11297,7 +11318,7 @@ function PracticeEntryEdit({ e, dayKey, index, onSave, onClose }) {
         if (f.counts?.length) {
           const counts = f.counts.map(({ when, seconds, ...count }, i) => {
             const initial = countStart(e.counts[i]);
-            return { ...count, seconds: Number(seconds), ...(pWhenChanged(when, initial) ? { happenedAt: new Date(when).toISOString() } : {}) };
+            return { ...count, seconds: Number(seconds), ...(pWhenChanged(when, initial) ? { happenedAt: pFromClock(when, off).toISOString() } : {}) };
           });
           if (JSON.stringify(counts) !== JSON.stringify(e.counts || [])) patch.counts = counts;
         }
@@ -12306,6 +12327,30 @@ const P_WAKING_Q = { q1: 'Where are you?', q2: "What's in the way?" };
 // a draft of its own ("waking:<day>"), so a wake-up in progress today stays as it is.
 const P_WAKING_DAY_START = { ...P_WAKING_START, stage: 'upcheck' };
 const pDayLabel = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+// The time zone of an earlier day (Dec 25, 2026): what that day's entries say, most of them, the earliest when they are even; else the nearest day's within
+// a week; else this device's. → { off, from: the day it comes from, or '' }
+const pShiftISO = (iso, n) => { const d = new Date(`${iso}T12:00:00`); d.setDate(d.getDate() + n); return pLocalISO(d); };
+async function pDayZone(iso) {
+  const offsetsOf = async (day) => {
+    const { data } = await pRead(P_KEYS.log(day.replace(/-/g, '_'))).catch(() => ({ data: null }));
+    return pLive(data?.entries || []).filter(e => e && e.source !== 'voice' && !/^NW /.test(e.device || '')).map(e => ({ off: pClockOffset(e.time, e.happenedAt || e.at), t: e.happenedAt || e.at }))
+      .filter(x => x.off != null).sort((a, b) => (a.t < b.t ? -1 : 1)).map(x => x.off);
+  };
+  for (let n = 0; n <= 7; n++) for (const day of n ? [pShiftISO(iso, -n), pShiftISO(iso, n)] : [iso]) {
+    const all = await offsetsOf(day);
+    if (all.length) return { off: [...new Set(all)].sort((a, b) => all.filter(x => x === b).length - all.filter(x => x === a).length)[0], from: day };
+  }
+  return { off: pDeviceOffset(`${iso}T12:00:00`), from: '' };
+}
+const P_DAY_ZONES = [['America/Anchorage', 'Alaska'], ['Asia/Kolkata', 'India'], ['America/Los_Angeles', 'Seattle']];
+// The choices for that day: its own zone first, then this device's, then the three he is in most. One line per offset.
+function pDayZoneList(iso, off) {
+  const noon = `${iso}T12:00:00Z`, at = (zone) => { try { return window.nwZoneInfo(noon, zone).offsetMin; } catch (_) { return null; } };
+  const here = (() => { try { return Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (_) { return ''; } })(), dev = pDeviceOffset(`${iso}T12:00:00`);
+  const named = P_DAY_ZONES.map(([zone, label]) => [at(zone), label]), city = here.split('/').pop().replace(/_/g, ' ');
+  const label = (o) => { const hit = named.find(x => x[0] === o), a = Math.abs(o), utc = `UTC${o < 0 ? '−' : '+'}${Math.floor(a / 60)}${a % 60 ? `:${pTwo(a % 60)}` : ''}`; return hit ? `${hit[1]} (${utc})` : o === dev && city ? `${city} (${utc})` : utc; };
+  return [...new Set([off, dev, ...named.map(x => x[0])].filter(o => o != null))].map(o => [o, label(o)]);
+}
 function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, onStart, onClose, forDay = null }) {
   const P_START = forDay ? P_WAKING_DAY_START : P_WAKING_START;
   const [wk, setWk, clearWk] = window.useDraft('practice', forDay ? `waking:${forDay}` : 'waking', P_START);
@@ -12313,6 +12358,8 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
   const { where, blocks, other, stage, queue, idx, tried, noMore, notes } = st;
   const rec = { ...P_REC_EMPTY, ...(st.rec || {}) };
   const openedAt = useRef(new Date().toISOString());
+  const [dayZone, setDayZone] = useState(null); // the time zone of forDay, read from its entries
+  useEffect(() => { if (!forDay) return undefined; let live = true; pDayZone(forDay).then(z => { if (live) setDayZone(z); }); return () => { live = false; }; }, [forDay]);
   // Every change also makes sure the record has its start time (the moment the screen opened).
   const upd = (patch) => setWk(cur => {
     const c = { ...P_WAKING_START, ...(cur || {}) };
@@ -12417,6 +12464,14 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
   // routine. Standing means he is already up, but the routine's own steps are still what he ticks. Each step is Did it, Tried or Not done;
   // Done taps in this run come pre-marked Did it, Not today taps Not done; the step on screen and the ones after it start unmarked.
   const did = st.did || {};
+  const dayTimes = (() => {
+    if (!forDay) return null;
+    const off = st.dayOff ?? dayZone?.off ?? null, upHM = (st.upWhen || '').slice(11, 16), eyesHM = st.eyesHM ?? (rec.eyes ? pTimeHM(new Date(rec.eyes.at)) : '');
+    const mins = (hm) => +hm.slice(0, 2) * 60 + +hm.slice(3, 5), known = off != null, late = !!upHM && !!eyesHM && mins(eyesHM) > mins(upHM);
+    const before = late && mins(upHM) + 1440 - mins(eyesHM) <= 720; // eyes open at 11:50 PM, up at 12:20 AM: the evening before
+    return { off, upHM, eyesHM, before, late: late && !before, up: known && upHM ? pFromClock(`${forDay}T${upHM}`, off) : null,
+      eyes: known && upHM && eyesHM && (!late || before) ? pFromClock(`${before ? pShiftISO(forDay, -1) : forDay}T${eyesHM}`, off) : null };
+  })();
   const fromSteps = (stage === 'steps' || (stage === 'upcheck' && st.prevStage === 'steps')) && queue.length > 0;
   // Dec 12 (5v9gbh a): always his whole routine, upfront: the steps shown this morning first, then every step of the routine (the same list
   // History offers later), so a step the run never showed can still be ticked.
@@ -12446,8 +12501,8 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
   const atLast = stage === 'steps' && !noMore && idx >= queue.length - 1;
   const upTap = () => (atLast && earlierMarked ? imUp() : openUpCheck());
   const logUpCheck = wrap(async () => {
-    const upAt = st.upWhen ? new Date(st.upWhen) : new Date();
-    if (!Number.isFinite(upAt.getTime())) return;
+    const upAt = forDay ? dayTimes.up : st.upWhen ? new Date(st.upWhen) : new Date();
+    if (!upAt || !Number.isFinite(upAt.getTime())) return;
     // Every step of the routine with its status; a step left alone is saved as not marked ('unmarked').
     const wakeDone = upItems.map(x => ({ text: x.text, how: howOf(x.text), from: x.from || 'app' }));
     // A line he types here is a note (Dec 12, 5v9gbh b): it is a done step only when he taps "Count it as a step I did".
@@ -12459,19 +12514,20 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
     const note = [where ? answers() : '', didT ? `Did: ${didT}` : '', triedT ? `Tried: ${triedT}` : '', noneT ? `Not done: ${noneT}` : '', !didT && !triedT && !noneT ? 'Up.' : ''].filter(Boolean).join(' ');
     // Times not measured are not used: when he was up before this screen opened (logged later), no minutes are worked out.
     const later = rec.startedAt && upAt.getTime() < Date.parse(rec.startedAt);
-    const eyes = rec.eyes && Date.parse(rec.eyes.at) <= upAt.getTime() ? rec.eyes : null;
+    const eyes = forDay ? (dayTimes.eyes ? { kind: 'time', at: dayTimes.eyes.toISOString() } : null) : rec.eyes && Date.parse(rec.eyes.at) <= upAt.getTime() ? rec.eyes : null;
     const ok = await onLog({
       practiceId: 'waking-ladder', level: 4, note, source: 'app-waking', stepNotes: stepNotes(), wakeDone, inTheWay: where ? wayLabels() : undefined,
       myNote: noteText || undefined,
       wake: pWakeRecord(later ? { ...rec, startedAt: null } : rec, upAt), counts: rec.counts, eyesOpen: eyes || undefined,
       situation: (st.situation || '').trim() || undefined,
       minutesEyesToUp: eyes && !later ? Math.round((upAt.getTime() - Date.parse(eyes.at)) / 60000) : undefined,
-    }, { when: upAt });
+    }, { when: upAt, ...(forDay ? { day: forDay, time: dayTimes.upHM } : {}) });
     if (ok) clearWk({ ...P_WAKING_START, stage: 'up', ...(forDay ? { upWhen: st.upWhen } : {}) });
   });
-  // An earlier day: its date is fixed, so only the clock times are asked. Nothing is filled in for him.
+  // An earlier day: its date is fixed, so only the clock times are asked, on the clock of where he was that day (dayZone, or the one he picks).
+  // Nothing is filled in for him.
   const dayUp = (hm) => upd({ upWhen: /^\d\d:\d\d$/.test(hm) ? `${forDay}T${hm}` : '' });
-  const dayEyes = (hm) => upd(c => ({ rec: { ...P_REC_EMPTY, ...(c.rec || {}), eyes: /^\d\d:\d\d$/.test(hm) ? { kind: 'time', at: new Date(`${forDay}T${hm}`).toISOString() } : null } }));
+  const dayEyes = (hm) => upd({ eyesHM: /^\d\d:\d\d$/.test(hm) ? hm : '' });
 
   // Done / Not today / Back on a step: each is recorded with its time, then the screen moves.
   const stepDone = () => upd(c => ({ idx: c.idx + 1, rec: withEv(c, recEv('done', c.idx)) }));
@@ -12597,8 +12653,12 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
             <label style={{ display: 'block', fontSize: 14, margin: '6px 0' }}>When did you get up? A rough time is fine.
               <input type="time" aria-label="When did you get up?" value={(st.upWhen || '').slice(11, 16)} onChange={e => dayUp(e.target.value)} style={{ ...pInput, marginTop: 4 }} /></label>
             <label style={{ display: 'block', fontSize: 14, margin: '6px 0' }}>Eyes first open (optional)
-              <input type="time" aria-label="Eyes first open" value={rec.eyes ? pTimeHM(new Date(rec.eyes.at)) : ''} onChange={e => dayEyes(e.target.value)} style={{ ...pInput, marginTop: 4 }} /></label>
-            {rec.eyes && st.upWhen && Date.parse(rec.eyes.at) > new Date(st.upWhen).getTime() && <div role="status" data-pr-wake-day-eyes-late style={{ fontSize: 13, color: PC.warn }}>Eyes open is later than getting up, so it is left out until one of the two changes.</div>}
+              <input type="time" aria-label="Eyes first open" value={dayTimes.eyesHM} onChange={e => dayEyes(e.target.value)} style={{ ...pInput, marginTop: 4 }} /></label>
+            {dayTimes.before && <div role="status" data-pr-wake-day-eyes-before style={{ fontSize: 13, color: PC.muted }}>Eyes open: the evening before, {pDayLabel(pShiftISO(forDay, -1))}.</div>}
+            {dayTimes.late && <div role="status" data-pr-wake-day-eyes-late style={{ fontSize: 13, color: PC.warn }}>Eyes open is later than getting up, so it is left out until one of the two changes.</div>}
+            {dayTimes.off == null ? <div role="status" style={{ fontSize: 13, color: PC.muted }}>Reading which time zone you were in…</div> : <label style={{ display: 'block', fontSize: 14, margin: '6px 0 0' }}>Time zone that day
+              <select aria-label="Time zone that day" value={String(dayTimes.off)} onChange={e => upd({ dayOff: Number(e.target.value) })} style={{ ...pInput, marginTop: 4, minHeight: 44 }}>{pDayZoneList(forDay, dayZone ? dayZone.off : dayTimes.off).map(([o, label]) => <option key={o} value={String(o)}>{label}</option>)}</select>
+              <span style={{ display: 'block', fontSize: 12, color: PC.muted, marginTop: 2 }}>{st.dayOff != null ? 'The one you picked.' : !dayZone?.from ? 'No entry within a week of that day, so this device\'s time zone.' : dayZone.from === forDay ? "From that day's entries." : `From the entries of ${pDayLabel(dayZone.from)}.`}</span></label>}
           </div>}
           <div style={{ fontSize: 26, fontWeight: 700, color: PC.text, marginBottom: 4 }}>What did you do?</div>
           <div style={{ fontSize: 14, color: PC.muted, marginBottom: 12 }}>Tap what you did, or what you tried. Both count. Tap Not done for what you didn't do. A step you leave alone is saved as not marked.</div>
@@ -12624,7 +12684,7 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
           {forDay && !st.upWhen && <div style={{ fontSize: 13, color: PC.muted, marginBottom: 8 }}>Log it needs the time you got up, at the top.</div>}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 8 }}>
             <button style={pBtn('ghost', { minHeight: 56 })} onClick={() => (forDay ? onClose() : upd(c => ({ stage: c.prevStage || 'q1', prevStage: null })))}>Back</button>
-            <button style={pBtn('warn', { minHeight: 56, fontSize: 18 })} disabled={busy || !st.upWhen} onClick={logUpCheck}>Log it</button>
+            <button style={pBtn('warn', { minHeight: 56, fontSize: 18 })} disabled={busy || !st.upWhen || (forDay && !dayTimes.up)} onClick={logUpCheck}>Log it</button>
           </div>
         </div>
       )}
@@ -13636,7 +13696,7 @@ async function pReadJoys() {
   docs.forEach(({ mk, doc }) => pLive(Array.isArray(doc?.entries) ? doc.entries : []).forEach(e => {
     if (!e || !e.what) return;
     const d = e.happenedAt || e.at ? new Date(e.happenedAt || e.at) : null;
-    out.push({ ...e, mk, iso: d && !isNaN(d) ? pLocalISO(d) : '', time: pTimeOf(e) || (d && !isNaN(d) ? pTimeHM(d) : '') });
+    out.push({ ...e, mk, iso: d && !isNaN(d) ? pWhenDay(e, pLocalISO(d)) : '', time: pTimeOf(e) || (d && !isNaN(d) ? pTimeHM(d) : '') });
   }));
   return out.sort((a, b) => `${b.iso} ${b.time}`.localeCompare(`${a.iso} ${a.time}`));
 }
@@ -13654,6 +13714,46 @@ function NwAlso({ value, text, onChange, btn, btnOn, win }) {
   return <div data-nw-also role="group" aria-label="Also" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', marginTop: 8 }}>
     <span style={{ fontSize: 12, color: '#9ca3af' }}>Also</span>
     {[...(win ? [['win', 'Win']] : []), ['humor', 'Humor'], ['improvement', 'Improvement']].map(([id, label]) => <button key={id} aria-pressed={on[id]} onClick={() => onChange({ ...(value || {}), [id]: !on[id] })} style={on[id] ? btnOn : btn}>{label}</button>)}
+  </div>;
+}
+
+// ── What changed (Dec 25, 2026; his "build gaps … to capture something like this") ──
+// A win, joy or challenge can say what is different for him since something: change: { dir: easier | harder | both, since?, why?, still?, checks?, quiet? }
+// (docs/DATA-FORMAT.md, "What changed"). since: what he ties it to; why: his own theory; still: what is still hard. It comes from the "What changed" form
+// on the Wins tab, or the consolidator found it in his words. Home asks after 3, 10 and 30 days if it is still like that (NwChangeAsk); each answer
+// is one of checks: { id, at, how: still | more | less | gone, note? }.
+const NW_CHANGE_DIRS = [['easier', 'Easier'], ['harder', 'Harder'], ['both', 'Easier, some still hard']];
+const NW_CHANGE_SAID = { easier: 'Easier than before', harder: 'Harder than before', both: 'Easier, and some of it still hard' };
+const NW_CHANGE_HOW = { easier: [['still', 'Still like that'], ['more', 'Even easier'], ['less', 'Less now'], ['gone', 'Gone']], harder: [['still', 'Still like that'], ['more', 'Harder now'], ['less', 'Easier now'], ['gone', 'Gone']] };
+const nwChangeHow = (c) => NW_CHANGE_HOW[c?.dir === 'harder' ? 'harder' : 'easier'];
+const nwChangeOf = (v, was) => {
+  const c = { ...(was || {}), dir: NW_CHANGE_DIRS.some(([id]) => id === v?.dir) ? v.dir : 'easier' };
+  for (const k of ['since', 'why', 'still']) { const t = String(v?.[k] ?? '').trim(); if (t) c[k] = t; else delete c[k]; }
+  if (c.still && c.dir === 'easier') c.dir = 'both';
+  return c;
+};
+const nwChangeFacets = (dir) => (dir === 'harder' ? ['challenge'] : dir === 'both' ? ['win', 'improvement', 'challenge'] : ['win', 'improvement']);
+const nwChangeBit = (c) => { const one = t => String(t).trim().replace(/\s*\n\s*/g, ' / '); return c ? `${c.since ? ` · since: ${one(c.since)}` : ''}${c.why ? ` · why, I think: ${one(c.why)}` : ''}${c.still ? ` · still hard: ${one(c.still)}` : ''}` : ''; };
+function NwChangeFields({ value, onChange }) {
+  const v = value || {}, set = (k, t) => onChange({ ...v, [k]: t });
+  return <div data-nw-change-fields>
+    <div role="group" aria-label="Compared with before" style={{ display: 'flex', flexWrap: 'wrap', gap: 6, margin: '6px 0' }}>
+      {NW_CHANGE_DIRS.map(([id, label]) => <button key={id} aria-pressed={(v.dir || 'easier') === id} onClick={() => set('dir', id)} style={pBtn((v.dir || 'easier') === id ? 'solid' : 'ghost', { minHeight: 40, padding: '4px 12px', fontSize: 14 })}>{label}</button>)}
+    </div>
+    <input aria-label="Since what" value={v.since || ''} onChange={e => set('since', e.target.value)} placeholder="Since what? (optional)" style={{ ...pInput, marginBottom: 6 }} />
+    <textarea aria-label="What you think is behind it" rows={2} value={v.why || ''} onChange={e => set('why', e.target.value)} placeholder="What do you think is behind it? (optional)" style={{ ...pInput, minHeight: 48, marginBottom: 6 }} />
+    <textarea aria-label="What is still hard" rows={2} value={v.still || ''} onChange={e => set('still', e.target.value)} placeholder="What's still hard? (optional)" style={{ ...pInput, minHeight: 48 }} />
+  </div>;
+}
+function NwChangeLines({ e }) {
+  const c = e && e.change;
+  if (!c) return null;
+  const line = { fontSize: 14, color: PC.text, lineHeight: 1.45, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }, small = { fontSize: 13, color: PC.muted, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' };
+  return <div data-nw-change style={{ borderLeft: `2px solid ${PC.accent}`, paddingLeft: 10, margin: '6px 0' }}>
+    <div style={{ ...small, color: PC.accent }}>{NW_CHANGE_SAID[c.dir] || 'What changed'}{c.since ? `, since: ${c.since}` : ''}</div>
+    {c.why && <div style={line}>Why, I think: {c.why}</div>}
+    {c.still && <div style={line}>Still hard: {c.still}</div>}
+    {pLive(c.checks || []).map(x => <div key={x.id} data-nw-change-check style={small}>{new Date(x.at).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}: {(nwChangeHow(c).find(([id]) => id === x.how) || [])[1] || x.how}{x.note ? `. ${x.note}` : ''}</div>)}
   </div>;
 }
 
@@ -13779,6 +13879,8 @@ function LightsOutCard({ onLog }) {
 
 // ── Day history: one day, read only, in time order, from what is already saved ──
 const pHM = (iso) => { const d = iso ? new Date(iso) : null; return d && !isNaN(d) ? pTimeHM(d) : ''; };
+// Another moment of an entry (eyes open), on that entry's own clock.
+const pHMOn = (iso, e) => (iso ? pOnClock(iso, pOwnOffset(e)).slice(11, 16) : '');
 function pRepLines(e) {
   const lines = [];
   if (e.place) lines.push(`Place: ${e.place}`);
@@ -13796,7 +13898,7 @@ function pRepLines(e) {
   }
   // Eyes open is the first time his eyes opened; up is when he got up (Dec 12, 5v9gbh): both are labeled that way.
   if (e.practiceId === 'waking-ladder' && e.source === 'app-waking') { const up = pHM(e.happenedAt || (e.wake && e.wake.upAt) || e.at); if (up) lines.push(`Up (when you got up): ${pAMPM(up)}`); }
-  if (e.eyesOpen) lines.push(`Eyes open (the first time your eyes opened): ${pAMPM(pHM(e.eyesOpen.at))}${e.minutesEyesToUp != null ? ` · ${e.minutesEyesToUp} min from eyes open to up` : ''}`);
+  if (e.eyesOpen) lines.push(`Eyes open (the first time your eyes opened): ${pAMPM(pHMOn(e.eyesOpen.at, e))}${e.minutesEyesToUp != null ? ` · ${e.minutesEyesToUp} min from eyes open to up` : ''}`);
   if (e.wake) {
     lines.push(`Waking flow ${pHM(e.wake.startedAt)} to ${pHM(e.wake.upAt)}${e.wake.minutesBetween != null ? ` · ${e.wake.minutesBetween} min` : ''}`);
     (e.wake.steps || []).forEach(s => lines.push(`  Step ${s.n}: ${s.text} — ${s.outcome || 'shown'}${s.at ? ` ${pHM(s.at)}` : ''}${s.shownAt ? ` (shown ${pHM(s.shownAt)})` : ''}`));
@@ -13816,7 +13918,7 @@ async function pHistoryDocs(prefix, direct, moved = []) {
 // Joys as the Joys screen lists them, from one month's doc.
 const pJoyRows = (mk, doc) => pLive(Array.isArray(doc?.entries) ? doc.entries : []).filter(e => e && e.what).map(e => {
   const d = e.happenedAt || e.at ? new Date(e.happenedAt || e.at) : null;
-  return { ...e, mk, iso: d && !isNaN(d) ? pLocalISO(d) : '', time: pTimeOf(e) || (d && !isNaN(d) ? pTimeHM(d) : '') };
+  return { ...e, mk, iso: d && !isNaN(d) ? pWhenDay(e, pLocalISO(d)) : '', time: pTimeOf(e) || (d && !isNaN(d) ? pTimeHM(d) : '') };
 });
 const pHistoryDay = (key) => key.slice(key.lastIndexOf(':') + 1).replace(/_/g, '-');
 const pHistoryText = (e, field) => String(e[field] || '');
@@ -13826,7 +13928,7 @@ async function pSaveHistoryRep(dayKey, ref, patch, original, onChange, confirm) 
     onChange?.(doc);
     // Brain Dump lines that follow this entry: the prediction (its rating and note too), the outcome (after rating) and a waking entry.
     const merged = pFindEntry(doc, ref) || { ...original, ...patch };
-    const lineDay = patch.happenedAt ? pLocalISO(new Date(patch.happenedAt)) : pWhenDay(original, dayKey.replace(/_/g, '-'));
+    const lineDay = pWhenDay({ ...original, ...patch }, dayKey.replace(/_/g, '-'));
     const lines = [];
     const updateLines = !confirm && !patch.confirmedMine && !pPredNeedsOwner(original);
     if (updateLines && original.bd && original.practiceId === 'prediction-log' && (patch.prediction !== undefined || patch.happenedAt || nwPredictLine(merged) !== nwPredictLine(original))) lines.push({ id: original.bd, tag: 'predict:', text: nwPredictLine(merged), was: nwPredictLine(original), day: lineDay, happenedAt: patch.happenedAt });
@@ -13875,8 +13977,8 @@ async function pDayItems(iso, playbook) {
   goneIn(nt, 'notes', 'Note', (e) => e.text);
   goneIn(rp, 'entries', 'What now?', (e) => e.words);
   goneIn(th, 'entries', "Today's three", (e) => nwThreeTitle(e), (e) => e.date);
-  jy.docs.forEach(({ key, data }) => (data?.entries || []).forEach(e => gone(e, pLocalISO(new Date(e.happenedAt || e.at)), nwHasFacets(e) ? nwWinLabels(e) : 'Joy', e.what, () => pRestoreEntry(key, e.id))));
-  (wrongDoc?.data?.entries || []).forEach(e => gone(e, pLocalISO(new Date(e.happenedAt || e.at)), 'Went wrong', e.what, () => pRestoreEntry(P_KEYS.wrong(mk), e.id)));
+  jy.docs.forEach(({ key, data }) => (data?.entries || []).forEach(e => gone(e, pWhenDay(e, pLocalISO(new Date(e.at))), nwHasFacets(e) ? nwWinLabels(e) : 'Joy', e.what, () => pRestoreEntry(key, e.id))));
+  (wrongDoc?.data?.entries || []).forEach(e => gone(e, pWhenDay(e, pLocalISO(new Date(e.at))), 'Went wrong', e.what, () => pRestoreEntry(P_KEYS.wrong(mk), e.id)));
   Object.entries(NWC.cloud).forEach(([m, list]) => (list || []).forEach(c => gone(c, pLocalISO(new Date(c.happenedAt || c.at)), 'Brain Dump', `${c.tag ? c.tag + ' ' : ''}${c.text}`, () => nwCapRestore({ ...c, storageMonth: m }))));
   nwCapDevice().forEach(c => gone(c, pLocalISO(new Date(c.happenedAt || c.at)), 'Brain Dump', `${c.tag ? c.tag + ' ' : ''}${c.text}`, () => nwCapRestore({ ...c, onlyHere: true })));
   const joys = jy.docs.flatMap(({ key, data }) => pJoyRows(key.slice(-7), data));
@@ -16881,6 +16983,14 @@ function StepClock({ planned, startedAt }) {
   const s = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
   return <div aria-live="off" style={{ fontSize: 40, fontFamily: pMono, color: PC.text, textAlign: 'center', margin: '8px 0' }}>{pFmt(s)}<span style={{ fontSize: 14, color: PC.muted }}> of {planned} min</span></div>;
 }
+  </script>
+
+  <!-- Practice, continued. Babel stops minifying a script past 500,000 characters and says so on the console, so the Practice
+       script is in two parts; the first part's names (var, after Babel) are in the page's global scope, which the second part reads.
+       Keep object-rest patterns ({ a, ...rest } = x) out of this second part: Babel puts their helper array in a global var named
+       _excluded, and a second script would overwrite the first part's copy. scripts/babel-split-test.js checks it. -->
+  <script type="text/babel">
+const { useState, useEffect, useRef, useMemo, useCallback } = React;
 
 // ─────────────────────────────────────────────────────
 // BUILD v4-A · PART 4 — Today's three (Dr. Shobha's 21 days)
@@ -17472,14 +17582,6 @@ function WhatNow({ todayLog, onLog, feedbackWords, recordWhen }) {
     </div>
   );
 }
-  </script>
-
-  <!-- Practice, continued. Babel stops minifying a script past 500,000 characters and says so on the console, so the Practice
-       script is in two parts; the first part's names (var, after Babel) are in the page's global scope, which the second part reads.
-       Keep object-rest patterns ({ a, ...rest } = x) out of this second part: Babel puts their helper array in a global var named
-       _excluded, and a second script would overwrite the first part's copy. scripts/babel-split-test.js checks it. -->
-  <script type="text/babel">
-const { useState, useEffect, useRef, useMemo, useCallback } = React;
 
 // ─────────────────────────────────────────────────────
 // BUILD v3 · PART 4 — Prediction record: every prediction-log entry, quick add, outcome later, his own counts
@@ -18125,8 +18227,8 @@ function PredictPanel({ tab, onDone }) {
     });
     if (r && r.where) { sev.clear(); clearText(); clearTags(); clearTyped(); clearWhen(); setBefore(null); setRates({}); setMsg(''); onDone && onDone(); }
   });
-  const scale = (label, value, set) => <div role="radiogroup" aria-label={label} style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-    {Array.from({ length: 11 }, (_, i) => <button key={i} role="radio" aria-checked={value === i} onClick={() => set(value === i ? null : i)} style={{ ...nwQuickBtn, minHeight: 34, minWidth: 32, padding: '2px 0', ...(value === i ? nwQuickBtnOn : {}) }}>{i}</button>)}
+  const scale = (label, value, set) => <div role="radiogroup" aria-label={label} style={{ display: 'grid', gridTemplateColumns: 'repeat(11, minmax(0, 1fr))', gap: 3 }}>
+    {Array.from({ length: 11 }, (_, i) => <button key={i} role="radio" aria-checked={value === i} onClick={() => set(value === i ? null : i)} style={{ ...nwQuickBtn, minHeight: 40, minWidth: 0, padding: '2px 0', ...(value === i ? nwQuickBtnOn : {}) }}>{i}</button>)}
   </div>;
   return (
     <div data-nw-predict>
@@ -18412,7 +18514,7 @@ window.nwStepShort = nwStepShort;
 // A waking entry: what's going on (word for word), up time, eyes-open time, what was in the way, then Did, Tried and Not done (each step by
 // its short name), and his note.
 function nwWakingLine(e) {
-  const at = (iso) => { const hm = iso ? pHM(iso) : ''; return hm ? pAMPM(hm) : ''; };
+  const at = (iso) => { const hm = pHMOn(iso, e); return hm ? pAMPM(hm) : ''; };
   const up = at(e.happenedAt || (e.wake && e.wake.upAt) || e.at), eyes = e.eyesOpen && e.eyesOpen.at ? at(e.eyesOpen.at) : '';
   const way = Array.isArray(e.inTheWay) ? e.inTheWay.filter(Boolean) : [];
   const of = (how) => (Array.isArray(e.wakeDone) ? e.wakeDone : []).filter(x => x && x.how === how && x.text).map(x => (x.from === 'typed' ? x.text : nwStepShort(x.text))).join('; ');
@@ -18656,7 +18758,7 @@ async function pReadWrongs(iso, extraMonths = []) {
   if (rows) rows.forEach(r => { try { add(r.key.slice(-7), JSON.parse(r.value)); } catch (_) {} });
   else for (const mk of months) add(mk, (await pRead(P_KEYS.wrong(mk))).data);
   (nwDev.get(NW_WRONG_WORK, { entries: [] }).entries || []).forEach(e => e && e.what && !e.deleted && out.push({ ...e, onlyHere: true }));
-  const withIso = out.map(e => ({ ...e, iso: pLocalISO(new Date(e.happenedAt || e.at)), time: pTimeOf(e) || pHM(e.at) }));
+  const withIso = out.map(e => ({ ...e, iso: pWhenDay(e, pLocalISO(new Date(e.happenedAt || e.at))), time: pTimeOf(e) || pHM(e.at) }));
   return (iso ? withIso.filter(e => e.iso === iso) : withIso).sort((a, b) => String(b.happenedAt || b.at).localeCompare(String(a.happenedAt || a.at)));
 }
 window.nwReadWrongs = pReadWrongs;
@@ -18829,8 +18931,8 @@ function WrongTurn({ t, onWays, busy }) {
 // and typed reply is answered with everything said before, and the whole conversation is kept on the entry as thread.
 function WrongRow({ e, tab, onChanged, startOpen = false }) {
   const [open, setOpen, clearOpen] = window.useDraft(tab, `wrong-edit-open:${e.id}`, startOpen);
-  const [form, setForm, clearForm] = window.useDraft(tab, open ? `wrong-edit:${e.id}` : null, { what: e.what, did: e.did || '', part: e.part || '', who: (e.who || []).join(', '), when: pEditStart(pWhen(e, e.iso), e.iso), note: e.myNote || '' });
-  const start = pEditStart(pWhen(e, e.iso), e.iso);
+  const [form, setForm, clearForm] = window.useDraft(tab, open ? `wrong-edit:${e.id}` : null, { what: e.what, did: e.did || '', part: e.part || '', who: (e.who || []).join(', '), when: pEditStart(pWhen(e, e.iso), e.iso, pOwnOffset(e)), note: e.myNote || '' });
+  const off = pOwnOffset(e), start = pEditStart(pWhen(e, e.iso), e.iso, off); // on the entry's own clock
   const [cmp, setCmp] = useState(false);
   const mt = usePMyTry(`wrong:${e.id}`);
   const [reply, setReply, clearReply] = window.useDraft('practice', `wrong-reply:${e.id}`, '');
@@ -18869,9 +18971,9 @@ function WrongRow({ e, tab, onChanged, startOpen = false }) {
   const saveEdit = wrap(async () => {
     if (!(f.what || '').trim()) return;
     const moved = pWhenChanged(f.when, start);
-    const date = moved ? new Date(f.when) : null;
+    const date = moved ? pFromClock(f.when, off) : null;
     const noteNow = String(f.note ?? (e.myNote || '')).trim(), noteChanged = noteNow !== (e.myNote || '');
-    const next = { what: f.what.trim(), did: (f.did || '').trim(), part: (f.part || '').trim(), who: String(f.who || '').split(',').map(w => w.trim()).filter(Boolean), ...(moved ? { happenedAt: date.toISOString(), time: pTimeHM(date) } : {}), ...(noteChanged ? { myNote: noteNow } : {}) };
+    const next = { what: f.what.trim(), did: (f.did || '').trim(), part: (f.part || '').trim(), who: String(f.who || '').split(',').map(w => w.trim()).filter(Boolean), ...(moved ? { happenedAt: date.toISOString(), time: f.when.slice(11, 16) } : {}), ...(noteChanged ? { myNote: noteNow } : {}) };
     try {
       const update = (patch) => pWrongWrite(e, list => {
         if (!list.some(x => x?.id === e.id)) throw new Error('That entry is no longer there.');
@@ -18883,7 +18985,7 @@ function WrongRow({ e, tab, onChanged, startOpen = false }) {
       });
       const where = await update(next);
       const capBefore = e.bd ? nwDumpLineSnap(e.bd) : null;
-      if (e.bd) nwDumpLineEdit(e.bd, 'wrong:', nwWrongLine({ ...e, ...next }), moved ? pLocalISO(date) : e.iso, next.happenedAt);
+      if (e.bd) nwDumpLineEdit(e.bd, 'wrong:', nwWrongLine({ ...e, ...next }), moved ? f.when.slice(0, 10) : e.iso, next.happenedAt);
       window.nwShowBar({ tab, mode: 'saved', what: 'Went wrong edited', where, ref: { id: e.id, what: 'Went wrong' }, undo: async () => {
         const restored = await update({ what: e.what, did: e.did, part: e.part, who: e.who, ...(moved ? { happenedAt: e.happenedAt, time: e.time } : {}), ...(noteChanged ? { myNote: e.myNote ?? null } : {}) });
         if (e.bd) await nwDumpLineUndo(e.bd, capBefore, 'wrong:', nwWrongLine(e), e.iso, e.happenedAt || e.at);
@@ -18975,7 +19077,7 @@ NW_QUICK.push({ id: 'wrong', label: 'Went wrong', Panel: WrongPanel });
 // ── Joys: edit and remove (with Undo), and "More like this" ──
 function JoyRow({ j, onChanged, startOpen = false }) {
   const [open, setOpen, clearOpen] = window.useDraft('practice', `joy-edit-open:${j.id}`, startOpen);
-  const start = pEditStart(pWhen(j, j.iso), j.iso);
+  const off = pOwnOffset(j), start = pEditStart(pWhen(j, j.iso), j.iso, off); // on the entry's own clock
   const [form, setForm, clearForm] = window.useDraft('practice', open ? `joy-edit:${j.id}` : null, { what: j.what, when: start, who: (j.who || []).join(', '), note: j.myNote || '' });
   const [more, setMore] = useState(false);
   const mt = usePMyTry(`joy:${j.id}`);
@@ -18995,18 +19097,18 @@ function JoyRow({ j, onChanged, startOpen = false }) {
   const saveEdit = wrap(async () => {
     if (!(f.what || '').trim()) return;
     const moved = pWhenChanged(f.when, start);
-    const when = moved ? new Date(f.when) : null;
+    const when = moved ? pFromClock(f.when, off) : null;
     // A note (Nov 30): kept on the joy as myNote; written only when it changed.
     const noteNow = String(f.note ?? (j.myNote || '')).trim(), noteChanged = noteNow !== (j.myNote || '');
     // Humor and Improvement (Dec 22, 2026) and Win (Dec 25): written only when he tapped one of them. Win on needs nothing on a joy, off is win: false.
     const also = { ...hadAlso, ...(f.also || {}) }, winTap = also.win !== hadAlso.win;
     const labels = also.humor !== hadAlso.humor || also.improvement !== hadAlso.improvement || winTap && (j.facets || []).includes('win');
     const facetsOf = (on) => ['joy', ...['humor', 'improvement'].filter(id => on[id])];
-    const next = { what: f.what.trim(), who: String(f.who || '').split(',').map(w => w.trim()).filter(Boolean), ...(moved ? { happenedAt: when.toISOString(), time: pTimeHM(when) } : {}), ...(noteChanged ? { myNote: noteNow } : {}), ...(labels ? { facets: facetsOf(also) } : {}), ...(winTap ? { win: also.win ? null : false } : {}) };
+    const next = { what: f.what.trim(), who: String(f.who || '').split(',').map(w => w.trim()).filter(Boolean), ...(moved ? { happenedAt: when.toISOString(), time: f.when.slice(11, 16) } : {}), ...(noteChanged ? { myNote: noteNow } : {}), ...(labels ? { facets: facetsOf(also) } : {}), ...(winTap ? { win: also.win ? null : false } : {}) };
     try {
       const d = await update(next);
       const capBefore = j.bd ? nwDumpLineSnap(j.bd) : null;
-      if (j.bd) nwDumpLineEdit(j.bd, 'joy:', nwJoyLine(next), moved ? pLocalISO(when) : j.iso, next.happenedAt);
+      if (j.bd) nwDumpLineEdit(j.bd, 'joy:', nwJoyLine(next), moved ? f.when.slice(0, 10) : j.iso, next.happenedAt);
       window.nwShowBar({ tab: 'practice', mode: 'saved', what: 'Joy edited', where: pWhere.get(d), ref: { id: j.id, what: 'Joy' }, undo: async () => {
         const restored = await update({ what: j.what, who: j.who || [], ...(moved ? { happenedAt: j.happenedAt, time: j.time } : {}), ...(noteChanged ? { myNote: j.myNote ?? null } : {}), ...(labels ? { facets: j.facets || facetsOf(hadAlso) } : {}), ...(winTap ? { win: j.win ?? null } : {}) });
         if (j.bd) await nwDumpLineUndo(j.bd, capBefore, 'joy:', nwJoyLine(j), j.iso, j.happenedAt || j.at);
@@ -19029,7 +19131,7 @@ function JoyRow({ j, onChanged, startOpen = false }) {
   });
   // A joy from the Joy button that only has Win, Humor or Improvement next to it keeps the joy form (words, who was there, note, date).
   const joyForm = !nwHasFacets(j) || !j.source && !j.consolidator && nwWinKind(j) === 'joy' && Array.isArray(j.facets) && j.facets.length && j.facets.every(id => /^(?:joy|win|humor|improvement)$/.test(id));
-  if (open && !joyForm) return <WinRow j={j} onChanged={() => { clearOpen(); onChanged(); }} onClose={() => clearOpen()} />;
+  if (open && (!joyForm || j.change)) return <WinRow j={j} onChanged={() => { clearOpen(); onChanged(); }} onClose={() => clearOpen()} />;
   return (
     <div style={{ marginTop: 6 }}>
       {!open ? (
@@ -19087,7 +19189,7 @@ const NW_FUNNY = /\b(?:lo+l+|lmf?ao+|rofl|ha(?:ha)+h?|he(?:he)+|hilarious(?:ly)?
 const nwLabelsChosen = e => (e.edits || []).some(x => x && x.from && typeof x.from === 'object' && !Array.isArray(x.from) && 'facets' in x.from) ||
   (Array.isArray(e.facets) && !e.consolidator && !(e.edits || []).some(x => x && x.inboxFacet));
 const nwIsFunny = e => NW_FUNNY.test(`${e.what || ''} ${e.myNote || ''}`) && !nwLabelsChosen(e);
-const NW_WIN_FILTERS = [...NW_WIN_KINDS, ...NW_WIN_FACETS.slice(2).map(([id, label]) => [nwFacetKey(id), label]), ['entry', 'Uncategorized']];
+const NW_WIN_FILTERS = [...NW_WIN_KINDS, ...NW_WIN_FACETS.slice(2).map(([id, label]) => [nwFacetKey(id), label]), ['entry', 'Uncategorized'], ['change', 'What changed']];
 const nwHasFacets = e => Array.isArray(e.facets) || ['entry', 'challenge'].includes(e.kind);
 // A joy counts as a win too (Dec 25, 2026; his "joys can/should also count as wins wherever applicable (almost always)"), unless he turned Win off for it
 // (win: false: "Also: Win" on the Joy form, or Win in the categories). It is read that way and nothing is written for it, so every older joy counts as well.
@@ -19102,7 +19204,8 @@ function nwWinFacets(e) {
   if (nwIsFunny(e)) facets.add('humor');
   return [...facets];
 }
-const nwWinKeys = e => {
+const nwWinKeys = e => (e.change ? [...nwWinOwnKeys(e), 'change'] : nwWinOwnKeys(e));
+const nwWinOwnKeys = e => {
   const kind = nwWinKind(e);
   if (!nwHasFacets(e)) return [kind, ...(kind === 'joy' && nwJoyIsWin(e, [kind]) ? ['win'] : []), ...(nwIsFunny(e) ? ['humor'] : [])];
   const keys = nwWinFacets(e).map(nwFacetKey);
@@ -19127,7 +19230,7 @@ const nwWinSourceLabel = (s) => (NW_WIN_SOURCES.find(([id]) => id === s) || [])[
 const nwWinLink = (e) => { const l = String((e && (e.link || (e.consolidator && e.consolidator.link))) || ''); return /^https:\/\//i.test(l) ? l : ''; };
 // The Brain Dump line: a joy keeps `joy:` and its own words; every other kind is `wins:` with the kind in brackets at the end.
 const nwWinTag = e => nwWinKind(e) === 'joy' ? 'joy:' : ['entry', 'challenge'].includes(nwWinKind(e)) ? 'note:' : 'wins:';
-const nwWinLine = e => nwWinTag(e) !== 'wins:' ? nwJoyLine(e) : `${String(e.what || '').trim().replace(/\s*\n\s*/g, ' / ')} (${nwWinKind(e)})`;
+const nwWinLine = e => nwWinTag(e) !== 'wins:' ? `${nwJoyLine(e)}${nwChangeBit(e.change)}` : `${String(e.what || '').trim().replace(/\s*\n\s*/g, ' / ')}${nwChangeBit(e.change)} (${nwWinKind(e)})`;
 const nwWinPredValue = (p) => (p && p.id ? `${p.day}|${p.id}` : '');
 const nwWinPredParse = (v) => { const i = String(v || '').indexOf('|'); return i > 0 ? { day: v.slice(0, i), id: v.slice(i + 1) } : null; };
 // The capture an entry's Brain Dump line lives in, changed to follow an edit: same tag (words only) or, when the kind moves it between
@@ -19196,6 +19299,23 @@ function WinKindPick({ value, onChange, kinds = NW_WIN_PICK }) {
   );
 }
 
+// What changed, in the edit form of an entry: its parts, each answer to "still like that?" with its date and note, and taking it out.
+function NwChangeEdit({ value, onChange }) {
+  if (!value) return <button style={pBtn('ghost', { fontSize: 13, minHeight: 34, padding: '2px 10px', marginTop: 6 })} onClick={() => onChange({ dir: 'easier' })}>+ What changed</button>;
+  const checks = value.checks || [], set = (id, more) => onChange({ ...value, checks: checks.map(x => (x.id === id ? { ...x, ...more, u: Date.now() } : x)) });
+  return <div data-nw-change-edit style={{ borderLeft: `2px solid ${PC.accent}`, paddingLeft: 10, margin: '8px 0' }}>
+    <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}><span style={{ flex: 1, fontSize: 14, fontWeight: 700, color: PC.text }}>What changed</span><button style={pBtn('ghost', { fontSize: 13, minHeight: 32, padding: '2px 10px' })} onClick={() => onChange(null)}>Take it out</button></div>
+    <NwChangeFields value={value} onChange={onChange} />
+    {pLive(checks).map(x => <div key={x.id} style={{ marginTop: 8 }}>
+      <EntryDateTime label="Asked again on" value={pDateTime(new Date(x.at))} onChange={t => t && set(x.id, { at: new Date(t).toISOString() })} />
+      <select aria-label="What you said then" value={x.how} onChange={e => set(x.id, { how: e.target.value })} style={{ ...pInput, minHeight: 40 }}>{nwChangeHow(value).map(([id, label]) => <option key={id} value={id}>{label}</option>)}</select>
+      <input aria-label="Note on that answer" value={x.note || ''} onChange={e => set(x.id, { note: e.target.value })} placeholder="Note (optional)" style={{ ...pInput, marginTop: 4 }} />
+      <button style={pBtn('ghost', { fontSize: 13, minHeight: 32, padding: '2px 10px', marginTop: 4 })} onClick={() => set(x.id, { deleted: true })}>Remove this answer</button>
+    </div>)}
+    <label style={{ display: 'flex', alignItems: 'center', gap: 8, minHeight: 40, fontSize: 14, color: PC.text }}><input type="checkbox" checked={!value.quiet} onChange={e => { const n = { ...value }; if (e.target.checked) delete n.quiet; else n.quiet = true; onChange(n); }} />Ask me if it's still like that</label>
+  </div>;
+}
+
 // Quick-add: the words, one tap for the kind, a date and time. Saved as a joy entry with kind and source, plus one Brain Dump line.
 function WinPanel({ onDone }) {
   const tab = 'wins';
@@ -19244,12 +19364,117 @@ function WinPanel({ onDone }) {
   );
 }
 
+// "What changed": what is different now, since what, his theory and what is still hard. One entry in the same list; easier counts as a win, harder is a
+// challenge, and "some still hard" is both, so the hard part shows up too.
+function ChangePanel({ onDone }) {
+  const tab = 'wins';
+  const [f, setF, clearF] = window.useDraft(tab, 'change', {});
+  const v = f || {}, what = v.what || '', when = v.when || pDateTime();
+  const [busy, wrap] = window.useBusy();
+  const [msg, setMsg] = useState('');
+  const save = wrap(async () => {
+    if (!what.trim() || !when) return;
+    const change = nwChangeOf(v), harder = change.dir === 'harder', summary = `What changed: ${what.trim().slice(0, 40)}`;
+    const r = await window.nwLog({
+      tab, what: summary, scope: 'change', sig: JSON.stringify([what.trim(), change]),
+      run: async () => {
+        try {
+          const at = v.when ? new Date(v.when) : new Date(), [bd] = nwDumpLineIds(1);
+          const saved = await nwJoysSaved([{ what, who: [], bd, extra: { source: 'app', facets: nwChangeFacets(change.dir), ...(harder ? { kind: 'challenge' } : { win: true }), change } }], at, summary);
+          const id = saved.entries[0].id, mk = pMonthKey(at);
+          return { ...saved, addNote: async (note) => { const d = await pUpdate(P_KEYS.joy(mk), null, (x) => { const hit = (x.entries || []).find(e => e.id === id); if (!hit) throw new Error('That entry is no longer there.'); hit.myNote = hit.myNote ? `${hit.myNote}\n${note}` : note; return x; }); return pWhere.get(d) || 'cloud'; } };
+        } catch (e) { setMsg(`Not saved: ${e.message}`); return null; }
+      },
+    });
+    if (r && r.where) { clearF(); setMsg(''); onDone && onDone(); }
+  });
+  return (
+    <div data-nw-change-add style={pCard({ marginBottom: 12 })}>
+      <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 6, color: PC.text }}>What changed</div>
+      <textarea aria-label="What is different now" rows={3} value={what} onChange={e => setF({ ...v, what: e.target.value })} placeholder="What's different now" style={{ ...pInput, minHeight: 72 }} />
+      <NwChangeFields value={v} onChange={setF} />
+      <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginTop: 8 }}>
+        <EntryDateTime value={when} onChange={t => setF({ ...v, when: t })} />
+        <button style={pBtn('solid', { marginLeft: 'auto' })} disabled={busy || !what.trim() || !when} onClick={save}>Save</button>
+      </div>
+      <div style={{ fontSize: 13, color: PC.muted, marginTop: 6 }}>Home asks after 3, 10 and 30 days if it's still like that.</div>
+      {msg && <div role="alert" style={{ fontSize: 13, color: PC.bad, marginTop: 6 }}>{msg}</div>}
+    </div>
+  );
+}
+
+// ── "Is it still like that?" on Home ──
+// One entry with a change at a time, the newest first, when 3, 10 and 30 days are over; at most two a day. "Not now" hides it until tomorrow on this
+// device, "Don't ask about this one" for good (change.quiet).
+const NW_CHANGE_ASK = [3, 10, 30], NW_CHANGE_LATER = '__nw_change_later';
+const nwDaysFrom = (iso, to) => Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${iso}T12:00:00Z`)) / 86400000);
+function nwChangeDue(list, today, later) {
+  const live = (list || []).filter(j => j.change && !j.change.quiet && j.iso && !(j.suggested && j.consolidator?.attribution !== 'mine' && !j.confirmedMine));
+  const checks = j => pLive(j.change.checks || []), on = x => pLocalISO(new Date(x.at));
+  if (live.reduce((n, j) => n + checks(j).filter(x => on(x) === today).length, 0) >= 2) return null;
+  return live.find(j => {
+    const done = checks(j), n = done.length, days = nwDaysFrom(j.iso, today);
+    if (later[j.id] === today || n >= NW_CHANGE_ASK.length || done.some(x => x.how === 'gone') || days < NW_CHANGE_ASK[n]) return false;
+    return !n || nwDaysFrom(done.map(on).sort().pop(), today) >= 5;
+  }) || null;
+}
+function NwChangeAsk({ active }) {
+  const [list, setList] = useState([]), [tick, setTick] = useState(0);
+  const [later, setLater] = useState(() => nwDev.get(NW_CHANGE_LATER, {}) || {});
+  const [busy, wrap] = window.useBusy();
+  const [err, setErr] = useState('');
+  useEffect(() => { if (!active) return undefined; let live = true; pReadJoys().then(l => { if (live) setList(l); }).catch(() => {}); return () => { live = false; }; }, [active, tick]);
+  useEffect(() => { const f = () => setTick(t => t + 1); window.addEventListener('nw-joys-changed', f); return () => window.removeEventListener('nw-joys-changed', f); }, []);
+  const today = pLocalISO(new Date()), j = nwChangeDue(list, today, later), id = j ? j.id : '';
+  const [note, setNote, clearNote] = window.useDraft('home', id ? `change-note:${id}` : null, '');
+  const [open, setOpen] = useState(false);
+  useEffect(() => { setOpen(false); setErr(''); }, [id]);
+  if (!j) return null;
+  const c = j.change, mk = j.mk || pMonthKey(new Date(j.at));
+  const put = (fn) => pUpdate(P_KEYS.joy(mk), null, d => { const hit = (d.entries || []).find(e => e.id === j.id); if (!hit || !hit.change) throw new Error('That entry is no longer there.'); hit.change = fn(hit.change); return d; });
+  const answer = (how, label) => wrap(async () => {
+    const x = { id: nwNewId('cc'), at: new Date().toISOString(), how, ...((note || '').trim() ? { note: note.trim() } : {}), u: Date.now() };
+    const set = (more) => put(k => ({ ...k, checks: (k.checks || []).map(q => (q.id === x.id ? { ...q, ...more, u: Date.now() } : q)) }));
+    const r = await window.nwLog({ tab: 'home', what: `${label}: ${j.what.slice(0, 40)}`, scope: 'change-check', sig: `${j.id}|${today}`, run: async () => {
+      try {
+        const d = await put(k => ({ ...k, checks: [...(k.checks || []), x] }));
+        return { where: pWhere.get(d) || 'cloud', ref: { id: j.id, what: 'What changed' }, addNote: async (t) => pWhere.get(await set({ note: x.note ? `${x.note}\n${t}` : t })) || 'cloud', undo: async () => { const b = await set({ deleted: true }); setTick(t => t + 1); return pWhere.get(b) || 'cloud'; } };
+      } catch (e) { setErr(`Not saved: ${e.message}`); return null; }
+    } });
+    if (r && r.where) { clearNote(); setTick(t => t + 1); }
+  })();
+  const quiet = wrap(async () => {
+    await window.nwLog({ tab: 'home', what: 'Not asked about again', scope: 'change-quiet', sig: j.id, run: async () => {
+      try { const d = await put(k => ({ ...k, quiet: true })); return { where: pWhere.get(d) || 'cloud', ref: { id: j.id, what: 'What changed' }, undo: async () => { const b = await put(k => { const n = { ...k }; delete n.quiet; return n; }); setTick(t => t + 1); return pWhere.get(b) || 'cloud'; } }; } catch (e) { setErr(`Not saved: ${e.message}`); return null; }
+    } });
+    setTick(t => t + 1);
+  });
+  const notNow = () => { const n = { ...Object.fromEntries(Object.entries(later).filter(([, d]) => d === today)), [j.id]: today }; nwDev.set(NW_CHANGE_LATER, n); setLater(n); };
+  const small = { minHeight: 32, padding: '2px 8px', background: 'transparent', border: 'none', color: '#9ca3af', textDecoration: 'underline', fontSize: 13, fontFamily: 'inherit', cursor: 'pointer' };
+  return (
+    <section data-nw-change-ask aria-label="Is it still like that?" style={{ margin: '12px 16px 0', padding: '12px 14px', background: '#1a1d27', border: '1px solid #2a2e3d', borderRadius: 12, color: '#e4e4e7', fontFamily: "'DM Sans', system-ui, sans-serif" }}>
+      <div style={{ fontSize: 17, fontWeight: 700 }}>Is it still like that?</div>
+      <div style={{ fontSize: 15, lineHeight: 1.45, margin: '6px 0', whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>On {new Date(`${j.iso}T12:00:00`).toLocaleDateString('en-US', { month: 'long', day: 'numeric' })}{c.since ? `, since ${c.since}` : ''}: “{j.what}”</div>
+      {c.still && <div style={{ fontSize: 14, color: '#9ca3af', lineHeight: 1.45, overflowWrap: 'anywhere' }}>Still hard then: {c.still}</div>}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, marginTop: 8 }}>{nwChangeHow(c).map(([how, label]) => <button key={how} disabled={busy} onClick={() => answer(how, label)} style={pBtn('ghost', { minHeight: 44, padding: '6px 14px', fontSize: 14 })}>{label}</button>)}</div>
+      {open && <textarea aria-label="Note on it" rows={2} value={note || ''} onChange={e => setNote(e.target.value)} placeholder="Anything about it. Then tap one of the four." style={{ ...pInput, minHeight: 48, marginTop: 8 }} />}
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginTop: 6 }}>
+        {!open && <button style={small} onClick={() => setOpen(true)}>+ Note</button>}
+        <button style={small} onClick={notNow}>Not now</button>
+        <button style={small} disabled={busy} onClick={quiet}>Don't ask about this one</button>
+      </div>
+      {err && <div role="alert" style={{ fontSize: 13, color: '#fca5a5' }}>{err}</div>}
+    </section>
+  );
+}
+window.NwChangeAsk = NwChangeAsk;
+
 // One entry on the Wins tab: its kind, source and link back, with Edit (kind, source, words, who, date and time, note) and Remove.
 function WinRow({ j, onChanged, onClose }) {
   const tab = onClose ? 'practice' : 'wins';
   const [editing, setOpen, clearOpen] = window.useDraft(tab, onClose ? null : `win-edit-open:${j.id}`, false);
   const open = !!onClose || editing;
-  const start = pEditStart(pWhen(j, j.iso), j.iso);
+  const off = pOwnOffset(j), start = pEditStart(pWhen(j, j.iso), j.iso, off); // on the entry's own clock
   const curKind = nwWinKind(j), curSrc = nwWinSource(j), curPred = nwWinPredValue(j.pred);
   const [form, setForm, clearForm] = window.useDraft(tab, open ? `win-edit:${j.id}` : null, { what: j.what, when: start, who: (j.who || []).join(', '), note: j.myNote || '', kind: curKind, source: curSrc, pred: curPred });
   const [showPred, setShowPred] = useState(false);
@@ -19274,32 +19499,34 @@ function WinRow({ j, onChanged, onClose }) {
     if (!(f.what || '').trim()) return;
     setErr('');
     const moved = pWhenChanged(f.when, start);
-    const when = moved ? new Date(f.when) : null;
+    const when = moved ? pFromClock(f.when, off) : null;
     const noteNow = String(f.note ?? (j.myNote || '')), noteChanged = noteNow !== (j.myNote || '');
     const kindNow = categorized && !specific && !facets.includes(kind) ? nwPrimaryFacet(facets) : kind;
     const keepsJoy = !!f.facets && !j.kind && kindNow === 'joy' && facets.includes('win'); // win: true alone would make it a win that is no joy first
     const srcNow = f.source || curSrc, predNow = f.pred ?? curPred;
     const who = String(f.who || '').split(',').map(w => w.trim()).filter(Boolean);
+    const changeNow = f.change === undefined ? undefined : f.change ? nwChangeOf(f.change, { ...(j.change || {}), ...(f.change.checks ? { checks: f.change.checks } : {}) }) : null; // null: taken out
     const next = {
       ...(f.what !== j.what ? { what: f.what } : {}),
       ...(f.who !== (j.who || []).join(', ') ? { who } : {}),
       ...(f.facets ? { facets, win: facets.includes('win') } : {}),
-      ...(moved ? { happenedAt: when.toISOString(), time: pTimeHM(when) } : {}),
+      ...(moved ? { happenedAt: when.toISOString(), time: f.when.slice(11, 16) } : {}),
       ...(noteChanged ? { myNote: noteNow } : {}),
       ...(kindNow !== curKind || keepsJoy ? { kind: kindNow } : {}),
       ...(srcNow !== curSrc ? { source: srcNow } : {}),
       ...(predNow !== curPred ? { pred: nwWinPredParse(predNow) } : {}),
+      ...(changeNow !== undefined && !pSameValue(changeNow, j.change ?? null) ? { change: changeNow } : {}),
     };
     try {
       const d = await update(next, j);
       const merged = { ...j, ...next };
       // A category correction belongs to this record, never to the original source paragraph.
-      const lineChanged = (!f.facets && nwWinKind(merged) !== curKind) || merged.what !== j.what || (merged.who || []).join('|') !== (j.who || []).join('|');
+      const lineChanged = (!f.facets && nwWinKind(merged) !== curKind) || nwChangeBit(merged.change) !== nwChangeBit(j.change) || merged.what !== j.what || (merged.who || []).join('|') !== (j.who || []).join('|');
       const snap = j.bd ? nwWinSnap(j.bd) : null;
       const oldTag = (snap && snap.tag) || nwWinTag(j);
       if (j.bd && (lineChanged || moved)) {
         const text = lineChanged ? nwWinLine(merged) : (snap ? snap.text : nwWinLine(merged));
-        nwWinLineEdit(j.bd, lineChanged ? nwWinTag(merged) : oldTag, text, moved ? pLocalISO(when) : j.iso, merged.happenedAt);
+        nwWinLineEdit(j.bd, lineChanged ? nwWinTag(merged) : oldTag, text, moved ? f.when.slice(0, 10) : j.iso, merged.happenedAt);
       }
       window.nwShowBar({ tab, mode: 'saved', what: categorized ? 'Entry edited' : 'Win edited', where: pWhere.get(d), ref: { id: j.id, what: nwWinLabels(merged) }, undo: async () => {
         const restored = await update(Object.fromEntries(Object.keys(next).map(k => [k, j[k] ?? null])), merged);
@@ -19329,6 +19556,7 @@ function WinRow({ j, onChanged, onClose }) {
       </div>
       {!onClose && <MomentAttribution entry={j} />}
       <div style={{ fontSize: 15, color: PC.text, lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{j.what}</div>
+      <NwChangeLines e={j} />
       {j.myNote && <div style={{ fontSize: 13, color: PC.muted, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>Note: {j.myNote}</div>}
       {link && <a href={link} target="_blank" rel="noopener noreferrer" style={{ fontSize: 13, color: PC.accent || '#7dd3c0' }}>Open the original</a>}
       {!open ? (
@@ -19363,6 +19591,7 @@ function WinRow({ j, onChanged, onClose }) {
             </select>
           </label>
           {(kind === 'prediction' || facets.includes('prediction')) && <WinPredPick value={f.pred || ''} onChange={pred => setForm({ ...f, pred })} />}
+          <NwChangeEdit value={f.change === undefined ? j.change : f.change} onChange={change => setForm({ ...f, change })} />
           <textarea aria-label="Edit win note" rows={2} value={f.note ?? (j.myNote || '')} onChange={ev => setForm({ ...f, note: ev.target.value })} placeholder="Note (optional)" style={{ ...pInput, minHeight: 48, marginTop: 6 }} />
           <EntryDateTime label="Edit win date and time" value={f.when || ''} onChange={when => setForm({ ...f, when })} />
           <div style={{ display: 'flex', gap: 6 }}>
@@ -19404,7 +19633,7 @@ function WinsApp({ active }) {
   const [kindF, setKindF] = useState('all');
   const [srcF, setSrcF] = useState('all');
   const [shown, setShown] = useState(30);
-  const [adding, setAdding] = useState(false);
+  const [adding, setAdding] = useState(''); // '' | 'win' | 'change'
   useEffect(() => {
     if (!active) return undefined;
     let live = true;
@@ -19423,8 +19652,8 @@ function WinsApp({ active }) {
     <div data-nw-wins style={{ background: PC.bg, minHeight: '100%', boxSizing: 'border-box', padding: 16, color: PC.text, fontFamily: "'DM Sans', system-ui, sans-serif", maxWidth: 720, margin: '0 auto' }}>
       <h1 style={{ fontSize: 22, margin: '0 0 10px' }}>Wins</h1>
       {adding
-        ? <><WinPanel onDone={() => { setAdding(false); setTick(t => t + 1); }} /><button style={pBtn('ghost', { marginBottom: 12 })} onClick={() => setAdding(false)}>Close</button></>
-        : <button style={pBtn('solid', { marginBottom: 12 })} onClick={() => setAdding(true)}>Add a win</button>}
+        ? <>{adding === 'change' ? <ChangePanel onDone={() => { setAdding(''); setTick(t => t + 1); }} /> : <WinPanel onDone={() => { setAdding(''); setTick(t => t + 1); }} />}<button style={pBtn('ghost', { marginBottom: 12 })} onClick={() => setAdding('')}>Close</button></>
+        : <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginBottom: 12 }}><button style={pBtn('solid')} onClick={() => setAdding('win')}>Add a win</button><button style={pBtn('ghost')} onClick={() => setAdding('change')}>What changed</button></div>}
       <div style={pLabel}>Kind</div>
       <div data-nw-wins-kinds style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginBottom: 8 }}>
         {chip(kindF === 'all', 'All kinds', () => { setKindF('all'); setShown(30); })}
@@ -19758,19 +19987,19 @@ function PracticeApp() {
       tab: 'practice', what, scope: 'practice-log', sig: pEntrySig({ ...entry, source: entry.source || 'app' }), force: opts.force,
       run: async (o) => {
         const when = opts.when ? new Date(opts.when) : repWhen ? new Date(repWhen) : new Date();
-        const dayKey = pDayKey(when);
+        const day = opts.day || pLocalISO(when), dayKey = day.replace(/-/g, '_');
         try {
           // A waking entry also goes to the Brain Dump, tagged "waking:" (Dec 11), the way joys and predictions do.
           const bd = nwIsWakeUp(entry) ? nwDumpLineId() : null;
-          const doc = await pAppendLog(bd ? { ...entry, bd } : entry, when, { force: opts.force || (o && o.force) });
+          const doc = await pAppendLog({ ...entry, ...(bd ? { bd } : {}), ...(opts.time ? { time: opts.time } : {}) }, when, { force: opts.force || (o && o.force), day });
           showLog(dayKey, doc);
           clearRepWhen();
           flash(pSavedMsg(doc, `Logged: ${what}`));
           const saved = doc.entries.find(e => e.id === pAdded.get(doc)) || doc.entries[doc.entries.length - 1];
-          if (bd) nwDumpLine('waking:', nwWakingLine(saved), { id: bd, happenedAt: saved.happenedAt, day: pLocalISO(new Date(saved.happenedAt)) });
+          if (bd) nwDumpLine('waking:', nwWakingLine(saved), { id: bd, happenedAt: saved.happenedAt, day });
           return { where: pWhere.get(doc) || 'cloud', ref: { id: saved.id, time: saved.time, day: dayKey }, ...entryActions(dayKey, { id: saved.id }, bd) };
         } catch (e) {
-          if (e.repeat) { window.nwShowBar({ tab: 'practice', mode: 'repeat', what, again: () => logRep(entry, { force: true }) }); return null; }
+          if (e.repeat) { window.nwShowBar({ tab: 'practice', mode: 'repeat', what, again: () => logRep(entry, { ...opts, force: true }) }); return null; }
           flash(`❌ ${e.message}`);
           return null;
         }
@@ -20154,14 +20383,15 @@ function nwbOpenAnswers(brief) {
   NWB.answers.forEach(e => { if (!e.deleted && e.item && e.item !== 'run' && !(e.applied && brief && brief.at > e.applied) && !(by.get(e.item) && by.get(e.item).at > e.at)) by.set(e.item, e); });
   return by;
 }
-const NWB_SAID = { yes: 'done', no: 'not done', undo: 'undone', drop: 'dropped', time: 'new time' };
+const NWB_SAID = { yes: 'done', no: 'not done', undo: 'undone', drop: 'dropped', time: 'new time', not: 'not this', put: 'put it in the handoff', again: 'write it again' };
+const NWB_TAPS = { yes: 'Yes', no: 'No', undo: 'Undo', not: 'Not this', put: 'Put it in the handoff', again: 'Write it again' };
 // Where a line stands now, for a day that is over: his last answer, or this device's copy of the Ledger, whichever is newer. open: its buttons
 // still do something.
 function nwbStateOf(x, L) {
   const e = NWB.answers.filter(v => !v.deleted && v.item === x.id).sort((a, b) => (String(a.at) < String(b.at) ? -1 : 1)).slice(-1)[0], r = nwbRow(x, L);
   if (e && !e.applied) return { open: false, waits: e, text: `${e.answer === 'time' ? `New time, ${nwbStamp(e.value)}` : nwbCap(NWB_SAID[e.answer] || e.answer)}. Waits for the next check.` };
   if (r && nwIsDone(r)) return { open: false, text: `Done${r.Completed_At ? `, ${nwbStamp(r.Completed_At) || r.Completed_At}` : ''}.` };
-  if (e && /^(marked done|already done|dropped|added|left open|undone)/.test(e.result || '')) return { open: false, text: `${nwbCap(e.result)}.` };
+  if (e && /^(marked done|already done|dropped|added|left open|undone|left out|in the handoff)/.test(e.result || '')) return { open: false, text: `${nwbCap(e.result)}.` };
   if (e && /^moved/.test(e.result || '')) return { open: true, text: `${nwbCap(e.result)}.` };
   return { open: true, text: r ? `Still open${r.Deadline ? `, due ${nwbStamp(r.Deadline) || r.Deadline}` : ''}.` : '' };
 }
@@ -20436,6 +20666,7 @@ function NwBriefItem({ x, L, day, onAnswer, last, state }) {
       {st.first && <div style={{ fontSize: 14, lineHeight: 1.45, color: '#d1d5db', overflowWrap: 'anywhere' }}>First: <NwbLinks text={st.first} /></div>}
       {x.up && <div data-nw-brief-up style={{ fontSize: 14, lineHeight: 1.45, color: '#d1d5db', overflowWrap: 'anywhere' }}>Latest: {x.up}</div>}
       {x.tip && <div style={{ fontSize: 14, lineHeight: 1.45, color: '#d1d5db' }}>My guess: {x.tip}</div>}
+      {x.helped && <div data-nw-brief-helped style={{ fontSize: 14, lineHeight: 1.45, color: '#d1d5db', overflowWrap: 'anywhere' }}>What helped before: {x.helped}</div>}
       {x.see && !nwbRow(x, L) ? <div style={nwbSmall}>The link or number is in the Ledger, row {x.row}.</div> : null}
       {x.old && !state ? <div data-nw-brief-old style={{ ...nwbSmall, color: '#fbbf24' }}>Here for {x.old} days. Do only the first step, pick a new time, or drop it.</div> : null}
       {last ? <div style={{ ...nwbSmall, color: '#fbbf24' }}>Your last answer: {last}.</div> : null}
@@ -20444,7 +20675,7 @@ function NwBriefItem({ x, L, day, onAnswer, last, state }) {
         {row && <button style={nwbBtn} disabled={busy} onClick={() => tap('yes')}>Done</button>}
         {row && !timeOpen && <button style={nwbBtn} disabled={busy} onClick={openTime}>New time</button>}
         {row && (x.old || state || timeOpen) && <button style={nwbBtn} disabled={busy} onClick={() => tap('drop')}>Drop it</button>}
-        {open && (x.taps || []).map(t => <button key={t} style={nwbBtn} disabled={busy} onClick={() => tap(t)}>{t === 'yes' ? 'Yes' : t === 'no' ? 'No' : 'Undo'}</button>)}
+        {open && (x.taps || []).map(t => <button key={t} style={nwbBtn} disabled={busy} onClick={() => tap(t)}>{NWB_TAPS[t] || nwbCap(t)}</button>)}
         {state && state.waits && <button style={nwbBtn} disabled={busy} onClick={wrap(() => nwbTakeBack(state.waits.id))}>Undo</button>}
         {x.url && <a href={x.url} target="_blank" rel="noreferrer" style={{ ...nwbBtn, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', boxSizing: 'border-box' }}>{x.k === 'Ready to send' ? 'Open drafts' : 'Open'}</a>}
         {talkBtn}
@@ -20477,7 +20708,7 @@ function NwBrief({ active }) {
   const answered = nwbOpenAnswers(b), left = (id) => !answered.has(id);
   const lines = b.lines.filter(x => !nwbTail(x) && left(x.id)), maybe = (b.maybe || []).filter(x => left(x.id)), marked = (b.marked || []).filter(x => left(x.id));
   const known = (id) => b.lines.concat(b.maybe || [], b.marked || []).find(v => v.id === id);
-  const lastOf = (id) => { const e = S.answers.filter(v => v.item === id && !v.deleted && v.applied && Date.now() - Date.parse(v.applied) < 86400000 && v.result && !/^(marked done|undone|left open|added|moved|dropped)/.test(v.result)).slice(-1)[0]; return e ? e.result : ''; };
+  const lastOf = (id) => { const e = S.answers.filter(v => v.item === id && !v.deleted && v.applied && Date.now() - Date.parse(v.applied) < 86400000 && v.result && !/^(marked done|undone|left open|added|moved|dropped|left out)/.test(v.result)).slice(-1)[0]; return e ? e.result : ''; };
   const answer = (x, a, v) => window.nwLog({
     tab: 'home', what: `${nwbName(x, L)}: ${NWB_SAID[a] || a}`, scope: 'brief', sig: `${x.id}|${a}|${v || ''}`,
     run: async () => {
@@ -21657,6 +21888,7 @@ function App() {
       <div style={paneStyle('home')} data-nw-first>
         <NwWakeUpTop />
         {window.NwWakeDays && <window.NwWakeDays />}
+        {window.NwChangeAsk && <window.NwChangeAsk active={activeTab === 'home'} />}
         {window.NwBrief && <window.NwBrief active={activeTab === 'home'} />}
         {window.NwPlayGoogle && <window.NwPlayGoogle />}
         <button data-nw-pending-open onClick={() => setActiveTab('pending')} style={{ display: 'flex', alignItems: 'center', gap: 10, width: 'calc(100% - 32px)', margin: '12px 16px 20px', minHeight: 48, padding: '10px 14px', background: '#1a1d27', border: '1px solid #2a2e3d', borderRadius: 12, color: '#e4e4e7', fontSize: 15, fontWeight: 600, fontFamily: "'DM Sans', system-ui, sans-serif", textAlign: 'left', cursor: 'pointer' }}>

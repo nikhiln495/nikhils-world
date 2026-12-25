@@ -419,7 +419,7 @@ const checks = {
     ok(joy && /^2026-11-29T09:/.test(joy.happenedAt), 'Joy: opened at 9 PM, saved 3 hours later → dated at the save → ' + (joy && joy.happenedAt));
     // Went wrong
     await quick('wrong');
-    await page.locator('[data-nw-wrong] input[aria-label="What went wrong"]').fill('Late wrong');
+    await page.locator('[data-nw-wrong] textarea[aria-label="What went wrong"]').fill('Late wrong');
     await later(2);
     await btn(page.locator('[data-nw-wrong]'), 'Save').click();
     await wait(page, 700);

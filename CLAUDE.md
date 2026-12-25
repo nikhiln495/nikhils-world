@@ -118,6 +118,7 @@ The app opens and saves without internet (`sw.js`, registered at the end of `ind
    from outside the app. The Drive backup that runs on its own is `tools/drive-backup.gs`
    (setup: `docs/DRIVE-AUTO-BACKUP.md`); its merge must keep matching `getAll`. After each confirmed backup it also rewrites `nikhil-world-digest.txt` (the last 14 days as plain text, one file that keeps its ID, for other assistants to read from Drive); a digest problem never fails or undoes a backup. A separate Apps Script project, "NW Inbox" (voice memos to text, Fireflies to Drive), lives in `tools/inbox/` (setup: `docs/INBOX-SETUP.md`). Since Nov 27, 2026 its `Sort.gs` also files what a voice memo says (joys, predictions and outcomes, Went wrong, practice reps) into `appdata` the way the app does, by the outside-writer rules in `docs/DATA-FORMAT.md`; entries it writes carry `source: "voice"` and `device: "NW Inbox (voice memo)"`.
    Since Nov 29, 2026 its `Consolidate.gs` reads the Brain Dump, everything saved in the app (since Dec 24, 2026), Gmail and everything that lands in Google Drive (`Drive.gs`, since Dec 24, 2026) once an hour and files tasks into the Ledger and wins, predictions and outcomes into `appdata` (`device: "NW Consolidator"`; never work items), marks what he finished done (also things that were never a task; since Dec 24, 2026; words older than a week make no new task and close only what was there then: `nwcOldWords_`, Dec 25, 2026), and writes the brief and the handoff Doc, with a dry run on until he turns it off; shapes in `docs/DATA-FORMAT.md`, setup in `docs/INBOX-SETUP.md`.
+   Since Dec 25, 2026 its `Provider.gs` writes a private draft update for the people who treat him (names, ids and settings are in the private log sheet only; it never sends).
    **A new key or field the app saves goes into `NWA_FIELDS`** in `tools/inbox/Consolidate.gs`, with what the consolidator does with it (read as his
    words, context, read elsewhere, or skipped and why). `scripts/dec24-coverage-test.js` runs last in the harness, sees what every page test saved,
    and fails on one that isn't listed.
@@ -177,6 +178,9 @@ Every entry the app records can be edited later, including the date and time it 
   within 5 minutes on the same screen.
 - **Every step screen gets "+ Note"** (`window.NwStepNote`, closed by default); step notes are saved on the
   entry as `stepNotes: [{ step, text, note }]`.
+- **An entry keeps the day and clock of where he was** (Dec 25, 2026): a practice entry, joy or Went wrong entry is saved with `time` (that clock) and `happenedAt`
+  (the moment), always both together. Show and edit it through `pTimeOf`, `pWhenDay`, `pOnClock` and `pFromClock`, never with the device's clock alone.
+- **A box where he can write several things** (joys, wins, worries, predictions, feedback …) takes several: `useSeveral` and `NwSplit`, one entry each, one Undo.
 - A day's entries are shown, and sent to Claude, in time order (no time last) without reordering what's
   stored (`window.nwByTime`).
 - The Note button (left of the status line, every tab) saves to `notes:<YYYY_MM_DD>`; a tab says where it is
