@@ -143,6 +143,9 @@ var NWD_RECORDER_RE = /^\d{8}T\d{6}Z_watch_[A-Za-z0-9]+(?:_p\d+)?(?:_mono)?(?:\.
 function nwdHis_(f) { return !f.driveId && (f.ownedByMe !== false || (f.owners || []).some(function (o) { return nwdMyMail_(o.emailAddress); })); }
 function nwdMyMail_(m) { m = String(m || '').trim().toLowerCase(); return !!m && nwcCfg_('CONSOLIDATE_OWN_ADDRESSES').toLowerCase().split(',').some(function (a) { return a.trim() === m; }); }
 var NWD_CLASS_RE = /\b(?:class|course|lab \d+|syllabus|homework|assignments?|lectures?|midterms?|finals?|quiz|exam|[A-Z]{3,4} ?F? ?\d{3})\b/;
+// Sign-in details: a file named like a list of them is never opened, and a line with one in it is taken out like a private line.
+var NWD_SECRET_NAME = /\b(?:passwords?|passcodes?|(?:log|sign)[ -]?ins? (?:info(?:rmation)?|details?|list)|credentials?|recovery codes?|backup codes?|2fa|api keys?|private keys?|seed phrases?)\b/i;
+var NWD_SECRET_LINE = /\b(?:password|passcode|passphrase|otp|one[- ]time code|cvv|recovery code|backup code|secret key|api key|access token)s?\b[^\S\n]*(?:is|are|:|=|[-–—>]+)[^\S\n]*\S{4,}|\bpin(?: code| number)?[^\S\n]*(?:is|:|=)[^\S\n]*\d{4}\b/i;
 // { own } this project's own · { quiet } in a shared drive that is left out whole · { why } left out and why · { kind } to be read. Fills in
 // f.folder, f.folderId, f.path.
 function nwdPlace_(f) {
@@ -153,6 +156,7 @@ function nwdPlace_(f) {
   f.path = chain.map(function (x) { return x.name; }).reverse().filter(Boolean).join(' / ') || (drive ? drive : nwdHis_(f) ? '' : 'Shared with him');
   if (nwdOwn_(f, chain)) return { own: true };
   if (chain.some(function (x) { return /\(File responses\)\s*$/i.test(x.name); })) return { why: "sent in through a form: other people's files, often for work" };
+  if (NWD_SECRET_NAME.test(String(f.name).split('\n')[0])) return { why: 'sign-in details, by its name: never opened here' };
   // The title of a Siri recap names everything it is about, so its lines are looked at one by one instead.
   var title = /[\n•]/.test(f.name) ? '' : f.name, names = chain.map(function (x) { return x.name; }).concat([title, drive]), mails = (f.owners || []).map(function (o) { return o.emailAddress; }), ids = chain.map(function (x) { return 'f/' + x.id; }).concat(f.driveId ? ['d/' + f.driveId] : []);
   if (nwdNamed_(D.set.union, names, mails, ids)) return { why: 'a union document: left out for now' };
@@ -669,7 +673,7 @@ function nwdClean_(segs) {
     if (l.tab || !l.t) { out.segs.push(l); return; }
     var tell = l.old ? 0 : 1, gone = function () { out.segs.push(Object.assign({}, l, { t: '' })); };
     if (shut && (l.gap || nwdLabel_(l.t))) shut = false; // "private:" alone on a line holds for the lines under it, up to an empty one
-    if (shut || NWA_MARK_RE.test(l.t)) { out.private += tell; if (!shut) shut = /(?:private|confidential)\s*:\s*$/i.test(l.t); gone(); return; }
+    if (shut || NWA_MARK_RE.test(l.t) || NWD_SECRET_LINE.test(l.t)) { out.private += tell; if (!shut) shut = /(?:private|confidential)\s*:\s*$/i.test(l.t); gone(); return; }
     if (!use[i]) { gone(); return; }
     if (l.by === 'kept' && nwiCare_(l.t) !== 'now') { out.kept += tell; gone(); return; }
     var k = nwiKeepOut_(l.t), t = k.text, w;

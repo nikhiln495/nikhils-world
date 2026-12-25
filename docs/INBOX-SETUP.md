@@ -1262,6 +1262,7 @@ front of a line, "I" and "my", headings and bold, "for Nikhil", who owns the fil
 - This project's own files: by their id or their folder (State row `drive:own`) and the month's Brain Dumps by their whole name, never by how a name starts.
 - Work files, because they can name teachers: a shared drive, folder, file name or owner that says work, a file that is mostly about work, and what people
   sent in through a form. A PDF or a picture has to go to the model to be read at all, so Drive's own search is asked first whether a work word is in it.
+- Sign-in details: a file named like a list of them ("logins", "passwords", "recovery codes") is never opened, and a line with one in it is taken out.
 - Union documents, for now: by the shared drive, the folder, the owner or the name. A file that only looks like one waits in the check list: `ignore` leaves
   it out, `my words` or `said to me` has it read.
 - In a file that is read: a line marked `private:` or `confidential:` (with the lines under it, when it stands alone), what he says he can't say, words

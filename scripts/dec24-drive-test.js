@@ -371,6 +371,16 @@ test("what he says he can't say, and words about wanting to die, never reach a m
   assert.ok(/buy milk/.test(seen) && /I like my cat/.test(seen));
   assert.ok((env.fsVal('brief_today') || {}).first && env.fsVal('brief_today').first.length === 1, 'the card with people to call comes up once');
 });
+test('sign-in details never reach a model: a file named like a list of them is not opened, a line with one is taken out', () => {
+  const env = world(), G = env.gd;
+  G.put({ id: 'p1', name: 'My accounts and login information', mime: F.DOC, tabs: [{ lines: ['I have to change my mail box'] }] });
+  G.put({ id: 'p2', name: 'house notes.txt', mime: 'text/plain', text: 'I have to call my landlord\nwifi password: tulip-boat-77\nOTP is 448291\nmy door pin: 4471\nMy hall is at PIN 560001\nI like my new password manager' });
+  env.advance(1200000); env.go();
+  assert.match(file(env, 'p1').what, /^sign-in details/); assert.ok(!G.calls.some(c => /documents\/p1/.test(c)));
+  const all = env.gemCalls.map(c => c.body.contents[0].parts[0].text).join('\n');
+  for (const x of ['tulip', '448291', '4471', 'mail box']) assert.ok(!all.includes(x), x);
+  assert.ok(/call my landlord/.test(all) && /560001/.test(all) && /password manager/.test(all)); assert.match(file(env, 'p2').what, /3 parts private/);
+});
 test('the question whose words a file holds is asked without its private, work and union lines, and from the top and the middle of a long one', () => {
   const env = world(), G = env.gd;
   const lines = ['tea and toast', 'private: the attic key', 'the union votes soon', 'the teachers called', 'I want to die', 'a walk by the sea'].concat(Array.from({ length: 300 }, (_, i) => 'plain line ' + i));
