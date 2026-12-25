@@ -1,6 +1,6 @@
 // Dec 24, 2026 build (app), his feedback on the brief: Home is the first screen, a line says its step, any line can be written about at any time
 // and Claude answers it there, what he asks for becomes a tap or a change, and earlier days open with the same buttons.
-// Run: NODE_PATH=$(npm root -g) node scripts/dec24-brief-talk-test.js [home|step|talk|after|work|quiet|offline|days|edit]
+// Run: NODE_PATH=$(npm root -g) node scripts/dec24-brief-talk-test.js [home|step|talk|after|work|ledger|quiet|offline|days|edit]
 // The fake Firestore from p1-check.js and a fake Claude; no Google request leaves the page. Invented entries only.
 const fs = require('fs');
 const path = require('path');
@@ -180,7 +180,7 @@ const parts = {
     await btn(l, 'Comment').click();
     await send(page, l, 'Jo Example wants them on Saturday'); await wait(page, 1200);
     const cell = (fake.sheets.Ledger[12] || [])[HEAD.indexOf('Comments')];
-    ok(/^Dec 24 \d\d?:\d\d: Jo Example wants them on Saturday$/.test(String(cell)), 'his words go straight into the Ledger row\'s Comments → ' + JSON.stringify(cell));
+    ok(/^Dec 24, 1:4\d PM: Jo Example wants them on Saturday$/.test(String(cell)), 'his words go straight into the Ledger row\'s Comments → ' + JSON.stringify(cell));
     const all = await everything(page);
     ok(!/Jo Example|Send the counts|wants them on Saturday/.test(all), 'and nothing of it is in the database');
     ok(await page.evaluate(() => nwDev.get('__nw_brief_talk', []).length) === 2, 'the messages are on this device');
@@ -193,6 +193,48 @@ const parts = {
     ok(await off.page.evaluate(() => nwDev.get('__nw_ledger_pending', []).length) === 1 && /waits on this device for the Ledger/.test(await w.innerText()), 'without Google it waits on this device, and says so');
     ok(!/Jo Example is away/.test(await everything(off.page)), 'and still nothing of it is in the database');
     await finish(off, 'work, not signed in');
+  },
+  // Dec 25, 2026 (his ask: "have the comments go as i enter them"): signed in, a comment is in the Ledger the moment he sends it.
+  async ledger() {
+    console.log('\n[5b. A comment goes into the Ledger as he enters it]');
+    const HEAD = ['Done', 'Bucket', 'Domain', 'Parent_Task', 'Step_Num', 'Step_Action', 'First_Physical_Step', 'Hands_On_Mins', 'Deadline', 'Comments'], C = HEAD.indexOf('Comments');
+    const sheet = () => ({ Ledger: [HEAD, ...Array.from({ length: 3 }, () => HEAD.map(() => '')), ...ROWS.map(r => HEAD.map(h => (h === 'Done' ? false : r[h] || '')))], Rules: [['a rule']] });
+    const link = { __nw_ledger_link: JSON.stringify(`https://docs.google.com/spreadsheets/d/${SHEET_ID}`) }, fake = makeGoogle({ sheet: sheet() });
+    const cell = (f = fake) => String((f.sheets.Ledger[4] || [])[C] || ''), was = cell();
+    const ctx = await open({}, { token: true, google: fake.handler, device: link, proxy: claude(() => ({ answer: 'Noted.', changes: [] })) }), { page } = ctx, l = line(page, 'After the bike class');
+    await btn(l, 'Comment').click();
+    await send(page, l, 'Pat wants it\nbefore six');
+    const at = /\n?Dec 24, 1:4\d PM: Pat wants it \/ before six$/;
+    ok(at.test(cell()) && cell().replace(at, '') === was, 'the comment is in the row at once, worded as the consolidator writes it, after what was there → ' + JSON.stringify(cell()));
+    ok(/Saved, and in the Ledger/.test(await page.locator('[data-nw-savedbar]').innerText()), 'and the bar says so');
+    let mine = (await talkDoc(page)).find(e => e.who === 'me');
+    ok(mine.led === 'app' && !/next check/.test(await l.innerText()), 'the message says it is there, so the next check does not add it again');
+    ok(JSON.stringify(await page.evaluate(() => nwDev.get('__nw_ledger_pending', []))) === '[]', 'nothing waits on this device');
+    await btn(l.locator('[data-nw-talk-msg="me"]'), 'Edit').click();
+    await l.locator('[data-nw-talk-edit] textarea').fill('Pat wants it before seven'); await btn(l.locator('[data-nw-talk-edit]'), 'Save').click(); await wait(page, 1500);
+    ok(/Dec 24, 1:4\d PM: Pat wants it before seven$/.test(cell()) && !/before six/.test(cell()), 'an edit changes that line → ' + JSON.stringify(cell()));
+    await btn(page.locator('[data-nw-savedbar]'), 'Undo').click(); await wait(page, 1500);
+    ok(/Pat wants it \/ before six$/.test(cell()) && !/before seven/.test(cell()), 'Undo puts the old words back in it');
+    await send(page, l, 'and a second one');
+    ok(/before six\nDec 24, 1:4\d PM: and a second one$/.test(cell()), 'the next comment goes under it');
+    await btn(page.locator('[data-nw-savedbar]'), 'Undo').click(); await wait(page, 1500);
+    ok(!/second one/.test(cell()) && /before six$/.test(cell()), 'taken back at once, and only that one');
+    const gone = (await talkDoc(page)).find(e => e.text === 'and a second one');
+    ok(gone.deleted === true && gone.led === 'app', 'the consolidator sees what became of it');
+    await finish(ctx, 'ledger');
+    // Not signed in: it goes with the next check, once, and the screen says so. Nothing is queued on the device (the consolidator writes it).
+    const quietly = makeGoogle({ sheet: sheet() }), off = await open({}, { google: quietly.handler, device: link, proxy: claude(() => ({ answer: 'Noted.', changes: [] })) });
+    const o = line(off.page, 'After the bike class'); await btn(o, 'Comment').click(); await send(off.page, o, 'Pat is away');
+    ok(!/Pat is away/.test(cell(quietly)) && /goes into the Ledger with the next check\. With Google signed in here it goes at once/.test(await o.innerText()), 'not signed in: it says that it goes with the next check');
+    mine = (await talkDoc(off.page)).find(e => e.who === 'me');
+    ok(mine.text === 'Pat is away' && !mine.led && await off.page.evaluate(() => nwDev.get('__nw_ledger_pending', []).length) === 0, 'saved, left to the consolidator, and queued nowhere else');
+    await finish(off, 'ledger, not signed in');
+    // Google refuses: the same.
+    const bad = makeGoogle({ sheet: sheet() }); bad.apiDisabled = 'sheets';
+    const no = await open({}, { token: true, google: bad.handler, device: link, proxy: claude(() => ({ answer: 'Noted.', changes: [] })) });
+    const b = line(no.page, 'After the bike class'); await btn(b, 'Comment').click(); await send(no.page, b, 'Pat is back');
+    ok((await talkDoc(no.page)).some(e => e.text === 'Pat is back' && !e.led) && /next check/.test(await b.innerText()), 'when Google refuses, it goes with the next check too');
+    await no.browser.close();
   },
   async quiet() {
     console.log('\n[6. Private words]');

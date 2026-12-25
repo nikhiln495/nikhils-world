@@ -60,6 +60,8 @@
 //     each day's brief kept; his comments read like his other words.
 // 40. dec24-drive-test.js — Dec 24 build, part 2 (NW Inbox): what lands in his Google Drive is read (scripts/drive-fake.js is the pretend Drive): changes only,
 //     whose words a file holds, private, work and union parts left where they are, WhatsApp exports, PDFs, pictures, Siri recaps and moving them.
+// 41. dec25-old-words-test.js — Dec 25 build (NW Inbox): words of weeks ago make no new task and close only what was there then; an alert is no worry of his, a
+//     formal line in his mail no fear; a rule keeps the day he gave it; questions to an assistant; reference numbers stay out of the brief.
 // 37. dec24-coverage-test.js — runs last: every key and field the browser tests saved (scripts/p1-check.js writes them down) is in the
 //     consolidator's list, and every field that is read reaches the text the model gets.
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
@@ -146,6 +148,7 @@ const steps = [
   ['Dec 24 build: Home, comments on a line of the brief with answers, earlier days', ['dec24-brief-talk-test.js']],
   ['Dec 24 build: his comments and changes go into the Ledger, each day\'s brief is kept (NW Inbox)', ['dec24-brief-script-test.js']],
   ['Dec 24 build: what lands in his Google Drive is read (NW Inbox)', ['dec24-drive-test.js']],
+  ['Dec 25 build: old words make no new task (NW Inbox)', ['dec25-old-words-test.js']],
 ];
 // After all the others: it looks at what the pages saved while they ran.
 const LAST = ['Dec 24 build: every key and field the app saves is in the consolidator\'s list', ['dec24-coverage-test.js']];

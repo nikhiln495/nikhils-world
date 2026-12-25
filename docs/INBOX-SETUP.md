@@ -1220,7 +1220,8 @@ any time, and to look at earlier days.
 
 - **A line says its step** (`s`), in the app and in the handoff Doc, and what the consolidator put on that task since yesterday (`up`).
 - **What he writes on a line** (`brief:talk:<month>`) goes into the Ledger row's `Comments` once, as `Dec 24, 9:40 PM: <his words>`. An edit in the app changes that
-  line, a delete takes it out, and a line he removed in the sheet is not put back. This happens right after his taps, at the start of every run.
+  line, a delete takes it out, and a line he removed in the sheet is not put back. Since Dec 25, 2026 the app writes it the moment he sends it, when Google is signed
+  in there; what it could not send (no sign-in, no internet) goes in right after his taps, at the start of every run.
 - **Changes he asked for in the app** and Claude listed there: other words for the step or its first step (the old words are kept in `Comments`), one more step
   of the task, a new task (with a row in the log, so `Correct_To` works on it). Done, a new time and dropping are taps, as before.
 - **His comments are read like his other words** (once quiet for 30 minutes), without a second update of the same task.
@@ -1303,3 +1304,43 @@ which other text files stay.
 2. Write the two State rows, with `moves` = `list`, and `CONSOLIDATE_DRIVE_SINCE` if it should start earlier than the first run.
 3. Run `checkDrive`, then `consolidateNow`. Read the Files tab and the Moves tab.
 4. When the list holds only recaps, set `moves` to `on`.
+
+## Dec 25, 2026: old words
+
+Older Brain Dump days, older mail and older app entries are read long after they were written. In one night 35 lines from weeks before had become open tasks,
+and an old mail had closed five steps of a task that was still going on. Now (`nwcOldWords_`, "Old words" in Consolidate.gs):
+
+| Words older than a week | What happens |
+|---|---|
+| what he did, felt, won, feared or predicted | filed, as before |
+| a task, an event, a reminder, a follow-up | only when it has a date that is still ahead |
+| "done" | closes a task that was there when he said it (the day its Trello card was made, the oldest date in its comments or its name, or its row in the log). Nothing tells how old the task is: it stays open |
+| "not done after all" | reopens only a step that was finished before he said it |
+| a rule for his AIs | goes into the rules Doc with the day he gave it, and never takes the place of a newer one |
+| a note from an old mail | stays in the log |
+
+What a person asked him by mail, and he did not answer, counts for three weeks. What he adds to an old entry in the app is new. A row that is left out keeps its
+plan and says `old words, so nothing new on his list`: `Correct_To` with `task` files it, and a pass through the old rows can find them by these words.
+
+Also since that day:
+
+- **"In March 2024 I started …"**: something that lies long before the words themselves marks nothing.
+- **A task about money, health, law or work with several steps** closes all of them at once only when his words name the task or say all of it.
+- **Automated mail** ("your account …") is never a worry, a prediction, a struggle or a mistake of his. In mail he sent himself, a line is a fear or an expectation
+  only with words for one ("I'm worried", "probably", "I think").
+- **"Make sure the list isn't too long"** is an instruction to an AI, not a prediction. In a chat with an assistant, a question about a line he quoted, "need you to …",
+  "gimme …" and what he only asks about ("let me know if I need to book the hall") are no tasks.
+- **An event or a reminder for a day that is over** ("today at 11", read two days later; "choir at seven" in a recap of yesterday) stays in the log. With another day
+  in its words (a weekday, a date, "next week") it goes on to the calendar rules.
+- **Siri recaps** give a task only for something that is still to be done ("needed", "plans to", "by Friday"), and close tasks, but add no finished thing that was no
+  task: a recap rarely says who did it.
+- **A file sent in a chat** ("Bill.pdf • 1 page") says nothing by itself; the words under it do. In messages he sent, as in his mail, a fear needs words for one.
+- **A recorded talk where nobody is told apart** ("Speaker unsure"): feelings, wins and fears stay in the log, because nobody knows whose they are (`Correct_To` with
+  `my words` files them). A plan stays a suggestion, in a long talk only with a time that comes later or a "remind me". What someone does right then ("I need to pee")
+  is never a task.
+- **A worry inside a longer line of an earlier day** goes into the app without a second line in the Brain Dump. `Correct_To` with `ignore` takes a worry out of the app
+  again, with the line that was written for it.
+- **Reference numbers** (an application, a claim, an order) are left out of the brief and the handoff Doc: "(number in the Ledger)".
+- Codes in the text of a mail (`&#39;`) are read as the signs they stand for.
+
+Install: replace Consolidate.gs (Drive.gs has to be in the project). `CONSOLIDATE_BD_WAIT_BEFORE` can be taken out again when it was set.

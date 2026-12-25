@@ -196,10 +196,10 @@ function nwdKind_(f) {
 }
 
 // ── What changed ──
-// CONSOLIDATE_DRIVE_POS: { since, day, drives: { id: [name, 'read' | 'work' | 'union'] }, at: { '': { next, ok, list, page, from }, <drive id>: … } }.
+// CONSOLIDATE_DRIVE_POS: { since, day, drives: { id: [name, 'read' | 'work' | 'union'] }, at: { '': { next, ok, list, page, from, to }, <drive id>: … } }.
 // '' is My Drive and what is shared with him, also single files out of a shared drive he isn't a member of; a shared drive he is in has a list of
 // its own. next: the place in Drive's list of changes, ok: when it was
-// read to its end, list: files are listed first (page: from this page on, from: what changed since then instead of since the start).
+// read to its end, list: files are listed first (page: from this page on, from: what changed since then instead of since the start, to: until when).
 function nwdListen_() {
   var D = NWC.drive, pos = nwcGetJson_('CONSOLIDATE_DRIVE_POS', null) || {}, today = nwcDay_(new Date()), first = !pos.since;
   if (D.listed) return;
@@ -233,10 +233,16 @@ function nwdFollow_(pos, drive) { // true when this list is read to its end
   // Where the changes start is asked before the first list is made, so nothing falls between the two.
   if (!s.next && room()) { s.next = nwdGet_('changes/startPageToken?fields=startPageToken' + (drive ? '&driveId=' + encodeURIComponent(drive) : '')).startPageToken; save(); }
   while (s.list && room()) {
-    var q = "trashed = false and mimeType != 'application/vnd.google-apps.folder' and ((modifiedTime > '" + (s.from || pos.since) + "' and modifiedTime < '" + new Date(Date.now() + 86400000).toISOString() + "') or createdTime > '" + (s.from || pos.since) + "')";
-    r = nwdGet_('files?q=' + encodeURIComponent(q) + '&orderBy=modifiedTime&pageSize=200' + (drive ? '&corpora=drive' : '') + of + (s.page ? '&pageToken=' + encodeURIComponent(s.page) : '') + '&fields=nextPageToken,files(' + NWD_META + ')');
+    // Drive takes a next page only with the very same question (Dec 25, 2026: the time in it was new each time, so the second page gave "Invalid Value").
+    if (!s.to) { s.to = new Date(Date.now() + 86400000).toISOString(); delete s.page; }
+    var q = "trashed = false and mimeType != 'application/vnd.google-apps.folder' and ((modifiedTime > '" + (s.from || pos.since) + "' and modifiedTime < '" + s.to + "') or createdTime > '" + (s.from || pos.since) + "')";
+    try { r = nwdGet_('files?q=' + encodeURIComponent(q) + '&orderBy=modifiedTime&pageSize=200' + (drive ? '&corpora=drive' : '') + of + (s.page ? '&pageToken=' + encodeURIComponent(s.page) : '') + '&fields=nextPageToken,files(' + NWD_META + ')'); }
+    catch (e) { // a page Drive no longer knows (they last some hours): the list is made again, and what is waiting or read already is not doubled
+      if (e.retry || e.code !== 400 || !s.page) throw e;
+      delete s.page; delete s.to; save(); return false;
+    }
     (r.files || []).forEach(function (f) { nwdArrived_(f.id, f); });
-    if (r.nextPageToken) s.page = r.nextPageToken; else { delete s.list; delete s.page; delete s.from; }
+    if (r.nextPageToken) s.page = r.nextPageToken; else { delete s.list; delete s.page; delete s.from; delete s.to; }
     save();
   }
   while (s.next && !s.list && room()) {
@@ -589,7 +595,7 @@ function nwdLabel_(t) {
     var iso = /^(\d{4})-(\d\d)-(\d\d)$/.exec(m[1]), day = iso ? m[1] : nwiHeadingDateKey_('Sun, ' + m[1].replace(/^[A-Z][a-z]{2,8},? (?=[A-Z])/, '').replace(/^([A-Z][a-z]{2})[a-z]*\.? (\d{1,2}),? (\d{4})$/, '$1 $2, $3')), h = Number(m[2]);
     if (day) { if (m[4]) h = h % 12 + (/p/i.test(m[4]) ? 12 : 0); at = Utilities.parseDate(day + ' ' + ('0' + h).slice(-2) + ':' + m[3] + ':00', nwiTz_(day), 'yyyy-MM-dd HH:mm:ss'); }
   } catch (e) { at = null; }
-  return { name: m[5].trim(), rest: String(m[6] || '').trim(), at: at };
+  return { name: m[5].trim().replace(/^(?:IST|AK[SD]?T|P[SD]?T|M[SD]T|C[SD]T|E[SD]?T|UTC|GMT) (?=\S)/, ''), rest: String(m[6] || '').trim(), at: at };
 }
 // Lines with who said each: { segs, turns: { name: how many }, mine, ai, others }. A line belongs to the last speaker named above it.
 function nwdVoices_(lines) {
@@ -806,6 +812,8 @@ function nwdMessages_(text) {
     out.push(cur);
   });
   return out.filter(function (c) {
+    // A file that was sent ("Bill.pdf • 1 page <attached: 0001-Bill.pdf>") says nothing by itself; what is written under it stays (Dec 25, 2026).
+    c.t = c.t.replace(/^[^\n]*<attached: [^>\n]*>[ \t]*\n?/, '');
     if (/^\s*\u200e/.test(c.t) || /^<(?:media|attached|image|video|audio)\b[^>]*>\s*$/i.test(c.t.trim())) return false;
     c.t = c.t.replace(/\s*\u200e?<This message was edited>\s*/g, ' ').replace(/[\u200e\u200f\u202a-\u202e]/g, '').replace(/[ \t]*\n[ \t]*/g, '\n').trim();
     return !!c.t && c.t !== 'null';

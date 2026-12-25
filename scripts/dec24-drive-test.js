@@ -62,6 +62,17 @@ test('without its set-up nothing is read; then the first run lists what changed 
   assert.deepEqual(G.calls.slice(at).filter(c => !/^get changes/.test(c)), [], 'an hour with nothing new asks for the changes and nothing else');
   assert.equal(calls(env).length, 1);
 });
+test('a first list of several pages while the clock runs, and one whose next page Drive has forgotten: nothing is missed or read twice (Dec 25, 2026)', () => {
+  const env = world(), G = env.gd; G.page = 2;
+  for (let i = 0; i < 7; i++) G.put({ id: 'p' + i, name: 'list ' + i + '.txt', mime: 'text/plain', text: 'I have to sort box number ' + i, modified: '2026-11-29T20:0' + i + ':00Z' });
+  let pages = 0;
+  G.busy = (c) => { env.advance(700); if (/files\?q=/.test(c.url) && !/root/.test(c.url) && ++pages === 3) G.forget = 1; return null; };
+  env.go(); next(env); next(env);
+  assert.deepEqual(files(env).filter(f => /^p\d$/.test(f.id)).map(f => f.id).sort(), ['p0', 'p1', 'p2', 'p3', 'p4', 'p5', 'p6']);
+  assert.equal(calls(env).filter(t => /box number 0/.test(t)).length, 1);
+  const said = JSON.stringify(env.sheets && env.props.NW_LOG_SHEET_ID && env.sheets[env.props.NW_LOG_SHEET_ID] ? env.sheets[env.props.NW_LOG_SHEET_ID].rows : []);
+  assert.ok(!/Invalid Value/.test(said), said.slice(-600));
+});
 test('a long list is read page by page, the place is saved after each, and a run that is cut short goes on where it was', () => {
   const env = world(), G = env.gd; G.page = 3;
   for (let i = 0; i < 9; i++) G.put({ id: 'p' + i, name: `note ${i}.txt`, mime: 'text/plain', text: `I have to water plant number ${i} and my fern too`, modified: Date.parse('2026-11-29T19:00:00Z') + i * 60000 });
@@ -485,12 +496,22 @@ test('a private or work message, and one with words he can\'t say, stay out of w
   assert.ok(/buy my tea/.test(t) && /buy sugar/.test(t) && !/attic|teachers|can't tell/.test(t), t); assert.ok(!/attic|can't tell/.test(JSON.stringify(env.gs[env.logId()].tabs)));
 });
 
+test('a file sent in a chat says nothing by itself, what is written under it does; what he tells someone is no fear of his; a time zone is no part of a name', () => {
+  const env = world(), G = env.gd;
+  G.put({ id: 'w1', name: 'WhatsApp Chat - Pat.txt', mime: 'text/plain', text: '[11/29/26, 9:00:00 AM] Pat: hi, the shed key?\n[11/29/26, 9:01:00 AM] Nikhil: \u200eMap.pdf • 1 page \u200e<attached: 0001-Map.pdf>\n[11/29/26, 9:02:00 AM] Nikhil: \u200ePlan.pdf • 2 pages <attached: 0002-Plan.pdf>\nthis is the garden plan\n[11/29/26, 9:03:00 AM] Nikhil: I will stop painting if the colour is wrong' });
+  env.say(/garden plan/, [item({ kind: 'prediction', quote: 'I will stop painting if the colour is wrong', prediction: 'I will stop painting if the colour is wrong', confidence: 0.9 })]);
+  env.go(); const t = content(env);
+  assert.ok(/this is the garden plan/.test(t) && !/Map\.pdf|Plan\.pdf|attached/.test(t), t);
+  assert.match(env.rows().find(r => r.Kind === 'prediction').Went_To, /what he wrote to someone, not a fear or an expectation/);
+  assert.equal(inCtx(env, "nwdLabel_('9:41 AM IST Nikhil: hello').name"), 'Nikhil'); assert.equal(inCtx(env, "nwdLabel_('Estelle: hello').name"), 'Estelle');
+});
+
 console.log('\n[Siri recaps]');
 const RECAP = 'Kitchen Jobs and a Boat Trip\n\nTalking about kitchen jobs; Pat plans a boat trip\n\nKitchen\n• Cleaned the oven this morning\n• Need to buy oven cleaner\n\nBoat\n• Pat needs to rent a boat';
 test('a recap is read as Siri\'s summary: tasks, everyday done marks from 70%, never a joy, a win or a prediction; a copy of it is not read again', () => {
-  const env = world(), G = env.gd;
+  const env = world({ rows: [{ Done: false, Bucket: '5. 🌱 PERSONAL / LIFE', Domain: 'Personal · Home', Parent_Task: 'Clean the oven', Step_Num: 'Step 1', Step_Action: 'Clean the oven', Comments: '' }] }), G = env.gd;
   G.put({ id: 'r1', name: RECAP + '.txt', mime: 'text/plain', text: RECAP });
-  env.say(/Kitchen Jobs/, [taskItem({ title: 'Buy oven cleaner', steps: [{ action: 'Buy it' }], quote: 'Need to buy oven cleaner' }), item({ kind: 'done', quote: 'Cleaned the oven this morning', what: 'Clean the oven', title: 'Clean the oven', match_tasks: [], said: 'plain', done_by: 'me', confidence: 0.72 }),
+  env.say(/Kitchen Jobs/, [taskItem({ title: 'Buy oven cleaner', steps: [{ action: 'Buy it' }], quote: 'Need to buy oven cleaner' }), item({ kind: 'done', quote: 'Cleaned the oven this morning', what: 'Clean the oven', title: 'Clean the oven', match_tasks: ['Clean the oven'], said: 'plain', done_by: 'me', confidence: 0.72 }),
     item({ kind: 'win', quote: 'Cleaned the oven this morning', what: 'oven' }), item({ kind: 'done', quote: 'Pat plans a boat trip', what: 'Plan a trip', title: 'Plan a trip', match_tasks: [], said: 'hint', done_by: 'me', confidence: 0.75 })]);
   env.go();
   const buy = env.ledgerObjs().find(r => r.Parent_Task === 'Buy oven cleaner'), oven = env.ledgerObjs().find(r => r.Step_Action === 'Clean the oven');
@@ -502,6 +523,18 @@ test('a recap is read as Siri\'s summary: tasks, everyday done marks from 70%, n
   assert.match(calls(env)[0], /a Siri recap: Siri's own short summary/);
   G.put({ id: 'r2', name: RECAP + '.txt', mime: 'text/plain', text: RECAP + '\n', parent: 'foRecaps' }); next(env);
   assert.equal(calls(env).length, 1); assert.match(file(env, 'r2').what, /the same one as a file that was read before/);
+});
+test('a recap adds no finished thing that was no task of his, no task for what was only going on, and nothing to schedule for a day that is over (Dec 25, 2026)', () => {
+  const env = world({ props: { CONSOLIDATE_CALENDAR: 'true' } }), G = env.gd, lines = ['Built shelves upstairs to make room', 'Making paper hats out of old maps', 'Leaving for the choir at seven', 'Walk with Pat on Friday at 5 PM', 'Glue needed for the hats'];
+  const text = 'Hats and Shelves\n\nHats, shelves, a choir\n\n• ' + lines.join('\n• '); G.put({ id: 'r1', name: text + '.txt', mime: 'text/plain', text, created: '2026-11-28T20:00:00Z', modified: '2026-11-28T20:00:00Z' });
+  env.props.CONSOLIDATE_DRIVE_SINCE = '2026-11-28T00:00:00.000Z';
+  env.say(/paper hats/, [item({ kind: 'done', quote: lines[0], what: 'Build shelves upstairs', title: 'Build shelves upstairs', match_tasks: [], said: 'plain', done_by: 'me', confidence: 0.9 }), taskItem({ title: 'Make paper hats', steps: [{ action: 'Make them' }], quote: lines[1] }),
+    item({ kind: 'event', quote: lines[2], title: 'Choir', when: 'seven', confidence: 0.95 }), item({ kind: 'event', quote: lines[3], title: 'Walk with Pat', when: 'Friday at 5 PM', confidence: 0.95 }), taskItem({ title: 'Buy glue', steps: [{ action: 'Buy glue' }], quote: lines[4] })]);
+  env.go();
+  const r = (i) => env.rows().find(x => x.Quote === lines[i]), names = env.ledgerObjs().map(x => x.Parent_Task);
+  assert.ok(names.includes('Buy glue') && !names.some(n => /shelves|hats/i.test(n)), names.join());
+  assert.match(r(0).Went_To, /does not say who did it/); assert.match(r(1).Went_To, /does not say that this is still to be done/); assert.match(r(2).Went_To, /it was for Nov 28, 2026, which is over/);
+  assert.equal(r(3).Status, 'check', 'another day is named, so it goes on to the calendar rules: ' + r(3).Went_To);
 });
 test('the whole recap can be in the file name only; his own note in brackets says when nothing in it is his; big things wait for his yes; "tomorrow" has no sure date', () => {
   const env = world({ props: { CONSOLIDATE_CALENDAR: 'true' } }), G = env.gd;

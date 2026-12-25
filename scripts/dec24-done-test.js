@@ -528,6 +528,15 @@ test('a rule he states plainly goes into the rules Doc with the date, the old li
   answer(env, [{ id: 'r1', at: '2026-11-29T22:40:00Z', item: line.id, answer: 'undo' }]); go(env);
   assert.ok(rules().includes('Nov 20, 2026: call the shed "the shed".') && !rules().some(x => /the studio/.test(x)));
 });
+test('a rule from an older line carries the day he gave it, and never takes the place of a newer one (Dec 25, 2026)', () => {
+  const env = withDoc({ props: { CONSOLIDATE_FROM: '2026-10-01' } }); env.setBd([{ h: TODAY }, { h: 'Sunday, Nov 15, 2026' }, 'from now on always call the shed the studio ' + AT, 'from now on never water the fern at noon ' + AT.replace('12:05', '12:20')]);
+  env.say(/[\s\S]/, (p) => [item({ kind: 'rule', confidence: 0.95, quote: 'from now on always call the shed the studio', what: 'always call the shed the studio', match_tasks: ['Nov 20, 2026: call the shed "the shed".'] }), item({ kind: 'rule', confidence: 0.95, quote: 'from now on never water the fern at noon', what: 'never water the fern at noon' })].filter(it => String(p).includes(it.quote)));
+  go(env); go(env);
+  const rules = env.rulesDoc.children.map(c => c.text);
+  assert.ok(rules.includes('Nov 15, 2026: never water the fern at noon'), rules.join(' | '));
+  assert.ok(rules.includes('Nov 20, 2026: call the shed "the shed".') && !rules.some(x => /the studio/.test(x)), rules.join(' | '));
+  assert.match(log(env, /shed the studio/).Went_To, /a newer rule says otherwise/);
+});
 test('a long rule is asked for in short words, and "make that a rule" is asked, not added', () => {
   const env = withDoc(); day(env); go(env);
   const before = env.rulesDoc.children.map(c => c.text).join('\n');

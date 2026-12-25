@@ -124,8 +124,11 @@ function installDrive(env, o = {}) {
       // Drive's own search in the words of a file (inside: the words in a picture or a PDF), for one moment of change.
       else if (/fullText contains/.test(s)) { const a = Date.parse(/modifiedTime > '([^']+)'/.exec(s)[1]), b = Date.parse(/modifiedTime < '([^']+)'/.exec(s)[1]), words = [...s.matchAll(/fullText contains '([^']*)'/g)].map(m => m[1].replace(/"/g, '')); list = all.filter(y => y.modified > a && y.modified < b && words.some(w => new RegExp('(^|\\W)' + w + '(\\W|$)', 'i').test(y.name + '\n' + (y.inside || '')))); }
       else { const a = Date.parse(/modifiedTime > '([^']+)'/.exec(s)[1]), b = Date.parse(/modifiedTime < '([^']+)'/.exec(s)[1]); if (!/createdTime > '/.test(s) || !/trashed = false/.test(s)) throw new Error('unknown list: ' + s); list = all.filter(y => y.mime !== FOLDER && ((y.modified > a && y.modified < b) || y.created > a)).sort((m, n) => m.modified - n.modified); }
-      const from = Number(q.get('pageToken') || 0), body = { files: list.slice(from, from + G.page).map(shown) };
-      if (from + G.page < list.length) body.nextPageToken = String(from + G.page);
+      // Like Drive: a next page only for the very same question, else "Invalid Value"; G.forget makes every page asked for so far unknown.
+      q.sort(); const asked = require('crypto').createHash('md5').update([...q].filter(([k]) => k !== 'pageToken' && k !== 'fields').join('&') + (G.forget || 0)).digest('hex').slice(0, 8), token = String(q.get('pageToken') || '0:' + asked).split(':');
+      if (token[1] !== asked) return { code: 400, body: { error: { message: 'Invalid Value' } } };
+      const from = Number(token[0]), body = { files: list.slice(from, from + G.page).map(shown) };
+      if (from + G.page < list.length) body.nextPageToken = (from + G.page) + ':' + asked;
       return { code: 200, body };
     }
     if (parts[0] !== 'files' || !x || x.trashed) return none;
