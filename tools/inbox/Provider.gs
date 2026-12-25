@@ -15,6 +15,8 @@
 //   - What other people told him about themselves or about each other is not his to pass on: a second look takes such lines out, and says how many.
 //   - What he says he can't talk about, private lines and work are never read. Words about dying or hurting himself go nowhere (Code.gs): the Doc
 //     says only the date and time, first, and asks him to add them if he wants them there.
+//   - What the rolling handoff says for the last session is read too (medicine, history, what was decided, what was open): only as how it was then. A line
+//     about now needs a note of this time.
 //   - A version he edited is never written over: the new one goes on top and his stays under it. The same at a new session.
 // Settings: the row "provider:set" of the State tab in the private log sheet, as JSON: { people: [{ name, find, handoff? }], since?, may?, doc?, model? }. find: a word
 // that is in the name of the calendar event and of the saved transcript; handoff: the id of the rolling handoff Doc; since: the start of the first period; may: things about other people he said can be in it, in words; model: a Gemini model for this text.
@@ -68,6 +70,7 @@ function nwpWords_(t, max) {
   return nwcClip_(w.text.replace(/\s*\n\s*/g, ' / ').trim(), max || 700);
 }
 function nwpStamp_(ms) { return nwiFmt_(new Date(ms), 'MMM d, h:mm a'); }
+function nwpWhen_(x) { return x.src !== 'his task list' ? nwpStamp_(x.at) : x.kind === 'finished' ? nwiFmt_(new Date(x.at), 'MMM d') : 'now'; }
 function nwpDays_(from, now) { // 'yyyy_MM_dd', the oldest first, 60 at most
   var out = [], day = new Date(from);
   for (var i = 0; i < 90 && nwcDay_(day) <= nwcDay_(now); i++, day = new Date(day.getTime() + 86400000)) out.push(nwcDay_(day).replace(/-/g, '_'));
@@ -167,8 +170,42 @@ function nwpLedger_(set, from, now, put) {
     }
   });
   NWP.open.sort(function (a, b) { return a.due < b.due ? -1 : 1; });
-  NWP.done.slice(-40).forEach(function (x) { put(nwcBdWhen_(x.day, '').getTime(), 'his task list', 'finished', false, true, x.t); });
+  NWP.done.slice(-40).forEach(function (x) { put(nwcBdWhen_(x.day, '').getTime(), 'his task list', 'finished', false, true, x.t); }); // noon: the day only, see nwpWhen_
   NWP.open.slice(0, 25).forEach(function (x) { put(now.getTime(), 'his task list', 'still open', false, false, x.t + (x.step && x.step !== x.t ? ': ' + x.step : '') + (x.due ? ' (due ' + x.due + (x.late ? ', late' : '') + ')' : '')); });
+}
+// Words for seeing no point in things, in a text that names them only: that item of a list, or the sentence and the rest of its line, stay out.
+var NWP_POINT_RE = /\bwhat['’‘]?s the point\b/i;
+function nwpNoPoint_(line) {
+  var stop = false;
+  return !NWP_POINT_RE.test(line) ? line : nwiSplitSaid_(line).map(function (s) {
+    if (stop || !NWP_POINT_RE.test(s)) return stop ? '' : s;
+    var items = s.split(/,\s*/); if (items.length > 2) return items.filter(function (x) { return !NWP_POINT_RE.test(x); }).join(', ');
+    stop = true; return '';
+  }).filter(Boolean).join(' ');
+}
+// The part of the rolling handoff for the last session: [{ kind: its heading, text }]. A draft for the next session that he put there is not that. A part
+// with words about dying or hurting himself stays out whole.
+function nwpGiven_(set, ses) {
+  var id = set.people[0].handoff, parts = [], out = [], on = false, body = null, H = DocumentApp.ParagraphHeading, T = DocumentApp.ElementType, day = nwcHandoffLabel_(nwcDay_(new Date(ses.last))).slice(5);
+  if (!id || ses.period === 'the last 7 days') return out;
+  try { body = DocumentApp.openById(id).getBody(); } catch (e) { NWC.notes.push('provider update: the handoff Doc could not be read'); return out; }
+  for (var i = 0, n = body.getNumChildren(); i < n; i++) {
+    var el = body.getChild(i), type = el.getType(), heading = type === T.PARAGRAPH ? el.asParagraph().getHeading() : H.NORMAL, text = type === T.PARAGRAPH || type === T.LIST_ITEM ? (type === T.LIST_ITEM ? el.asListItem() : el.asParagraph()).getText().trim() : '';
+    if (heading === H.HEADING1 && text) {
+      if (on) break;
+      var m = /^Session on (?:[A-Z][a-z]{2,8}, )?([A-Z][a-z]{2})[a-z]* (\d{1,2})\b/.exec(text); on = !!m && m[1] + ' ' + Number(m[2]) === day;
+      if (on) parts.push({ h: 'opening', lines: [] });
+    } else if (!on) continue;
+    else if (type === T.TABLE) for (var r = 0, t = el.asTable(); r < t.getNumRows(); r++) { var cells = []; for (var c = 0; c < t.getRow(r).getNumCells(); c++) cells.push(t.getRow(r).getCell(c).getText().trim()); parts[parts.length - 1].lines.push(cells.join(' | ')); }
+    else if (heading !== H.NORMAL && text) parts.push({ h: text, lines: [] });
+    else if (text) parts[parts.length - 1].lines.push(text);
+  }
+  parts.forEach(function (p) {
+    var care = p.lines.map(nwiCare_);
+    if (care.some(Boolean)) { if (care.indexOf('now') >= 0) NWP.careLast = true; return; }
+    nwcPieces_(p.lines.map(function (l) { return nwpWords_(nwpNoPoint_(l), 3000); }).filter(Boolean).join(' / '), 1200).forEach(function (x) { out.push({ kind: nwcClip_(p.h, 80), text: x }); });
+  });
+  return out;
 }
 function nwpNotes_(set, ses, now) {
   var from = ses.last, out = [], seen = {}, put = function (at, src, kind, hard, good, text) {
@@ -185,8 +222,9 @@ function nwpNotes_(set, ses, now) {
   if (ses.file) try {
     var said = nwdLines_(nwdText_(nwdExport_(ses.file, 'text/plain'))).map(function (l) { return l.t; }).join('\n');
     NWP.careLast = nwiCare_(said) === 'now';
-    nwcPieces_(nwpWords_(said, 1e6).slice(0, 30000), 1200).forEach(function (p) { out.push({ at: ses.last, src: 'the last session', kind: 'both speak', text: p }); });
+    nwcPieces_(nwpWords_(said, 1e6).slice(0, 30000), 1200).forEach(function (p) { out.push({ at: ses.last, src: 'the last session', was: true, kind: 'both speak', text: p }); });
   } catch (e) { NWC.notes.push('provider update: the last session\'s transcript could not be read'); }
+  nwpGiven_(set, ses).slice(0, 60).forEach(function (p) { out.push({ at: ses.last, src: 'the update for the last session', was: true, kind: p.kind, text: p.text }); });
   out.forEach(function (x, i) { x.n = i + 1; });
   return out;
 }
@@ -213,12 +251,13 @@ function nwpSystem_(set) {
   return [
     'You write a draft update for the people who treat Nikhil: ' + set.people.map(function (p) { return p.name; }).join(', ') + '. He reads it first and decides what they get. Write in the first person, as he would say it: plain, short sentences, no metaphors, no praise, no diagnosis, no advice.',
     'Give the whole picture. Never make a struggle sound smaller than his words, and never make a good stretch sound bigger. Good and hard things get the same care and the same space. A good last day does not cancel a bad one before it: say both, with the day and the time. Never write "but overall", "despite this", "just", "only a bit" or "minor" about something hard, and no strong word that is not his ("immense", "severe", "huge"). Name the concrete thing he names (what he can do now, what he still can\'t) and not a general word for it.',
-    'You get numbered notes. The time on a note is when he said or logged it, not always when it happened: then write "at 12:57 PM I said that …". Each line you write names the notes behind it in "notes". Use nothing that is not in them. Words between “ and ” are copied from a note exactly, and you use his own words often. Say when something is not known, or when nothing in the notes says that it changed.',
+    'You get numbered notes. The time on a note is when he said or logged it, not always when it happened: then write "at 12:57 PM I said that …". A clock time belongs only in "happened" and "body"; everywhere else the day is enough. Each line you write names the notes behind it in "notes". Use nothing that is not in them. Words between “ and ” are copied from a note exactly, and you use his own words often. Say when something is not known, or when nothing in the notes says that it changed.',
+    'Notes marked "the last session" and "the update for the last session" are from before: how it was then, which medicine and dose was planned and why, his history, what was decided, what was open. Use them for "before", for what was agreed, for the name, dose and plan of a medicine, and for what to watch and ask. Never write something from them as if it happened in this time or is so now.',
     'In recordings the speakers are not told apart (S1, S2, S?) and the words come from a machine. Use only what is clearly his: his own feelings, body, medicine, plans and actions. When it could be someone else\'s, leave it out. What other people told him about themselves or about each other stays out, also when he repeats it, and also as the reason for a feeling of his: then write only his feeling, without the person and the reason.',
     'now: how he is at the end of this time, 1 to 3 lines, with what is still hard in it. compare: 4 to 8 things that matter to them (mood, starting things, being with people, worry, body, sleep, plans, a person or a place), each with how it was at the last session ("before": from the notes marked "the last session" or the update for it, never from a later note) and what the later notes say now; write "nothing in my notes since" when that is so. happened: the main events, in order, with day and time.',
-    'easier: what got easier or better. harder: everything that is still hard, or got harder, also when it was only one line, also on a good day. A thought of giving up, of not wanting plans or of being a burden is always there, with its day and time. behind: what he says is behind the change, and separately what else changed in the same days (medicine, place, people, sleep), without choosing one. body: medicine with each dose he names, side effects, sleep, energy, pain, food: what he said and when, and what he did not write down (for example if he took a dose).',
-    'watch: what to wait and watch for, 3 to 7 lines: whether a change lasts, a drop he expects or had before, a medicine that is new (then also sleep and energy in both directions, less and more than usual), a thing that comes up soon. "look" is what one would see, and by when. When there is a list from the update for the last session, start from it and say what came of each; when there is none, say nothing about that. agreed: what was agreed in the last session and whether the notes show it was done. well: 3 to 10 things that went well, joys and wins in his words.',
-    'ask: questions and topics for each person by name, from what he asked himself, from what is not resolved, and from what they need to decide. Not a treatment idea of your own.',
+    'easier: what got easier or better. harder: everything that is still hard, or got harder, also when it was only one line, also on a good day. A thought of giving up, of not wanting plans or of being a burden is always there, with its day and time. behind: what he says is behind the change, and separately what else changed in the same days (medicine, place, people, sleep), without choosing one. body: each medicine by name, with the dose and the plan from the last session, what he said about it since and when, and what he did not write down (for example on which days he took it); then side effects, sleep, energy, pain, food.',
+    'watch: what to wait and watch for, 3 to 7 lines: whether a change lasts, a drop he expects or had before, a medicine that was started, raised or stopped, a thing that comes up soon. For a medicine, "look" goes in both directions: more tired, flat or low, and also much less sleep without being tired, racing thoughts, or spending and promising more than usual; when something in his history makes that matter, name it as he did, and when a good stretch began right after the change, say so without choosing a reason. "look" is what one would see, and by when. When there is a list from the update for the last session, start from it and say what came of each; when there is none, say nothing about that. agreed: what was agreed in the last session and whether the notes show it was done. well: 3 to 10 things that went well, joys and wins in his words.',
+    'ask: questions and topics for each person by name, 3 to 6 each: first what hit him hardest in this time, then what the last session or the update for it left open and the notes do not answer, then what worked and could be tried on the next stuck thing, and what they need to decide. Not a treatment idea of your own.',
     'way: the one open thing that takes the most room in his mind right now, only when the notes show it on two days or he says so himself: "t" names it in under 12 words, "step" is the smallest next step in under 14 words that starts with a verb, "worked" is what helped with something like it before, from the notes, or an empty text. Leave "way" out when nothing stands out, and never for something about his body, medicine or another person\'s private matter.',
     nwpMay_(set).trim(),
     'Nothing about his job or studies except that work was a strain. If the notes hint that there is something he does not want to talk about, do not mention it, and do not mention that you left it out.'
@@ -260,13 +299,13 @@ function nwpCheck_(out, notes, last) {
   var made = function (t, all) {
     return (String(t || '').match(/[“"]([^”"]{3,})[”"]/g) || []).some(function (q) { return !q.split(/…|\.\.\./).every(function (p) { p = nwcNorm_(p); return !p || all.indexOf(p) >= 0; }); });
   };
-  var ok = function (x, texts) {
+  var ok = function (x, texts, fresh) { // fresh: a line about this time names a note of this time, not only one from before it
     var ids = nwaArr_(x && x.notes).filter(function (n) { return by[n]; }), t = texts.map(function (k) { return String((x || {})[k] || ''); }).join('\n');
-    if (!x || !ids.length || !t.trim() || nwiCare_(t) || nwiCantSay_(t) || nwcWorkText_(t) || texts.some(function (k) { return made((x || {})[k], k === 'before' ? was : now); })) { if (x) dropped++; return false; }
+    if (!x || !ids.length || fresh && ids.every(function (n) { return by[n].was; }) || !t.trim() || nwiCare_(t) || nwiCantSay_(t) || nwcWorkText_(t) || texts.some(function (k) { return made((x || {})[k], k === 'before' ? was : now); })) { if (x) dropped++; return false; }
     ids.forEach(function (n) { used[n] = 1; });
     return true;
   }, d = {};
-  ['now', 'happened', 'easier', 'harder', 'behind', 'body', 'well'].forEach(function (k) { d[k] = nwaArr_(out[k]).filter(function (x) { return ok(x, ['t']); }); });
+  ['now', 'happened', 'easier', 'harder', 'behind', 'body', 'well'].forEach(function (k) { d[k] = nwaArr_(out[k]).filter(function (x) { return ok(x, ['t'], k !== 'body'); }); });
   d.compare = nwaArr_(out.compare).filter(function (x) { return ok(x, ['what', 'before', 'now']); });
   d.watch = nwaArr_(out.watch).filter(function (x) { return ok(x, ['t', 'look']); });
   d.agreed = nwaArr_(out.agreed).filter(function (x) { return ok(x, ['t']); });
@@ -276,18 +315,18 @@ function nwpCheck_(out, notes, last) {
   d.left = notes.filter(function (x) { return x.hard && !used[x.n]; });
   return d;
 }
-function nwpCounts_(from, now) { // predictions checked in this time, also older ones, and new ones without an outcome
-  var n = { "didn't": 0, partly: 0, 'came true': 0, open: 0 };
+function nwpCounts_(from, now) { // predictions checked in this time, also older ones, and new ones without an outcome; before: those checked in the 30 days before it
+  var n = { "didn't": 0, partly: 0, 'came true': 0, open: 0, before: { "didn't": 0, partly: 0, 'came true': 0 } };
   nwpDays_(from - NWP_LOOK_BACK, now).forEach(function (d) {
     var v = nwcFsGet_('practice:log:' + d), day = nwaDayOf_(d);
-    nwaLive_(v && v.entries).forEach(function (e) { if (e.practiceId !== 'prediction-log') return; if (e.result in n) { if (nwpChecked_(e, day) >= from) n[e.result]++; } else if (nwiEntryMs_(e, day) >= from) n.open++; });
+    nwaLive_(v && v.entries).forEach(function (e) { if (e.practiceId !== 'prediction-log') return; if (e.result in n.before) { (nwpChecked_(e, day) >= from ? n : n.before)[e.result]++; } else if (nwiEntryMs_(e, day) >= from) n.open++; });
   });
   return n;
 }
 // The Doc as parts: ['h1' | 'h2' | 'p' | 'li' | 'table', text or rows].
 function nwpText_(set, ses, d, first, now) {
   var main = set.people[0].name, day = function (ms) { return nwcHandoffLabel_(nwcDay_(new Date(ms))); }, P = [], h = function (t) { P.push(['h2', t]); }, li = function (list, f, kind) { list.forEach(function (x) { P.push([kind || 'li', f ? f(x) : x.t]); }); };
-  var next = ses.next, c = nwpCounts_(ses.last, now), checked = c["didn't"] + c.partly + c['came true'];
+  var next = ses.next, c = nwpCounts_(ses.last, now), checked = c["didn't"] + c.partly + c['came true'], b = c.before, earlier = b["didn't"] + b.partly + b['came true'];
   P.push(['h1', next && next.main ? 'Session on ' + day(next.at) : 'Since our session on ' + day(ses.last)]);
   P.push(['p', 'Draft, as of ' + day(now.getTime()) + ', ' + nwcHandoffClock_(nwiFmt_(now, 'HH:mm')) + '. Everything since ' + nwpStamp_(ses.last) + '.']);
   h('How I am now');
@@ -303,6 +342,7 @@ function nwpText_(set, ses, d, first, now) {
   if (d.watch.length) { h('What to wait and watch for'); li(d.watch, function (x) { return x.t + (/[.!?]$/.test(x.t) ? ' ' : '. ') + x.look; }); }
   h('Predictions');
   P.push(['p', checked ? 'Checked in this time: ' + checked + '. ' + (c["didn't"] === checked ? (checked === 1 ? 'It did not come true.' : 'None of them came true.') : c["didn't"] + ' did not come true, ' + c.partly + ' partly did, ' + c['came true'] + ' came true.') + (c.open ? ' ' + c.open + (c.open === 1 ? ' more has no outcome yet, so it counts neither way.' : ' more have no outcome yet, so they count neither way.') : '') : c.open ? c.open + ' new, none with an outcome yet.' : 'None in this time.']);
+  if (earlier) P.push(['p', 'In the 30 days before that I checked ' + earlier + ': ' + b["didn't"] + ' did not come true, ' + b.partly + ' partly did, ' + b['came true'] + ' came true.']);
   h('Tasks');
   if (d.agreed.length) li(d.agreed, function (x) { return 'From the last session: ' + x.t.replace(/[.\s]+$/, '') + ' (' + ({ done: 'done', open: 'not done yet' }[x.state] || 'I have no note about it') + ').'; });
   if (NWP.done.length) P.push(['li', 'Finished in this time: ' + NWP.done.length + '.']);
@@ -320,7 +360,7 @@ function nwpText_(set, ses, d, first, now) {
   var notes = [];
   if (NWP.work) notes.push('Work is left out (' + NWP.work + (NWP.work === 1 ? ' line' : ' lines') + ' of my notes).');
   if (d.others) notes.push(d.others + (d.others === 1 ? ' line about something private of someone else is' : ' lines about something private of other people are') + ' left out.');
-  if (d.dropped) notes.push(d.dropped + (d.dropped === 1 ? ' line was' : ' lines were') + ' left out because my notes do not have those words.');
+  if (d.dropped) notes.push(d.dropped + (d.dropped === 1 ? ' line was' : ' lines were') + ' left out because my notes of this time do not say so.');
   if (NWP.memosCut) notes.push('There were more recordings than fit, so the oldest ones of this time are not in it.');
   notes.push('Quotes from recordings come from automatic transcripts, so a word here and there may be off.');
   P.push(['p', notes.join(' ')]);
@@ -367,11 +407,11 @@ function nwpRun_() {
   if (!nwpDue_(set, ses, now)) return;
   if (NWC_DEADLINE && NWC_DEADLINE - Date.now() < NWP_NEED_MS) { NWC.notes.push('the provider update waits for the next run'); return; }
   var notes = nwpNotes_(set, ses, now);
-  if (!notes.some(function (x) { return x.src !== 'the last session'; })) return; // nothing new to write about
+  if (!notes.some(function (x) { return !x.was; })) return; // nothing new to write about
   // "Before" is how it was at the last session: its transcript, and the last version written for it (base). An earlier version of this same time is not that.
   var kept = {}; try { kept = JSON.parse(nwcStateRead_('provider:last').list.join(',') || '{}'); } catch (e) { kept = {}; }
   var base = kept.period === ses.period ? kept.base || null : kept.cur || null, before = base ? JSON.stringify(base) : '';
-  var lines = notes.map(function (x) { return '[' + x.n + '] ' + nwpStamp_(x.at) + ' · ' + x.src + ' · ' + x.kind + ' · ' + nwcContentSafe_(x.text); }), nonce = nwcHash_('provider|' + now.getTime() + '|' + Math.random(), 12);
+  var lines = notes.map(function (x) { return '[' + x.n + '] ' + nwpWhen_(x) + ' · ' + x.src + ' · ' + x.kind + ' · ' + nwcContentSafe_(x.text); }), nonce = nwcHash_('provider|' + now.getTime() + '|' + Math.random(), 12);
   var ask = ['Now: ' + nwiFmt_(now, 'EEEE, MMM d, yyyy, h:mm a') + '. The last session was on ' + nwpStamp_(ses.last) + '.' + (ses.next ? ' The next one is with ' + ses.next.name + ' on ' + nwpStamp_(ses.next.at) + '.' : ''),
     'What the update for the last session said, for "before" and for the things to watch (JSON; not a note, never quote it as today): ' + (before || 'there is none, so "before" comes from the notes of the last session'), 'The notes, the oldest first:', '<<<CONTENT ' + nonce].concat(lines, ['CONTENT ' + nonce + '>>>']).join('\n');
   var model = set.model, got = nwpAsk_(set, ask, nwpSystem_(set), NWP_SCHEMA, 24576, 0.2);

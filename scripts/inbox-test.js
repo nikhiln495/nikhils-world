@@ -103,7 +103,7 @@ function makeEnv(opts = {}) {
       // Text editing in place (appendText keeps what is there; used by Consolidate.gs to add " - DONE").
       editAsText: () => { const t = { getText: () => r.text, appendText: (x) => { r.text += x; return t; }, deleteText: (a, b) => { r.text = r.text.slice(0, a) + r.text.slice(b + 1); return t; }, setLinkUrl: () => t }; return t; },
       // List items (his rules Doc, Dec 24, 2026).
-      getType: () => (r.table ? 'TABLE' : r.list ? 'LIST_ITEM' : 'PARAGRAPH'), asTable: () => p, copy: () => paraObj(Object.assign({}, r)), asListItem: () => p, setListId: (o) => { r.list = o._r.list; return p; }, getNestingLevel: () => 0, setNestingLevel: () => p, getGlyphType: () => 'BULLET', setGlyphType: () => p,
+      getType: () => (r.table ? 'TABLE' : r.list ? 'LIST_ITEM' : 'PARAGRAPH'), asTable: () => p, getNumRows: () => r.table.length, getRow: (i) => ({ getNumCells: () => r.table[i].length, getCell: (j) => ({ getText: () => r.table[i][j] }) }), copy: () => paraObj(Object.assign({}, r)), asListItem: () => p, setListId: (o) => { r.list = o._r.list; return p; }, getNestingLevel: () => 0, setNestingLevel: () => p, getGlyphType: () => 'BULLET', setGlyphType: () => p,
     };
     return p;
   }
@@ -144,7 +144,7 @@ function makeEnv(opts = {}) {
     return d;
   };
   const DocumentApp = {
-    ParagraphHeading: { NORMAL: 'NORMAL', HEADING1: 'HEADING1', HEADING2: 'HEADING2' }, ElementType: { PARAGRAPH: 'PARAGRAPH', LIST_ITEM: 'LIST_ITEM', TABLE: 'TABLE' }, GlyphType: { BULLET: 'BULLET', NUMBER: 'NUMBER' },
+    ParagraphHeading: { NORMAL: 'NORMAL', HEADING1: 'HEADING1', HEADING2: 'HEADING2', HEADING3: 'HEADING3' }, ElementType: { PARAGRAPH: 'PARAGRAPH', LIST_ITEM: 'LIST_ITEM', TABLE: 'TABLE' }, GlyphType: { BULLET: 'BULLET', NUMBER: 'NUMBER' },
     openById: (id) => { if (!docs[id]) throw new Error('no doc ' + id); return docObj(docs[id]); },
     create: (name) => docObj(newDoc(name, [''])),
   };

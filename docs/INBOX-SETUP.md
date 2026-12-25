@@ -1371,16 +1371,18 @@ Also since that day:
 **The update for the people who treat him.** Once a day from 5 PM, and again in the six hours before a session, `Provider.gs` writes one private Doc, "NW Provider
 update (private draft)": how he is now, before and now, what happened, what got easier, what is still hard, what may be behind it, medicine and sleep as he said it,
 what to wait and watch for, predictions, tasks, what went well, and what to ask each person. It covers the time since the last session with the first person on the
-list (a session counts when its transcript was saved). It reads what he logged in the app, the memos' transcripts, his tasks and the last session's transcript.
+list (a session counts when its transcript was saved). It reads what he logged in the app, the memos' transcripts, his tasks, the last session's transcript and the part of
+the rolling handoff for that session (his medicines with dose and plan, his history, what was decided and what was open; only as how it was then).
 
 | What keeps it honest | How |
 |---|---|
 | nothing made up | every line has to name the notes it comes from, and words in quotes have to be in them; a line without that is left out and counted at the end |
+| nothing old as new | a line about how it is now needs a note of this time; what comes only from the last session can be in "before", the medicine plan, what to watch and what to ask |
 | nothing hard left out | each hard entry that the text did not use is listed under "More that was hard", with its time and his words |
-| numbers | predictions and tasks are counted by the script; a prediction counts when it was checked in this time, also an older one |
+| numbers | predictions and tasks are counted by the script; a prediction counts when it was checked in this time, also an older one; those of the 30 days before are counted apart |
 | what others told him about themselves or each other | stays out, also as the reason for a feeling of his; a second look at every line takes out what slipped through and says how many. What he said may be in it goes in `may` in the settings. In memos nobody is told apart, so only what is clearly his is used |
 | work, `private:` lines, what he can't talk about | never read into it; work is only counted |
-| words about dying or hurting himself | in no list, Doc or model. The draft starts with the date and time and asks him to add them if he wants. When they were said in the last session, it asks to come back to them, also on a better day |
+| words about dying or hurting himself | in no list, Doc or model. The draft starts with the date and time and asks him to add them if he wants. When they were said in the last session, it asks to come back to them, also on a better day. A part of the handoff with such words is not read |
 | his own changes | a version he edited, and the last version of an earlier session, stay in the Doc under "Kept: …" |
 
 Nobody else can open the draft and nothing is sent. In the two days before a session the brief has a line for it with "Open", "Put it in the handoff" (copies the newest
@@ -1391,13 +1393,13 @@ Settings: one row in the `State` tab of the log sheet. `Key` is `provider:set`, 
 
 ```json
 { "people": [{ "name": "Dr. A", "find": "word in the event and transcript names", "handoff": "id of the rolling handoff Doc" }, { "name": "Dr. B", "find": "…" }],
-  "since": "2026-12-23T17:00:00.000Z", "may": ["what he said may be in it about other people, in words"], "model": "a Gemini model for these texts, optional" }
+  "since": "2026-01-05T17:00:00.000Z", "may": ["what he said may be in it about other people, in words"], "model": "a Gemini model for these texts, optional" }
 ```
 
 `since` is the start of the first period. The script adds `doc`, `sig`, `kept`, `period` and `at`. Without the row nothing runs.
 
 ### Install steps (about 5 minutes; estimates, not measured)
 
-1. Replace Consolidate.gs and Drive.gs, then add the file `Provider` with `tools/inbox/Provider.gs`. Save.
+1. Replace Code.gs, Consolidate.gs and Drive.gs, then add the file `Provider` with `tools/inbox/Provider.gs`. Save.
 2. Put the row `provider:set` in the `State` tab.
 3. Pick `providerUpdateNow` and Run, once. It writes the first draft and prints its link.

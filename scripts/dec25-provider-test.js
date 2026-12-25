@@ -174,7 +174,7 @@ test('the draft has both directions, his words, counts made by the script, and e
   const t = env.text(), user = env.asked[0].user;
   assert.match(t, /^Session on Mon, Nov 30\nDraft, as of Sun, Nov 29/);
   for (const x of ['How I am now', 'What got easier', 'What is still hard, or got harder', 'What may be behind it', 'Medicine, body and sleep', 'What to wait and watch for', 'Predictions', 'Tasks', 'What went well', 'What I would like from the session', 'For Dr. Teal', 'More that was hard']) assert.ok(t.split('\n').includes(x), x + '\n' + t);
-  assert.ok(!/wonderful now|I sleep well/.test(t) && /2 lines were left out because my notes do not have those words/.test(t), t);
+  assert.ok(!/wonderful now|I sleep well/.test(t) && /2 lines were left out because my notes of this time do not say so/.test(t), t);
   assert.match(t, /Checked in this time: 1\. It did not come true\. 1 more has no outcome yet, so it counts neither way\./);
   assert.ok(/the bus will leave without me/.test(t.split('More that was hard')[1]), 'a fear the model did not use is listed');
   // what the model gets
@@ -225,6 +225,42 @@ test('a prediction from before this time that was checked in it counts and is a 
   const t = env.text(), user = env.asked[0].user;
   assert.match(t, /Checked in this time: 2\. None of them came true\. 1 more has no outcome yet/);
   assert.ok(/the lantern walk will be cancelled/.test(user) && /it was on, with music/.test(user) && !/the soup will burn|nobody will write back/.test(user), user);
+});
+test('the handoff\'s part for the last session is read as how it was then: medicine, history, what was open; a part with words about hurting himself is not', () => {
+  const answer = (note) => ({ ...ANSWER(note),
+    harder: [{ t: 'I could not write one letter.', notes: [note(/could not write one letter/)] }, { t: '“shops are still too loud”', notes: [note(/lighter in crowds/)] }],
+    body: [{ t: 'Fernol 5 mg since November 26. I have no note about taking it on November 28.', notes: [note(/Fernol 5 mg/)] }, { t: 'The new tablet gives me a stomach ache.', notes: [note(/stomach ache/)] }] });
+  const env = clinic({ memos: MEMOS, answer }); fill(env);
+  env.docs.HANDOFF = { id: 'HANDOFF', name: 'Rolling', children: [] }; const h = env.docs.HANDOFF;
+  const line = (text, heading, more) => h.children.push({ text, heading: heading || 'NORMAL', attrs: {}, doc: h, ...more });
+  line('Update', 'HEADING1'); line('Rolling, newest first');
+  line('Session on Mon, Nov 30', 'HEADING1'); line('a draft for the next session, put there early');
+  line('Session on November 26, 2026', 'HEADING1'); line('typed on the bus');
+  line('Dr. Teal', 'HEADING2'); line('Fernol 5 mg in the morning, for five days', '', { list: 'x' }); line('Hay fever as a child, every spring.', '', { list: 'x' });
+  line('Open things', 'HEADING3'); line('I could not write one letter.'); line('For next time. The window seat, the “what’s the point” days, and the ferry fear.');
+  line('Not covered: “what’s the point” days. Those are on the back of the map.');
+  line('The evening', 'HEADING2'); line('A grey lamp day.'); line('I want to die', '', { list: 'x' });
+  line('Then and now', 'HEADING2'); line('', '', { table: [['', 'Then', 'Now'], ['Lanterns', 'I lit them all', 'I leave them dark']] });
+  line('Session on November 12, 2026', 'HEADING1'); line('an older session');
+  env.go();
+  const user = env.asked[0].user, t = env.text(), was = user.split('\n').filter(l => / · the update for the last session · /.test(l)).join('\n');
+  assert.ok(/ · Dr\. Teal · Fernol 5 mg in the morning, for five days \/ Hay fever as a child/.test(was) && /Lanterns \| I lit them all \| I leave them dark/.test(was) && /opening · typed on the bus/.test(was), was || user.slice(0, 1500));
+  assert.ok(/For next time\. The window seat, and the ferry fear\./.test(was) && !/the point|back of the map/.test(user), was);
+  assert.ok(!/grey lamp|want to die|put there early|an older session/.test(user), 'the whole part with such words, the draft for the next session and older sessions stay out');
+  assert.match(t, /In our last session, on Thu, Nov 26, I said something that touched on not wanting to live/);
+  // A line about now needs a note of this time; a line about a medicine may come from the plan.
+  assert.ok(!/could not write one letter/.test(t) && /shops are still too loud/.test(t) && /Fernol 5 mg since November 26\./.test(t), t);
+  assert.ok(/are from before/.test(env.asked[0].system) && /much less sleep without being tired/.test(env.asked[0].system));
+});
+test('a finished task has its day and no clock time; predictions of the 30 days before are counted apart', () => {
+  const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env);
+  const led = env.ledger(), row = led[0].map(() => ''), put = (k, v) => { row[led[0].indexOf(k)] = v; };
+  put('Done', true); put('Parent_Task', 'Mend the lantern'); put('Step_Action', 'Mend the lantern'); put('Completed_At', '2026-11-28 16:20'); led.push(row);
+  const old = (id, result, day) => ({ id, at: `2026-11-${day}T18:00:00.000Z`, time: '09:00', practiceId: 'prediction-log', prediction: 'the fair will be rained off ' + id, before: 5, outcome: 'see', result, outcomeAt: `2026-11-${day}T23:00:00.000Z` });
+  env.fsPut('practice_log_2026_11_12', { date: '2026-11-12', entries: [old('a', "didn't", '12'), old('b', "didn't", '13'), old('c', 'partly', '14')] });
+  env.go();
+  assert.match(env.asked[0].user, /\] Nov 28 · his task list · finished · Mend the lantern/);
+  assert.match(env.text(), /Checked in this time: 1\. It did not come true\.[^\n]*\nIn the 30 days before that I checked 4: 3 did not come true, 1 partly did, 0 came true\./); // three here and one in the shared mock
 });
 test('it is written once a day, again in the hours before a session, and again when he asks', () => {
   const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env);
