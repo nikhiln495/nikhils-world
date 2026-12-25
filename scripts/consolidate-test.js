@@ -1068,6 +1068,18 @@ t('L1b. three corrections make a rule only when they are about three different m
   eq(run('Robin <robin@alaska.edu>', three), [], 'neither is a colleague');
 });
 
+t('L1c. many corrections of one mail are three examples for the model, not all of them (Dec 25, 2026)', () => {
+  const env = cEnv().setup(); env.bucketList = [SPARK, INBOX_BUCKET, DROPPED_BUCKET];
+  const words = ['call the roofer', 'pack the lamp', 'bring the ladder', 'wash the rug', 'order the nails'];
+  env.addMail({ id: 'm1', from: 'Dealer <dealer@junk.example>', subject: 'List', body: words.map(w => 'Please ' + w + '.').join(' '), internalDate: Date.parse(NOW) - 60000 });
+  env.say(/roofer/, words.map(w => taskItem({ title: w, steps: [{ action: w }], quote: w })));
+  env.go(); const lg = env.gs[env.logId()].tabs.Log, ci = LOG_HEAD.indexOf('Correct_To'); lg.slice(1).forEach(r => { r[ci] = 'ignore'; }); env.go();
+  ok(JSON.parse(env.run('(function () { return JSON.stringify(nwcCorrections_()); })')).length === 5, 'all five are kept');
+  env.addMail({ id: 'm2', from: 'Pat <pat@friend.example>', subject: 'x', body: 'Could you water the plants?', internalDate: Date.parse(NOW) - 20000 }); env.go();
+  const corr = JSON.parse(/Corrections \(his last corrections[^\n]*?\): (\[.*\])/.exec(env.gemCalls.pop().body.contents[0].parts[0].text)[1]);
+  eq(corr.map(c => c.quote), words.slice(2), 'the last three go into the prompt'); ok(corr.every(c => !('src' in c)), 'without what is only for the script');
+});
+
 t('L2. a correction on a check row files it as corrected; one on a voice-style app item marks it through the same writer', () => {
   const env = cEnv().setup();
   env.addMail({ id: 'cc1', body: 'Maybe look at the gutters before winter.' });

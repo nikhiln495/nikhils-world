@@ -950,7 +950,10 @@ function nwcPrompt_(u) {
   var steps = nwcNear_(L, u.text, 25).map(function (x) { return [x.t.task, x.t.rows.slice(0, 10).map(function (r) { return nwcClip_(r.Step_Action, 120); })]; });
   var lately = nwcDoneLately_(L, 14, 80).map(function (d) { return [d.task, d.at]; });
   var st = nwcLedgerStyle_(L);
-  var corr = nwcCorrections_().slice(-50).map(function (c) { var o = {}; Object.keys(c).forEach(function (k) { if (k !== 'src') o[k] = c[k]; }); return o; });
+  // Three that are alike at most (same day, source, sender, folder and correction), the last ones: 38 lines of one draft he took back were 38 of the 50 examples
+  // the model got, as if all such words were wrong (Dec 25, 2026).
+  var alike = {}, corr = nwcCorrections_().slice(-50).reverse().filter(function (c) { var k = [c.at, c.to, c.source, c.from, c.folder].join('|'); return (alike[k] = (alike[k] || 0) + 1) <= 3; }).reverse()
+    .map(function (c) { var o = {}; Object.keys(c).forEach(function (k) { if (k !== 'src') o[k] = c[k]; }); return o; });
   var hints = NWC.rules.filter(function (r) { return r.type === 'hint'; }).map(function (r) { return r.text; });
   // Dec 25, 2026: what is the same for every text of a run stands first and in the same words, then what belongs to this text. Google charges a tenth for the start
   // of a message it has just seen (implicit caching), and that start is more than half of each one. Nothing was taken out.
