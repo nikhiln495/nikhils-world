@@ -270,6 +270,10 @@ Practice log entries may also carry (all optional, copied as given):
   "Something else I did"), in the order shown. The note there is `myNote`; `note` reads `Did: …. Tried: ….`. The entry's day and
   time are the "When were you up?" he picked (so a wake-up can be logged later, on another day); when that is before the screen
   opened, `wake.startedAt`, `wake.minutesBetween` and `minutesEyesToUp` are left out (not measured). Editable in History.
+  **Days without a wake-up** (Dec 25, 2026; on Home, under Wake up): tapping a day opens "What did you do?" for that day, with only the clock time he got
+  up and, if he wants, the time his eyes opened. The entry has the same shape, saved under that day; `eyesOpen` is `{ kind: "time", at }` there. Until it
+  is logged it is a draft of its own, `waking:<YYYY-MM-DD>` in `practice:drafts`. A day counts as having a wake-up when it has a `waking-ladder` entry
+  that is not "Going back to sleep" and comes from the waking flow or has level 4; read when he opens the list, never before.
   **Since Dec 11, 2026** every "I'm up and moving" (any step screen too) opens "What did you do?", and `wakeDone` lists every
   step of that morning's routine, each with a status: `how: did | tried | none | unmarked` (`none` is Not done; `unmarked` is a
   step he did not mark, saved so History shows what was and was not done). Steps tapped Done in the flow are `did`; steps he
@@ -503,10 +507,21 @@ paragraphs after the new last one are deleted (one `deleteContentRange` over exa
 range starts at the newline before the first one so the Doc's last paragraph stays whole). `docEdit.removed` is how many were removed
 (the edit's line in the app says so). Undo is the next edit, which adds the lines back after the last one, so the Doc reads as before.
 A capture edited to no text at all is `not-changed`. Nothing else in the Doc is touched. **Deleting a whole capture** does not remove its
-Doc line (`NW_DOC_LINE_STAYS`). A paste is not changed in either Doc. Mark DONE appends
+Doc line (`NW_DOC_LINE_STAYS`). Mark DONE appends
 ` - DONE` to that line of the text (tasks, worries and their tagged lines in a cascade). In the Doc, a line whose text ends in
 ` - DONE` gets its stamp before the DONE (`task: buy oat milk (from Nikhil's World, 1:18 PM) - DONE`), so DONE is the
 last thing on the line, as he types it and as the NW Inbox Consolidator writes it.
+
+**An edit of a paste** (Dec 25, 2026; his Dec 23 feedback; until then a paste was left alone in both Docs). `docEdit` is `{ at, dev, paste: true, status,
+why?, half?, doneAt? }`, without `from` and `to`: what the Docs hold is the capture's finished `delivery` (`sig`, `paras`, `paste`), or, for a paste from
+before the receipts, its words before the first edit after `sentAt`. The full text in the Pastes doc is changed first, then its line in the Brain Dump
+(new counts, the same link); then `delivery` holds the new version of both. Each is found by its marker (`nw-app-paste:<id>`, `nw-app:<id>`). Without
+one, the full text is found by its lines, all of them, one after the other, right under a heading of the app, and the line by its words without the time;
+both then get their marker. A time stamp stays as it is written unless the entry's time was changed. If the Pastes doc no longer has those exact words,
+neither Doc is touched. If only the line was changed by hand, the full text changes and `half` says why the line did not. Edited down to a short text,
+the line becomes the text itself, without a link, and the block in the Pastes doc has the same words. **A short capture that an edit makes long** keeps
+all its words in its own Brain Dump paragraph; it does not become a paste. An edit refused before only for being a paste is sent the next time this app
+sends (`nwCapPasteRefused`).
 
 ### Done marks: how a line is read (Dec 12, 2026)
 

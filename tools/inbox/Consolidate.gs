@@ -1268,6 +1268,9 @@ function nwcLongAgo_(quote, when) {
 // "Make sure the list isn't too long again" tells an AI what to do. It is no fear and no expectation (Dec 25, 2026: one was filed as a prediction).
 var NWC_ORDER_FIRST = /^\W*(?:(?:and|also|but|so|then|ok|okay|pls|please|just)\b[,\s]*)*(?:make sure|be sure|ensure|don['’]?t forget|remember to|remind|add|update|log|put|give|tell|check|fix|change|keep|send|write|look (?:up|into|at)|find|figure out|can you|could you|let me know|try to)\b/i;
 var NWC_EXPECTS = /\b(?:will|won['’]?t|gonna|going to|would|might|may|probably|likely|maybe|think|feels?|worr\w*|afraid|scared|anxious|nervous|fear\w*|expect\w*|hope|bet|guess|doubt|always|never|inevitabl\w*|what if)\b|['’]ll\b/i;
+// "Scared about Monday" is a worry. A prediction says what he thinks will happen (Dec 25, 2026: the same line had become both).
+var NWC_WORRY_WORD = /\b(?:worr(?:y|ied|ies|ying)|scared|anxious|nervous|afraid)\b/i;
+var NWC_SAYS_WHAT = /\b(?:will|won['’]?t|gonna|going to|would(?:n['’]?t)?|might|may|could|probably|likely|maybe|expect\w*|predict\w*|bet|guess|hop(?:e|ing)|always|never|what if|(?:worried|scared|anxious|nervous|afraid|worry) (?:that|i|i['’]m|it|he|she|they|we|you|of)|think (?:i|it|he|she|they|we|that|this|the|there)|about [^.,;!?]*[a-z]{2,}ing)\b|['’]ll\b|\d ?%/i;
 // Recorded talk where nobody is told apart (Dec 25, 2026: an evening among friends gave him "Go pee" and "Drink water" as tasks, and their jokes and hunger as
 // wins, fears and predictions of his). Feelings of an unknown voice stay in the log. A plan that can be his stays a suggestion, as before; in a long talk
 // (more than six such sentences) only one with a time that comes later, or a "remind me". What somebody does right then is never a task.
@@ -1331,6 +1334,8 @@ function nwcDecide_(u, it, mode) {
       return { status: 'ignored', went: 'automated mail: kept in this log only' };
     if (u.own && /^(prediction|worry)$/.test(kind) && NWC_ORDER_FIRST.test(it.quote) && !NWC_EXPECTS.test(it.quote))
       return { status: 'ignored', went: 'an instruction, not a fear or an expectation' };
+    if (u.own && kind === 'prediction' && NWC_WORRY_WORD.test(it.quote) && !NWC_SAYS_WHAT.test(it.quote))
+      return { status: 'ignored', went: 'a worry, with no word of what will happen' };
     if (u.own && (u.srcKey === 'email' || u.srcKey === 'drive' && u.pasted) && /^(prediction|worry)$/.test(kind) && !NWC_FEARS_IT.test(it.quote))
       return { status: 'ignored', went: 'what he wrote to someone, not a fear or an expectation' };
     // Later on Dec 24, 2026: an advert is no task or event of his, and an advert with his name in it is not what came of a prediction. Automated
@@ -1397,7 +1402,7 @@ function nwcDecide_(u, it, mode) {
   if (kind === 'worry') return nwcWorry_(u, it, live, mode);
   var res;
   if (kind === 'task') res = nwcTask_(u, it, live);
-  else if (kind === 'task_update') res = nwcTaskUpdate_(u, it, live);
+  else if (kind === 'task_update') res = nwcTaskUpdate_(u, it, live, mode);
   else if (kind === 'done') {
     res = nwcDone_(u, it, live, mode);
     // A Siri recap that does not say plainly that he finished something is no question for him: it stays in this log.
@@ -2562,6 +2567,8 @@ function nwcSuggestedTask_(u, it) {
   // When a quoted request also describes somebody else's work, use his own
   // commitment. Never turn a made-up model title or step into a Ledger action.
   var mine = /(?:^|[\s,;])I(?:['’]ll| (?:need to|have to|must|should|will|plan to|am going to))\s+(.+)/i.exec(q);
+  // Dec 25, 2026: "I will be sending three sheets to you", said by somebody else, is what they will do. It became a task of his, "Be sending three sheets to you".
+  if (mine && (u.speaker || u.speakerUncertain) && /\b(?:with|to|for) (?:you|u)\b/i.test(mine[1])) return null;
   var action = (mine ? mine[1] : q).replace(/^(?:task:\s*|(?:hey |hi )?Nikhil(?: [\p{L}\p{M}.'’-]+){0,3},\s*|Nikhil\s+|(?:could|would|can|will) you |please |remember to )+/iu, '');
   action = action.split(/[\n\r\v;]|[.!?](?:\s|$)|\s+(?:because|so that|but|and I)\s+/i)[0].trim();
   if (/^(?:not|never|don['’]t|do not|cannot|can['’]t)\b/i.test(action)) return null;
@@ -2702,7 +2709,7 @@ function nwcAiValue_(L, ai) {
 function nwcLastStepNum_(t) { return t.all.reduce(function (n, r) { var k = parseInt(String(r.Step_Num || '').replace(/\D+/g, ''), 10); return isFinite(k) && k > n ? k : n; }, 0); }
 
 // ── task_update ──
-function nwcTaskUpdate_(u, it, live) {
+function nwcTaskUpdate_(u, it, live, mode) {
   var L = nwcLedgerNow_(), kd = nwcKeyed_(L, it, 'task_update'); // Dec 13 (Codex's second review): the saved key first
   if (kd && kd.res) return kd.res;
   if (it.reopen && !kd) { var opened = nwcReopen_(u, it, live); if (opened) return opened; }
@@ -2714,6 +2721,11 @@ function nwcTaskUpdate_(u, it, live) {
   var t = cands[0];
   if (nwcHasMark_(t, it.quote)) return { status: 'ignored', went: 'already filed', note: 'this update is already on "' + t.task + '"' };
   if (!kr && !nwcTied_(t.task, u.text) && !nwcReplyTied_(t, it)) return { status: 'check', went: '', note: 'the source does not name "' + t.task + '"' };
+  // Dec 25, 2026: words from before the task was there are not about it (a mail from six weeks before had become an update on a meeting of this month).
+  if (!kr && mode !== 'corrected') {
+    var born = nwcTaskBorn_(L, t);
+    if (born ? born > nwcDay_(u.when) : nwcOldWords_(u)) return { status: 'ignored', went: 'that task may be newer than these words', note: '"' + t.task + '"' + (born ? ', there since ' + born : '') + '; words from ' + nwcHandoffDate_(u.when) };
+  }
   if (NWC.formulaCols.Comments) return { status: 'check', went: '', note: 'the Comments column holds formulas, so nothing was written' };
   var pick = nwcPickRow_(L, t, it, 'task_update');
   if (pick.res) return pick.res;
@@ -2998,6 +3010,7 @@ function nwcFreeName_(L, name, at) { // a task name no row has: the name, with t
   var day = nwcDay_(at), withDay = name + ', ' + nwcHandoffLabel_(day);
   return taken(withDay) ? withDay + ', ' + nwcHandoffClock_(nwiFmt_(at, 'HH:mm')) : withDay;
 }
+var NWC_NAMES_NOTHING = /\b(?:i|i['’]?m|we|my|me|it|its|that|this|these|those|them|the|a|an|of|on|in|to|for|with|and|or|do|did|done|doing|does|finish(?:ed|ing)?|complete[d]?|completing|get|got|getting|everything|anything|something|all|most|stuff|things?|tasks?|work|items?|what|whatever|rest|left|possible|can|could|able|now|today|tonight|yesterday|so|far|just|some|more|lots?|much|today['’]?s)\b/g;
 function nwcDoneNew_(L, u, it, live, o) {
   var check = function (note, more) { return Object.assign({ status: 'check', went: '', note: note }, more || {}); }, same = it.same || {};
   var line = o.lines[0], what = nwcDoneName_(it.what || (line && nwcLineTitle_(line.text)) || it.title || it.summary), job = nwcDoneName_(it.title || what);
@@ -3016,6 +3029,8 @@ function nwcDoneNew_(L, u, it, live, o) {
   if (!o.asked && !proof && !nwcSaysThis_(it.replyWords || it.quote, [what, job], it.replyTo)) return check('his words do not say that this is finished, and no task matches it');
   if (!it.done_by && nwcOthersDoing_(it.quote)) it.done_by = 'other';
   if (it.done_by === 'other' || it.done_by === 'ai') return { status: 'ignored', went: it.done_by === 'ai' ? 'an AI did it' : 'someone else did it', note: 'it was no task of his, so no done row is added' };
+  // Dec 25, 2026: "finished with all the stuff for today" names nothing that was finished.
+  if (!o.corrected && what && !nwcNorm_(what).replace(NWC_NAMES_NOTHING, ' ').trim()) return { status: 'ignored', went: 'kept in this log only', note: 'the words do not say what was finished' };
   if ((u.srcKey === 'drive' && !u.hisDone) || !what || nwcNorm_(what).length < 3) return check('no open Ledger task matches this finished item' + (line ? '; the task line was left as it is' : ''));
   if (+u.when - +o.when.at > NWC_DONE_DAYS * 86400000) return { status: 'ignored', went: 'done long before he said it', note: 'finished ' + o.when.stamp + '; no open task matches, so nothing is added' };
   if (!o.corrected && nwcUndoneBefore_(it, [], what)) return { status: 'ignored', went: 'left out', note: 'he took this off the list after the same words' };
@@ -3993,6 +4008,10 @@ function nwcSettleOne_(v, it, id, mode) {
 var NWC_CHAT_LEAD = /^(?:(?:thanks|thank you|ty|thx|kk|cool|great|perfect|sure|nope|yep|yup|lol|haha|so|ok|okay|and|also|but|now|then|yes|yeah|no|hey|hi|please|pls|well|hmm|actually|maybe|claude|tomo|gemini|chatgpt|gpt|duet)\b[\s,:;.!?-]*)+/i;
 var NWC_CHAT_QUESTION = /^(?:can|could|would|will|do|does|did|is|are|am|was|were|should|shall|may|might|have|has|had|what|whats|what['’]s|why|how|hows|how['’]s|when|where|who|whos|who['’]s|which|whose)\b/i;
 var NWC_CHAT_ORDER = /^(?:you|(?:i |we )?(?:just )?(?:need|want) (?:you|u) to|(?:just )?(?:gimme|give me)|decide (?:what|whether|which|if|how|for me)|find|look|check|read|see|tell|show|give|make|draft|write|build|create|add|update|fix|explain|help|figure|search|compare|list|summari[sz]e|research|use|try|let['’]?s|let me know|lmk|review|rewrite|edit|change|redo|continue|go ahead|keep going|think|recommend|suggest|pull up|dig|walk me|do (?:it|that|this)|factor|remember|run)\b|\b(?:lmk|let me know)\b/i;
+// Dec 25, 2026: also "open each file in turn", "cut it in two if you like", "save this conversation": what the assistant is told to do with what is in front
+// of it. A sentence about himself ("I need to send it") stays his.
+var NWC_CHAT_TOLD = /^[a-z]+ (?:it|them)\b|^[a-z]+ (?:this|that|these|those)(?=\s*(?:[.,!:;]|$)|\s+(?:up|down|out|again|too|also|please|pls|for|in|into|with|and|as|to me)\b)|\b(?:if|as|when|where|whatever|unless) (?:you|u)\b|\b(?:our|this|the|that|whole|entire) (?:chat|conversation|thread)\b|^open (?:each|every|all|the|those|these)\b[^.]*\b(?:docs?|files?|sheets?|links?|folders?|dumps?|pages?|pdfs?|tabs?)\b/i;
+var NWC_CHAT_HIMSELF = /\b(?:i|we)(?:['’](?:ll|m|ve|d|re))?\b/i;
 function nwcAskedThere_(quote) {
   var parts = String(quote || '').replace(/([.!?…])(?=\s|$)/g, '$1\n').split(/\n+/).map(function (x) { return x.trim(); }).filter(Boolean);
   return parts.length > 0 && parts.every(function (part) {
@@ -4000,7 +4019,7 @@ function nwcAskedThere_(quote) {
     if (!s) return true;
     if (/\b(?:put|add|log|note|record|save|file)\b[^.?!]{0,80}\b(?:ledger|lists?|spark|tasks?|to-?do|calendar|brain dump|nikhil['’]s world)\b|\bremind me\b(?! (?:again )?(?:what|which|who|how|why|when|where)\b)|\b(?:claude|gemini|chatgpt|tomo|duet|codex|copilot)\b/i.test(s)) return false;
     if (/^remind me (?:again )?(?:what|which|who|how|why|when|where)\b/i.test(s) || /\b(?:please|pls|plz|thank you|for me)\b/i.test(s) && !/\b(?:i|we)(?:['’](?:ll|m|ve|d))? /i.test(s.replace(/\bfor me\b.*$/i, ''))) return true;
-    return nwcIsAsking_(s) || NWC_CHAT_ORDER.test(s) || parts.length > 1 && /^\W*(?:it['’]?s |that['’]?s )?(?:pretty |very |really |super |kinda )?(?:important|urgent|curious|weird|confusing|no rush|asap)\W*$/i.test(s);
+    return nwcIsAsking_(s) || NWC_CHAT_ORDER.test(s) || NWC_CHAT_TOLD.test(s) && !NWC_CHAT_HIMSELF.test(s) || parts.length > 1 && /^\W*(?:it['’]?s |that['’]?s )?(?:pretty |very |really |super |kinda )?(?:important|urgent|curious|weird|confusing|no rush|asap)\W*$/i.test(s);
   });
 }
 function nwcIsAsking_(s) { return NWC_CHAT_QUESTION.test(s) || /\?\s*$/.test(s); }
@@ -6883,6 +6902,8 @@ function nwcRule_(u, it, live, mode) {
   if (nwcPrivateLine_(said) || nwcWorkText_(said) && /\bteachers?\b|\bstudents?\b/i.test(said)) return check('a rule with private or work words is his to add');
   if (nwcRulesNow_().some(function (l) { return nwcSameSaying_(l.replace(/^[A-Z][a-z]{2} \d{1,2}, \d{4}:\s*/, ''), said); })) return { status: 'ignored', went: 'already a rule', note: 'the rules Doc says this' };
   var plain = mode === 'corrected' || (!points && !long && it.confidence >= 0.9 && NWC_RULE_WORDS.test(it.quote) && !NWC_RULE_SELF.test(it.quote) && !/\?/.test(it.quote));
+  // Dec 25, 2026: nobody is asked about a possible rule in words older than a week. A plain one from then still counts, with its day.
+  if (!plain && nwcOldWords_(u)) return { status: 'ignored', went: NWC_OLD_WENT, note: 'perhaps a rule, from ' + nwcHandoffDate_(u.when) + '; Correct_To "rule" adds it' };
   if (!plain) return it.confidence >= 0.7 ? check('New rule? "' + said + '"', { ask: said, askKind: 'rule' }) : check('this may be a rule for his AIs; nothing added');
   if (!live) return { status: 'dry-run', went: 'would add this rule to the rules Doc: ' + said };
   var old = '', want = it.match_tasks[0] || '';
@@ -8388,8 +8409,9 @@ function nwcRun_(fromTrigger, maxMs) {
   if (!lock.tryLock(10000)) { if (fromTrigger) { try { PropertiesService.getScriptProperties().setProperty(NWI_CONS_WAITS, String(Date.now())); } catch (e) { /* the next hourly run comes by itself */ } } return; }
   var t0 = Date.now(), note = '', counted = 0, times = {};
   NWC = nwcFresh_(); NWC.timing = t0; NWC_STEP_DEADLINE = 0;
-  // The day's seconds are saved as the run goes on, not only at its end: a run Google stops at 6 minutes still counts (Dec 24, 2026).
-  var count = function () { var s = (Date.now() - t0) / 1000; nwcAddUsed_(s - counted); counted = s; };
+  // The day's seconds are saved as the run goes on, not only at its end: a run Google stops at 6 minutes still counts (Dec 24, 2026). A run by hand
+  // does not count (Dec 25, 2026): Google's 90 minutes a day are for runs a timer starts, and three runs by hand had left the later hours too little.
+  var count = function () { var s = (Date.now() - t0) / 1000; if (fromTrigger) nwcAddUsed_(s - counted); counted = s; };
   var timed = function (name, fn) { var at = Date.now(); try { return fn(); } finally { times[name] = (times[name] || 0) + (Date.now() - at) / 1000; } };
   try { nwiPropsHold_(true); } catch (e) { nwiPropsHold_(false); } // read one by one when the store cannot be read at once
   try {

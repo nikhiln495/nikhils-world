@@ -172,6 +172,51 @@ test('in a chat with an assistant: more ways to ask it something, a question abo
   const line = 'yes, and lmk if I need to book the hall or call them first. I need to find out when the shop opens';
   assert.equal(about(line, 'book the hall or call them first'), true); assert.equal(about(line, 'find out when the shop opens'), false); assert.equal(about('I need to figure out when the shop opens', 'the shop opens'), false);
 });
+test('in a chat with an assistant: what it is told to do with what is in front of it is no task; his own things stay', () => {
+  const env = world(), there = env.ctx.nwcAskedThere_;
+  for (const q of ['open each file in turn: the garden one, the kite one', 'cut it in two if you like', 'save this conversation about lamps to my folder', 'split them up', 'skip this please', 'keep that in', 'print this chat for me'])
+    assert.equal(there(q), true, q);
+  for (const q of ['crack the ice off the pond', 'open the gate for Mo at six', 'buy this lamp', 'send that form to the school', 'I need to open each file and sort it', 'save money for the boat', "I'll cut it in two tonight"])
+    assert.equal(there(q), false, q);
+});
+test('what somebody else promises him is no task of his with their words as its name; what he promises is', () => {
+  const env = world(), task = env.ctx.nwcSuggestedTask_;
+  const u = (o) => ({ text: 'And I will be sending three sheets to you, fill them in tonight. I will bring the ladder back on Friday.', head: '', when: new Date(NOW), srcKey: 'drive', reviewOnly: true, speakerUncertain: true, saved: true, idBase: 'x', ...o });
+  const it = (quote) => ({ kind: 'task', suggested: true, quote, title: '', attribution: 'uncertain', about: 'uncertain', speakerRole: '', confidence: 0.9, steps: [], match_tasks: [] });
+  assert.equal(task(u(), it('And I will be sending three sheets to you, fill them in tonight.')), null);
+  assert.match((task(u(), it('I will bring the ladder back on Friday.')) || {}).title || '', /^Bring the ladder back on Friday$/);
+});
+test('a line of weeks ago that may be a rule: he is not asked about it, and he can still add it; a plain rule from then counts, one of this week is asked about', () => {
+  const env = world();
+  env.setBd([{ h: TODAY }, 'show the short list first please ' + st('9:10 AM'), { h: OLD }, 'put the long list first please ' + st('9:10 AM')]);
+  tell(env, [item({ kind: 'rule', confidence: 0.8, quote: 'show the short list first please', what: 'show the short list first' }), item({ kind: 'rule', confidence: 0.8, quote: 'put the long list first please', what: 'put the long list first' })]);
+  env.go(); env.go();
+  const now = log(env, /short list/), old = log(env, /long list/);
+  assert.match(now.Went_To, /New rule\?/); assert.equal(now.Status, 'check');
+  assert.equal(old.Status, 'ignored'); assert.match(old.Went_To, /^old words, so nothing new on his list.*perhaps a rule, from Nov 10, 2026; Correct_To "rule" adds it/);
+});
+test('an update from words older than the task goes nowhere; one from the time it was there is added; Correct_To still adds it', () => {
+  const env = world();
+  env.setBd([{ h: TODAY }, 'the kite needs a longer string ' + st('9:10 AM'), { h: OLD }, 'the gate needs the long oil can ' + st('9:10 AM'), 'to paint the fence I need a second coat ' + st('9:20 AM'), 'the blue rug needs cold water ' + st('9:30 AM')]);
+  const up = (task, quote) => item({ kind: 'task_update', confidence: 0.9, quote, summary: quote, match_tasks: [task] });
+  tell(env, [up('Mend the kite', 'the kite needs a longer string'), up('Oil the garden gate', 'the gate needs the long oil can'), up('Paint the fence (Nov 21)', 'to paint the fence I need a second coat'), up('Wash the blue rug', 'the blue rug needs cold water')]);
+  env.go(); env.go();
+  assert.match(of(env, 'Mend the kite').Comments, /longer string/, 'words of this week'); assert.match(of(env, 'Oil the garden gate').Comments, /long oil can/, 'the task was there since Nov 5');
+  assert.doesNotMatch(of(env, 'Paint the fence (Nov 21)').Comments, /second coat/); assert.doesNotMatch(of(env, 'Wash the blue rug').Comments, /cold water/, 'nothing tells how old it is');
+  assert.match(log(env, /second coat/).Went_To, /that task may be newer than these words.*there since 2026-11-21; words from Nov 10, 2026/); assert.match(log(env, /cold water/).Went_To, /may be newer/);
+  correct(env, /cold water/, 'task_update'); env.go();
+  assert.match(of(env, 'Wash the blue rug').Comments, /cold water/, 'he can still add it');
+});
+test('"finished with all the stuff for today" names nothing, so no row is added; "scared about Monday" is a worry and no prediction', () => {
+  const env = world();
+  env.setBd([{ h: TODAY }, 'finished with all the stuff for today ' + st('9:10 AM'), 'finished the bird house ' + st('9:20 AM'), 'the boat test is the big one, scared about Monday ' + st('9:30 AM'), "scared that i'll miss the ferry " + st('9:40 AM')]);
+  tell(env, [done({ quote: 'finished with all the stuff for today', what: 'finish all the stuff for today', title: 'Finish all the stuff for today' }), done({ quote: 'finished the bird house', what: 'finish the bird house', title: 'Finish the bird house' }),
+    ...['the boat test is the big one, scared about Monday', "scared that i'll miss the ferry"].flatMap(q => [item({ kind: 'worry', confidence: 0.9, quote: q, what: q }), item({ kind: 'prediction', confidence: 0.9, quote: q, prediction: q, what: q })])]);
+  env.go(); env.go();
+  assert.ok(names(env).includes('Finish the bird house') && !names(env).some(n => /all the stuff/i.test(n)), names(env).join());
+  const rows = env.rows().filter(r => /scared/.test(r.Quote)).map(r => [r.Kind, /ferry/.test(r.Quote) ? 'ferry' : 'boat', r.Status].join());
+  assert.ok(rows.includes('worry,boat,filed') && rows.includes('prediction,boat,ignored') && rows.includes('worry,ferry,filed') && rows.includes('prediction,ferry,filed'), rows.join(' '));
+});
 test('a recorded talk where nobody is told apart: feelings and what someone does right then stay in the log; a plan for later stays a suggestion', () => {
   const env = world(), why = env.ctx.nwcVoiceTalk_, line = 'I need to call Mo about the kite.', long = Array(8).fill('I will hold the lamp.').join('\n');
   const u = (o) => ({ srcKey: 'voice', own: false, reviewOnly: true, speakerUncertain: true, speaker: 'Speaker unsure', text: line, head: line, ...o }), t = (kind, quote, o) => why(u(o), { kind, quote });

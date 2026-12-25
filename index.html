@@ -11327,15 +11327,17 @@ function PUnfinished({ playbook, onContinue }) {
   const load = useCallback(async () => {
     const ds = await window.nwDrafts.list('practice', 'flow:');
     const wk = await window.nwDrafts.peek('practice', 'waking');
-    setList([...ds.map(d => ({ id: d.id, v: d.v })), ...(wk && wk.stage && wk.stage !== 'q1' && wk.stage !== 'up' ? [{ id: 'waking', v: wk }] : [])]);
+    const days = await window.nwDrafts.list('practice', 'waking:'); // an earlier day's wake-up, from the days on Home
+    setList([...ds.map(d => ({ id: d.id, v: d.v })), ...(wk && wk.stage && wk.stage !== 'q1' && wk.stage !== 'up' ? [{ id: 'waking', v: wk }] : []), ...days.map(d => ({ id: d.id, v: d.v }))]);
   }, []);
   useEffect(() => { load(); }, [load]);
   if (!list.length) return null;
   return list.map(d => {
-    const isWaking = d.id === 'waking';
+    const wakeDay = /^waking:(\d{4}-\d\d-\d\d)$/.exec(d.id);
+    const isWaking = d.id === 'waking' || !!wakeDay;
     const p = isWaking ? null : pFindPractice(playbook, d.v.practiceId);
     const n = (p?.steps || []).length || 1;
-    const where = isWaking ? 'Waking up' : `${p?.name || d.v.practiceId} · ${d.v.i < 0 ? 'before rating' : d.v.i >= n ? 'after rating' : `step ${d.v.i + 1} of ${n}`}`;
+    const where = wakeDay ? `Wake-up of ${pDayLabel(wakeDay[1])}` : isWaking ? 'Waking up' : `${p?.name || d.v.practiceId} · ${d.v.i < 0 ? 'before rating' : d.v.i >= n ? 'after rating' : `step ${d.v.i + 1} of ${n}`}`;
     return (
       <div key={d.id} data-pr-unfinished style={pCard({ borderLeft: `3px solid ${PC.warn}` })}>
         <div style={{ fontSize: 13, color: PC.muted, marginBottom: 4 }}>Not finished</div>
@@ -12287,9 +12289,14 @@ function pWakeRecord(rec, upAt) {
 // reloading keeps it; "I'm up and moving" clears it (after the entry with its full record is saved).
 const P_WAKING_START = { where: null, blocks: [], other: '', stage: 'q1', queue: [], idx: 0, tried: [], noMore: false, notes: {}, rec: null, prevStage: null, situation: '', did: {}, didOther: '', didOtherStep: false, upNote: '', upWhen: '' };
 const P_WAKING_Q = { q1: 'Where are you?', q2: "What's in the way?" };
-function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, onStart, onClose }) {
-  const [wk, setWk, clearWk] = window.useDraft('practice', 'waking', P_WAKING_START);
-  const st = { ...P_WAKING_START, ...(wk || {}) };
+// forDay (Dec 25, 2026; his Dec 22 feedback): a day without a wake-up, picked on Home (NwWakeDays). Only "What did you do?" for that day, with
+// a draft of its own ("waking:<day>"), so a wake-up in progress today stays as it is.
+const P_WAKING_DAY_START = { ...P_WAKING_START, stage: 'upcheck' };
+const pDayLabel = (iso) => new Date(`${iso}T12:00:00`).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' });
+function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, onStart, onClose, forDay = null }) {
+  const P_START = forDay ? P_WAKING_DAY_START : P_WAKING_START;
+  const [wk, setWk, clearWk] = window.useDraft('practice', forDay ? `waking:${forDay}` : 'waking', P_START);
+  const st = { ...P_START, ...(wk || {}) };
   const { where, blocks, other, stage, queue, idx, tried, noMore, notes } = st;
   const rec = { ...P_REC_EMPTY, ...(st.rec || {}) };
   const openedAt = useRef(new Date().toISOString());
@@ -12342,7 +12349,7 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
     .map(x => ({ step: x.k === 'q1' ? 1 : x.k === 'q2' ? 2 : Number(x.k) + 3, text: x.n.text, note: String(x.n.note).trim() }))
     .sort((a, b) => a.step - b.step);
   useEffect(() => {
-    window.nwSetContext('practice', { screen: 'Waking up', practice: 'waking-ladder', step: stage === 'q1' ? 1 : stage === 'q2' ? 2 : stage === 'steps' ? idx + 3 : null });
+    window.nwSetContext('practice', { screen: forDay ? `Wake-up of ${pDayLabel(forDay)}` : 'Waking up', practice: 'waking-ladder', step: stage === 'q1' ? 1 : stage === 'q2' ? 2 : stage === 'steps' ? idx + 3 : null });
   }, [stage, idx]);
   // A step on screen is recorded once (again after a Back or a skip moves away and returns).
   useEffect(() => {
@@ -12447,8 +12454,11 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
       situation: (st.situation || '').trim() || undefined,
       minutesEyesToUp: eyes && !later ? Math.round((upAt.getTime() - Date.parse(eyes.at)) / 60000) : undefined,
     }, { when: upAt });
-    if (ok) clearWk({ ...P_WAKING_START, stage: 'up' });
+    if (ok) clearWk({ ...P_WAKING_START, stage: 'up', ...(forDay ? { upWhen: st.upWhen } : {}) });
   });
+  // An earlier day: its date is fixed, so only the clock times are asked. Nothing is filled in for him.
+  const dayUp = (hm) => upd({ upWhen: /^\d\d:\d\d$/.test(hm) ? `${forDay}T${hm}` : '' });
+  const dayEyes = (hm) => upd(c => ({ rec: { ...P_REC_EMPTY, ...(c.rec || {}), eyes: /^\d\d:\d\d$/.test(hm) ? { kind: 'time', at: new Date(`${forDay}T${hm}`).toISOString() } : null } }));
 
   // Done / Not today / Back on a step: each is recorded with its time, then the screen moves.
   const stepDone = () => upd(c => ({ idx: c.idx + 1, rec: withEv(c, recEv('done', c.idx)) }));
@@ -12506,7 +12516,7 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
         <button style={pBtn()} onClick={onClose}>✕ Close</button>
         {(stage === 'q2' || stage === 'steps') && <button style={pBtn('ghost', { fontSize: 13 })} onClick={startOver}>Start over</button>}
-        <span style={{ fontSize: 13, color: PC.muted, fontFamily: pMono }}>Waking up</span>
+        <span style={{ fontSize: 13, color: PC.muted, fontFamily: pMono }}>{forDay ? 'Wake-up' : 'Waking up'}</span>
       </div>
 
       {stage === 'q1' && (
@@ -12569,6 +12579,14 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
 
       {stage === 'upcheck' && (
         <div data-pr-wake-did>
+          {forDay && <div data-pr-wake-day-times style={pCard({ marginBottom: 14 })}>
+            <div style={{ fontSize: 20, color: PC.text, fontWeight: 700, marginBottom: 6 }}>Wake-up of {pDayLabel(forDay)}</div>
+            <label style={{ display: 'block', fontSize: 14, margin: '6px 0' }}>When did you get up? A rough time is fine.
+              <input type="time" aria-label="When did you get up?" value={(st.upWhen || '').slice(11, 16)} onChange={e => dayUp(e.target.value)} style={{ ...pInput, marginTop: 4 }} /></label>
+            <label style={{ display: 'block', fontSize: 14, margin: '6px 0' }}>Eyes first open (optional)
+              <input type="time" aria-label="Eyes first open" value={rec.eyes ? pTimeHM(new Date(rec.eyes.at)) : ''} onChange={e => dayEyes(e.target.value)} style={{ ...pInput, marginTop: 4 }} /></label>
+            {rec.eyes && st.upWhen && Date.parse(rec.eyes.at) > new Date(st.upWhen).getTime() && <div role="status" data-pr-wake-day-eyes-late style={{ fontSize: 13, color: PC.warn }}>Eyes open is later than getting up, so it is left out until one of the two changes.</div>}
+          </div>}
           <div style={{ fontSize: 26, fontWeight: 700, color: PC.text, marginBottom: 4 }}>What did you do?</div>
           <div style={{ fontSize: 14, color: PC.muted, marginBottom: 12 }}>Tap what you did, or what you tried. Both count. Tap Not done for what you didn't do. A step you leave alone is saved as not marked.</div>
           {upItems.map(x => (
@@ -12585,11 +12603,14 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
             <div style={{ fontSize: 12, color: PC.muted, marginTop: 4 }}>{st.didOtherStep ? 'Saved as a step you did.' : 'Saved in your note, not as a step.'}</div>
           </div>}
           <textarea aria-label="Note" rows={2} value={st.upNote || ''} onChange={e => upd({ upNote: e.target.value })} placeholder="Note (optional)" style={{ ...pInput, minHeight: 60, marginBottom: 8 }} />
+          {!forDay && <>
           <EntryDateTime label="Up: when did you get up?" value={st.upWhen || ''} onChange={v => upd({ upWhen: v })} />
           {rec.eyes && <div data-pr-wake-eyes style={{ fontSize: 13, color: PC.text, marginBottom: 4 }}>Eyes open (the first time your eyes opened): {pAMPM(pHM(rec.eyes.at))}.</div>}
           <div style={{ fontSize: 12, color: PC.muted, marginBottom: 10 }}>Change the date and time to log a wake-up from earlier, or another day.</div>
+          </>}
+          {forDay && !st.upWhen && <div style={{ fontSize: 13, color: PC.muted, marginBottom: 8 }}>Log it needs the time you got up, at the top.</div>}
           <div style={{ display: 'grid', gridTemplateColumns: '1fr 2fr', gap: 8 }}>
-            <button style={pBtn('ghost', { minHeight: 56 })} onClick={() => upd(c => ({ stage: c.prevStage || 'q1', prevStage: null }))}>Back</button>
+            <button style={pBtn('ghost', { minHeight: 56 })} onClick={() => (forDay ? onClose() : upd(c => ({ stage: c.prevStage || 'q1', prevStage: null })))}>Back</button>
             <button style={pBtn('warn', { minHeight: 56, fontSize: 18 })} disabled={busy || !st.upWhen} onClick={logUpCheck}>Log it</button>
           </div>
         </div>
@@ -12652,7 +12673,14 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
         <button data-pr-sleep style={pBtn('ghost', { width: '100%', marginTop: 14, fontSize: 14 })} disabled={busy} onClick={goSleep}>Going back to sleep</button>
       )}
 
-      {stage === 'up' && (
+      {stage === 'up' && forDay && (
+        <div data-pr-wake-day-done>
+          <div style={{ fontSize: 26, fontWeight: 700, color: PC.text, marginBottom: 4 }}>{pDayLabel(forDay)}: logged.</div>
+          <div style={{ fontSize: 14, color: PC.muted, marginBottom: 14 }}>Up at {pAMPM((st.upWhen || '').slice(11, 16))}. You can change it later in History.</div>
+          <button style={pBtn('solid', { width: '100%', minHeight: 56, fontSize: 17 })} onClick={onClose}>Back to the days</button>
+        </div>
+      )}
+      {stage === 'up' && !forDay && (
         <div>
           <div data-pr-up-cheer style={{ fontSize: 26, fontWeight: 700, color: PC.text, marginBottom: 4 }}>Hey, great, you got up from bed.</div>
           <div style={{ fontSize: 14, color: PC.muted, marginBottom: 6 }}>Up. Logged at level 4.</div>
@@ -13124,6 +13152,61 @@ async function pReadLogs(days) {
   }
   return out;
 }
+
+// ── Days without a wake-up, on Home under "Wake up" (Dec 25, 2026; his Dec 22 feedback) ──
+// Read only when he opens it. A wake-up counts for the day it was saved under (the day it was where he was) and, once its date was changed, for
+// the day it has now, also when it lives in an older day's doc. Going back to sleep, or a level below 4, is not a wake-up.
+const P_WAKE_DAYS = 14, P_WAKE_DAYS_MAX = 84;
+const pIsWakeEntry = (e) => !!e && e.practiceId === 'waking-ladder' && e.source !== 'app-waking-sleep' && (e.source === 'app-waking' || !!e.wake || Array.isArray(e.wakeDone) || pLevel(e.level) >= 4);
+async function pDaysWithoutWake(n) { // YYYY-MM-DD, newest first, from yesterday back
+  const logs = await pReadLogs(n + 1), has = new Set();
+  const bad = logs.find(l => l.error);
+  if (bad) throw new Error(`The log of ${pDayLabel(bad.iso)} could not be read.`);
+  logs.forEach(l => l.entries.filter(pIsWakeEntry).forEach(e => {
+    has.add(pWhenDay(e, l.iso));
+    if (!(e.edits || []).some(x => x && x.field === 'happenedAt' && !x.undone)) has.add(l.iso);
+  }));
+  const open = logs.map(l => l.iso).filter((iso, i) => i > 0 && !has.has(iso));
+  const moved = await Promise.all(open.map(async (iso) => {
+    const keys = [...new Set((await window.nwMovedFor(iso)).map(p => p.key).filter(k => k.startsWith('practice:log:')))];
+    const docs = await Promise.all(keys.map(k => pRead(k)));
+    return docs.some(r => (r.data?.entries || []).some(e => pIsWakeEntry(e) && pWhenDay(e, '') === iso));
+  }));
+  return open.filter((_, i) => !moved[i]);
+}
+function NwWakeDays() {
+  const [open, setOpen] = useState(false);
+  const [n, setN] = useState(P_WAKE_DAYS);
+  const [st, setSt] = useState({ busy: false, days: null, err: '' });
+  const load = useCallback(async (count) => {
+    setSt(s => ({ ...s, busy: true, err: '' }));
+    try { setSt({ busy: false, days: await pDaysWithoutWake(count), err: '' }); }
+    catch (e) { setSt({ busy: false, days: null, err: e.message }); }
+  }, []);
+  useEffect(() => { if (open) load(n); }, [open, n, load]);
+  // Back from entering a day: the list is open and read again.
+  useEffect(() => {
+    const back = () => { setOpen(true); load(n); };
+    window.addEventListener('nw-open-wake-days', back);
+    return () => window.removeEventListener('nw-open-wake-days', back);
+  }, [n, load]);
+  const pick = (iso) => window.dispatchEvent(new CustomEvent('nw-open-waking', { detail: { day: iso } }));
+  return (
+    <div data-nw-wake-days style={{ margin: '8px 16px 0', fontFamily: pFont, color: PC.text }}>
+      <button aria-expanded={open} style={pBtn('ghost', { width: '100%', textAlign: 'left', display: 'flex', gap: 8 })} onClick={() => setOpen(!open)}><span style={{ flex: 1 }}>Days without a wake-up</span><span aria-hidden="true">{open ? '▾' : '▸'}</span></button>
+      {open && <div style={{ padding: '10px 2px 0' }}>
+        {st.err && <div role="alert" style={{ fontSize: 13, color: '#fca5a5', marginBottom: 8 }}>{st.err}</div>}
+        {!st.days && st.busy && <div style={{ fontSize: 13, color: PC.muted }}>Reading…</div>}
+        {st.days && <div role="status" style={{ fontSize: 13, color: PC.muted, marginBottom: 8 }}>{st.days.length ? `${st.days.length === 1 ? '1 day' : `${st.days.length} days`} of the last ${n} without one. Tap a day to enter it.` : `Every one of the last ${n} days has one.`}</div>}
+        {st.days && st.days.length > 0 && <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6 }}>
+          {st.days.map(iso => <button key={iso} data-nw-wake-day={iso} style={pBtn('ghost', { fontSize: 14, padding: '8px 12px' })} onClick={() => pick(iso)}>{pDayLabel(iso)}</button>)}
+        </div>}
+        {st.days && n < P_WAKE_DAYS_MAX && <button style={pBtn('ghost', { fontSize: 13, padding: '8px 12px', marginTop: 8, color: PC.muted })} disabled={st.busy} onClick={() => setN(n + P_WAKE_DAYS)}>{st.busy ? 'Reading…' : `Show ${P_WAKE_DAYS} more days`}</button>}
+      </div>}
+    </div>
+  );
+}
+window.NwWakeDays = NwWakeDays;
 
 // Every practice:log:<day> doc there is (all time), via storage.listPrefix.
 // Returns null when listing isn't possible, so the caller can fall back to a day-by-day scan.
@@ -15154,7 +15237,8 @@ const nwIsClosedLine = (line, worry) => nwIsDoneLine(line) || (!!worry && nwIsAd
 //  • anything else up to 12 lines and 1,500 characters — one paragraph: the tag once, the lines kept (soft line breaks), the stamp once.
 //    A line that starts with a name and a colon ("Corky:", "Me:") is its own line, never joined to another.
 //  • longer — a paste: the full text goes to "Brain Dump Pastes <Mon YYYY>"; the Brain Dump gets one pointer line.
-function nwDumpShape(text, tag, d = new Date(), words, cascade = false, one = false) {
+//    whole (Dec 25, 2026): never a paste. A capture already in the Brain Dump that an edit makes long keeps all its words where they are.
+function nwDumpShape(text, tag, d = new Date(), words, cascade = false, one = false, whole = false) {
   const lines = String(text || '').split('\n').map(x => x.trim()).filter(Boolean);
   if (!lines.length) return { paras: [], paste: null };
   const t = tag ? tag + ' ' : '', sfx = nwDumpSuffix(d, words);
@@ -15175,7 +15259,7 @@ function nwDumpShape(text, tag, d = new Date(), words, cascade = false, one = fa
   // A waking: line (Dec 12, 5v9gbh) is always one paragraph, however long: it is rewritten in place when the entry is edited, never summarized.
   if (nwTagList(tag).includes('waking:')) return { paras: [stamped(`${t}${lines.join(D_LINE_BREAK)}`)], paste: null };
   const chars = lines.join('\n').length;
-  if (lines.length <= D_PASTE_LINES && chars <= D_PASTE_CHARS) return { paras: [stamped(`${t}${lines.join(D_LINE_BREAK)}`)], paste: null };
+  if (whole || (lines.length <= D_PASTE_LINES && chars <= D_PASTE_CHARS)) return { paras: [stamped(`${t}${lines.join(D_LINE_BREAK)}`)], paste: null };
   const start = lines[0].length > 60 ? lines[0].slice(0, 60) + '…' : lines[0];
   return {
     paras: [`${t}paste: ${lines.length} lines, ${chars.toLocaleString('en-US')} characters, starts '${start}' ${sfx}`],
@@ -15586,7 +15670,7 @@ const nwCapShapeParas = (c) => {
   return { paras: nwCapIsConf(c) && shape.paste ? shape.paste.paras : shape.paras, paste: !nwCapIsConf(c) && !!shape.paste };
 };
 const nwCapSentParas = (c) => (Array.isArray(c.sentParas) ? c.sentParas : nwCapShapeParas(c).paras);
-const nwCapEditsMine = () => { const me = nwCapMe(); return nwCaptures().filter(c => c.docEdit && c.docEdit.status === 'waiting' && (c.onlyHere || c.docEdit.dev === me)); };
+const nwCapEditsMine = () => { const me = nwCapMe(); return nwCaptures().filter(c => c.docEdit && (c.docEdit.status === 'waiting' && (c.onlyHere || c.docEdit.dev === me) || !c.onlyHere && nwCapPasteRefused(c))); };
 // Top-level paragraphs of a Doc: { n, start, end, text } (text without its newline). `n` counts every top-level element (a table, a
 // table of contents or a section break takes a number too, though it is not listed), so two paragraphs with something between them
 // are not numbered one after the other (Dec 12, Codex review of 24c1zd).
@@ -15616,11 +15700,12 @@ async function nwDumpDocOf(c) {
 }
 // A marked capture is found by identity, then checked against its last written words. Older unmarked captures still require one
 // unambiguous, consecutive match. Both an explicit edit and a waiting delivery changed during a retry use this same guarded plan.
-function nwDumpEditPlan(doc, from, to, mark = null) {
+// at: the paragraphs themselves, when the caller has found them (an older paste, nwDumpEditPasted).
+function nwDumpEditPlan(doc, from, to, mark = null, at = null) {
   if (!to.length) return { changed: false, why: 'the edit has no lines' };
   const list = nwDocParaList(doc), ranges = mark ? nwDumpMarkedRanges(doc, mark) : [];
-  let pos = [];
-  if (ranges.length) {
+  let pos = at || [];
+  if (at) { /* found by the caller */ } else if (ranges.length) {
     if (ranges.length !== 1) return { changed: false, why: 'this capture has more than one marked range in the Doc' };
     const r = ranges[0];
     pos = list.filter(p => p.start >= r.startIndex && p.end - 1 <= r.endIndex);
@@ -15664,6 +15749,122 @@ function nwDumpEditPlan(doc, from, to, mark = null) {
     }
     return { changed: true, requests, removed: Math.max(0, from.length - to.length), bodyStart: pos[0].start };
 }
+// ── An edit of a paste (Dec 25, 2026; his Dec 23 feedback: "huh?? why? fix") ──
+// Until then the app left the Docs alone: the full text is in the Pastes doc and the Brain Dump holds one line that points at it. Now the full text
+// is changed first, then that line. When the edit makes it short, the line becomes the text itself; the block in the Pastes doc has the same words.
+// Both are found by the marker the app wrote with them. A paste from before the markers is found by its exact words: every line, one after the other,
+// right under a heading of the app. A time stamp stays as it is written unless he changed the time (he may be in another time zone now).
+const D_STAMP_RE = / \(from Nikhil's World[^)]*\)$/;
+const D_PASTE_HEAD_RE = /^(?:[a-z]+: )*paste \(from Nikhil's World/;
+const nwCapLines = (x) => String(x.text || '').split('\n').map(t => t.trim()).filter(Boolean);
+const nwCapWhen = (x) => new Date(x.happenedAt || x.at);
+const nwCapShapeOf = (x) => nwDumpShape(x.text, x.tag, nwCapWhen(x), x.words, x.cascade, nwCapOne(x));
+// The version of a sent capture that the Docs have: its last finished delivery, else its words before the first edit after it was sent.
+function nwCapInDocs(c) {
+  const d = c.delivery;
+  if (d && d.done && d.sig) {
+    try {
+      const [text, tag, when, words, cascade, one] = JSON.parse(d.sig);
+      return { ...c, text, tag, happenedAt: when, words, cascade, taskSplit: one ? 'one' : '', docParas: d.paras, docPaste: d.paste };
+    } catch (_) {}
+  }
+  const e = (c.edits || []).find(x => x && x.from && typeof x.from.text === 'string' && String(x.at) > String(c.sentAt || ''));
+  return e ? { ...c, ...e.from } : c;
+}
+// One Doc: read fresh, plan, write with the revision that was read; a stale revision is read again (up to 3 tries).
+async function nwDumpTries(id, planOf) {
+  for (let tries = 0; tries < 3; tries++) {
+    const doc = await nwDumpRead(id), plan = planOf(doc);
+    if (!plan.changed || !plan.requests.length) return plan;
+    try {
+      await nwGFetch(`https://docs.googleapis.com/v1/documents/${id}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: plan.requests, writeControl: { requiredRevisionId: doc.revisionId } }) });
+      return plan;
+    } catch (e) {
+      if (!(e.status === 400 && /revision|precondition/i.test(`${e.message} ${JSON.stringify(e.body || {})}`))) throw e;
+    }
+  }
+  throw Object.assign(new Error('The Doc changed while sending, three times. Nothing was changed; it is tried again later.'), { code: 'stale' });
+}
+// → { changed: true, paras, paste, doc, pasteDoc, half? } or { changed: false, why }. half: why the line in the Brain Dump stayed as it was.
+async function nwDumpEditPasted(c) {
+  const was = nwCapInDocs(c), a = nwCapShapeOf(was), b = nwCapShapeOf(c);
+  if (!b.paras.length) return { changed: false, why: 'the edit has no lines' };
+  const head = (x) => `${x.tag ? x.tag + ' ' : ''}paste ${nwDumpSuffix(nwCapWhen(x), x.words)}`;
+  const from = { paras: was.docParas || a.paras, paste: was.docPaste || [head(was), ...nwCapLines(was)] };
+  const to = { paras: b.paras, paste: [head(c), ...nwCapLines(c)] };
+  const sameStamp = nwDumpSuffix(nwCapWhen(was), was.words) === nwDumpSuffix(nwCapWhen(c), c.words);
+  const restamp = (t, old) => (sameStamp && D_STAMP_RE.test(t) && D_STAMP_RE.test(old) ? t.replace(D_STAMP_RE, () => D_STAMP_RE.exec(old)[0]) : t);
+  const linked = /\/document\/d\/([^/]+)/.exec(c.pasteLink || ''), sentAt = new Date(c.sentAt || c.at);
+  let pasteDoc = c.delivery && c.delivery.pasteDoc || (linked ? { id: linked[1], title: nwDumpPasteTitle(sentAt) } : null);
+  if (!pasteDoc) {
+    const title = nwDumpPasteTitle(sentAt);
+    const res = await nwGFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(`mimeType='application/vnd.google-apps.document' and name='${title.replace(/'/g, "\\'")}' and trashed=false`)}&orderBy=modifiedTime%20desc&pageSize=5&fields=files(id,name,modifiedTime)`);
+    const f = (res.files || [])[0];
+    if (!f) return { changed: false, why: `the Doc with its full text ("${title}") was not found` };
+    pasteDoc = { id: f.id, title: f.name };
+  }
+  // Where these paragraphs stand one after the other, in a Doc's list.
+  const runs = (list, texts) => list.map((_, i) => i).filter(i => texts.every((t, j) => list[i + j] && list[i + j].text === t && list[i + j].n === list[i].n + j));
+  const block = await nwDumpTries(pasteDoc.id, (doc) => {
+    const mark = nwDumpCaptureMark(c.id, true);
+    if (nwDumpMarkedRanges(doc, mark).length) {
+      const paras = [restamp(to.paste[0], from.paste[0]), ...to.paste.slice(1)];
+      if (nwDumpEditPlan(doc, paras, paras, mark).changed) return { changed: true, requests: [], paras };
+      return { ...nwDumpEditPlan(doc, from.paste, paras, mark), paras };
+    }
+    const list = nwDocParaList(doc);
+    const under = (texts) => runs(list, texts).filter(i => i > 0 && list[i - 1].n === list[i].n - 1 && D_PASTE_HEAD_RE.test(list[i - 1].text));
+    const hits = under(from.paste.slice(1));
+    if (hits.length !== 1) {
+      const there = under(to.paste.slice(1));
+      if (!hits.length && there.length === 1) return { changed: true, requests: [], paras: [list[there[0] - 1].text, ...to.paste.slice(1)] };
+      return { changed: false, why: hits.length ? `${hits.length} places in the Pastes doc have these exact words, so the app cannot tell which one it wrote` : 'the Pastes doc no longer has the exact words the app wrote (they may have been changed there)' };
+    }
+    const old = list[hits[0] - 1].text, paras = [restamp(to.paste[0], old), ...to.paste.slice(1)];
+    return { ...nwDumpEditPlan(doc, [old, ...from.paste.slice(1)], paras, mark, list.slice(hits[0] - 1, hits[0] - 1 + from.paste.length)), paras };
+  });
+  if (!block.changed) return { changed: false, why: block.why };
+  const f = await nwDumpDocOf(c), bare = (t) => t.replace(D_STAMP_RE, '');
+  const line = f.missing ? { changed: false, why: `the Doc it was sent to ("${f.missing}") was not found` } : await nwDumpTries(f.id, (doc) => {
+    const mark = nwDumpCaptureMark(c.id), next = (old) => to.paras.map((t, i) => (i === to.paras.length - 1 ? restamp(t, old[old.length - 1]) : t));
+    // While it is a paste the line keeps its link to the full text; a line that became the text itself loses it.
+    const withLink = (plan, paras) => (plan.changed && plan.requests.length ? { ...plan, paras, requests: [...plan.requests, { updateTextStyle: { range: { startIndex: plan.bodyStart, endIndex: plan.bodyStart + paras.join('\n').length }, textStyle: b.paste && c.pasteLink ? { link: { url: c.pasteLink } } : {}, fields: 'link' } }] } : { ...plan, paras });
+    if (nwDumpMarkedRanges(doc, mark).length) {
+      const paras = next(from.paras);
+      if (nwDumpEditPlan(doc, paras, paras, mark).changed) return { changed: true, requests: [], paras };
+      return withLink(nwDumpEditPlan(doc, from.paras, paras, mark), paras);
+    }
+    const list = nwDocParaList(doc), like = (t) => list.filter(p => D_STAMP_RE.test(p.text) && bare(p.text) === bare(t));
+    const hits = from.paras.length === 1 ? like(from.paras[0]) : [];
+    if (hits.length !== 1) {
+      const there = to.paras.length === 1 ? like(to.paras[0]) : [];
+      if (!hits.length && there.length === 1) return { changed: true, requests: [], paras: [there[0].text] };
+      return { changed: false, why: hits.length ? `${hits.length} lines there have these exact words` : 'the app did not find the line it wrote (it may have been changed there)' };
+    }
+    const paras = next([hits[0].text]);
+    return withLink(nwDumpEditPlan(doc, [hits[0].text], paras, mark, hits), paras);
+  });
+  return { changed: true, paste: block.paras, paras: line.changed ? line.paras : from.paras, pasteDoc: { id: pasteDoc.id, title: pasteDoc.title || '' }, doc: f.missing ? null : { id: f.id, title: f.name || '' }, ...(line.changed ? {} : { half: line.why }) };
+}
+// The receipt of a paste's edit: the capture's delivery now holds what both Docs say, so the next edit starts from it.
+async function nwCapPasteEditFinish(c, d, r) {
+  const mk = c.storageMonth || nwCapMonth(c), doneAt = new Date().toISOString();
+  const res = await window.storage.updateCapture(nwCapKey(mk), c.id, hit => {
+    if (hit.deleted || nwCapIsConf(hit)) return null;
+    const latest = hit.docEdit, mine = !latest || latest.at === d.at, out = { ...hit };
+    if (r.changed) {
+      out.delivery = { ...(hit.delivery || {}), sig: nwCapSendSig(c), doc: r.doc || (hit.delivery && hit.delivery.doc) || { id: '', title: '' }, pasteDoc: r.pasteDoc, paras: r.paras, paste: r.paste, done: true };
+      delete out.delivery.previousParas; delete out.delivery.previousPaste;
+      delete out.sentParas;
+    }
+    if (mine) out.docEdit = r.changed ? { at: d.at, paste: true, status: 'sent', doneAt, ...(r.half ? { half: r.half } : {}) } : { at: d.at, paste: true, status: 'not-changed', why: r.why, doneAt };
+    return out;
+  });
+  nwCapRemember(res && res.capture, mk);
+  return res && res.where;
+}
+// An edit the app refused only because the capture is a paste (before Dec 25, 2026) is sent after all, once.
+const nwCapPasteRefused = (c) => !!c.docEdit && !!c.pasted && c.docEdit.status === 'not-changed' && /^this capture is a paste, and the app does not change/.test(c.docEdit.why || '');
 // Returns { changed: true } or { changed: false, why }. Throws only when Google could not be reached or refused.
 async function nwDumpEditDoc(c) {
   const { from, to } = c.docEdit;
@@ -15720,10 +15921,12 @@ async function nwCapEdit(c0, next) {
   if (c.status === 'sent' && !c.docKeep) {
     const after = { ...c, ...next };
     const shaped = nwCapShapeParas(after);
-    if (shaped.paste || (c.pasted && !nwCapIsConf(c))) patch.docEdit = { at, status: 'not-changed', why: 'this capture is a paste, and the app does not change pasted text in the Docs' };
+    // Dec 25, 2026 (his Dec 23 feedback): a paste changes in both Docs (nwDumpEditPasted). A short one that grows keeps all its words where it is.
+    if (c.pasted && !nwCapIsConf(c)) patch.docEdit = nwCapSendSig(nwCapInDocs(c)) === nwCapSendSig(after) ? { at, paste: true, status: 'same' } : { at, paste: true, dev: nwCapMe(), status: 'waiting' };
     else {
       const from = c.docEdit && c.docEdit.status === 'waiting' ? c.docEdit.from : nwCapSentParas(c);
-      patch.docEdit = JSON.stringify(from) === JSON.stringify(shaped.paras) ? { at, from, to: shaped.paras, status: 'same' } : { at, from, to: shaped.paras, dev: nwCapMe(), status: 'waiting' };
+      const to = shaped.paste ? nwDumpShape(after.text, after.tag, nwCapWhen(after), after.words, after.cascade, nwCapOne(after), true).paras : shaped.paras;
+      patch.docEdit = JSON.stringify(from) === JSON.stringify(to) ? { at, from, to, status: 'same' } : { at, from, to, dev: nwCapMe(), status: 'waiting' };
     }
   }
   const where = await nwCapMark(c, patch);
@@ -15735,6 +15938,7 @@ function nwDocEditLine(c) {
   const d = c && c.docEdit;
   if (!d || d.status === 'same') return '';
   if (d.status === 'waiting') return 'Brain Dump Doc copy: waiting to send. It is sent the next time this device is online and signed in to Google.';
+  if (d.status === 'sent' && d.paste) return d.half ? `Its full text in the Pastes doc changed too. Its line in the Brain Dump Doc did not: ${d.half}.` : 'Changed in the Docs too: its full text in the Pastes doc and its line in the Brain Dump.';
   if (d.status === 'sent') return d.removed ? `Brain Dump Doc changed too: ${d.removed === 1 ? 'the 1 extra line' : `the ${d.removed} extra lines`} the app had added ${d.removed === 1 ? 'was' : 'were'} removed. Undo puts ${d.removed === 1 ? 'it' : 'them'} back.` : 'Brain Dump Doc changed too.';
   return `The Brain Dump Doc copy was not changed: ${d.why || 'the app could not find what it wrote'}.`;
 }
@@ -15841,9 +16045,9 @@ function nwDumpSendWaiting() {
     let edited = 0;
     if (!error) for (const c of nwCapEditsMine()) {
       try {
-        const r = await nwDumpEditDoc(c);
         const d = c.docEdit;
-        await nwCapDocEditFinish(c, d, r);
+        if (d.paste || nwCapPasteRefused(c)) await nwCapPasteEditFinish(c, d, await nwDumpEditPasted(c));
+        else await nwCapDocEditFinish(c, d, await nwDumpEditDoc(c));
         edited++;
       } catch (e) { error = nwGErr(e, 'Docs'); break; }
     }
@@ -19447,7 +19651,11 @@ function PracticeApp() {
   const pop = () => { setStack(st => st.slice(0, -1)); toTop(); };
   // "Wake up" on the first screen, or ?start=waking: the existing waking flow (a waking draft in progress resumes).
   useEffect(() => {
-    const open = () => setStack(st => (st.length && st[st.length - 1].type === 'waking' ? st : [...st, { type: 'waking', key: `waking-${Date.now()}-${st.length}` }]));
+    const open = (e) => {
+      const day = (e && e.detail && e.detail.day) || null; // a day picked in the days without a wake-up
+      setStack(st => { const t = st[st.length - 1]; return t && t.type === 'waking' && (t.day || null) === day ? st : [...st, { type: 'waking', day, key: `waking-${Date.now()}-${st.length}` }]; });
+      if (day) toTop();
+    };
     window.addEventListener('nw-open-waking', open);
     // The Stuck button on the bottom bar of every tab (Nov 25): the Stuck screen on top, once.
     const openStuck = () => { setStack(st => (st.length && st[st.length - 1].type === 'stuck' ? st : [...st, { type: 'stuck', key: `stuck-${Date.now()}-${st.length}` }])); toTop(); };
@@ -19648,7 +19856,7 @@ function PracticeApp() {
   const start = (id, source = 'app', note) => push({ type: 'flow', id, source, note });
   const top = stack[stack.length - 1];
   // "Continue" on an unfinished flow (from the drafts doc).
-  const continueDraft = (d) => (d.id === 'waking' ? push({ type: 'waking' }) : start(d.v.practiceId, d.v.source || 'app', d.v.note || undefined));
+  const continueDraft = (d) => (/^waking(?::|$)/.test(d.id) ? push({ type: 'waking', day: d.id.slice(7) || null }) : start(d.v.practiceId, d.v.source || 'app', d.v.note || undefined));
   // Where am I, for the Note button (flows and Waking up say their own step).
   useEffect(() => {
     if (!top) window.nwSetContext('practice', { screen: (P_SCREENS.find(x => x.id === screen) || {}).label + (detailId ? ` · ${detailId}` : ''), practice: detailId || null });
@@ -19660,7 +19868,7 @@ function PracticeApp() {
     if (o.type === 'flow') return <GuidedFlow practiceId={o.id} source={o.source} note={o.note} playbook={data.playbook} onSave={logRep} onClose={pop} />;
     if (o.type === 'waking') return (
       <WakingUp playbook={data.playbook} today={data.today} homework={data.homework} todayLog={data.todayLog} yesterdayLog={data.yesterdayLog}
-        onLog={logRep} onStart={start} onClose={pop} />
+        onLog={logRep} onStart={start} forDay={o.day || null} onClose={o.day ? () => { pop(); window.dispatchEvent(new Event('nw-open-wake-days')); } : pop} />
     );
     if (o.type === 'rejuv') return <RejuvenateScreen onLog={logRep} onClose={pop} />;
     if (o.type === 'cascade') return <CascadeScreen onLog={logRep} onClose={pop} />;
@@ -19718,7 +19926,7 @@ function PracticeApp() {
           </div>
         )}
         <PNote msg={msg} />
-        {(['today', 'library', 'learn'].includes(screen) || stack.length > 0) && <EntryDateTime label={stack.length > 0 ? "Current entry date and time" : "Practice entry date and time"} value={repWhen || pDateTime()} onChange={setRepWhen} />}
+        {(['today', 'library', 'learn'].includes(screen) || stack.length > 0) && !(top && top.day) && <EntryDateTime label={stack.length > 0 ? "Current entry date and time" : "Practice entry date and time"} value={repWhen || pDateTime()} onChange={setRepWhen} />}
         {body}
       </div>
     </div>
@@ -21152,7 +21360,8 @@ function App() {
     // The brief's line on the Practice tab opens Home, where the brief is.
     const onBrief = () => { setActiveTab('home'); setTimeout(() => { try { document.querySelector('[data-nw-first]').scrollTop = 0; } catch (_) {} }, 0); };
     window.addEventListener('nw-open-brief', onBrief);
-    return () => { window.removeEventListener('nw-open-brief', onBrief); window.removeEventListener('nw-open-waking', onWake); window.removeEventListener('nw-open-stuck', onWake); window.removeEventListener('nw-return-open', onWake); };
+    window.addEventListener('nw-open-wake-days', onBrief); // back to the days without a wake-up, under the Wake up button
+    return () => { window.removeEventListener('nw-open-brief', onBrief); window.removeEventListener('nw-open-wake-days', onBrief); window.removeEventListener('nw-open-waking', onWake); window.removeEventListener('nw-open-stuck', onWake); window.removeEventListener('nw-return-open', onWake); };
   }, []);
   const [backupStatus, setBackupStatus] = useState('');
   const fileRef = useRef(null);
@@ -21381,6 +21590,7 @@ function App() {
       {/* Home (Dec 24, his feedback): the brief is the first screen. Pending is a button here instead of a tab, so the bar stays at eight. */}
       <div style={paneStyle('home')} data-nw-first>
         <NwWakeUpTop />
+        {window.NwWakeDays && <window.NwWakeDays />}
         {window.NwBrief && <window.NwBrief active={activeTab === 'home'} />}
         {window.NwPlayGoogle && <window.NwPlayGoogle />}
         <button data-nw-pending-open onClick={() => setActiveTab('pending')} style={{ display: 'flex', alignItems: 'center', gap: 10, width: 'calc(100% - 32px)', margin: '12px 16px 20px', minHeight: 48, padding: '10px 14px', background: '#1a1d27', border: '1px solid #2a2e3d', borderRadius: 12, color: '#e4e4e7', fontSize: 15, fontWeight: 600, fontFamily: "'DM Sans', system-ui, sans-serif", textAlign: 'left', cursor: 'pointer' }}>

@@ -62,6 +62,8 @@
 //     whose words a file holds, private, work and union parts left where they are, WhatsApp exports, PDFs, pictures, Siri recaps and moving them.
 // 41. dec25-old-words-test.js — Dec 25 build (NW Inbox): words of weeks ago make no new task and close only what was there then; an alert is no worry of his, a
 //     formal line in his mail no fear; a rule keeps the day he gave it; questions to an assistant; reference numbers stay out of the brief.
+// 42. dec25-app-test.js — Dec 25 build (app), his feedback: Home lists the days without a wake-up, and a tap opens one to enter; an edit of a paste changes
+//     its full text in the Pastes doc and its line in the Brain Dump
 // 37. dec24-coverage-test.js — runs last: every key and field the browser tests saved (scripts/p1-check.js writes them down) is in the
 //     consolidator's list, and every field that is read reaches the text the model gets.
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
@@ -149,6 +151,7 @@ const steps = [
   ['Dec 24 build: his comments and changes go into the Ledger, each day\'s brief is kept (NW Inbox)', ['dec24-brief-script-test.js']],
   ['Dec 24 build: what lands in his Google Drive is read (NW Inbox)', ['dec24-drive-test.js']],
   ['Dec 25 build: old words make no new task (NW Inbox)', ['dec25-old-words-test.js']],
+  ['Dec 25 build: the days without a wake-up, and an edit of a paste that changes the Docs', ['dec25-app-test.js']],
 ];
 // After all the others: it looks at what the pages saved while they ran.
 const LAST = ['Dec 24 build: every key and field the app saves is in the consolidator\'s list', ['dec24-coverage-test.js']];
@@ -159,7 +162,7 @@ const forced = (html.match(/(tool_choice|toolChoice)\s*:\s*\{\s*type\s*:\s*['"](
 
 // The files that take a minute or more, slowest first (seconds in CI). They start first, so none of them is left running alone at the end.
 const SLOW = { 'v3-test.js': 987, 'v5-test.js': 568, 'storage-test.js': 523, 'p1-test.js': 521, 'v4a-test.js': 427, 'notes-test.js': 386, 'review-fixes-test.js': 249, 'wake-log-test.js': 219,
-  'part2-test.js': 171, 'backup-test.js': 153, 'edit-entries-test.js': 143, 'sw-test.js': 136, 'dec22-app-test.js': 89, 'v6-test.js': 88, 'pred-dump-test.js': 88, 'v7-test.js': 84, 'delete-test.js': 74, 'dec24-app-test.js': 70, 'dec24-brief-talk-test.js': 75, 'phase0-test.js': 61 };
+  'part2-test.js': 171, 'backup-test.js': 153, 'edit-entries-test.js': 143, 'sw-test.js': 136, 'dec22-app-test.js': 89, 'v6-test.js': 88, 'pred-dump-test.js': 88, 'v7-test.js': 84, 'delete-test.js': 74, 'dec24-app-test.js': 70, 'dec24-brief-talk-test.js': 75, 'dec25-app-test.js': 80, 'phase0-test.js': 61 };
 
 const only = process.argv.slice(2);
 const picked = steps.filter(([, args]) => !only.length || only.some(w => args[0].includes(w)));

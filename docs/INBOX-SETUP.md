@@ -1342,5 +1342,12 @@ Also since that day:
   again, with the line that was written for it.
 - **Reference numbers** (an application, a claim, an order) are left out of the brief and the handoff Doc: "(number in the Ledger)".
 - Codes in the text of a mail (`&#39;`) are read as the signs they stand for.
+- **An update** goes on a task only when that task was there when he said it. With words older than a week, a task whose age nothing tells gets none.
+- **What an assistant is told to do** in a chat with it ("open each file in turn", "cut it in two if you like", "save this conversation") is no task of his.
+- **What somebody else promises him** ("I will be sending three sheets to you") is no task with their words as its name.
+- **"Scared about Monday"** is a worry. It is a prediction too only when it says what he thinks will happen.
+- **"Finished with all the stuff for today"** names nothing, so no done row is added.
+- A line older than a week that may be a rule is not asked about in the brief.
+- **A run by hand** (`consolidateNow`) takes nothing from the day's time (`CONSOLIDATE_BUDGET_MINUTES`): Google's 90 minutes a day are for runs a timer starts.
 
 Install: replace Consolidate.gs (Drive.gs has to be in the project). `CONSOLIDATE_BD_WAIT_BEFORE` can be taken out again when it was set.

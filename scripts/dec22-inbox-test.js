@@ -32,7 +32,7 @@ test('a run reads the Script Properties in one call, sees its own writes, and le
   assert.equal(n.one, 0, 'no property is read one at a time during the run (each read took about 50 ms in the live script)');
   assert.ok(n.all >= 1, 'the store is read at once');
   assert.ok(env.gemCalls.length >= 1, 'the line reached the model');
-  assert.ok(/"day":"2026-11-29"/.test(env.props.CONSOLIDATE_USED || ''), 'the time used was written to the store');
+  assert.ok(Number(env.props.CONSOLIDATE_RAN_MS) > 0 && !env.props.CONSOLIDATE_USED, 'when it ran was written to the store (a run by hand takes nothing from the day\'s time)');
   assert.equal(inCtx(env, 'NWI_HELD_PROPS'), null, 'nothing is held after the run');
   env.props.CONSOLIDATE_REPLAY_BATCH = '7';
   assert.equal(inCtx(env, "nwcCfg_('CONSOLIDATE_REPLAY_BATCH')"), '7', 'outside a run, a change made in the store is read at once');

@@ -322,6 +322,14 @@ test('a run Google stops at 6 minutes in the older backlog has written the hando
   assert.ok(JSON.parse(env.props.CONSOLIDATE_USED).seconds > 3, 'counted so far: ' + env.props.CONSOLIDATE_USED);
 });
 
+test('a run by hand takes nothing from the day\'s time: Google\'s daily limit is for runs a timer starts', () => {
+  const env = world({ old: 40 }), before = env.props.CONSOLIDATE_USED || '';
+  quiet(() => env.run('consolidateNow'));
+  assert.equal(env.props.CONSOLIDATE_USED || '', before, 'not counted');
+  quiet(() => env.run('runConsolidator'));
+  assert.ok(JSON.parse(env.props.CONSOLIDATE_USED).seconds > 3, 'the timed run is counted');
+});
+
 test('voice: folders where everything is done are left alone; a new recording, a late part of today\'s and one that comes days late are found', () => {
   const env = world({ old: 0 });
   const looks = [];
