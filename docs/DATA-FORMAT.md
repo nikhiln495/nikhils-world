@@ -379,7 +379,9 @@ the uploading device wins. The app keeps each alternate form edit once in the sa
 as `{ at, by: "device merge", conflict: true, from: {}, to: { what, who, … } }`. The `to` fields hold
 the alternate values for recovery from the saved entry or a backup. No field changed in the active
 version, so `from` is empty and Inbox skips it as a new edit. The same merge runs inside the
-transaction when a month has split into pieces.
+transaction when a month has split into pieces. If the write would exceed 8 MiB, the app saves the new
+pieces first and switches the month to those pieces only if the previous version is still current.
+A concurrent edit leaves the local change queued for another merge.
 
 ### Wins, joys and challenges
 

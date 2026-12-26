@@ -43,10 +43,15 @@ function env() {
       const fields = docs.get(docId);
       return { exists: fields !== undefined, data: () => clone(fields) };
     } }), timed: async promise => promise,
+    put: async (docId, fields) => {
+      assert.equal(state.txActive, false);
+      assert(!docs.has(docId) && fields.splitOf, 'only fresh pieces can be written separately');
+      put(docId, fields);
+    },
     del: docId => {
       assert.equal(state.txActive, false, 'old pieces may only be removed after commit');
       const owner = docs.get(docId).splitOf;
-      assert(!((docs.get(owner).split || {}).pieces || []).includes(docId), 'a current piece must never be removed');
+      assert(!((docs.get(owner)?.split || {}).pieces || []).includes(docId), 'a current piece must never be removed');
       deleted.push(docId); docs.delete(docId); versions.set(docId, (versions.get(docId) || 0) + 1);
     },
     dev: { setItem: (k, value) => cache.set(k, value) },
@@ -334,6 +339,40 @@ test('a split joy month keeps both edits at the same instant, the local winner a
   assert.deepEqual(entry.edits.filter(x => x.conflict).map(x => x.to), [{ what: 'A robin' }]);
   assert.deepEqual(kept, sibling);
   assert.equal(e.cache.get(key), saved);
+});
+
+test('an oversized form month stages fresh pieces and publishes only over the version it merged', async () => {
+  const e = env(), key = 'practice:joy:2026_12', id = 'practice_joy_2026_12';
+  const text = JSON.stringify({ entries: [{ id: 'large', what: 'x'.repeat(8 * MB) }] });
+  const save = (n, value = text) => e.entriesWrite(key, id, value, FIXED_NOW + n);
+  const read = () => e.docs.get(id).split.pieces.map(p => e.docs.get(p).value).join('');
+  const first = await save(0);
+  assert.equal(read(), text);
+  assert.equal(e.cache.get(key), text);
+  assert.equal(e.commits.at(-1).length, 1, 'only the manifest changed in the final transaction');
+  const sibling = JSON.stringify({ entries: [{ id: 'small', what: 'A different one' }] });
+  e.state.afterAttempt = ({ writes }) => {
+    if (!writes.length) return;
+    e.state.afterAttempt = null;
+    e.put(id, { ...first, metadata: 'concurrent' });
+  };
+  await assert.rejects(save(1, sibling), /changed during upload/);
+  assert.equal(read(), text);
+  assert.equal(e.docs.size, first.split.count + 1, 'only the previous generation remains after contention');
+  await save(2, sibling);
+  assert.equal(e.docs.get(id).metadata, 'concurrent');
+  assert.deepEqual(JSON.parse(read()).entries.map(x => x.id), ['large', 'small']);
+  assert.equal(e.docs.size, e.docs.get(id).split.count + 1);
+  const run = e.context.db.runTransaction;
+  e.context.db.runTransaction = async callback => {
+    await run(callback);
+    if (e.commits.at(-1).length) throw new Error('Lost the reply after publishing');
+  };
+  await assert.rejects(save(3, JSON.stringify({ entries: [{ id: 'late', what: 'Another one' }] })), /Lost the reply/);
+  assert.deepEqual(JSON.parse(read()).entries.map(x => x.id), ['large', 'small', 'late']);
+  const day = env();
+  await assert.rejects(day.entriesWrite('practice:log:2026_12_19', 'practice_log_2026_12_19', text, FIXED_NOW), /too large for one delivery/);
+  assert.equal(day.docs.size, 0);
 });
 
 if (require.main !== module) module.exports = { env };

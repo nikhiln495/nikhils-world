@@ -1013,7 +1013,7 @@
         if (!parsed || Array.isArray(parsed) || typeof parsed !== 'object' || (parsed.entries !== undefined && !Array.isArray(parsed.entries))) throw new Error('This capture list has no readable entries.');
         return source;
       };
-      const writeCaptureValue = async (tx, key, id, fields, value, at, attempt) => {
+      const writeCaptureValue = async (tx, key, id, fields, value, at, attempt, deferForm) => {
         let main = { ...(fields || {}), key, value, updatedAt: new Date(at) };
         delete main.split;
         const writes = [];
@@ -1029,8 +1029,32 @@
         writes.push({ id, fields: main });
         if (writes.some(w => docBytes(w.id, w.fields) > SAFE)) throw new Error('This capture list has metadata too large to save safely; nothing was sent.');
         // Encoded field sizes leave a 2 MiB margin for Commit and index overhead below the Standard transaction limit.
-        if (writes.reduce((sum, w) => sum + docBytes(w.id, w.fields), 0) > 8 * MB) throw new Error('This capture list is too large for one delivery transaction; its entries are still saved and waiting.');
+        if (writes.reduce((sum, w) => sum + docBytes(w.id, w.fields), 0) > 8 * MB) {
+          if (deferForm) { deferForm(writes); return null; }
+          throw new Error('This capture list is too large for one delivery transaction; its entries are still saved and waiting.');
+        }
         writes.forEach(w => tx.set(ref(w.id), w.fields));
+        return main;
+      };
+      // A very large form month can outgrow a single commit. As in writeDoc, confirm the new
+      // pieces first. Publish only if the month we merged is unchanged, else the queue retries.
+      const publishForm = async (id, { current, writes }) => {
+        const main = writes.pop().fields, fresh = [];
+        let publishing = false;
+        try {
+          for (const w of writes) { await put(w.id, w.fields); fresh.push(w.id); }
+          await db.runTransaction(async tx => {
+            publishing = false;
+            const snap = await tx.get(ref(id));
+            if (JSON.stringify(snap.exists ? snap.data() : null) !== JSON.stringify(current))
+              throw new Error('This month changed during upload. The edit is waiting to merge again.');
+            publishing = true;
+            tx.set(ref(id), main);
+          });
+        } catch (e) {
+          if (!publishing) fresh.forEach(del); // a lost reply can mean the manifest was saved
+          throw e;
+        }
         return main;
       };
       const cleanCapturePieces = (previous, written) => {
@@ -1335,17 +1359,20 @@
           // Ordinary edits still use setInChain's device copy/upload queue on failure. Never fall back to an unconditional
           // cloud write here: it could erase a delivery claim or write over an unbacked version of a prediction.
           if (!db || typeof db.runTransaction !== 'function') throw new Error('The entry is waiting for its cloud save.');
-          let merged = value, written = null, previousSplit = null, attempt = 0, verify = false;
+          let merged = value, written = null, previousSplit = null, attempt = 0, verify = false, deferred = null;
           await timed(db.runTransaction(async tx => {
-            written = null; previousSplit = null; verify = false;
+            written = null; previousSplit = null; verify = false; deferred = null;
             const snap = await tx.get(ref(id)), current = snap.exists ? (snap.data() || {}) : null;
             if (formList && (current?.folding || current?.parts?.length)) return; // legacy parts still go through foldBack
             const source = await readCaptureValue(tx, id, current);
             merged = mergeEntries(source, value, key);
             if (!formList) verify = await backupPrediction(id, current, source, merged);
-            written = await writeCaptureValue(tx, key, id, current, merged, at, ++attempt);
+            written = await writeCaptureValue(tx, key, id, current, merged, at, ++attempt, formList ? writes => { deferred = { current, writes }; } : null);
             previousSplit = current && current.split;
-          }).then(() => verify && verifyPrediction(key, id, merged)), id);
+          }).then(async () => {
+            if (deferred) written = await publishForm(id, deferred);
+            if (verify) await verifyPrediction(key, id, merged);
+          }), id);
           if (!written) return null;
           cleanCapturePieces(previousSplit, written);
           dev.setItem(key, merged); metaCache.set(id, metaOf(written)); seenSet(id, at, 0);
