@@ -1,0 +1,555 @@
+<!doctype html>
+<html lang="en"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; img-src blob: data:; media-src blob: data:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Three ways to keep a day</title>
+<style>
+body{margin:0;background:light-dark(#edede9,#101314);color:light-dark(#192421,#f2f4ef);font:16px system-ui,sans-serif}
+#chooser{max-width:390px;margin:auto;display:flex;gap:4px;padding:10px 6px}
+#chooser button{border:0;border-radius:14px;background:transparent;color:inherit;font:600 1rem system-ui;flex:1;min-width:48px;overflow-wrap:anywhere;min-height:48px;cursor:pointer}
+#chooser [aria-pressed=true]{background:light-dark(#223e36,#f2f5ef);color:light-dark(#fff,#14211e)}
+#screens{padding-bottom:12px}
+</style></head><body>
+<nav id="chooser" aria-label="Try another design"><button aria-pressed="true">One step</button><button aria-pressed="false">Recorder</button><button aria-pressed="false">Daybook</button></nav>
+<!-- shared start -->
+<div id="screens" class="viz-carousel viz-dotted-background" aria-label="Three ways to keep a day">
+<section data-variant="One step" aria-label="One step"></section>
+<section data-variant="Recorder" aria-label="Recorder" hidden></section>
+<section data-variant="Daybook" aria-label="Daybook" hidden></section>
+</div>
+<style>
+#screens .day{
+  color-scheme:light dark;--paper:light-dark(#fffcf4,#17241f);--ink:light-dark(#172d26,#f4f5e8);
+  --quiet:light-dark(#44574e,#c2d0c6);--edge:light-dark(#a6b2a6,#72847c);
+  --fill:light-dark(#ebf0e6,#263d33);--accent:light-dark(#0e513e,#b7edd1);--on:light-dark(#fffef7,#112a21);
+  --scale:1rem;box-sizing:border-box;width:100%;max-width:390px;margin:auto;min-height:700px;
+  padding:14px clamp(12px,5%,20px) 18px;background:var(--paper);color:var(--ink);
+  font:450 var(--scale)/1.42 -apple-system,BlinkMacSystemFont,"Segoe UI",system-ui,sans-serif;
+  letter-spacing:-.012em;text-align:left;overflow-wrap:anywhere;border-radius:24px;
+  border:1px solid color-mix(in srgb,var(--edge) 60%,transparent)
+}
+#screens .day *{box-sizing:border-box;min-width:0}
+#screens .day[data-mode="1"]{
+  --paper:light-dark(#f5f5ff,#181831);--ink:light-dark(#181a3d,#faf8ff);--quiet:light-dark(#454669,#d0ceee);
+  --fill:light-dark(#e2e3fb,#323255);--accent:light-dark(#39338f,#d7d4ff);--on:light-dark(#fff,#201c57);--edge:light-dark(#979abe,#7f81af)
+}
+#screens .day[data-mode="2"]{
+  --paper:light-dark(#fffaf4,#23201e);--ink:light-dark(#31231e,#fff4e6);--quiet:light-dark(#614a40,#dfc9b8);
+  --fill:light-dark(#f6e6d7,#403027);--accent:light-dark(#78350d,#ffd4a6);--on:light-dark(#fff,#301e11);--edge:light-dark(#bba392,#a38e7e)
+}
+#screens .day[data-skin=dark]{color-scheme:dark}
+#screens .day[data-skin=light]{color-scheme:light}
+#screens .day[data-large=yes]{--scale:1.4rem}
+#screens .day :is(h1,h2,h3,p,ul,li,figure,fieldset){color:inherit;margin:0;padding:0;font:inherit;letter-spacing:inherit}
+#screens .day h1{font:500 2.13em/1.09 Georgia,serif;letter-spacing:-.04em;text-wrap:balance;margin:8px 0 12px}
+#screens .day h2{font-weight:700;font-size:1.12em;line-height:1.28}
+#screens .day strong{font-weight:700}
+#screens .day .sub{color:var(--quiet);font-size:.91em}
+#screens .day .cap{color:var(--accent);font-weight:750;font-size:.78em;letter-spacing:.105em;text-transform:uppercase}
+#screens .day .row{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+#screens .day .between{justify-content:space-between}
+#screens .day .spread>*{flex:1 1 auto}
+#screens .day .stack{display:grid;gap:12px;grid-template-columns:minmax(0,1fr)}
+#screens .day .sep{border-top:1px solid var(--edge);margin:15px 0;padding-top:15px}
+#screens .day button,#screens .day textarea{
+  margin:0;max-width:100%;font:inherit;color:inherit;letter-spacing:inherit;background:transparent;
+  border-radius:var(--roundness,15px);appearance:none;border:1px solid var(--edge);padding:10px 13px;
+  line-height:1.27;outline-offset:3px;white-space:normal;overflow-wrap:anywhere
+}
+#screens .day button{
+  display:inline-flex;justify-content:center;gap:7px;align-items:center;
+  cursor:pointer;min-width:48px;min-height:48px;font-weight:650;text-align:center;touch-action:manipulation
+}
+#screens .day button:active{transform:translateY(1px)}
+#screens .day button:disabled{cursor:default;color:var(--quiet);background:var(--fill);border-color:transparent}
+#screens .day .main:not(:disabled),#screens .day button[aria-pressed=true]:not(.bare){color:var(--on);background:var(--accent);border-color:var(--accent)}
+#screens .day .wide{width:100%;min-height:54px}
+#screens .day .bare{border-color:transparent;color:var(--accent);padding:6px 5px}
+#screens .day .soft{background:var(--fill);border-color:transparent;color:var(--accent)}
+#screens .day .tiny{font-size:.9em}
+#screens .day .mini{padding:7px 10px;font-size:.95em}
+#screens .day .nav{margin:10px 0 0;display:flex;justify-content:space-between;gap:3px;flex-wrap:wrap}
+#screens .day .nav button{flex:auto;font-size:.9em}
+#screens .day .tray{background:var(--fill);padding:13px;border-radius:18px}
+#screens .day .tray .soft{border-color:var(--edge)}
+#screens .day .scene{margin:9px 0 12px;display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+#screens .day .scene .briefcue{flex:1 1 120px;font-weight:600}
+#screens .day .sky{height:135px;overflow:hidden;position:relative;border-radius:100px 100px 15px 15px;
+  background:linear-gradient(155deg,#e9be79,#f6dfac 57%,#ffeac7);margin:18px 0 22px;isolation:isolate}
+#screens .day .sky i{position:absolute;display:block;border-radius:50%;width:130%;height:110%;bottom:-71%;left:-56%;transform:rotate(13deg);background:#6e9875}
+#screens .day .sky i:first-child{width:75px;height:75px;bottom:auto;top:15%;left:55%;background:#fff4d3}
+#screens .day .sky i:nth-child(2){left:15%;bottom:-55%;background:#96ad84;transform:rotate(-15deg)}
+#screens .day .sky i:nth-child(4){left:24%;bottom:-76%;background:#306252;transform:rotate(-12deg)}
+#screens .day .sky i:last-child{bottom:-92%;left:-48%;background:#193e35;transform:rotate(10deg)}
+#screens .day .hero h1{font-size:2.45em;max-width:14ch;margin:8px 0 16px}
+#screens .day .hero{margin-bottom:16px}
+#screens .day .deck{margin:16px 0 10px;padding:20px 14px;background:#252256;color:#faf9ff;border-radius:26px;text-align:center}
+#screens .day .deck h1{font:650 1.55em/1.16 system-ui;letter-spacing:-.04em}
+#screens .day .wave{display:flex;align-items:center;gap:3px;height:76px;margin:6px auto 17px;max-width:295px}
+#screens .day .wave i{flex:1;background:#b5adff;border-radius:4px}
+#screens .day .wave i:nth-child(n+24){background:#b1efe2}
+#screens .day .deck .record{min-height:66px;background:#b5f2df;color:#102d32;border-radius:36px;border:0;font-size:1.08em;padding:12px 25px}
+#screens .day .deck .record:before{content:"";width:1.08em;height:1.08em;border-radius:50%;background:#20423e;flex-shrink:0}
+#screens .day .deck .record.stop:before{border-radius:3px}
+#screens .day .deck .bare{color:#f4efff}
+#screens .day .deck .sub{color:#dad7ff}
+#screens .day .ledger{margin:13px 0 18px}
+#screens .day .line{display:grid;grid-template-columns:16px minmax(0,1fr);gap:13px;position:relative;padding:0 0 18px}
+#screens .day .line:last-child{padding-bottom:0}
+#screens .day .line::before{content:"";z-index:1;background:var(--accent);width:12px;height:12px;box-shadow:0 0 0 4px var(--paper);border-radius:50%;margin:5px 0 0 2px}
+#screens .day .line:not(:last-child)::after{content:"";position:absolute;top:12px;left:7px;width:2px;height:100%;background:var(--edge)}
+#screens .day .line h2{margin:4px 0 6px}
+#screens .day textarea{display:block;resize:vertical;width:100%;min-height:76px;line-height:1.45;font-size:max(16px,1em);padding:12px;white-space:pre-wrap}
+#screens .day textarea::placeholder{color:var(--quiet);opacity:1}
+#screens .day .box{display:grid;gap:8px;grid-template-columns:minmax(0,1fr)}
+#screens .day .words{white-space:pre-wrap;overflow-wrap:anywhere}
+#screens .day .copy{font:500 1.4em/1.28 Georgia,serif;letter-spacing:-.02em}
+#screens .day .score{display:grid;grid-template-columns:repeat(auto-fit,minmax(48px,1fr));gap:6px}
+#screens .day .score button{padding:7px}
+#screens .day .choices button{border-radius:30px}
+#screens .day .listitem{text-align:left;justify-content:space-between;width:100%;font-weight:500;padding:12px}
+#screens .day .listitem small{display:block;margin-top:6px;color:var(--quiet);font-weight:550}
+#screens .day :is(audio,img){width:100%;max-width:100%;border-radius:14px}
+#screens .day img{max-height:230px;object-fit:contain}
+#screens .day .a11y{position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden;white-space:nowrap}
+#screens .day .note{margin:10px 0;color:var(--quiet);font-size:.9em}
+#screens .day [hidden]{display:none!important}
+@media(max-width:390px){#screens .day{border-radius:0;border:0}}
+</style>
+<script>
+(() => {
+'use strict';
+const host = document.getElementById('screens');
+const kinds = ['Win','Joy','Prediction','Went wrong','Better','Challenge','Worry','Practice','Humor','Idea'];
+const steps = ['Open the sketchbook.', 'Draw one leaf.', 'Leave the book open.'];
+const cues = ['It’s on the table by the window.', 'The pencil is by the cup.', 'You can come back to this page.'];
+const samples = [
+  'I opened my sketchbook and loved the first line.',
+  'I spilled the ink. Then I turned the mark into a bird.',
+  'I’m afraid I’ll freeze when I show the drawing.',
+  'I showed the page. We laughed about the bird.'
+];
+const hours = ['8:10 am','9:05 am','12:40 pm','3:15 pm','5:30 pm','8:45 pm'];
+const scenes = ['Morning','A quick win','A hard moment','A prediction','What happened','Evening'];
+const verdicts = ['Didn’t happen','Partly','Came true'];
+const esc = v => String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const btn = (a,t,cls='',extra='') => '<button type="button" data-a="'+a+'" class="'+cls+'" '+extra+'>'+t+'</button>';
+const press = x => 'aria-pressed="'+!!x+'"';
+const label = t => '<div class="cap">'+t+'</div>';
+const head = t => '<h1>'+t+'</h1>';
+const small = t => '<p class="sub">'+t+'</p>';
+const row = (s,c='') => '<div class="row '+c+'">'+s+'</div>';
+const block = (s,c='') => '<div class="stack '+c+'">'+s+'</div>';
+const note = s => '<p class="note">'+s+'</p>';
+const safeText = s => '<p class="words">'+esc(s)+'</p>';
+function infer(s) {
+  const x=s.toLowerCase().replace(/[’]/g,"'");
+  const pairs = [
+    ['Joy',/\b(joy|happy|loved|delighted|enjoyed|beautiful|glad|smiled|laughed|fun)\b/],
+    ['Win',/\b(opened|started|finished|made it|showed|managed|did it|won|completed|proud|success|win|finally|tried|shipped|sent|got up|drew)\b/],
+    ['Prediction',/\b(predict|expect|afraid|fear|worried|probably|will|won't|i'll|might|going to)\b/],
+    ['Went wrong',/\b(spilled|broke|dropped|failed|missed|wrong|lost|froze|stuck|bad|ruined)\b/],
+    ['Better',/\b(better|fixed|recovered|turned the mark|worked out|tried again|improved|easier)\b/],
+    ['Challenge',/\b(hard|difficult|stuck|struggled|tough)\b/],
+    ['Worry',/\b(worry|worried|anxious)\b/],
+    ['Practice',/\b(practiced|practised|practice|rehearsed)\b/],
+    ['Humor',/\b(laughed|funny|joke)\b/],
+    ['Idea',/\b(idea|what if)\b/]
+  ];
+  const acts=x.split(/[.!?]\s+|, (?:but |and )?/).filter(c=>!/\b(i'll|won't|will|might|hope to|i want to|i'm going to|going to|afraid|worried)\b/.test(c)).join(' ');
+  return pairs.filter(([k,r])=>r.test(['Joy','Win','Better','Went wrong'].includes(k)?acts:x)).map(([k])=>k)
+    .filter(k=>k!=='Win'||!/\b(didn't|never|couldn't|haven't|not a|did not) (win|try|start|finish|open|send|show|get|manage)\b/.test(x));
+}
+function tags(e) {
+  const list=new Set(infer(e.text));
+  if(e.before!=null||e.outcome) list.add('Prediction');
+  for(const [k,v] of Object.entries(e.manual)) if(k!=='Win') v?list.add(k):list.delete(k);
+  if(list.has('Joy')||list.has('Better')||(list.has('Prediction')&&e.outcome?.result===0&&(e.before>0||/\b(afraid|fear|worried|scared)\b/i.test(e.text)))) list.add('Win');
+  if('Win' in e.manual) e.manual.Win?list.add('Win'):list.delete('Win');
+  return kinds.filter(k=>list.has(k));
+}
+function makeEntry(id,text,time,before=null) {
+  return {id,text,time,before,manual:{},history:[],outcome:null,updates:[]};
+}
+function mount(stage, mode) {
+  const root=document.createElement('div');
+  root.className='day';root.dataset.mode=mode;
+  root.innerHTML='<div class="view"></div><div class="a11y" role="status" aria-live="polite" aria-atomic="true"></div><input type="file" accept="image/*" hidden aria-label="Choose a photo">';
+  stage.append(root);
+  const view=root.querySelector('.view'),live=root.querySelector('[role=status]'),file=root.querySelector('input');
+  let screen='home', entries=[], step=0, phase=0, tour=false, sampleDone=false, seq=0, selected=null;
+  let draft='',draftAudio=null,draftPhoto=null,editText='',filter='All',hint='',previous=null;
+  let outcomeText='',after=null,result=null,adding=false;
+  let recorder=null,clock=null,elapsed=0,requesting=false,attempt=0,recError='',pending=false;
+  const prefs={big:false,skin:'auto'};
+  const id='v'+mode;
+  function fresh() {
+    entries=[makeEntry(++seq,'I’m afraid the paper will tear when I paint.', '7:50 am',4),
+      makeEntry(++seq,'I finished the pencil study.', '7:30 am')];
+    selected=null;step=0;phase=0;sampleDone=false;draft='';draftAudio=null;draftPhoto=null;
+    previous=null;screen='home';filter='All';hint='';recError='';pending=false;
+  }
+  fresh();
+  const current=()=>entries.find(e=>e.id===selected);
+  const waiting=()=>entries.find(e=>tags(e).includes('Prediction')&&!e.outcome);
+  const pendingLine=()=>pending?'Sketchbook packed':'Pack the sketchbook';
+  const title=()=>['One step','Recorder','Daybook'][mode];
+  const announce=t=>{live.textContent='';queueMicrotask(()=>{live.textContent=t})};
+  function savePoint(e) {previous={id:e.id,copy:JSON.parse(JSON.stringify(e))}}
+  function remember(e,prop) {e.history.push({field:prop,from:e[prop],time:hours[phase]})}
+  function change(e,k,v) {
+    savePoint(e);remember(e,'manual');e.manual={...e.manual,[k]:v};
+  }
+  function uiTop(){
+    const demo= tour?btn('exit','End tour','bare tiny'):btn('tour','Try a day','soft tiny');
+    const top = row(demo+row(btn('large','Aa','bare','aria-label="Bigger text" '+press(prefs.big))+
+      btn('skin',dark()?'Light':'Dark','bare tiny','aria-label="Switch to '+(dark()?'light':'dark')+' mode"')),'between');
+    if(!tour) return top;
+    let prompt = ['Start with the book.','Save the sample or type a line.','Keep both parts together.','Save it, then tap a fear score.','Choose what came true.','See the day in your own words.'][phase];
+    let action='';
+    if(phase===0)action=btn('morning','Begin','main');
+    else if(phase<4&&!sampleDone)action=btn('sample',mode===1?'Use voice sample':'Use sample','main');
+    else if(phase===4&&!sampleDone)action=btn('tourResult','See prediction','main');
+    else if(phase===5)action=btn('finish','Finish','main');
+    else action=btn('next','Next →','main');
+    if((screen==='outcome'||screen==='entry')&&phase===4&&!sampleDone)action='';
+    if(screen==='write'&&draft)action='';
+    return top+'<div class="tray scene"><div class="briefcue">'+label((phase+1)+' / 6 &nbsp; '+scenes[phase])+
+      '<span class="tiny">'+prompt+'</span></div>'+action+'</div>';
+  }
+  function dark(){return prefs.skin==='dark'||(prefs.skin==='auto'&&matchMedia('(prefers-color-scheme:dark)').matches)}
+  const stamp=()=>label('Saturday, May 9 &nbsp; / &nbsp; '+hours[phase]);
+  const goHome=()=>btn('home','← Home','bare');
+  const controls=()=>btn('voice','Voice','mini')+btn('photo','Photo','mini')+
+    btn('save','Save','main',''+(draft.trim()||draftPhoto||draftAudio?'':'disabled'));
+  function media(e){
+    return (e.photo?'<img src="'+esc(e.photo)+'" alt="'+esc(e.text||'Attached photo')+'">':'')+
+      (e.audio?'<audio controls preload="metadata" aria-label="Play voice note" src="'+esc(e.audio)+'"></audio>':'');
+  }
+  function box(){
+    return '<div class="box"><label for="'+id+'box" class="cap">'+(sampleVoice?'Sample transcript':draftAudio||draftPhoto?'Caption, if you want':'Keep a moment')+'</label>'+
+      media({audio:draftAudio,photo:draftPhoto,text:draft})+
+      (draftAudio||draftPhoto?row((draftAudio?btn('noAudio','Remove audio','bare tiny'):'')+(draftPhoto?btn('noPhoto','Remove photo','bare tiny'):'')):'')+
+      '<textarea id="'+id+'box" data-field="draft" rows="2" placeholder="Write or dictate anything…">'+esc(draft)+'</textarea>'+
+      row(controls(),'spread')+(recError?note(esc(recError)):'')+'</div>';
+  }
+  function hero(){
+    return '<div class="hero"><div class="sky" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></div>'+
+      label(step>=3?'A place to stop':'Just one thing')+head(step<3?steps[step]:'Leave it there.')+
+      small(step<3?cues[step]:'Your place is saved for this visit.')+'</div>'+
+      row(btn('advance',step===0?'It’s open':step===1?'I drew it':step===2?'Done':'Start again','main')+
+      btn('smaller',step===0?'Smaller step':'Pause','bare'),'spread')+'<div class="sep">'+box()+'</div>';
+  }
+  function wave(){
+    return '<div aria-hidden="true" class="wave">'+[12,21,15,32,56,31,44,74,51,29,12,21,36,25,57,88,100,65,39,51,29,14,19,36,16,21,34,61,85,75,36,44,27,18,47,60,41,26,21,13,19,12,9].map(h=>'<i style="height:'+h+'%"></i>').join('')+'</div>';
+  }
+  function deck(isRecording=false) {
+    return '<div class="deck">'+head(isRecording?'Recording':'Say it while it’s here.')+wave()+
+      (isRecording?small('<span data-clock>0:00</span>')+btn('stop','Stop','record stop'):
+      btn('voice','Record','record'))+
+      row(isRecording?btn('cancelMic','Cancel','bare'):btn('photo','Add photo','bare')+btn('write','Write','bare'),'spread')+'</div>';
+  }
+  function answers(e){
+    return '<div role="group" aria-label="Did it come true?">'+row(verdicts.map((t,i)=>btn('verdict-'+e.id+'-'+i,t,'mini')).join(''),'spread')+'</div>';
+  }
+  function line(c){return '<div class="line"><div>'+c+'</div></div>'}
+  function timeline(){
+    const e=waiting(), last=entries[0];
+    return head(phase===5?'This evening':'Today')+'<div class="ledger">'+
+      line(label(step===0?'Pick up here':'Where you left off')+'<h2>'+(steps[step]||'Sketchbook left open.')+'</h2>'+
+        row(btn('advance',step<3?'Done':'Again','soft mini')+btn('three','Today’s three','bare tiny')))+
+      (e?line(label('Earlier &nbsp; / &nbsp; '+e.time)+'<h2>'+esc(e.text||'Prediction')+'</h2>'+answers(e)+btn('detail-'+e.id,'Add what happened','bare tiny')):'')+
+      (last&&last!==e?line(label(last.time+' &nbsp; / &nbsp; '+(tags(last).join(', ')||'Note'))+
+        '<p>'+esc(last.text||'Attachment')+'</p>'+btn('entry-'+last.id,'Open entry','bare tiny')):'')+
+      '</div>'+box();
+  }
+  function home(){
+    const extra=mode===2?btn('pending','Pending','bare'):btn('more','More','bare');
+    return stamp()+(mode===0?hero():mode===1?deck()+row(btn('demoVoice','Try sample voice','soft tiny')+btn('three','Today’s three','bare tiny'),'spread')+
+      '<div class="sep">'+label('Pick up here')+row('<strong>'+(steps[step]||'Book left open.')+'</strong>'+btn('advance',step<3?'Done':'Again','bare'),'between')+'</div>':
+      timeline())+'<div class="nav">'+btn('history','My day','bare')+btn('brief','Brief','bare')+extra+
+      (mode===2?btn('more','More','bare'):'')+'</div>'+
+      (mode===1&&(draft||draftPhoto||draftAudio)?btn('write','Continue draft','wide soft'):'');
+  }
+  function score(field,value,title){
+    return block('<h2>'+title+'</h2><div class="score" role="group" aria-label="'+title+'">'+
+      Array.from({length:11},(_,n)=>btn(field+'-'+n,n,'',press(value===n))).join('')+'</div>'+
+      small('0 means none. 10 means strongest. Tap again to clear.'));
+  }
+  function saved(e) {
+    const ts=tags(e),isPred=ts.includes('Prediction');
+    const out=e.outcome;
+    return block(row(goHome()+btn('history','My day','bare'),'between')+
+      label(e.time+' &nbsp; / &nbsp; '+(hint||'Entry'))+
+      '<div class="copy words">'+esc(e.text||'')+'</div>'+media(e)+
+      (e.sample?small('Sample transcript'):'')+
+      (out?block(label('What happened &nbsp; / &nbsp; '+out.time)+'<h2>'+verdicts[out.result]+'</h2>'+safeText(out.text)+
+        (out.after!=null?small('Fear after '+out.after+'/10'):'')+
+        e.updates.map(u=>small(u.time+' / Later')+safeText(u.text)).join('')+
+        row(btn('revise','Edit outcome','mini')+btn('add','Add update','mini')),'tray'):'')+
+      row('<h2>Labels</h2>'+btn('undo','Undo','bare tiny',previous?.id===e.id?'':'disabled'),'between')+
+      row(kinds.map((k,i)=>btn('tag-'+i,(ts.includes(k)?'<span aria-hidden="true">✓</span>':'')+k,'mini',press(ts.includes(k)))).join(''),'choices')+
+      small('Tap a label to add or remove it. No second save.')+
+      (isPred||e.before!=null?score('before',e.before,'Fear before'):'')+
+      (isPred&&!out?block('<h2>Did it come true?</h2>'+answers(e)+btn('outcome','Add what happened','wide soft')):'')+
+      row(btn('edit','Edit words','mini')+btn('again','New entry','main')+btn('versions','Earlier','bare tiny'),'spread'));
+  }
+  function history(){
+    const subset=entries.filter(e=>filter==='All'||tags(e).includes(filter));
+    return block(goHome()+head(phase===5?'This evening':'My day')+
+      small(entries.length+' entries. Each appears once in the day.')+
+      row(['All','Win','Joy','Prediction','Went wrong'].map((k,i)=>btn('filter-'+i,k==='Win'?'Wins':k,'mini',press(filter===k))).join(''),'choices')+
+      (subset.map(e=>btn('entry-'+e.id,'<span><span class="cap">'+e.time+'</span><br><span class="words">'+esc(e.text||(e.audio?'Voice note':'Photo'))+'</span>'+
+        '<small>'+(tags(e).join(', ')||'Note')+'</small>'+(e.outcome?'<small>'+verdicts[e.outcome.result]+' &nbsp; '+esc(e.outcome.text)+'</small>':'')+
+        (tags(e).includes('Prediction')&&!e.outcome?'<small>Add what happened →</small>':'')+'</span>','listitem')).join('')||small('All entries are still under All.'))+
+      btn('again','New entry','wide main'));
+  }
+  function form(field,value,title) {
+    return '<label for="'+id+field+'">'+title+'</label><textarea data-field="'+field+'" id="'+id+field+'" rows="3">'+esc(value)+'</textarea>';
+  }
+  function outForm(e){
+    return block(btn('back','← Entry','bare')+head(adding?'Later on':'What happened?')+safeText(e.text)+
+      form('outcome',outcomeText,adding?'Add another detail':'Your words, if you want')+
+      (tour&&phase===4&&!outcomeText&&!adding?btn('sampleOutcome','Use sample outcome','soft'):'')+
+      (adding?'':row(verdicts.map((t,i)=>btn('choose-'+i,t,'mini',press(result===i))).join(''),'spread')+score('after',after,'Fear after'))+
+      btn('submit',adding?'Save update':'Save outcome','main wide',adding?!outcomeText.trim()?'disabled':'':result===null?'disabled':''));
+  }
+  function other(){
+    const e=current();
+    switch(screen){
+      case 'write':return block(goHome()+head('One entry')+box()+btn('demoVoice','Try sample voice','bare'));
+      case 'record':return deck(true)+small('Audio stays in this demo. Stop to listen or add words.');
+      case 'asking':return block(head('Waiting for microphone access')+btn('cancelMic','Cancel'));
+      case 'history':return history();
+      case 'entry':return saved(e);
+      case 'outcome':return outForm(e);
+      case 'versions':return block(btn('back','← Entry','bare')+head('Earlier versions')+
+        (e.history.slice().reverse().map(h=>block(label(h.time+' / '+esc(h.field))+safeText(typeof h.from==='object'&&h.from!==null?JSON.stringify(h.from):h.from??'Unset'),'tray')).join('')||small('You’re looking at the first version.')));
+      case 'edit':return block(btn('back','← Entry','bare')+head('Edit words')+form('edit',editText,'Your words')+btn('apply','Save edit','wide main'));
+      case 'smaller':return block(goHome()+head(step===0?'Touch the cover.':'Leave the pencil here.')+small('That can be all for now.')+btn('home','Keep my place','main wide')+box());
+      case 'more':return block(goHome()+head('More')+btn('pending','Pending')+btn('three','Today’s three')+btn('practice','Practice')+btn('smaller','Stuck')+btn('reset','Restart this demo','bare'));
+      case 'pending':return block(goHome()+head('Pending')+label('For later')+safeText(pendingLine())+btn('packed',pending?'Undo':'Packed','main')+small('Only this sample changes.'));
+      case 'three':return block(goHome()+head('Today’s three')+steps.map((s,i)=>btn('set-'+i,(i===step?'Now / ':'')+s,'listitem',press(step===i))).join('')+small('Pick one to put on Home.'));
+      case 'brief':return block(goHome()+head('Today’s brief')+label('Morning')+safeText(steps[step]||'The book is open.')+label('Later')+
+        safeText('Drawing circle at 5 pm. Leave at 4:35 pm.')+btn('pending',pendingLine(),'soft')+btn('three','Today’s three'));
+      case 'practice':return block(goHome()+head('Drawing practice')+small('Follow the outline of one leaf without lifting the pencil.')+btn('log','Log practice','main'));
+      case 'reset':return block(head('Start this version over?')+small('This clears its samples, changes and attachments.')+btn('home','Keep them')+btn('clear','Start over'));
+      default:return home();
+    }
+  }
+  function draw(focus='',msg=''){
+    root.dataset.skin=prefs.skin;root.dataset.large=prefs.big?'yes':'no';
+    view.innerHTML=(['record','asking'].includes(screen)?'':uiTop())+
+      '<div class="content">'+(screen==='home'?home():other())+'</div>'+
+      (screen==='home'||screen==='write'?note('Demo only. Use made-up entries. Reloading clears this day.'):'');
+    const b=focus==='draft'?root.querySelector('[data-field=draft]'):focus?root.querySelector('[data-a="'+focus+'"]'):null;
+    if(b)b.focus({preventScroll:focus!=='draft'});
+    if(b&&focus!=='draft'&&b.getBoundingClientRect&&(b.getBoundingClientRect().top<0||b.getBoundingClientRect().bottom>window.innerHeight))b.scrollIntoView({block:'nearest'});
+    if(!b&&msg)root.querySelector('.content button:not(:disabled)')?.focus({preventScroll:true});
+    if(msg)announce(msg);
+  }
+  function open(where,focus='',msg=''){
+    screen=where;
+    draw(focus,msg||({home:title(),entry:'Entry',history:'My day',write:'Keep a moment'}[where]||where));
+    if(!focus&&root.getBoundingClientRect().top < -50)root.scrollIntoView({block:'start'});
+  }
+  const urls = new Set();
+  function asURL(blob){const s=URL.createObjectURL(blob);urls.add(s);return s}
+  function release(s){if(s&&urls.has(s)){URL.revokeObjectURL(s);urls.delete(s)}}
+  let sampleVoice=false;
+  function put(){
+    if(!draft.trim()&&!draftAudio&&!draftPhoto)return;
+    const e=makeEntry(++seq,draft,hours[phase]);e.audio=draftAudio;e.photo=draftPhoto;e.sample=sampleVoice;
+    entries.unshift(e);selected=e.id;previous={id:e.id,copy:null};draft='';sampleVoice=false;draftAudio=null;draftPhoto=null;recError='';
+    if(tour&&phase>0&&phase<4)sampleDone=true;
+    hint='Saved here';open('entry','','Saved. '+(tags(e).join(', ')||'Note')+'.');
+  }
+  function sample(i){
+    if(draft.trim()||draftPhoto||draftAudio){open('write','draft','Your draft is still here. Save it first.');return}
+    sampleVoice=mode===1||!tour;draft=samples[i];recError='';
+    open('write','save',(sampleVoice?'Sample transcript. ':'Sample. ')+draft);
+  }
+  function scene(n){
+    phase=n;sampleDone=false;hint='';
+    if(n===4&&waiting()){selected=waiting().id;open('entry','','Did it come true?');return}
+    if(n===5){filter='All';open('history','','Evening. My day.');return}
+    open('home','',scenes[n]);
+  }
+  function saveOutcome(e,choice,text,level){
+    savePoint(e);
+    if(e.outcome)remember(e,'outcome');
+    e.outcome={result:choice,text,after:level,time:e.outcome?.time||hours[phase]};
+    if(tour&&phase===4)sampleDone=true;
+    hint='Saved here';selected=e.id;open('entry','','Outcome saved. '+verdicts[choice]+'. '+tags(e).join(', '));
+  }
+  function editOutcome(e,a){
+    adding=a==='add';result=adding?null:e.outcome?.result??null;after=adding?null:e.outcome?.after??null;
+    outcomeText=adding?'':e.outcome?.text||'';open('outcome');
+  }
+  // Accept only a language already available on this device. Never request cloud recognition.
+  let speech=null, words='';
+  async function captions(token,stream){
+    const Local=globalThis.SpeechRecognition||globalThis.webkitSpeechRecognition;
+    if(!Local?.available||!('processLocally' in Local.prototype))return;
+    const lang=navigator.language||'en-US';
+    try{
+      const ready=await Local.available({langs:[lang],processLocally:true});
+      if(ready!=='available'||attempt!==token||recorder?.state!=='recording')return;
+      const x=new Local();x.processLocally=true;
+      if(x.processLocally!==true)return;
+      x.lang=lang;x.continuous=true;x.interimResults=false;
+      x.onresult=ev=>{
+        if(token!==attempt||speech!==x)return;
+        for(let i=ev.resultIndex;i<ev.results.length;i++){
+          if(ev.results[i].isFinal)words+=(words?' ':'')+ev.results[i][0].transcript;
+        }
+      };
+      x.onerror=()=>{};speech=x;x.start(stream.getAudioTracks()[0]);
+    }catch{} // Audio is still usable.
+  }
+  function endSpeech(){try{speech?.abort()}catch{}speech=null}
+  function finishStream(r){r?.stream?.getTracks().forEach(t=>t.stop());clearInterval(clock)}
+  function cancelMic(){
+    attempt++;requesting=false;endSpeech();words='';
+    const r=recorder;recorder=null;
+    if(r){r.onstop=null;if(r.state!=='inactive')r.stop();finishStream(r)}
+  }
+  function micFallback(){
+    cancelMic();recError='Mic unavailable here. Try the sample voice, type, or use keyboard dictation.';
+    open('write','',recError);
+  }
+  async function record(){
+    if(draftAudio){open('write','','Save or remove the current audio first.');return}
+    if(!navigator.mediaDevices?.getUserMedia||!globalThis.MediaRecorder)return micFallback();
+    if(requesting||recorder)return;
+    requesting=true;const token=++attempt;let stream;
+    open('asking');
+    try{
+      stream=await navigator.mediaDevices.getUserMedia({audio:true});
+      if(token!==attempt||stage.hidden){stream.getTracks().forEach(t=>t.stop());return}
+      requesting=false;
+      const chunks=[],r=new MediaRecorder(stream);recorder=r;
+      r.ondataavailable=x=>{if(x.data.size)chunks.push(x.data)};
+      r.onstop=()=>{
+        finishStream(r);if(token!==attempt)return;recorder=null;endSpeech();
+        if(!chunks.length)return micFallback();
+        draftAudio=asURL(new Blob(chunks,{type:r.mimeType||chunks[0].type}));
+        if(words)draft+=(draft?String.fromCharCode(10):'')+words;
+        recError=words?'Check the on-device transcript. Your audio is still here.':'Audio kept here. No local transcript came through. A caption can supply labels.';words='';
+        open('write','save','Audio ready. Add a caption or save.');
+      };
+      r.onerror=micFallback;r.start();words='';captions(token,stream);elapsed=0;open('record','stop','Recording started.');
+      clock=setInterval(()=>{elapsed++;const c=root.querySelector('[data-clock]');
+        if(c)c.textContent=Math.floor(elapsed/60)+':'+String(elapsed%60).padStart(2,'0')},1000);
+    }catch{stream?.getTracks().forEach(t=>t.stop());if(token===attempt)micFallback()}
+  }
+  new MutationObserver(()=>{
+    if(stage.hidden){
+      root.querySelectorAll('audio').forEach(a=>a.pause());
+      if(requesting||recorder){cancelMic();recError='Recording canceled when you switched views.';open('write')}
+    }
+  }).observe(stage,{attributes:true,attributeFilter:['hidden']});
+  window.addEventListener('pagehide',cancelMic);
+  file.onchange=()=>{
+    const photo=file.files?.[0];file.value='';
+    if(!photo)return;
+    if(!/^image\/(png|jpe?g|webp|gif|heic|heif|avif)$/i.test(photo.type)){
+      recError='Choose a photo such as a JPG or PNG.';open('write','',recError);return
+    }
+    release(draftPhoto);draftPhoto=asURL(photo);
+    recError='Photo added. The caption is optional.';open('write','save',recError);
+  };
+  root.addEventListener('input',({target:t})=>{
+    switch(t.dataset.field){
+      case 'draft':draft=t.value;root.querySelector('[data-a=save]').disabled=!(draft.trim()||draftAudio||draftPhoto);break;
+      case 'edit':editText=t.value;break;
+      case 'outcome':outcomeText=t.value;if(adding)root.querySelector('[data-a=submit]').disabled=!outcomeText.trim();break;
+    }
+  });
+  root.addEventListener('click',ev=>{
+    const b=ev.target.closest('button[data-a]');if(!b||b.disabled)return;
+    const a=b.dataset.a,[key,num,val]=a.split('-'),n=Number(num),e=current();
+    switch(key){
+      case 'tour':tour=true;scene(0);break;
+      case 'exit':case 'finish':tour=false;open('home');break;
+      case 'morning':step=1;scene(1);break;
+      case 'next':scene(Math.min(5,phase+1));break;
+      case 'sample':sample(phase-1);break;
+      case 'tourResult':
+        if(waiting()){selected=waiting().id;open('entry','','Choose a result for this prediction.')}
+        else{sampleDone=true;draw('next','You can move on to evening.')}break;
+      case 'large':prefs.big=!prefs.big;draw(a,'Text size changed');break;
+      case 'skin':prefs.skin=dark()?'light':'dark';draw(a,'Switched to '+prefs.skin+' mode');break;
+      case 'home':case 'smaller':case 'three':case 'brief':case 'pending':case 'more':case 'practice':case 'versions':case 'reset':open(a);break;
+      case 'packed':pending=!pending;draw(a,pendingLine());break;
+      case 'log':if(!draft&&!draftPhoto&&!draftAudio){draft='I practiced drawing a leaf.';put()}else open('write','draft','Finish this draft first.');break;
+      case 'clear':urls.forEach(release);fresh();sampleVoice=false;tour=false;open('home');break;
+      case 'set':step=n;open('home','',steps[step]);break;
+      case 'advance':step=(step+1)%4;draw(a,steps[step]||'A place to stop.');break;
+      case 'history':filter='All';open('history');break;
+      case 'filter':filter=['All','Win','Joy','Prediction','Went wrong'][n];draw(a,filter+' entries');break;
+      case 'again':case 'write':open('write','draft');break;
+      case 'demoVoice':sample(tour&&phase>=1&&phase<=3?phase-1:0);break;
+      case 'voice':record();break;
+      case 'stop':if(recorder?.state==='recording'){
+        b.disabled=true;const r=recorder;
+        const stop=()=>{if(r.state==='recording')r.stop()};
+        if(speech){try{speech.onend=stop;speech.stop();setTimeout(stop,650)}catch{stop()}}else stop()
+      }break;
+      case 'cancelMic':cancelMic();open('write');break;
+      case 'photo':if(draftPhoto){open('write','','Save or remove the photo first.');return} file.click();break;
+      case 'noAudio':release(draftAudio);draftAudio=null;recError='';draw('voice','Audio removed');break;
+      case 'noPhoto':release(draftPhoto);draftPhoto=null;recError='';draw('photo','Photo removed');break;
+      case 'save':put();break;
+      case 'entry':selected=n;hint='';open('entry');break;
+      case 'back':open('entry');break;
+      case 'tag':{
+        const k=kinds[n];change(e,k,!tags(e).includes(k));hint='Saved here';
+        draw(a,'Labels saved. '+(tags(e).join(', ')||'Note'));break;
+      }
+      case 'undo':
+        if(previous?.id!==e.id)break;
+        if(previous.copy){entries[entries.indexOf(e)]=previous.copy;previous=null;hint='Undone';draw('home','Change undone')}
+        else{entries=entries.filter(x=>x!==e);draft=e.text;draftAudio=e.audio;draftPhoto=e.photo;sampleVoice=e.sample;
+          selected=null;previous=null;sampleDone=false;open('write','draft','Returned to your draft.')}break;
+      case 'before':savePoint(e);remember(e,'before');e.before=e.before===n?null:n;draw(a,e.before===null?'Score cleared':'Fear before '+n+' out of ten.');break;
+      case 'edit':editText=e.text;open('edit');break;
+      case 'apply':
+        if(!editText.trim()&&!e.photo&&!e.audio){announce('Write a line to keep.');root.querySelector('textarea').focus();break}
+        savePoint(e);remember(e,'text');e.text=editText;hint='Edited';open('entry','','Edit saved. Earlier words kept.');break;
+      case 'detail':selected=n;editOutcome(current(),'outcome');break;
+      case 'verdict':{
+        const target=entries.find(z=>z.id===n);if(target&&!target.outcome)saveOutcome(target,Number(val),'',null);break;
+      }
+      case 'outcome':case 'revise':case 'add':editOutcome(e,a);break;
+      case 'sampleOutcome':outcomeText=samples[3];draw('choose-0','Sample outcome inserted. Choose a result.');break;
+      case 'choose':result=n;draw(a,verdicts[n]);break;
+      case 'after':after=after===n?null:n;draw(a,after===null?'Score cleared':'Fear after '+n+' out of ten.');break;
+      case 'submit':
+        if(adding){savePoint(e);e.updates.push({text:outcomeText,time:hours[phase]});hint='Updated';open('entry','','Added to the same entry.')}
+        else if(result!=null)saveOutcome(e,result,outcomeText,after);
+        break;
+    }
+  });
+  draw();
+  if(typeof globalThis.Tweak==='function'){
+    root.setAttribute('aria-label',title());
+    const options={roundness:15};
+    const tweak=new Tweak({container:root,onChange:()=>root.style.setProperty('--roundness',options.roundness+'px')});
+    tweak.addSlider(options,'roundness',{label:'Button corners',min:4,max:26,step:1,unit:'px'});
+  }
+}
+Array.from(host.children).filter(s=>s.dataset.variant).forEach(mount);
+})();
+</script>
+<!-- shared end -->
+<script>
+const buttons=document.querySelectorAll('#chooser button');
+buttons.forEach((button,i)=>button.onclick=()=>{
+  buttons.forEach((b,j)=>b.setAttribute('aria-pressed',i===j?'true':'false'));
+  Array.from(document.getElementById('screens').children).forEach((s,j)=>s.hidden=i!==j);
+});
+</script>
+</body></html>
