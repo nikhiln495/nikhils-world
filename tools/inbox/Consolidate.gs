@@ -57,8 +57,8 @@ var NWC_DEVICE = 'NW Consolidator';
 // The Ledger columns this script may write. Everything else (My_ columns, Pin, AI_Queue, Flow_Order, Actual_Mins, the Trello
 // columns, Auto_Status and any column not listed) is never written. Done and Completed_At only for a done item.
 var NWC_WRITE_COLS = ['Parent_Task', 'Step_Num', 'Step_Action', 'First_Physical_Step', 'Hands_On_Mins', 'Waiting_Time', 'Deadline', 'Domain', 'Priority_Labels', 'Bucket', 'Comments', 'Done', 'Completed_At'];
-// Dec 22, 2026 (his decision): AI_Queue is written only on a row added for a request to an AI (nwcTask_, item.ai; the row carries
-// __ai: true), with the value his own rows use for that AI (nwcAiValue_). Never in a cell of a row that is there (nwcSetCells_).
+// AI_Queue is written only on a row added for an explicit request (nwcTask_, item.ai; the row carries __ai: true),
+// with the spelling his own rows use for that owner (nwcAiValue_). Never in a cell of a row that is there (nwcSetCells_).
 // Work words: a source that has one is work. Work never goes to Firestore (appdata is publicly readable).
 var NWC_WORK_RE = /\b(VINE|ASMP|STARR|RTI|IRB|MSMP|Edthena|Teachstone)\b|\bcaseloads?\b|\bstudy data\b|\bparticipants?\b|\bstudents?\b|\bteachers?\b|\bmentors?\b|\bmentees?\b|\bconsent forms?\b/i;
 // "union" is the labor union; these are other kinds of union. Since Nov 30, 2026 those words are taken out first and the rest is checked,
@@ -574,7 +574,7 @@ function nwcHomeBucket_(L, dom, work, title) {
 }
 // Never write a column that is not on the list, holds formulas, or is a My_ column or Pin.
 function nwcWritable_(L, col) { return NWC_WRITE_COLS.indexOf(col) >= 0 && !NWC.formulaCols[col] && !/^My_/i.test(col) && !/^Pin$/i.test(col) && col in L.idx; }
-function nwcAiWritable_(L, r, col) { return col === 'AI_Queue' && r.__ai === true && 'AI_Queue' in L.idx && !NWC.formulaCols.AI_Queue && /claude|gemini|^\W*both\W*$/i.test(String(r.AI_Queue || '')); }
+function nwcAiWritable_(L, r, col) { return col === 'AI_Queue' && r.__ai === true && 'AI_Queue' in L.idx && !NWC.formulaCols.AI_Queue && !!nwcAiName_(r.AI_Queue); }
 function nwcStepValue_(style, n) { return style.stepWord ? 'Step ' + n : n; }
 // Rows are sent with null for every cell not named, so formulas and checkboxes are left alone.
 // Dec 13, 2026 (Codex's second review): the Correct_To check (nwcBeforeWrite_) is run by the caller before its last read of the sheet,
@@ -832,7 +832,7 @@ function nwcHolds_(t, it) {
 // A task that is already done, or already holds this, is skipped. Dec 13, 2026 (Codex review of PR 47): for every item, fresh,
 // replayed or corrected, the same way (until then only a replayed dry-run plan was checked). A new task whose namesake is done is
 // skipped too; the reason says how to add it if it is a new time.
-function nwcReplaySkip_(L, it, names, kind, u) {
+function nwcReplaySkip_(L, it, names, kind, u, appendTo) {
   var any = nwcAnyTaskNamed_(L, names);
   if (!any.length) return null;
   var open = any.filter(function (t) { return t.rows.length; });
@@ -840,7 +840,7 @@ function nwcReplaySkip_(L, it, names, kind, u) {
     return { status: 'ignored', went: 'already done', note: '"' + any[0].task + '" is already done in the Ledger; nothing written' + (kind === 'task' ? ' (if this is a new time, add it in the Ledger by hand)' : '') };
   }
   if (open.some(function (t) { return nwcHolds_(t, it); })) return { status: 'ignored', went: 'already filed', note: '"' + open[0].task + '" already says this; nothing written' };
-  if (nwcPlannedAdd_(kind))
+  if (!appendTo && nwcPlannedAdd_(kind))
     return { status: 'ignored', went: 'already in the Ledger', note: '"' + open[0].task + '" is already an open task (the plan was to add it); nothing written' };
   return null;
 }
@@ -881,7 +881,7 @@ var NWC_RULES = [
   'For event and reminder copy one continuous quote with the whole commitment, time, and any alert request. Copy the short title literally from that quote, and copy the complete date and time phrase into "when" verbatim, including ranges, duration and zones. No inferred dates, times or intent. Include uncertain timing for review at low confidence.',
   '- note: worth keeping but not a task. "summary" is one short line.',
   'Replies: a line "Re the quote "…": …" is his reply to the quoted words, which Claude or another assistant wrote (several replies can share one paragraph). The quoted words are only context: never his words, plan, feelings or experience, and never an item on their own. Read his reply together with them: it is about what the quoted words name (a task or one of its steps, a plan, a question he was asked). File the reply on that, with every kind that fits: done ("match_tasks" names the task, "step_hint" the step) when he says he did it; task_update for news, an answer or a detail; win when it went well or got done; joy, worry, prediction or went_wrong when they fit; a new task only when his reply asks for something new. Set "replied_to" to the quoted words, copied exactly. "quote" comes from his reply; when his reply has under 3 words, quote the whole line from "Re the quote" to the end of his reply.',
-  'Requests to an AI: when he asks Claude, Gemini, ChatGPT, Duet or another assistant to do something, it is a task for that AI, attached to the task it serves: kind task, "match_tasks" names that open task (else "title" names the goal), one step per request worded as what the AI will do, and "ai" is who does it: Claude, Gemini or Both (ChatGPT or Duet: Claude). In his own lines from a conversation with an assistant, that assistant saw the request and usually did it then: file it only when he asks for it later or asks another AI. A request to record something for him (put it in the Ledger, add it to the list) is his own item: file what is to be recorded, without "ai".',
+  'An explicit request to Claude, Gemini, ChatGPT or Tomo is a task for that assistant. Quote the request including the name. "match_tasks" names the open task it serves (else "title" names the goal), one step per request. Set "ai" only for an explicit assignment: Claude (including Duet), Gemini, ChatGPT, Tomo, Both when he names both, Me when he assigns it to himself (including Human). Never assign on a mere mention. In his own lines from a conversation with an assistant, that assistant saw the request and usually did it then: file it only when he asks for it later or asks another AI. A request to record something for him (put it in the Ledger, add it to the list) is his own item: file what is to be recorded, without "ai".',
   '- no_action: nothing to do. When he says there is something he can\'t say or talk about, or his words are about wanting to die or hurting himself: return nothing else for those words, only no_action with "what": "private". Never guess, name or describe what it is.',
   'Whose words: his own fears, actions and feelings belong to him. Received mail can evidence a win or challenge about him, or joy he explicitly expressed, only with clear direct evidence about him in the quote. Keep the sender wording and attribution. Never turn the sender’s feelings, fears, first-person claims or actions into his. Praise from an AI is no win.',
   'When he quotes or retells someone else ("this is what the gardener said: …", "he goes, …"), keep the two apart: his comment is his own item; the other person\'s words are theirs. For an item made of the other person\'s words copy only those words in "quote", set "speaker_role" to "to_me" and "said_by" to that person\'s name as he says it. Words worth keeping that fit no other kind are a note. Never give one person\'s words to another.',
@@ -910,7 +910,7 @@ var NWC_ITEM_PROPS = {
   correct_field: { type: 'STRING', enum: ['fear', 'severity', 'before', 'after', 'consequenceBad'], nullable: true }, correct_value: { type: 'INTEGER', nullable: true },
   // Dec 22, 2026: the quoted words a reply answers, and the AI a request is for.
   moment_tags: { type: 'ARRAY', items: { type: 'STRING', enum: ['humor', 'improvement'] } },
-  replied_to: { type: 'STRING', nullable: true }, ai: { type: 'STRING', enum: ['Claude', 'Gemini', 'Both'], nullable: true },
+  replied_to: { type: 'STRING', nullable: true }, ai: { type: 'STRING', enum: ['Claude', 'Gemini', 'ChatGPT', 'Tomo', 'Both', 'Me'], nullable: true },
   // Dec 24, 2026: what he finished (which steps, when, by whom, how plainly he says so), a task that is not done after all, and whose words
   // a quote is when he quotes someone.
   done_steps: { type: 'ARRAY', items: { type: 'STRING' } }, done_at: { type: 'STRING', nullable: true }, done_by: { type: 'STRING', enum: ['me', 'other', 'ai'], nullable: true },
@@ -1193,7 +1193,7 @@ function nwcNormItem_(raw) {
   it.momentTags = /^(joy|win|challenge)$/.test(it.kind) ? ['humor', 'improvement'].filter(function (t) { return arr(raw.moment_tags).join(' ').toLowerCase().split(' ').indexOf(t) >= 0; }) : [];
   it.change = /^(joy|win|challenge)$/.test(it.kind) && /^(easier|harder|both)$/.test(raw.change) ? { dir: raw.change, since: str(raw.since).trim().slice(0, 600), why: str(raw.why).trim().slice(0, 1200), still: str(raw.still).trim().slice(0, 1200) } : null;
   if (it.change && it.change.dir !== 'harder' && it.momentTags.indexOf('improvement') < 0) it.momentTags.push('improvement');
-  it.ai = ({ claude: 'Claude', gemini: 'Gemini', both: 'Both' })[str(raw.ai).trim().toLowerCase()] || '';
+  it.ai = nwcAiName_(raw.ai);
   if (it.kind === 'done') {
     it.done_steps = arr(raw.done_steps).map(function (x) { return nwcClip_(x, 200); }).filter(Boolean).slice(0, 12);
     it.done_at = str(raw.done_at).trim().slice(0, 16);
@@ -1321,7 +1321,7 @@ function nwcAttribution_(u, it) {
   var a = !u.own ? (u.srcKey === 'email' || /\b(you|your|Nikhil)\b/i.test(q) ? 'to_me' : 'uncertain') :
     reported ? 'to_me' : !it.saidBy && !u.mixedChat && nwcOwnTag_(u.text, q) ? 'mine' : it.speakerRole || 'mine';
   it.attribution = a;
-  var forced = nwcClearOwner_(u, it, q);
+  var forced = it.kind === 'task' && it.ai && nwcRequestedAi_(u, it) ? 'me' : nwcClearOwner_(u, it, q);
   if (forced) it.about = forced;
   if (u.own && /\b(?:I|we) (?:have to|need to|will|must|should)\b/i.test(q) && forced !== 'other') it.about='me';
   // Dec 26, 2026: what another person tells about their own life is theirs, also when it says "you know" or ends with his name ("…, you know, Nikhil"): two such
@@ -2868,14 +2868,25 @@ function nwcTask_(u, it, live) {
   var names = it.match_tasks.concat([title]);
   if (suggestion && (kd || nwcAnyTaskNamed_(L, names).length || nwcSuggestedBefore_(it, title)))
     return { status: 'ignored', went: 'already reviewed', note: 'A matching task exists or was previously filed or dismissed. Nothing changed.' };
-  var skip = kd ? null : nwcReplaySkip_(L, it, names, 'task', u);
+  // A planned request may add a step to an existing job. Preserve every duplicate check,
+  // but compare its saved parent step below instead of rejecting the existing job itself.
+  var planned = NWC.replayPlan && !NWC.replayPlan.ident && (NWC.replayPlan.where || {}).ledger;
+  var appendTo = planned && planned.added && planned.appendTo;
+  var skip = kd ? null : nwcReplaySkip_(L, it, names, 'task', u, appendTo);
   if (skip) return skip;
   var cands = nwcTasksNamed_(L, it.match_tasks);
   if (!cands.length) cands = nwcOpenTasks_(L).filter(function (t) { return nwcNorm_(t.task) === nwcNorm_(title); });
   if (kd) cands = [kd.t];
   if (cands.length > 1) return { status: 'check', went: '', note: 'two open tasks could match: ' + cands.map(function (t) { return t.task; }).join('; ') };
-  // Dec 22, 2026: a request to an AI goes in as steps for that AI (AI_Queue), under the open task it serves, else as a new task.
-  var ai = suggestion ? '' : nwcAiValue_(L, it.ai), into = ai && cands.length === 1 ? cands[0] : null;
+  // Only an explicit request can add steps to an existing task. A routing guess never changes its rows.
+  var ai = suggestion ? '' : nwcAiValue_(L, nwcRequestedAi_(u, it)), into = ai && cands.length === 1 ? cands[0] : null;
+  if (appendTo) {
+    var parent = nwcKeyOk_(appendTo) && nwcFindByKey_(L, appendTo);
+    if (!into || !parent || into.rows.indexOf(parent) < 0 || /stale|dropped|done log/i.test(parent.Bucket))
+      return { status:'check', went:'', note:'the request no longer matches its open step' };
+    if (planned.keys.some(function (k) { return into.all.some(function (r) { return nwcNorm_(k.action) === nwcNorm_(r.Step_Action); }); }))
+      return { status:'ignored', went:'already in the Ledger', note:'a requested step is there already' };
+  }
   if (into) {
     if (nwcHasMark_(into, it.quote)) return { status: 'ignored', went: 'already filed', note: 'this request is already on "' + into.task + '"' };
     title = into.task;
@@ -2910,12 +2921,18 @@ function nwcTask_(u, it, live) {
     if (!st.minsWord) return s.minutes;
     return (new RegExp('(^|[^\\d.])' + s.minutes + '\\s*(?:-\\s*)?m(?:in|\\b)', 'i').test(u.text) ? '' : '~') + s.minutes + ' mins';
   };
-  var cols = { Parent_Task: 1, Step_Num: 1, Step_Action: 1 };
+  var owners = [], work = ai && (nwcIsWork_(u, it) || into && into.rows.some(nwcWorkNamed_));
   var rows = steps.map(function (s, i) {
     var r = { Parent_Task: title, Step_Num: nwcStepValue_(st, from + i + 1), Step_Action: s.action, Hands_On_Mins: mins(s), Waiting_Time: s.waiting,
       Deadline: deadline, Domain: dom, Priority_Labels: pri, Bucket: tmpl && tmpl.Bucket ? tmpl.Bucket : home };
-    if (ai) { r.AI_Queue = ai; r.__ai = true; }
     if (!into) r.First_Physical_Step = move(s) || (i === 0 ? s.action : '');
+    if (ai) {
+      var mine = nwcAiName_(ai) === 'Me' || typeof nwoMustDo_ === 'function' && nwoMustDo_(s.action || title);
+      var restricted = work || nwcWorkNamed_(r) || nwcWorkText_(r.First_Physical_Step);
+      r.AI_Queue = mine ? nwcAiValue_(L, 'Me') : restricted ? nwcAiValue_(L, 'Claude') : ai;
+      r.__ai = true;
+      if (owners.indexOf(r.AI_Queue) < 0) owners.push(r.AI_Queue);
+    }
     if (i === 0) { r.Comments = suggestion ? suggestion.comment : nwcCommentLine_(u, it.quote, it); }
     return r;
   });
@@ -2941,6 +2958,13 @@ function nwcTask_(u, it, live) {
       nwcJournalDropOwn_(jw); NWC.ledger = null; NWC.lastMoved = 'a task or required column changed'; return nwcMovedCheck_();
     }
     if (named(L2) !== before) { nwcJournalDropOwn_(jw); NWC.ledger = null; NWC.lastMoved = 'a task named "' + title + '" was added meanwhile'; return nwcMovedCheck_(); }
+    if (ai) {
+      var current = into && nwcFindByKey_(L2, appendTo || nwcRowKey_(L, tmpl));
+      if (!nwcAiWritable_(L2, rows[0], 'AI_Queue') || into && (!current || nwcIsDone_(current) ||
+          /stale|dropped|done log/i.test(current.Bucket) || !work && nwcWorkNamed_(current))) {
+        nwcJournalDropOwn_(jw); NWC.ledger = null; NWC.lastMoved = 'the request’s parent step or queue changed'; return nwcMovedCheck_();
+      }
+    }
     first = L2.lastRow + 1;
     nwcAppendRows_(L2, rows);
     at = nwcAddedRows_(L2, keys, first);
@@ -2953,18 +2977,38 @@ function nwcTask_(u, it, live) {
       });
     }
   }
-  var rowNums = at || rows.map(function (r, i) { return first + i; }), span = rowNums[0] + (rowNums.length > 1 ? '–' + rowNums[rowNums.length - 1] : ''), forAi = ai ? ' (AI_Queue ' + ai + ')' : '';
+  var rowNums = at || rows.map(function (r, i) { return first + i; }), span = rowNums[0] + (rowNums.length > 1 ? '–' + rowNums[rowNums.length - 1] : ''), forAi = ai ? ' (AI_Queue ' + owners.join(', ') + ')' : '';
+  var ledger = { task: title, rows: rowNums, keys: keys, added: true, comment: String(rows[0].Comments || '') };
+  if (into && !live) ledger.appendTo = nwcRowKey_(L, tmpl);
   return nwcResult_(live, 'Ledger: ' + (into ? 'step' + (rows.length > 1 ? 's' : '') + ' added to "' + title + '", row' + (rows.length > 1 ? 's ' : ' ') : 'new task "' + title + '", rows ') + span + forAi,
-    'add ' + rows.length + ' row' + (rows.length > 1 ? 's' : '') + ' to the Ledger for "' + title + '"' + forAi, { ledger: { task: title, rows: rowNums, keys: keys, added: true, comment: String(rows[0].Comments || '') } }, notes.join('; '));
+    'add ' + rows.length + ' row' + (rows.length > 1 ? 's' : '') + ' to the Ledger for "' + title + '"' + forAi, { ledger: ledger }, notes.join('; '));
 }
 
-// Dec 22, 2026: the AI_Queue value for a request to an AI: the spelling his own rows use for that AI (most used), else the default.
-// '' when there is no AI, no AI_Queue column, or the column holds formulas.
+// The queue uses symbols, different capitalization and sometimes Human for Me.
+// Match a whole name only. "Tomorrow", "Home", and lists of names are not owners.
+function nwcAiName_(v) {
+  var key = String(v || '').toLowerCase().replace(/^[^\p{L}\p{N}_=]+|[^\p{L}\p{N}_=]+$/gu, '');
+  var names = { claude:'Claude', 'claude duet':'Claude', 'claude code':'Claude', gemini:'Gemini', chatgpt:'ChatGPT', 'chat gpt':'ChatGPT', tomo:'Tomo', both:'Both', me:'Me', human:'Me' };
+  return Object.prototype.hasOwnProperty.call(names, key) ? names[key] : '';
+}
+// The owner must come from his request, not another sender, a suggested filing or a name supplied only by the model.
+function nwcRequestedAi_(u, it) {
+  var ai = nwcAiName_(it.ai);
+  if (!ai || !u.own || it.suggested || u.reviewOnly || u.recap || u.inject) return '';
+  var line = nwcSentence_(u.text, it.quote).replace(/^(?:(?:task|note|work|life):\s*)+/i, '');
+  var m = /(?:^(?:hey |hi )?|\b(ask|have|let|get|for|assign(?: this)? to|hand (?:this )?to) )(claude (?:and|&) gemini|claude(?: duet| code)?|duet|gemini|chat ?gpt|tomo|both|me|human)\b/i.exec(line);
+  if (!m || !m[1] && !/^\s*(?:[,:–—-]|(?:please|can|could|would|will|to)\b)/i.test(line.slice(m[0].length))) return '';
+  if (/\b(?:never|not|don['’]t|avoid)\s*$/i.test(line.slice(0, m.index)) || ai === 'Me' && /^(?:ask|have|let|get|for)$/i.test(m[1])) return '';
+  var name = / and | & /i.test(m[2]) ? 'Both' : /^duet$/i.test(m[2]) ? 'Claude' : nwcAiName_(m[2]);
+  return name === ai ? ai : '';
+}
+// Preserve the most used spelling for each owner on new rows, otherwise use its default.
 function nwcAiValue_(L, ai) {
-  if (!/^(Claude|Gemini|Both)$/.test(ai || '') || !('AI_Queue' in L.idx) || NWC.formulaCols.AI_Queue) return '';
-  var re = ai === 'Claude' ? /claude/i : ai === 'Gemini' ? /gemini/i : /^\W*both\W*$/i, seen = {};
-  L.rows.forEach(function (r) { var v = String(r.AI_Queue || '').trim(); if (v && re.test(v) && !(ai !== 'Both' && /both/i.test(v))) seen[v] = (seen[v] || 0) + 1; });
-  return Object.keys(seen).sort(function (a, b) { return seen[b] - seen[a]; })[0] || ({ Claude: '🤖Claude', Gemini: '✨Gemini', Both: 'Both' })[ai];
+  ai = nwcAiName_(ai);
+  if (!ai || !('AI_Queue' in L.idx) || NWC.formulaCols.AI_Queue) return '';
+  var seen = {};
+  L.rows.forEach(function (r) { var v = String(r.AI_Queue || '').trim(); if (nwcAiName_(v) === ai) seen[v] = (seen[v] || 0) + 1; });
+  return Object.keys(seen).sort(function (a, b) { return seen[b] - seen[a]; })[0] || ({ Claude: '🤖Claude', Gemini: '✨Gemini' })[ai] || ai;
 }
 // The highest step number of a task (Step_Num "Step 3" or 3), 0 when none has one.
 function nwcLastStepNum_(t) { return t.all.reduce(function (n, r) { var k = parseInt(String(r.Step_Num || '').replace(/\D+/g, ''), 10); return isFinite(k) && k > n ? k : n; }, 0); }
@@ -3495,7 +3539,7 @@ function nwcSame_(u, items) {
   var L = nwcLedger_(), ask = items.filter(function (it) {
     if (it.quotedOnly || it.otherOnly || it.same) return false;
     if (it.kind === 'done') { var f = it.confidence >= 0.5 && it.done_by !== 'ai' && nwcDoneTasks_(L, u, it, (u.openLines || []).filter(function (l) { return it.task_lines.indexOf(l.id) >= 0; })); return !!f && (f.two || !f.sure.length); }
-    return it.kind === 'task' && !it.ai && it.confidence >= 0.5 && !nwcAnyTaskNamed_(L, it.match_tasks.concat([it.title || it.summary])).length;
+    return it.kind === 'task' && !(it.ai && nwcRequestedAi_(u.view ? u.view(it) : u, it)) && it.confidence >= 0.5 && !nwcAnyTaskNamed_(L, it.match_tasks.concat([it.title || it.summary])).length;
   }).slice(0, NWC_SAME_MAX);
   if (!ask.length) return;
   var open = nwcOpenTasks_(L).slice(-NWC_OPEN_SHOWN), lately = nwcDoneLately_(L, 14, 80), near = {}, lines = [];
@@ -4445,6 +4489,7 @@ function nwcSettleOne_(v, it, id, mode) {
       plan.u.agendaMail = v.agendaMail;
     }
   }
+  if (it.kind === 'task' && it.ai && nwcRequestedAi_(v, it)) plan.u.text = nwcSentence_(v.text, it.quote);
   if (typeof nwgOn_ === 'function' && NWG_KIND.test(it.kind) && nwgOn_()) { plan.u.around = nwgAround_(v, it.quote); plan.u.subject = nwcClip_(v.subject, 160) || undefined; } // for the calendar step
   // Dec 14, 2026: a Ledger write for this item that is not settled (its journal entry could not be resolved) blocks it: it waits as a check row.
   if (NWC.blocked[id]) {
@@ -5074,6 +5119,7 @@ var NWC_BD_KEEP_S = 21600, NWC_BD_KEEP_MAX = 2000000;
 function nwcScanRules_() {
   if (!NWC.scanRules) NWC.scanRules = nwcHash_([nwcBdScan_, nwcChatWords_, nwcChatAhead_, nwcIsTitle_, nwcBdMarkers_, nwcBdReceipts_, nwcBdCaptureMark_, nwcOtherLabel_, nwcOtherName_, nwcDoneMark_, nwcPrivateLine_, nwcWorkText_,
     nwcAiDocTurns_, nwcAiTurns_, nwcAiJob_, nwcAiLasting_, NWC_AI_CHECK, NWC_AI_STEP,
+    typeof nwqDoc_ === 'function' ? nwqDoc_ : '',
     NWC_SPEAKER, NWC_OWN_SPEAKER, NWC_AI_LINE, NWC_CHAT_TITLE, NWC_SIGN_OFF_RE, NWC_PASTED_FROM_RE, NWC_ITS_WORDS_RE, NWC_FROM_AI_RE, NWC_ASKED_SAFE_RE, NWC_LONE_END_RE, NWC_DUET_HEAD, NWC_BD_STAMP, NWC_PASTE_RE].map(String).join('\n'), 12);
   return NWC.scanRules;
 }
@@ -5081,7 +5127,8 @@ function nwcBdKeep_(id, stamp, lines, open, others) {
   if (!stamp) return;
   try {
     var bare = lines.filter(function (p) { return !nwcPrivateLine_(p.text); }).map(function (p) { return { h: p.h, text: p.text, day: p.day, duetAt: p.duetAt, ai: p.ai, aiRules: p.aiRules, question: p.question, work: p.work, origin: p.origin, stamp: p.stamp, said: p.said, old: p.old }; });
-    var json = JSON.stringify({ lines: bare, open: open.filter(function (l) { return !nwcPrivateLine_(l.text); }), others: !!others }), parts = {}, n = 0;
+    var json = JSON.stringify({ lines: bare, open: open.filter(function (l) { return !nwcPrivateLine_(l.text); }), others: !!others,
+      questions: (NWC.bdQuestions || {})[id] }), parts = {}, n = 0;
     if (json.length > NWC_BD_KEEP_MAX) return;
     for (var i = 0; i < json.length; i += NWC_EVIDENCE_CHUNK) parts['nwc-bd:' + id + ':' + n++] = json.slice(i, i + NWC_EVIDENCE_CHUNK);
     parts['nwc-bd:' + id] = JSON.stringify({ stamp: stamp, n: n, rules: nwcScanRules_() });
@@ -5725,12 +5772,21 @@ function nwcBdDoc_(doc, scan, part, stamp) {
   var fromKey = nwcDay_(nwcFromStart_()), day = null, fresh = kept ? kept.fresh : have ? have.lines : [], openLines = kept ? kept.openLines : have ? have.open : [], all = null, link = 'https://docs.google.com/document/d/' + id + '/edit';
   // Dec 25, 2026: which lines he typed or changed since the last reading, and what the lines that are gone had become (Edits.gs).
   var edits = !scan && !kept && !have && typeof nweDoc_ === 'function' ? nweDoc_(id, stamp) : null;
+  var questions = !scan && !kept && typeof nwqDoc_ === 'function' && nwcIsLive_();
+  if (questions) {
+    NWC.bdQuestions = NWC.bdQuestions || {};
+    NWC.bdQuestions[id] = have && have.questions || [];
+  }
   // Dec 2: lines the NW Inbox wrote for an entry it already filed (BdSend.gs, marked "nw-cap:<id>") are never read back.
   if (!kept && !have) nwcBdScan_(doc, paras, function (raw, h, day, text, at, mark, ai, question) {
     if (edits) nweDocLine_(edits, h, raw);
     if (scan && (day !== scan.day || mark.work || nwcWorkText_(raw) || nwcPrivateLine_(raw) || nwcPrivateLine_(text))) return;
     if (scan && NWC.checkedToday && NWC.checkedToday[id + ':' + h]) { seen.add(h); return; }
     if (mark.ours || mark.blocked) { seen.add(h); return; }
+    if (questions && !at && !ai && raw === text && day && day >= fromKey) {
+      var q = nwqDoc_(h, raw, mark);
+      if (q) NWC.bdQuestions[id].push(q);
+    }
     if (edits && !seen.map[h] && mark.origin && nweTaken_(mark.origin.captureId, raw, h, seen)) return; // a note he changed in the app is read there
     if (at || raw !== text) {
       if (!seen.map[h]) fresh.push({ h: h, text: text, day: day, duetAt: at, ai: ai, aiRules: mark.aiRules, question: question || undefined, work: mark.work || nwcWorkText_(raw), origin: mark.origin, stamp: mark.stamp });
@@ -7430,7 +7486,10 @@ function nwcAppEntries_() {
   var st = nwcStateReadMany_(['app:categories-from', 'app:all-from', 'app:docs', 'app:predictions']);
   if (st['app:categories-from'].exists) NWC.appCategoriesFrom = Date.parse(st['app:categories-from'].list[0]); else nwcAppCategoriesFrom_();
   var from = nwaFrom_(st['app:all-from'], st['app:predictions']), docs = nwaDocs_();
+  NWC.edFrom = from; // nweFrom_ reads this same cell when checking edited captures
   if (!docs) return;
+  // Reuse this listing and its update times in the handoff. Don't list the app twice.
+  NWC.questionMonths = docs.filter(function (d) { return !d.of && /^(?:dump_captures|brief_talk)_\d{4}_\d\d$/.test(d.id); });
   var pos = nwaPosition_(st['app:docs']), byHim = typeof nweBefore_ === 'function', again = byHim && st['app:all-from'].exists && st['app:all-from'].list.indexOf('edits') < 0;
   if (again) { pos.to = Math.min(pos.to, from); pos.done = {}; } // the first run that reads edits looks once more at what changed since this reader began
   var changed = docs.filter(function (d) { return d.ms >= pos.to && pos.done[d.id] !== d.time; }).sort(function (a, b) { return b.ms - a.ms; });
@@ -8568,10 +8627,18 @@ function nwcBriefDay_(body, now) {
 function nwcHandoff_() {
   if (!nwcIsLive_()) return false;
   var id = nwiProp_('HANDOFF_DOC_ID');
-  if (!id) return false;
+  if (!id) {
+    if (typeof nwoRun_ === 'function') nwoRun_(nwcLedgerNow_(), new Date(), null);
+    return false;
+  }
   var L = nwcLedgerNow_(), now = new Date(), brief = nwcBrief_(L, now);
   try { nwcBriefSend_(brief, now); } catch (e) { NWC.notes.push('the brief in the app was not brought up to date: ' + e.message); }
-  var parts = nwcBriefText_(brief, now).concat(nwcHandoffText_(L, now)), text = parts.map(function (p) { return p[1]; }).join('\n'), sig = nwcHash_(text.replace(/ As of [^\n]*/, ''), 32);
+  var owners = [];
+  if (typeof nwoRun_ === 'function') {
+    try { owners = nwoRun_(L, now, brief); }
+    catch (e) { NWC.notes.push('owner list waits until the next run'); return false; }
+  }
+  var parts = nwcBriefText_(brief, now).concat(nwcHandoffText_(L, now), owners), text = parts.map(function (p) { return p[1]; }).join('\n'), sig = nwcHash_(text.replace(/ As of [^\n]*/, ''), 32);
   if (nwcGet_('HANDOFF_SIG') === sig) return false;
   var doc = DocumentApp.openById(id), body = doc.getBody();
   body.setText(text);

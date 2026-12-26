@@ -1061,7 +1061,7 @@ on Dec 26, 2026. Google Photos cannot be used: since 2025 its API shows an app o
 **Daily handoff (Dec 22, 2026).** One private Google Doc, "NW Daily handoff (for any AI)", that Gemini, ChatGPT, Claude or any other assistant
 with access to his Drive can read to remind him. Run `setupHandoff()` once with `CONSOLIDATE_DRY_RUN=false` to make the Doc, write it and see
 where it is (`HANDOFF_DOC_ID`). A dry run leaves it alone, including during setup. After that each live run updates the same
-Doc, so its link stays. It uses no AI call. What is in it: tasks from the Ledger that are due today, tomorrow and in the next 7 days, late by up
+Doc, so its link stays. The dated lists use no AI call. Job 12 B adds a separate owner list. What is in it: tasks from the Ledger that are due today, tomorrow and in the next 7 days, late by up
 to a week, important in the next 30 days, waiting on someone, done yesterday and today; today's and tomorrow's calendar titles when
 `CONSOLIDATE_CALENDAR` is `true`; how many predictions wait for an answer; and a few lines on how to remind him. What is not: anything marked
 `private:` or `confidential:`, shelved tasks, web and mail addresses, phone numbers and booking codes; a work task shows its name only when nothing in it can be a person's name, else
@@ -1925,3 +1925,18 @@ Use “Undo” in the brief or “Open again” on the entry. The same proof can
 - Before a treatment draft is written, a second check covers the draft, unused notes, earlier history and the comparison kept for next time. It removes comments about the people treating him, their clinic or the effort of reaching them. It keeps his symptoms, agreements, questions, contact dates and treatment results. If the check fails the draft waits. Only a count goes in the private log. The last `may` entry about these comments in `provider:set` is no longer needed.
 
 Replace `Talks.gs`, `Calendar.gs`, `Drive.gs`, `Provider.gs` and `Consolidate.gs` together. No trigger change. Set the folder ids before resuming the affected sources. Review the existing draft separately if it predates the new check. The script respects hand edits. Use Undo on a mark or set `Correct_To` to `ignore` for an unwanted filing. To roll the code back, pause the affected sources again and restore the previous scripts together.
+
+
+## Job 12 B. One owner for each open item
+
+The hourly run gives each open Ledger step, question and worry one owner and a short reason. It reuses his choices, including Human for Me. Existing cells and formulas stay as they were. Only a new, explicit request can put an owner into a new Ledger row. A step that only he can take stays with him. Work goes to Claude or Me. The handoff points to work by row or private log reference, without names.
+
+One small call handles the new or changed items that still need a decision, up to 36 at once. Any that could not be read stay with him until a later run. This adds no question to the brief. Catch up stays quiet. The private daily handoff groups the text to paste under each tool. A shopping question and its public product link stay together for Tomo. The script never opens that link.
+
+The folders in `AI_FOLDER_IDS` are scanned for existing and new answer Docs. Title or heading should name the item or job unambiguously. The handoff shows its date and link in Answers. A final “For Claude” section becomes one line with the link. A changed answer can update the line. If a Doc is removed from these folders it stops contributing answers, and its earlier words remain excluded from personal filing.
+
+Add `Owners.gs` and `Questions.gs`, replace `Drive.gs` and `Consolidate.gs`, then save all four together. No new Script Properties, manual scan or trigger. If the handoff is off, `setupHandoff()` makes the Doc. The hourly run supplies its owner sections.
+
+- `ownersShow()` lists ids, assignments and reasons. `ownerSet(id, tool)` corrects one assignment. `ownerUndo(id)` restores the previous choice, or Me if there was none.
+- Remove an answer receipt from Comments or run `answerUndo(docId)` to withdraw that answer from the handoff and its item. The source Doc stays intact. The next live run applies the change.
+- To roll back, restore the previous scripts together and remove the two new files. Keep the answer folders excluded and keep State. Existing comments remain editable.

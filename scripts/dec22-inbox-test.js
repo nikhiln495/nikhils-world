@@ -240,6 +240,92 @@ test('a request to an AI with no open task is a new task for that AI; without "a
 });
 
 
+function requestRows({ quote, ai, steps = ['Compare the river maps'], values = [], formula = false, target = GIFT[2].Parent_Task, incoming = false, dry = false }) {
+  const seed = values.map((v, i) => ({ ...GIFT[2], Parent_Task: 'Existing request ' + i, AI_Queue: v }));
+  const env = cEnv({ rows: GIFT.concat(seed), dry, props: { CONSOLIDATE_SUGGESTIONS: 'true' } }).setup();
+  if (formula) env.ledger()[1][env.ledger()[0].indexOf('AI_Queue')] = { f:'=INDEX(X:X,1)', v:'Tomo' };
+  if (incoming) env.addMail({ body: quote });
+  else env.setBd([{ h:DAY }, 'task: ' + quote + " (from Nikhil's World, 9:00 AM)"]);
+  env.say(/river maps/i, [item({ kind:'task', quote, title:'Compare the river maps', ai, match_tasks:target ? [target] : [], steps:steps.map(action => ({ action })) })]);
+  env.go(); env.go();
+  return env;
+}
+test('the request keeps the queue’s most used spelling, including Human, on only the new step', () => {
+  for (const [ai, quote, spelling] of [
+    ['ChatGPT', 'ChatGPT, compare the river maps', '🧠 Chat GPT'],
+    ['Tomo', 'Tomo, can you compare the river maps?', '🛒 TOMO'],
+    ['Me', 'Human, compare the river maps', '👤 Human'],
+    ['Human', 'Me, compare the river maps', 'Human'],
+    ['Both', 'Claude and Gemini, compare the river maps', '🤖 Both']
+  ]) {
+    const env = requestRows({ quote, ai, values:[spelling, ai.toLowerCase(), spelling] });
+    const rows = env.ledgerObjs().filter(r => r.Parent_Task === GIFT[2].Parent_Task);
+    assert.deepEqual(rows.map(r => r.AI_Queue), ['✨Gemini', spelling], quote + ' ' + JSON.stringify(env.rows().map(r => r.Went_To)));
+    assert.equal(env.ledgerWrites().filter(w => w.col === 'AI_Queue').length, 1);
+    assert.ok(rows[1].Comments.includes(quote), 'the new row keeps the source');
+    assert.match(logRow(env, /river maps/).Went_To, /step added/);
+  }
+});
+test('new request rows get defaults, while named work and personal acts are restricted per step', () => {
+  const env = requestRows({ quote:'Ask ChatGPT to compare the river maps and pay the permit fee', ai:'ChatGPT', target:'', steps:['Compare the river maps', 'Pay the permit fee'] });
+  const rows = env.ledgerObjs().filter(r => r.Parent_Task === 'Compare the river maps');
+  assert.deepEqual(rows.map(r => r.AI_Queue), ['ChatGPT', 'Me']);
+  const schema = inCtx(env, 'NWC_ITEM_PROPS.ai.enum');
+  for (const name of ['ChatGPT','Tomo','Me','Claude','Gemini','Both']) assert.ok(schema.includes(name));
+  const work = requestRows({ quote:'Tomo, compare the river maps for teacher Pat and call Pat', ai:'Tomo', steps:['Compare the river maps', 'Call Pat'] });
+  assert.deepEqual(work.ledgerObjs().slice(GIFT.length).map(r => r.AI_Queue), ['🤖Claude', 'Me']);
+  const shop = requestRows({ quote:'Tomo, compare the river maps', ai:'Tomo' });
+  assert.equal(shop.ledgerObjs().at(-1).AI_Queue, 'Tomo');
+});
+test('replay adds a requested step once to the same open task, never to a replacement row', () => {
+  for (const change of ['unchanged','replaced','done','added','during']) {
+    const env = requestRows({ quote:'Tomo, compare the river maps', ai:'Tomo', dry:true });
+    assert.equal(logRow(env, /river maps/).Status, 'dry-run');
+    assert.equal(env.ledgerObjs().length, GIFT.length);
+    const sheet = env.ledger(), col = name => sheet[0].indexOf(name);
+    if (change === 'replaced') sheet[3][col('Step_Action')] = 'Now plan a different trip';
+    if (change === 'done') sheet[3][col('Done')] = true;
+    if (change === 'during') {
+      let reads = 0;
+      env.sheetBreak = c => {
+        if (/values:batchGet\?ranges=Ledger&ranges=Rules/.test(c.url) && ++reads === 2) sheet[3][col('Domain')] = 'Work';
+      };
+    }
+    if (change === 'added') {
+      const added = sheet[3].slice();
+      added[col('Step_Num')] = 'Step 2';
+      added[col('Step_Action')] = 'Compare the river maps';
+      sheet.push(added);
+    }
+    env.props.CONSOLIDATE_DRY_RUN = 'false';
+    env.go(); env.go();
+    const rows = env.ledgerObjs();
+    assert.equal(rows.length, GIFT.length + Number(['added','unchanged'].includes(change)), change);
+    assert.equal(rows[2].AI_Queue, '✨Gemini');
+    assert.equal(env.ledgerWrites().filter(w => w.col === 'AI_Queue').length, Number(change === 'unchanged'));
+    if (change === 'unchanged') assert.equal(rows[3].AI_Queue, 'Tomo');
+  }
+});
+test('a mention, invented or incoming assignment, ambiguous owner or formula cannot write AI_Queue', () => {
+  for (const o of [
+    { quote:'Compare the river maps I found using Tomo', ai:'Tomo' },
+    { quote:'Compare the river maps for me', ai:'Me' },
+    { quote:'Do not ask Tomo to compare the river maps', ai:'Tomo' },
+    { quote:'Ask Tomo to compare the river maps', ai:'ChatGPT' },
+    { quote:'Ask Tomo to compare the river maps', ai:'Tomo', incoming:true },
+    { quote:'Tomo, compare the river maps', ai:'Tomo and Claude' },
+    { quote:'Tomo, compare the river maps', ai:'Tomo', formula:true }
+  ]) {
+    const env = requestRows(o);
+    assert.ok(!env.ledgerWrites().some(w => w.col === 'AI_Queue'), JSON.stringify(o));
+  }
+  const env = withGift();
+  for (const name of ['', 'Tomorrow', 'Home', 'Humanity', 'Me or Both', 'ChatGPT & Claude', 'constructor', '=Tomo'])
+    assert.equal(inCtx(env, 'nwcAiName_(' + JSON.stringify(name) + ')'), '');
+  env.run("(function () { NWC = nwcFresh_(); var L = nwcReadLedger_(); nwcSetCells_(L,[{ col:'AI_Queue', row:2, value:'Tomo', __ai:true }]); nwcAppendRows_(L,[{ Parent_Task:'No request', AI_Queue:'ChatGPT' },{ Parent_Task:'Unknown name', AI_Queue:'Claude and Tomo', __ai:true }]); })");
+  assert.ok(!env.ledgerWrites().some(w => w.col === 'AI_Queue'));
+});
+
 test('a typed line that reads as an answer pasted from an assistant waits as a check row; his own chat turn with "you" is his', () => {
   const env = withGift();
   env.setBd([{ h: DAY }, "TEST Your sleep is the problem, but your body is fine: your heart rate is right at your average (from Nikhil's World, 9:00 AM)",
