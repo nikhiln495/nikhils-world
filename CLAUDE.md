@@ -121,6 +121,7 @@ The app opens and saves without internet (`sw.js`, registered at the end of `ind
    Since Dec 25, 2026 its `Edits.gs` reads what he changes later, in the app or in the Doc, as said when he changes it: only the changed sentences are new, what they became follows, and what he took out is asked about once in the brief.
    Since Dec 25, 2026 its `Provider.gs` writes a private draft update for the people who treat him (names, ids and settings are in the private log sheet only; it never sends).
    Since Dec 25, 2026 its `Talks.gs` tells who was in a recording from the recorder's own transcript, minutes after it ends, reads his words in it, and knows when he last spoke with one of them.
+   Since Dec 26, 2026 only what is his own is filed as his: another person's life, a question to an assistant and how something is right now are no struggle or prediction of his (`nwcNotAhead_`, `nwcNoFiller_`).
    **A new key or field the app saves goes into `NWA_FIELDS`** in `tools/inbox/Consolidate.gs`, with what the consolidator does with it (read as his
    words, context, read elsewhere, or skipped and why). `scripts/dec24-coverage-test.js` runs last in the harness, sees what every page test saved,
    and fails on one that isn't listed.

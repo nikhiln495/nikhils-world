@@ -56,6 +56,11 @@ test('a call is known as one minutes after it ends: who he is, who the other is,
   const n = () => D.calls(env).filter(x => /File name: Phone call/.test(x)).length + env.talkAsks.length, was = n(); D.next(env); assert.deepEqual([was, n()], [2, 2], 'read once');
   assert.ok(!D.files(env).some(f => /watch/.test(f.file)), "it is no line of the Files tab: " + JSON.stringify(D.files(env)));
 });
+test('the words given as proof may have the voice in front, a middle left out or an "uh" missing; words that were never said lower how sure it is', () => {
+  const asks = CALL.replace('How has it been since our session?', 'How has it, uh, been since our session? You told me about the shelf and the parade.');
+  const who = (proof) => ({ ...WHO, people: [{ ...WHO.people[0], proof }] }), sure = (proof) => { const env = world({ who: () => who(proof) }); env.record(asks); tell(env, win); env.go(); return log(env)[0].ps[0].s; };
+  assert.deepEqual(['S2: How has it been since our session?', 'How has it been ... the shelf and the parade', 'I moved to the coast last year'].map(sure), [0.92, 0.92, 0.6]);
+});
 test('the same talk is not read a second time from the other transcript', () => {
   const env = world(), base = '20261129T224000Z_watch_04LATER'; tell(env, win); env.go(); // what was recorded before the first run is not for the other reader anyway
   env.record(CALL, { base, at: '2026-11-29T22:45:00Z' }); D.next(env);

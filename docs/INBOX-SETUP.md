@@ -1034,7 +1034,8 @@ everyone else's. A screenshot can give a task, an update, a done mark, an event,
 a win, a worry, a prediction or a practice rep. At most `CONSOLIDATE_SCREENS_DAILY` (20) a day are read, newest first; the rest wait for the
 next day. The log's Source is "Screenshot", with a link to the picture.
 Getting them there: IFTTT's applet "Save new iPhone screenshots to Google Drive" with the folder path `NW Screenshots`, or the share sheet
-(Drive, that folder). Google Photos cannot be used: since 2025 its API shows an app only the photos that app added.
+(Drive, that folder). IFTTT's own help says that its iPhone app can stop looking for new pictures when it isn't opened for a day or two. It was switched on
+on Dec 26, 2026. Google Photos cannot be used: since 2025 its API shows an app only the photos that app added.
 
 **Daily handoff (Dec 22, 2026).** One private Google Doc, "NW Daily handoff (for any AI)", that Gemini, ChatGPT, Claude or any other assistant
 with access to his Drive can read to remind him. It is off until `setupHandoff()` is run once by hand; that makes the Doc, writes it and says
@@ -1500,3 +1501,25 @@ It takes one short model call for each talk, and one for every few pages of it.
 1. Add the file `Talks` with `tools/inbox/Talks.gs`. Replace Sort.gs, Drive.gs, Consolidate.gs and Provider.gs. Save once, when all are in.
 2. In the `State` tab, add `role` and, if he wants them in, `in` to the row `provider:set`.
 3. To have older recordings read too, put them in a row `talk:queue`, separated by commas: `<id of the .transcript.txt file>|0|0`.
+
+## Dec 26, 2026: only what is his own is filed as his
+
+Two sentences another person said about their own life had become struggles of his, a question to an assistant ("how do I add a second line?") too, and "this side feels
+smoother" a prediction. The first recorded call also showed three smaller things: a long quote with its middle left out was held back, "all of it is done" had become a finished
+task called "Complete action", and the call counted as "60% sure" because one "uh" was missing in the proof.
+
+| What it reads | What happens now |
+|---|---|
+| another person tells about their own life ("I had to wait for an hour, you know, Nikhil") | stays in the log ("Someone else only"), for a win, joy, struggle, worry, prediction, something that went wrong and a practice. What they say about him ("You carried it all by yourself!") is still suggested |
+| a question to an assistant, or "no idea where" as an answer | no struggle and no prediction. "Why can't I just start?" and anything with a word for how hard it is stay struggles |
+| how something is right now, an open question, what he would like to be able to do | no prediction. A fear, what he thinks others think or do, and anything under his own `predict:` tag stay predictions |
+| a pasted answer that tells what "you" did, sentence after sentence | a check row, as before for shorter ones: `Correct_To` with `my words` files it |
+| a quote with "…" in the middle | counts when every part (at least 4 words each) stands in the text, in that order and close together; it is filed with the "…" |
+| "all of it is done", also when the reader calls it "Complete action" | stays in the log: the words do not say what was finished |
+| the words that prove who was in a talk | may have the voice in front ("S2: …"), a middle left out, or an "uh" missing |
+
+Each of these rows keeps its plan, so `Correct_To` files it anyway.
+
+### Install steps (about 5 minutes)
+
+1. Replace Consolidate.gs and Talks.gs. Save once, when both are in.
