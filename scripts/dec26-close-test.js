@@ -28,6 +28,7 @@ const cap = (id, ms, text, more = {}) => ({ id, at: iso(ms), happenedAt: iso(ms)
 const caps = (env, ...list) => env.fsPut('dump_captures_2026_11', { month: '2026_11', entries: list });
 const type = (env, ...lines) => { env.setBd([{ h: TODAY }, ...lines]); env.bd.title = 'Brain Dump Nov 2026'; };
 const go = (env) => quiet(() => env.go()), later = (env, h) => { env.advance(h * HOUR); go(env); };
+const code = (f) => require('fs').readFileSync(require('path').join(__dirname, '..', f), 'utf8');
 const get = (env, id) => env.fsVal('dump_captures_2026_11').entries.find(e => e.id === id);
 const lines = (env, k) => (env.fsVal('brief_today').lines || []).filter(l => l.k === k), asks = (env, k) => (env.fsVal('brief_today').asks || []).filter(l => !k || l.k === k), closed = (env) => (env.fsVal('brief_today').marked || []).filter(m => m.closed);
 const tap = (env, item, answer) => { const was = (env.fsVal('brief_answers') || {}).entries || []; env.fsPut('brief_answers', { entries: was.concat([{ id: 'b' + (was.length + 1), at: iso(env.ctx.Date.now()), item, answer }]) }); };
@@ -79,10 +80,18 @@ test('private lines, what he says he can\'t talk about, words about dying or hur
   const env = world(); caps(env, cap('d_1', T0 - 3 * DAY, 'private: the ladder is hidden in the shed'), cap('d_2', T0 - 3 * DAY, "there is something about the trip I can't talk about"), cap('d_3', T0 - 3 * DAY, 'sometimes I want to die and nobody would notice'), cap('d_4', T0 - 3 * DAY, 'the ASMP mentee list is wrong again'), cap('d_5', T0 - 3 * DAY, LEAK)); type(env, CALL); go(env);
   assert.deepEqual([...env.asks[0].matchAll(/^#\d+ worry.*: (.*)$/gm)].map(m => m[1]), [LEAK]);
 });
-test('a mail alone is a reason to ask him, not to close', () => {
-  const env = world(); caps(env, cap('d_1', T0 - 3 * DAY, LEAK)); env.addMail({ from: 'Pat Pipes <pat@pipes.example>', subject: 'Your visit', body: 'We will come on Tuesday at 9 AM to repair the pipe under your sink.', internalDate: T0 - HOUR });
-  env.say(/repair the pipe/, [require('./consolidate-test').item({ kind: 'note', quote: 'We will come on Tuesday at 9 AM to repair the pipe under your sink.', summary: 'Visit' })]); env.answer = by(/pipe under/, /come on Tuesday/, { say: 'Pat comes on Tuesday, 9 AM' }); go(env);
-  assert.equal(get(env, 'd_1').settled, undefined); if (env.asks.some(t => /come on Tuesday/.test(t))) assert.match(asks(env, 'Is this settled?')[0].t, /Pat comes on Tuesday, 9 AM$/);
+test('who said it is one thing, what it shows is another: an office can close his thing; when it is about somebody else\'s, it stays open and nobody asks him', () => {
+  const run = (quote, wrong) => {
+    const env = world(); caps(env, cap('d_1', T0 - 3 * DAY, LEAK)); // the mail was read in the run before: its row in the log
+    env.gs[env.logId()].tabs.Log.push(['2026-11-29 12:40:00', 'email', '', 'done', quote, 'check: from someone else', '0.9', 'check', '', '', 'gmail:x1:done:1', '']); env.answer = by(/pipe under/, /the pipe/, { how: 'settled', say: 'the pipe is repaired' }); if (wrong) env.wrong = (l) => l.map((_, i) => i + 1); go(env); return env;
+  };
+  const his = run('We repaired the pipe under your sink today, all is dry.'), s = get(his, 'd_1').settled; assert.equal(his.asks.length, 1); assert.deepEqual([s.length, s[0].say, s[0].words], [1, 'the pipe is repaired', ''], 'closed, and the office\'s words are not saved as his');
+  assert.match(his.checks[0], /not his words/); const other = run('We repaired the pipe under the sink of my own flat today.', true); assert.equal(get(other, 'd_1').settled, undefined); assert.equal(asks(other).length, 0);
+  assert.match(code('tools/inbox/Close.gs'), /somebody else paid their rent, he did not pay his/);
+});
+test('a worry kept in somebody else\'s words is told as theirs; an AI\'s words are nobody\'s worry; his own are his', () => {
+  const env = world(); caps(env, cap('d_1', T0 - 3 * DAY, 'the boat race will go wrong', { words: 'Jo' }), cap('d_2', T0 - 3 * DAY, 'the answer may be wrong here', { words: 'ai' }), cap('d_3', T0 - 3 * DAY, LEAK, { words: 'mine' })); type(env, CALL); go(env);
+  assert.match(env.asks[0], /#\d+ worry \(in the words of Jo\), Nov 26, 1:30 PM: the boat race/); assert.match(env.asks[0], /#\d+ worry, Nov 26, 1:30 PM: the pipe under/); assert.ok(!/the answer may be wrong/.test(env.asks[0]));
 });
 
 console.log('\n[Predictions]');

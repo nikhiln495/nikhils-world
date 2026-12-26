@@ -1805,6 +1805,7 @@ itself, and nothing new asks him. So every check here has a test for both sides 
 | what he tells somebody new about his past was filed as things of that day | a second look (`nwkWhen_`): that day or lately is filed; his past and what he is like in general stay in the log, marked "kept for the history page"; small talk is no task |
 | "who spoke first?" for every unclear recording | only for one of the last three days that is longer than two minutes, one at a time. The others stay open quietly (`recordingsShow` counts them) |
 | five questions a day in the brief | two; the rest wait behind "Catch up" |
+| proof from a mail or another person only led to a question | it closes the thing when it is about him and settles it; "I paid my rent" from a friend shows nothing about his. A worry kept in somebody else's words is told as theirs |
 | a copied or opened message was told to the learning step as sent | "he copied it or opened it; whether it was sent is not known" |
 | words he changed while a Brain Dump line was being written were called sent; a line claimed on December 31 was written into January's Doc again | the claim keeps the Doc (`sendTo`) and the words are looked at again; his new words go into the same line |
 | a calendar entry he added a guest to or gave another place could be moved or deleted | it counts as his own (`nwLoc`, guests). A visit he deleted doesn't come back under a slightly other name; half an hour later is a move; an entry Google saved although its answer was lost is found again (`NWG_TRY`) |

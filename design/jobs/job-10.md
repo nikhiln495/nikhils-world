@@ -38,8 +38,8 @@ The rule: **who said something is one question, what it proves about his life is
 
 1. **More proof is looked at.** `nwyNotes_` leaves out finished work tasks, log rows with work words, other people's lines in talks (`nwyLinesOf_`), and what an assistant asked right before his short "done" or "yes". For what closes (not for the list of what is true now) they come in, each with whose words they are. A short answer goes in together with the question before it.
 2. **More is looked at.** `nwzOpen_` skips every open thing with a work word in it. It shouldn't. What is saved in the app then has no work words (`nwzSafe_`), a plain "settled" with the day is enough.
-3. **Whose thing it is.** A capture can be marked as somebody else's or an AI's words (`words` on it). An open thing carries that, and proof has to be about the same person. Say it in `NWZ_RULES` and `NWZ_CHECK`, with invented examples for both sides, and check in code what can be checked: a note of somebody else counts when it names him ("you", "your", his name) or the thing itself.
-4. **Mail and other people can close it.** The line that caps such proof at 0.7 (`not his words`) goes; the careful second look stays.
+3. **Whose thing it is.** Since pull request 88 an open thing says in whose words it is, both prompts have the rule, and a mail or another person can close it when the careful second look agrees. Add in code what can be checked there: a note of somebody else counts when it names him ("you", "your", his name) or the thing itself.
+4. **People's own things stay theirs.** A worry he kept in Jo's words closes with news about Jo, never with his own.
 5. **Half sure stays open quietly.** Its hint is kept with it (words, day, source) and shown to the next look. A second note from another source that fits closes it. Nothing closes because time went by.
 6. **Tasks the same way.** `nwcDecide_` holds every "done" from somebody else's words outside of proven mail ("a change to a Ledger task waits for him"). A clear confirmation of his thing in a chat or talk with him marks it done, with undo. Suggestions, questions, plans and other people's own things don't.
 
