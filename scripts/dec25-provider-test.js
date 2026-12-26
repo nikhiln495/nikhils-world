@@ -208,6 +208,35 @@ test('history is background in the first draft and never goes to the writer as s
   assert.doesNotMatch(env.text(), /\nHealth\n|\nWhat I'm like\n/);
 });
 
+test('history waits when the provider draft becomes shared, and the first private update still has it', () => {
+  const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env);
+  require('./bd-send-test').withDocsApi(env);
+  const tabs = env.gs[env.logId()].tabs, answer = env.gemReply, draft = env.newDoc('Draft', ['Keep this.']);
+  tabs.State.find(r => r[0] === 'provider:set')[4] = JSON.stringify({ ...SET, doc: draft.id });
+  const quote = 'My knee healed in 2008.';
+  tabs.Log.push(['2026-11-29 11:00:00', 'Recorded talk', '', 'win', quote, 'kept for the history page', '', 'ignored', '', '', 'old', '']);
+  let share = true;
+  env.gemReply = c => {
+    const system = c.body.systemInstruction?.parts[0].text || '';
+    if (/^Sort these history/.test(system)) return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ items: [{ n: 1, part: 4, same: 0 }] }) }] } }] } };
+    if (share && /^These numbered lines are from a draft update/.test(system)) env.drive.files[draft.id].viewers = [{}];
+    return answer(c);
+  };
+  env.go();
+  assert.ok(env.looked[0].lines.some(t => t.includes(quote)));
+  assert.equal(env.text(), 'Keep this.'); assert.ok(!env.set().historyFor);
+  assert.ok(tabs.Log.some(r => /only you can open the provider draft/.test(r[5])));
+  share = false; env.drive.files[draft.id].viewers = [];
+  env.drive.folders.folder = { id: 'folder', parent: 'root', shared: true };
+  env.drive.files[draft.id].parent = 'folder';
+  env.advance(3600000); env.go();
+  assert.equal(env.text(), 'Keep this.'); assert.ok(!env.set().historyFor);
+  env.drive.folders.folder.shared = false;
+  env.advance(3600000); env.go();
+  assert.match(env.text(), /Health\nMy knee healed in 2008\./);
+  assert.equal(env.set().historyFor.length, 1);
+});
+
 test('without its settings row nothing runs and no Doc is made', () => {
   const env = clinic({ unset: true }); fill(env);
   env.go();

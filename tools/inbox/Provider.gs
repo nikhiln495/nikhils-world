@@ -30,6 +30,7 @@
 // Without that row nothing runs. No names and no ids in this file: the repo is public.
 
 var NWP_DOC = 'NW Provider update (private draft)', NWP_HOUR = 17, NWP_NEED_MS = 75000, NWP_ROOM = 110000;
+var NWP_BACKGROUND = /^(From earlier|Health|What I'm like)$/;
 
 function nwpSet_() {
   var st = nwcStateRead_('provider:set'), set = null;
@@ -375,7 +376,7 @@ function nwpGiven_(set, ses) {
     else if (text) parts[parts.length - 1].lines.push(text);
   }
   parts.forEach(function (p) {
-    if (/^(From earlier|Health|What I'm like)$/.test(p.h)) return;
+    if (NWP_BACKGROUND.test(p.h)) return;
     var care = p.lines.map(nwiCare_);
     if (care.some(Boolean)) { if (care.indexOf('now') >= 0) NWP.careLast = true; return; }
     nwcPieces_(p.lines.map(function (l) { return nwpWords_(nwpNoPoint_(l), 3000); }).filter(Boolean).join(' / '), 1200).forEach(function (x) { out.push({ kind: nwcClip_(p.h, 80), text: x }); });
@@ -628,6 +629,12 @@ function nwpWrite_(set, ses, parts, now) {
   var id = set.doc, doc = null;
   if (id) { try { doc = DocumentApp.openById(id); } catch (e) { doc = null; } }
   if (!doc) { doc = DocumentApp.create(NWP_DOC); set.doc = doc.getId(); set.sig = ''; try { nwcStateText_('drive:own', nwcStateRead_('drive:own').list.concat([set.doc]).join(',')); } catch (e) { /* the Drive reader leaves out this project's Docs by name too */ } }
+  // The second look can take a while. Check both Docs right before changing
+  // the draft, before saving that this person has had the first update.
+  var history = nwiProp_('HISTORY_DOC_ID');
+  if (history && history === set.doc) throw new Error('the provider draft must be a different Doc from the history page');
+  if (parts.some(function (p) { return p[0] === 'h2' && NWP_BACKGROUND.test(p[1]); }) &&
+      (!nwjPrivate_(history) || !nwjPrivate_(set.doc, true))) throw new Error('the provider draft waits for private access');
   var body = doc.getBody(), was = body.getText(), sig = nwpSig_, edited = !!was.trim() && !!set.sig && !nwpSame_(was.slice(0, Math.max(0, was.length - (set.kept || 0))), set.sig), moved = !!was.trim() && !!set.sig && set.period !== ses.period;
   var keep = was.trim() && (edited || moved || !set.sig);
   if (keep) set.kept = was.length + 1;

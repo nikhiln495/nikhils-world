@@ -861,6 +861,57 @@ test('history: a model cannot invent a middle or turn a voice memo about the pas
   const words = e.ctx.nwyLinesOf_({ s: 'Voice memo', t: source + ' I now work from home.' });
   assert.deepEqual(Array.from(words), ['I now work from home.']);
 });
+test('history: clearing the whole page after a lost response removes even the receipt, not his decision', () => {
+  const e = historyWorld(), route = e.route;
+  e.tellPast('I raised rabbits.');
+  e.route = c => {
+    const r = route(c);
+    if (c.url.includes('docs.googleapis.com') && c.body?.writeControl) throw new Error('interrupted after saving');
+    return r;
+  };
+  go(e); e.route = route;
+  assert.match(e.lines()[1], /rabbits/); assert.ok(kept(e, 'history').pending);
+  e.history().children.splice(0, 2); e.history().rev++;
+  later(e);
+  assert.deepEqual(e.lines(), ['']); assert.ok(!kept(e, 'history').pending);
+  assert.equal(e.docsCalls.filter(c => c.write).length, 1);
+  e.sort = x => ({ n: x.n, part: 1, same: /bunnies/.test(x.words) ? 1 : 0 });
+  e.tellPast('I cared for bunnies.'); e.tellPast('I loved drawing.'); later(e);
+  assert.deepEqual(e.lines().filter(Boolean).map(t => t.split('  —  ')[0]), ['Childhood and school', 'I loved drawing.']);
+});
+test('history: a lost request with the same revision still publishes once', () => {
+  const e = historyWorld();
+  e.tellPast('I painted murals.');
+  e.docsFail = () => { throw new Error('connection lost before Docs received the request'); };
+  go(e); assert.ok(kept(e, 'history').pending); assert.deepEqual(e.lines(), ['']);
+  e.docsFail = null; later(e); later(e);
+  assert.equal(e.sorts.length, 1);
+  assert.equal(e.lines().filter(t => /murals/.test(t)).length, 1);
+});
+test('history: an old short preview can recover only his own words from that recording', () => {
+  const e = historyWorld(), route = e.route, tabs = e.gs[e.logId()].tabs;
+  const mine = 'I broke my arm during a race.', theirs = 'I tripped over the fence.', secret = 'I splashed in the stream.';
+  const preview = 'I lived by the river. '.repeat(32), full = '[00:00:01] S1: ' + preview + mine +
+    '\n[00:00:09] S2: ' + theirs + '\n[00:00:14] S1: private: ' + secret;
+  tabs.State.push(['talk:log', '', '', 1, JSON.stringify([{ id: 'old', st: 'read', me: 'S1', how: 'call' }, { id: 'unsure', st: 'who' }])]);
+  for (const [quote, id] of [[mine, 'old'], [theirs, 'old'], [secret, 'old'], ['I lost the race.', 'old'], ['I caught a fish.', 'unsure']]) {
+    e.tellPast(quote);
+    const row = tabs.Log.at(-1), p = JSON.parse(row[11]);
+    row[3] = 'went_wrong';
+    Object.assign(p.u, { text: e.ctx.nwcClip_(preview, 600), talk: true, own: true, srcId: 'drive:' + id });
+    row[11] = JSON.stringify(p);
+  }
+  let reads = 0;
+  e.route = c => {
+    if (!c.url.includes('alt=media')) return route(c);
+    assert.match(c.url, /files\/old\?/);
+    return ++reads === 1 ? { code: 503, body: {} } : { code: 200, body: full };
+  };
+  go(e); assert.equal(reads, 1); assert.equal(cell(e, 'history'), '');
+  later(e); assert.equal(reads, 2); assert.equal(e.sorts.length, 1);
+  assert.deepEqual(e.sorts[0].fresh.map(x => x.words), [mine]);
+  assert.match(e.lines()[1], /^I broke my arm during a race\..*in a phone call/);
+});
 test('history: an edit alone can empty a section, and sharing during the sort stops the write', () => {
   const e = historyWorld(), sort = e.sort;
   e.tellPast('I learned to swim.');

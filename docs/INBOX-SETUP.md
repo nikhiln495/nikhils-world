@@ -1847,6 +1847,8 @@ The hourly run looks back through the private log once, then picks up new storie
 
 He can edit a line or delete it in the Doc. The script leaves an edit alone and remembers a deletion even when he tells the story in other words. To undo a change by the script, edit the words back or delete the line. There is no daily review. The handoff has the link. A treatment draft can include up to three stories told since the session under “From earlier”. The first update for a new person can include Health and What I'm like too. The existing checks on the draft still apply. No message is sent.
 
+When an older log entry has only a short preview, the script can recover the sentence from a turn identified as his in the original recording. Unverified words stay in the log. Before writing history into a treatment draft the script verifies that only he can open both Docs, including access through any folder containing the draft. If the check fails the draft waits and the first update is still available on a later run.
+
 Add History.gs and replace Talks.gs, Now.gs, Provider.gs and Consolidate.gs together. Keep the existing BdSend.gs and its Docs API access. There is no new trigger or setting to fill in. The first eligible line makes one Doc in the root of My Drive and records HISTORY_DOC_ID. Keep the Doc there, unshared. If the script cannot verify access it logs that and waits. If the id is lost, restore it from the original Doc.
 
 To stop it, restore the four previous scripts and remove History.gs. Keep the private Doc, its id and the history rows in State together for a later restart. No previous draft or log entry is removed.

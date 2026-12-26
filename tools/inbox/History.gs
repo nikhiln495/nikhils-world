@@ -38,13 +38,37 @@ function nwjQuote_(source, quote) {
   var end = nwcSourceSpan_(rest.slice(start.length), words.slice(-4).join(' '));
   return end ? rest.slice(0, rest.indexOf(end, start.length) + end.length) : '';
 }
+// Some older plans saved only the first 600 characters of a talk. Look up
+// the original recording by id, and never join words across speakers.
+function nwjLegacy_(u, quote) {
+  var t = nwkLog_().filter(function (x) { return x.id && 'drive:' + x.id === u.srcId; })[0];
+  if (!t || t.st !== 'read' || !t.me || t.how === 'played' || t.mine) return '';
+  var cache = NWC.historyTurns || (NWC.historyTurns = {});
+  if (!cache[u.srcId]) {
+    var turns;
+    try { turns = nwkTurns_(nwdText_(nwdMedia_(t.id))); }
+    catch (e) {
+      if (e.code === 404 || e.code === 410 || (e.code === 403 && !e.retry)) return '';
+      throw e; // a temporary failure must not advance the log cursor
+    }
+    cache[u.srcId] = turns.filter(function (x) { return x.l === t.me && nwjSafe_(x.t) && !nwkIntimate_(x.t); });
+  }
+  var mine = cache[u.srcId];
+  for (var i = 0; i < mine.length; i++) {
+    var text = nwjQuote_(mine[i].t, quote);
+    if (text) { u.phoneCall = t.how === 'call'; return text; }
+  }
+  return '';
+}
 function nwjTelling_(r) {
   var p = nwcParsePlan_(r);
   if (!p) throw new Error('could not read a history plan');
   var u = p.u || {}, it = p.it || {}, quote = String(it.quote || r.Quote || '').trim();
-  var text = u.text ? nwjQuote_(u.text, quote) : quote;
-  if (u.unverifiedHistory || !nwjSafe_(text) || !nwjSafe_(r.Quote || text) || u.own === false || u.otherChat || it.suggested || (it.attribution && it.attribution !== 'mine') ||
+  if (u.unverifiedHistory || !nwjSafe_(quote) || !nwjSafe_(r.Quote || quote) || u.own === false || u.otherChat || it.suggested || (it.attribution && it.attribution !== 'mine') ||
       /^(?:ignore|not mine|no|someone else|private)$/i.test(r.Correct_To || '')) return null;
+  var text = u.text ? nwjQuote_(u.text, quote) : quote;
+  if (!text && /…$/.test(u.text) && u.talk && u.own === true && !u.speakerUncertain) text = nwjLegacy_(u, quote);
+  if (!nwjSafe_(text)) return null;
   var at = Date.parse(u.when), logged = !isFinite(at);
   if (logged) at = Utilities.parseDate(r.Time, nwiTz_(String(r.Time).slice(0, 10)), 'yyyy-MM-dd HH:mm:ss').getTime();
   if (!isFinite(at)) throw new Error('could not read a history date');
@@ -104,15 +128,22 @@ function nwjSort_(stories, fresh) {
 }
 
 // Check the file itself and every possible way in. An unknown answer is a refusal too.
-function nwjPrivate_(id) {
+function nwjPrivate_(id, draft) {
   try {
-    var f = DriveApp.getFileById(id), me = Session.getEffectiveUser().getEmail(), parents = f.getParents();
-    if (me && f.getOwner().getEmail() === me && !f.isTrashed() && f.getSharingAccess() === DriveApp.Access.PRIVATE &&
-        !f.getEditors().length && !f.getViewers().length && parents.hasNext() && parents.next().getId() === DriveApp.getRootFolder().getId() && !parents.hasNext()) return true;
+    var f = DriveApp.getFileById(id), me = Session.getEffectiveUser().getEmail(), root = DriveApp.getRootFolder().getId();
+    while (me && f.getOwner().getEmail() === me && !f.isTrashed() && f.getSharingAccess() === DriveApp.Access.PRIVATE &&
+        !f.getEditors().length && !f.getViewers().length) {
+      var parents = f.getParents();
+      if (!parents.hasNext()) break;
+      f = parents.next();
+      if (parents.hasNext()) break;
+      if (f.getId() === root) return true;
+      if (!draft) break; // only the provider draft may be in a private folder
+    }
   } catch (e) { /* can't verify */ }
-  var key = 'history:blocked:' + nwcDay_(new Date());
+  var key = 'history:blocked:' + (draft ? 'draft:' : '') + nwcDay_(new Date());
   if (!NWC.ids[key]) nwcLogRow_({ label: 'History' }, null, { id: key, kind: 'note', status: 'ignored',
-    went: 'Nothing written. Could not verify that only you can open the history Doc at the top of My Drive.' });
+    went: 'Nothing written. Could not verify that only you can open the ' + (draft ? 'provider draft.' : 'history Doc at the top of My Drive.') });
   return false;
 }
 
@@ -267,16 +298,28 @@ function nwjRun_() {
   }
   // A receipt on the heading survives deleting a new line before the next
   // run. If Docs accepted the batch but its answer was lost, never replay it.
-  var names = doc.namedRanges || {}, requests = names[m.receipt] ? [] : nwjRequests_(doc, stories);
+  // Clearing the whole page also removes its receipt. After an uncertain
+  // write, a different revision belongs to him, even when the page is blank.
+  var names = doc.namedRanges || {}, changed = m.attempt && m.attempt !== doc.revisionId;
+  var requests = names[m.receipt] || changed ? [] : nwjRequests_(doc, stories);
   if (requests.length) {
     if (names[m.previous]) requests.unshift({ deleteNamedRange: { name: m.previous } });
     if (stories.some(function (s) { return !s.gone; }))
       requests.push({ createNamedRange: { name: m.receipt, range: { startIndex: 1, endIndex: 2 } } });
-    if (nwcOut_() || !nwjPrivate_(id)) return;
-    nwcPost_('https://docs.googleapis.com/v1/documents/' + encodeURIComponent(id) + ':batchUpdate',
-      { writeControl: { requiredRevisionId: doc.revisionId }, requests: requests });
+    if (nwcOut_()) return;
+    m.attempt = doc.revisionId;
+    nwcStateText_('history', JSON.stringify(m));
+    if (!nwjPrivate_(id)) { delete m.attempt; nwcStateText_('history', JSON.stringify(m)); return; }
+    try {
+      nwcPost_('https://docs.googleapis.com/v1/documents/' + encodeURIComponent(id) + ':batchUpdate',
+        { writeControl: { requiredRevisionId: doc.revisionId }, requests: requests });
+    } catch (e) {
+      // A definite rejection, including a revision conflict, changed nothing.
+      if (e.code >= 400 && e.code < 500 && e.code !== 408) { delete m.attempt; nwcStateText_('history', JSON.stringify(m)); }
+      throw e;
+    }
   }
-  m.row = m.pending; m.checked = checked; delete m.pending; delete m.previous;
+  m.row = m.pending; m.checked = changed ? 0 : checked; delete m.pending; delete m.previous; delete m.attempt;
   nwcStateText_('history', JSON.stringify(m));
 }
 
