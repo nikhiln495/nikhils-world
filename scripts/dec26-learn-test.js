@@ -754,5 +754,156 @@ test('both sides: what is true now ends when a newer note says so, also when it 
   const T = Date.parse('2026-11-29T12:00:00Z'); assert.equal(run(T - 1000, T, 'end'), 0, 'newer: it ends'); assert.equal(run(T + 1000, T, 'end'), 1, 'older: it stays');
 });
 
+// My history, in my own words. The same Docs API and revision races as the Brain Dump tests.
+function historyWorld() {
+  const env = world(), reply = env.gemReply;
+  require('./bd-send-test').withDocsApi(env);
+  env.sorts = [];
+  env.sort = (x) => ({ n: x.n, same: 0, part: 1 });
+  env.gemReply = c => {
+    if (!/^Sort these history/.test(c.body.systemInstruction?.parts[0].text)) return reply(c);
+    const q = JSON.parse(c.body.contents[0].parts[0].text);
+    env.sorts.push(q);
+    return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ items: q.fresh.map(x => env.sort(x, q)) }) }] } }] } };
+  };
+  env.tellPast = (text, opts = {}) => {
+    const rows = env.gs[env.logId()].tabs.Log;
+    const plan = opts.legacy ? '' : JSON.stringify({ u: { when: opts.when || '2026-11-28T20:20:00Z', phoneCall: opts.call }, it: { quote: text, attribution: opts.role || 'mine' } });
+    rows.push(['2026-11-29 11:00:00', 'Recorded talk', '', 'win', text.slice(0, 300), opts.went || 'history, told in a talk: kept for the history page · your words', '', 'ignored', '', '', 'past' + rows.length, plan]);
+  };
+  env.history = () => env.docs[env.props.HISTORY_DOC_ID];
+  env.lines = () => env.history()?.children.map(x => x.text) || [];
+  env.provider = (set, last) => {
+    const d = {};
+    env.ctx.nwjProvider_(set, { last: Date.parse(last || '2026-11-27') }, d);
+    return JSON.parse(JSON.stringify(d));
+  };
+  return env;
+}
+test('history: the four log routes, only the words, sorted by when it happened, link in handoff alone', () => {
+  const e = historyWorld();
+  e.tellPast('In 2008 I climbed a hill.', { call: true });
+  e.tellPast('In 1998 I swam.', { legacy: true, went: 'something from years ago, told in a talk' });
+  e.tellPast('I liked quiet.', { went: 'taken out by hand: about himself in general' });
+  e.tellPast('In 2004 I ran.', { went: 'taken out by hand: years ago' });
+  e.tellPast('I won today.', { went: 'win · your words' });
+  e.sort = x => ({ n: x.n, same: 0, part: x.words.includes('quiet') ? 7 : 1 });
+  go(e);
+  assert.equal(e.sorts.length, 1, JSON.stringify(e.ctx.NWC?.notes)); assert.equal(e.sorts[0].fresh.length, 4);
+  const d = e.history(), lines = e.lines();
+  assert.equal(d.name, 'My history, in my own words'); assert.equal(e.drive.files[d.id].parent, 'root');
+  assert.deepEqual(lines.filter(Boolean).map(t => t.split('  —  ')[0]), ['Childhood and school', 'In 1998 I swam.', 'In 2004 I ran.', 'In 2008 I climbed a hill.', "What I'm like", 'I liked quiet.']);
+  assert.match(lines[3], /2008, told Nov 28, 2026, in a phone call/);
+  assert.match(lines[1], /logged Nov 29, 2026/);
+  assert.equal(d.children[3].colours[1][0], 'In 2008 I climbed a hill.'.length);
+  assert.deepEqual(d.children[3].colours[1][2], { red: 0.42, green: 0.42, blue: 0.42 });
+  assert.equal(doc(e).filter(t => t.includes('/d/' + d.id + '/edit')).length, 1);
+  assert.doesNotMatch(JSON.stringify([doc(e), e.facts, e.fs]), /climbed a hill/);
+  assert.ok(e.ctx.nwcOwnIds_()[d.id]);
+  later(e); assert.equal(e.sorts.length, 1);
+  e.tellPast('In 1999 I learned to dive.'); later(e);
+  assert.equal(e.sorts[1].fresh.length, 1); assert.match(e.lines()[2], /1999 I learned/);
+});
+test('history: a fuller telling, then his edit and deletion survive other words', () => {
+  const e = historyWorld();
+  e.tellPast('I played drums.'); e.tellPast('I went camping.'); go(e);
+  e.sort = x => ({ n: x.n, same: /drum/i.test(x.words) ? 1 : 2, part: 1 });
+  e.tellPast('I played drums in our little band.', { call: true, when: '2026-11-29T20:20:00Z' }); later(e);
+  assert.match(e.lines()[1], /^I played drums in our little band\..*also told on Nov 29, 2026, in a phone call/);
+  const d = e.history();
+  d.children[1].text = 'The drums were blue.'; d.children.splice(2, 1);
+  e.tellPast('I played those drums, the big ones with the silver rims.');
+  e.tellPast('We used to sleep in tents every summer.'); later(e);
+  assert.deepEqual(e.lines().filter(Boolean), ['Childhood and school', 'The drums were blue.']);
+  e.tellPast('We used tents on every trip.'); later(e);
+  assert.deepEqual(e.lines().filter(Boolean), ['Childhood and school', 'The drums were blue.']);
+  assert.deepEqual(e.provider({ people: [{ name: 'Test', find: 'test' }] }).earlier, [{ t: 'The drums were blue.', at: Date.parse('2026-11-29T20:20:00Z') }]);
+});
+test('history: unsafe, someone else, dry run and a shared or moved Doc wait outside', () => {
+  const e = historyWorld();
+  for (const text of ['private: I read a book.', 'confidential: I climbed a tree.', "I can't talk about the film.", 'I wanted to kill myself.', 'At my union meeting I spoke.']) e.tellPast(text);
+  e.tellPast('I studied for years.', { role: 'other' }); go(e);
+  assert.deepEqual(e.sorts, []); assert.ok(!e.history());
+  e.tellPast('I carried a blue bag.'); e.props.CONSOLIDATE_DRY_RUN = 'true'; later(e);
+  assert.ok(!e.history()); e.props.CONSOLIDATE_DRY_RUN = 'false'; later(e);
+  const d = e.history(), f = e.drive.files[d.id], before = e.lines();
+  e.tellPast('I wore a red hat.');
+  for (const [key, value] of [['shared', true], ['viewers', [{}]], ['editors', [{}]], ['owner', 'another@example.test'], ['parent', 'elsewhere']]) {
+    const was = f[key]; f[key] = value; later(e); assert.deepEqual(e.lines(), before); f[key] = was;
+  }
+  assert.ok(e.gs[e.logId()].tabs.Log.some(r => /only you can open the history Doc/.test(r[5])));
+  later(e); assert.ok(e.lines().some(t => t.includes('red hat')));
+});
+test('history: the sort must be complete, a changed revision retries, and losing the reply creates no duplicate', () => {
+  const e = historyWorld(), sort = e.sort;
+  e.tellPast('I had two rabbits.'); e.sort = x => ({ n: x.n, same: 9, part: 1 }); go(e);
+  assert.equal(e.sorts.length, 1); assert.deepEqual(e.lines(), ['']);
+  e.sort = sort; e.beforeWrite = d => { d.children[0].text = 'My introduction'; d.rev++; }; later(e);
+  assert.deepEqual(e.lines(), ['My introduction']); assert.ok(kept(e, 'history').pending);
+  const route = e.route;
+  e.route = c => {
+    const r = route(c);
+    if (c.url.includes('docs.googleapis.com') && c.body?.writeControl) throw new Error('interrupted after Docs saved it');
+    return r;
+  };
+  later(e); e.route = route; assert.equal(e.lines().filter(t => t.includes('rabbits')).length, 1);
+  const line = e.history().children.findIndex(x => x.text.includes('rabbits'));
+  e.history().children.splice(line, 1); // he removed it before the retry
+  later(e); assert.equal(e.sorts.length, 2); assert.equal(e.lines().filter(t => t.includes('rabbits')).length, 0);
+  assert.equal(e.lines()[0], 'My introduction'); assert.ok(!kept(e, 'history').pending);
+});
+test('history: a model cannot invent a middle or turn a voice memo about the past into a current fact', () => {
+  const e = historyWorld(), source = 'In school I learned to knit with my two cousins.';
+  const claimed = 'In school I learned to fight with my two cousins.';
+  e.tellPast(source); go(e);
+  assert.equal(e.ctx.nwjQuote_(source, claimed), source);
+  assert.equal(e.ctx.nwjQuote_(source, 'I learned to fight'), '');
+  const words = e.ctx.nwyLinesOf_({ s: 'Voice memo', t: source + ' I now work from home.' });
+  assert.deepEqual(Array.from(words), ['I now work from home.']);
+});
+test('history: an edit alone can empty a section, and sharing during the sort stops the write', () => {
+  const e = historyWorld(), sort = e.sort;
+  e.tellPast('I learned to swim.');
+  e.sort = x => { e.drive.files[e.props.HISTORY_DOC_ID].shared = true; return sort(x); }; go(e);
+  assert.equal(e.docsCalls.filter(c => c.write).length, 0);
+  const f = e.drive.files[e.props.HISTORY_DOC_ID]; f.shared = false; later(e);
+  assert.equal(e.sorts.length, 1); assert.match(e.lines()[1], /swim/);
+  e.history().children.splice(1, 1); f.updated = new Date(e.ctx.Date.now() + 500); later(e);
+  assert.deepEqual(e.lines().filter(Boolean), []);
+  e.sort = x => ({ n: x.n, same: 1, part: 1 }); e.tellPast('I took swimming lessons.'); later(e);
+  assert.deepEqual(e.lines().filter(Boolean), []);
+});
+test('history: a long plan survives chunking and a stop before publication', () => {
+  const e = historyWorld(), raw = 'I wrote “test,,test” ' + 'long ago '.repeat(4500) + 'in a book.';
+  e.tellPast(raw);
+  const write = e.ctx.nwcStateText_;
+  e.ctx.nwcStateText_ = function (key, text) {
+    if (key === 'history:1:1') throw new Error('interrupted writing the next chunk');
+    return write(key, text);
+  };
+  go(e); assert.equal(cell(e, 'history'), ''); assert.deepEqual(e.lines(), ['']);
+  e.ctx.nwcStateText_ = write; later(e);
+  assert.equal(e.lines()[1].split('  —  ')[0], raw);
+  e.tellPast('I painted a shell.'); later(e);
+  assert.equal(e.lines()[1].split('  —  ')[0], raw);
+  assert.equal(e.lines().filter(t => t.includes('shell')).length, 1);
+});
+test('history: provider gets only recent tellings and once per new person the two background sections', () => {
+  const e = historyWorld(), set = { people: [{ name: 'Test', find: 'test' }] };
+  e.sort = x => ({ n: x.n, same: 0, part: /sleep/.test(x.words) ? 4 : /noise/.test(x.words) ? 7 : 1 });
+  e.tellPast('I had trouble with sleep.', { when: '2026-10-01T12:00:00Z' });
+  e.tellPast('I like white noise.', { when: '2026-10-02T12:00:00Z' });
+  e.tellPast('I climbed old trees.', { when: '2026-10-03T12:00:00Z' });
+  for (const x of ['kites', 'balls', 'boats', 'planes']) e.tellPast('I made ' + x + '.');
+  go(e);
+  const d = e.provider(set); assert.equal(d.earlier.length, 3);
+  assert.ok(d.earlier.every(x => x.t.startsWith('I made ')));
+  assert.deepEqual(d.healthHistory, [{ t: 'I had trouble with sleep.' }]); assert.deepEqual(d.aboutHistory, [{ t: 'I like white noise.' }]);
+  assert.deepEqual(e.provider(set, '2026-11-29'), { healthHistory: [], aboutHistory: [], earlier: [] });
+  set.people[0].name = 'Test Two'; assert.equal(e.provider(set).healthHistory.length, 1);
+  e.history().children.find(x => x.text.includes('sleep')).text = 'private: I rested.';
+  set.people[0].name = 'Test Three'; assert.deepEqual(e.provider(set).healthHistory, []);
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exitCode = failed ? 1 : 0;

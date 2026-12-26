@@ -139,6 +139,9 @@ function withDocsApi(env) {
     } else if (q.deleteContentRange) {
       const { startIndex: a, endIndex: b } = q.deleteContentRange.range, L = layout(d);
       const first = L.find(x => a >= x.start && a < x.end), last = L.find(x => b > x.start && b <= x.end);
+      if (first && first === last && a === first.start && b === first.end && first !== L[L.length - 1]) {
+        d.children.splice(d.children.indexOf(first.r), 1); return;
+      }
       if (!first || !last || b > last.end - 1) throw new Error('fake Docs: unsupported deletion boundary');
       first.r.text = first.r.text.slice(0, a - first.start) + last.r.text.slice(b - last.start);
       const i = d.children.indexOf(first.r), j = d.children.indexOf(last.r);
@@ -149,6 +152,10 @@ function withDocsApi(env) {
     } else if (q.updateTextStyle) {
       const { startIndex: a, endIndex: b } = q.updateTextStyle.range;
       layout(d).filter(x => x.start < b && x.end > a).forEach(x => {
+        if (q.updateTextStyle.textStyle.foregroundColor) {
+          x.r.colours = (x.r.colours || []).concat([[a - x.start, b - x.start, q.updateTextStyle.textStyle.foregroundColor.color.rgbColor]]);
+          return;
+        }
         if (q.updateTextStyle.textStyle.link) x.r.link = q.updateTextStyle.textStyle.link.url; else delete x.r.link;
       });
     } else if (q.createNamedRange) {
@@ -536,6 +543,8 @@ function partDelete() {
   ok(/never deleted/.test(fb), 'feedback is never deleted (append-only) → ' + fb);
 }
 
+if (require.main !== module) module.exports = { withDocsApi };
+else {
 const only = process.argv[2];
 try { if (!only || only === 'all' || only === 'send') partSend(); } catch (e) { failures++; console.log('  ✗ send threw:', e.message); }
 try { if (!only || only === 'all' || only === 'app') partApp(); } catch (e) { failures++; console.log('  ✗ app threw:', e.stack); }
@@ -544,3 +553,4 @@ try { if (!only || only === 'all' || only === 'docs') partDocs(); } catch (e) { 
 try { if (!only || only === 'all' || only === 'delete') partDelete(); } catch (e) { failures++; console.log('  ✗ delete threw:', e.message); }
 console.log(`\n${passes} passed, ${failures} failed`);
 process.exit(failures ? 1 : 0);
+}

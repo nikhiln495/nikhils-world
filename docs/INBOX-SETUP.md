@@ -1840,3 +1840,13 @@ Known and not changed here: the handoff Doc is also written in a dry run; the pl
 
 1. Replace Code.gs, Voice.gs, Sort.gs, BdSend.gs, Consolidate.gs, Calendar.gs, Close.gs, Drive.gs, Learn.gs, Now.gs, Provider.gs, Recorder.gs, Talks.gs and Watch.gs. Save once, when all are in.
 2. Old recordings are read from the day in the State row `rec:open` on. To read them all, set its `from` back to 2026-12-01.
+
+## My history, in my own words (History.gs)
+
+The hourly run looks back through the private log once, then picks up new stories. Each run sorts up to 24 tellings together. Google Docs holds the original words under the relevant heading, ordered by the time of the event if given, otherwise by the day he spoke. The grey note gives the source and day. When only the log date survives, the note says “logged”. A fuller telling can replace a shorter one and both dates stay.
+
+He can edit a line or delete it in the Doc. The script leaves an edit alone and remembers a deletion even when he tells the story in other words. To undo a change by the script, edit the words back or delete the line. There is no daily review. The handoff has the link. A treatment draft can include up to three stories told since the session under “From earlier”. The first update for a new person can include Health and What I'm like too. The existing checks on the draft still apply. No message is sent.
+
+Add History.gs and replace Talks.gs, Now.gs, Provider.gs and Consolidate.gs together. Keep the existing BdSend.gs and its Docs API access. There is no new trigger or setting to fill in. The first eligible line makes one Doc in the root of My Drive and records HISTORY_DOC_ID. Keep the Doc there, unshared. If the script cannot verify access it logs that and waits. If the id is lost, restore it from the original Doc.
+
+To stop it, restore the four previous scripts and remove History.gs. Keep the private Doc, its id and the history rows in State together for a later restart. No previous draft or log entry is removed.

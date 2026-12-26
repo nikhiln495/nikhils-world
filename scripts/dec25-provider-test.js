@@ -187,6 +187,27 @@ const ANSWER = (note) => ({
 });
 const fill = (env) => Object.keys(ENTRIES).forEach(k => env.fsPut(k, JSON.parse(JSON.stringify(ENTRIES[k]))));
 
+test('history is background in the first draft and never goes to the writer as something that happened this week', () => {
+  const env = clinic({ memos: MEMOS, answer: ANSWER, others: /said about my neighbour/ }); fill(env);
+  require('./bd-send-test').withDocsApi(env);
+  const rows = env.gs[env.logId()].tabs.Log, reply = env.gemReply;
+  for (const quote of ['I moved in 2007.', 'My knee healed in 2008.', 'I like to get up early.', 'I said about my neighbour that she had moved.']) {
+    rows.push(['2026-11-29 11:00:00', 'Recorded talk', '', 'win', quote, 'history, told in a talk: kept for the history page · your words', '', 'ignored', '', '', 'old' + rows.length, JSON.stringify({ u: { when: '2026-11-28T18:00:00Z' }, it: { quote } })]);
+  }
+  env.gemReply = c => {
+    if (!/^Sort these history/.test(c.body.systemInstruction?.parts[0].text)) return reply(c);
+    const items = [6, 4, 7, 5].map((part, i) => ({ n: i + 1, part, same: 0 }));
+    return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ items }) }] } }] } };
+  };
+  env.go();
+  assert.doesNotMatch(env.asked[0].user, /I moved in 2007|My knee healed/);
+  assert.match(env.text(), /From earlier\nI moved in 2007\.\nHealth\nMy knee healed in 2008\.\nWhat I'm like\nI like to get up early\./);
+  assert.doesNotMatch(env.text(), /said about my neighbour/);
+  env.props.NWP_ASKED = '1'; env.advance(3600000); env.go();
+  assert.match(env.text(), /From earlier[\s\S]*I moved in 2007/);
+  assert.doesNotMatch(env.text(), /\nHealth\n|\nWhat I'm like\n/);
+});
+
 test('without its settings row nothing runs and no Doc is made', () => {
   const env = clinic({ unset: true }); fill(env);
   env.go();

@@ -365,6 +365,7 @@ function nwcLogRow_(u, it, o) {
   var row = [nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm:ss'), u.label, u.link || '', o.kind || (it && it.kind) || '', nwcClip_((it && it.quote) || o.quote || '', 300), went,
     it && it.confidence !== undefined ? Math.round(Number(it.confidence) * 100) / 100 : '', o.status, o.correct || '', '', o.id, plan];
   NWC.rows.push(row);
+  if (typeof nwjRow_ === 'function' && nwjRow_({ Went_To: went })) (NWC.historyNew = NWC.historyNew || []).push(row[4]);
   if (row[3] === 'rule' && o.status === 'filed') NWC.newRules = (NWC.newRules || []).concat([{ Item_Id: o.id, Kind: 'rule', Status: 'filed', Time: row[0], Went_To: went, Quote: row[4] }]); // for this run's brief
   NWC.ids[o.id] = { Status: o.status };
   NWC.made++;
@@ -4272,7 +4273,7 @@ function nwcUnitPlan_(v) {
   return { speakerChecked: !!v.paras, mixedChat: !!v.mixedChat, label: v.label, from_label: v.from_label, srcKey: v.srcKey, link: v.link, idBase: v.idBase, from: v.from || '', domain: v.domain || '', folder: v.folder || '', folderId: v.folderId || '',
     work: !!v.work, own: !!v.own, automated: !!v.automated, proven: !!v.proven, chatTurn: !!v.chatTurn, srcId: v.srcId || '', appOrigin: v.appOrigin, voiceOrigin: v.voiceOrigin,
     speaker: v.speaker, speakerUncertain: v.speakerUncertain, otherChat: v.otherChat, reviewOnly: !!v.reviewOnly, pasted: !!v.pasted,
-    threadId: v.threadId, sheetOrigin: v.sheetOrigin, ffOrigin: v.ffOrigin, recap: v.recap || undefined, talk: v.talk || undefined, hisDone: v.hisDone || undefined, chat: v.chat || undefined, saved: v.saved || undefined, dated: v.dated || undefined, mailPart: v.mailPart, said: v.said || undefined, undated: !!v.undated, ticked: !!v.ticked, when: v.when.toISOString(), text: nwcClip_(v.text, 600) };
+    threadId: v.threadId, sheetOrigin: v.sheetOrigin, ffOrigin: v.ffOrigin, recap: v.recap || undefined, talk: v.talk || undefined, phoneCall: v.phoneCall || undefined, hisDone: v.hisDone || undefined, chat: v.chat || undefined, saved: v.saved || undefined, dated: v.dated || undefined, mailPart: v.mailPart, said: v.said || undefined, undated: !!v.undated, ticked: !!v.ticked, when: v.when.toISOString(), text: nwcClip_(v.text, 600) };
 }
 function nwcUnitFromPlan_(p) {
   var u = {}; Object.keys(p).forEach(function (k) { u[k] = p[k]; });
@@ -4306,6 +4307,11 @@ function nwcSettleOne_(v, it, id, mode) {
   catch (e) { if (e.permanentWrite) res = { status: 'check', went: '', note: e.message }; else throw e; }
   finally { NWC.cur = null; }
   plan.where = res.where || null;
+  if (typeof nwjRow_ === 'function' && nwjRow_({ Went_To: res.went })) {
+    var exact = nwjQuote_(v.text, it.quote);
+    if (exact) { plan.u.text = exact; it.quote = exact; }
+    else plan.u.unverifiedHistory = true;
+  }
   if (res.ask) { it.asked = true; nwcAskAdd_(id, it, res); }
   var o = { status: res.status, went: res.went, note: res.note, id: id, plan: plan };
   nwcPinIdent_(plan, res.status === 'filed');
@@ -5849,7 +5855,7 @@ var NWC_SKIP_NAME = /^(NW Daily handoff|NW Live Mirror INDEX\.txt$|NW Chunk [a-z
 var NWC_SKIP_FOLDERS = ['nw inbox prediction backups', "nikhil's world backups", 'fireflies meetings', "nikhil's world voice inbox"];
 function nwcOwnIds_() {
   var o = {}; o[nwcLedgerId_()] = 1; if (nwcLogId_()) o[nwcLogId_()] = 1;
-  ['TRANSCRIPTS_DOC_ID', 'ROLLING_DOC_ID', 'NW_LOG_SHEET_ID', 'HANDOFF_DOC_ID'].forEach(function (k) { var v = nwiProp_(k); if (v) o[v] = 1; });
+  ['TRANSCRIPTS_DOC_ID', 'ROLLING_DOC_ID', 'NW_LOG_SHEET_ID', 'HANDOFF_DOC_ID', 'HISTORY_DOC_ID'].forEach(function (k) { var v = nwiProp_(k); if (v) o[v] = 1; });
   (nwiProp_('TRANSCRIPTS_DOC_IDS') || '').split(',').forEach(function (x) { x = x.trim(); if (x) o[x] = 1; });
   o[NWI_FIRST_TRANSCRIPTS_DOC_ID] = 1;
   return o;
@@ -7296,6 +7302,11 @@ function nwcHandoffText_(L, now) {
     ['t', '- When something is done, ask him to write "done: <task>" in his Brain Dump or tick it in his Ledger. This page follows within about an hour.']];
   var add = function (title, list) { out.push(['h', title]); list.forEach(function (x) { out.push(['t', x]); }); };
   if (typeof nwyLines_ === 'function') { var facts = nwyLines_(); if (facts.length) add('True now (the newest counts; what he says himself counts more)', facts); } // Now.gs (Dec 26, 2026)
+  var history = nwiProp_('HISTORY_DOC_ID');
+  if (history && typeof nwjPrivate_ === 'function' && nwjPrivate_(history)) {
+    var link = 'https://docs.google.com/document/d/' + encodeURIComponent(history) + '/edit';
+    out.push(['t', NWJ_TITLE + ': ' + link, link]);
+  }
   nwcHandoffRules_(add);
   var changed = nwcHandoffChanged_(L, today, skip);
   if (changed.length) add('New or changed since yesterday', changed);
@@ -7890,7 +7901,11 @@ function nwcHandoff_() {
   var doc = DocumentApp.openById(id), body = doc.getBody();
   body.setText(text);
   var paras = body.getParagraphs();
-  parts.forEach(function (p, i) { if (paras[i]) paras[i].setHeading(p[0] === 'h' ? DocumentApp.ParagraphHeading.HEADING1 : DocumentApp.ParagraphHeading.NORMAL); });
+  parts.forEach(function (p, i) {
+    if (!paras[i]) return;
+    paras[i].setHeading(p[0] === 'h' ? DocumentApp.ParagraphHeading.HEADING1 : DocumentApp.ParagraphHeading.NORMAL);
+    if (p[2] && paras[i].editAsText) paras[i].editAsText().setLinkUrl(p[2]);
+  });
   doc.saveAndClose();
   nwcPut_('HANDOFF_SIG', sig);
   return true;
@@ -9045,6 +9060,7 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     if (typeof nwlRun_ === 'function') runStep(['learning', nwlRun_], false, true); // what he did with what was made for him (Learn.gs)
     if (typeof nwyRun_ === 'function') runStep(['true now', nwyRun_], false, true); // the facts every AI reads first, twice a day (Now.gs)
     if (typeof nwzRun_ === 'function') runStep(['open things', nwzRun_], false, true); // worries, predictions and other open things that are dealt with (Close.gs)
+    if (typeof nwjRun_ === 'function') runStep(['history', nwjRun_], false, true);
     // Dec 24, 2026: the handoff Doc is written here, before the older things, so a run that is stopped in them has written it.
     handoff();
     var made = NWC.made; try { nwcFlush_(); } catch (e) { NWC.notes.push('log: ' + e.message); }

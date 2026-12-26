@@ -83,6 +83,7 @@ function makeEnv(opts = {}) {
   }
   const addFile = (rec) => { rec.id = rec.id || 'fi' + n++; rec.parent = rec.parent || 'root'; drive.files[rec.id] = rec; return rec; };
   const DriveApp = {
+    getRootFolder: () => folderObj(drive.folders.root),
     Access: { PRIVATE: 'PRIVATE' },
     getFolderById: (id) => folderObj(drive.folders[id]),
     getFoldersByName: (nm) => mkIter(Object.values(drive.folders).filter(f => f.name === nm && f.id !== 'root').map(folderObj)),

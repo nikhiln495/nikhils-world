@@ -220,7 +220,13 @@ test('what is the same for every text of a run stands first in each call, word f
 
 test('a first talk with somebody new: how he has been lately is filed on that day; his past and what he is like in general wait for the history page; a question at the table is no task', () => {
   const env = world({ who: () => ({ ...WHO, me_proof: 'lately I wake up at four every night', people: [{ label: 'S2', name: '', sure: 0.2, proof: 'x' }], how: 'call' }) }), asks = [], before = env.gemReply;
+  require('./bd-send-test').withDocsApi(env);
   env.gemReply = (c) => {
+    if (/^Sort these history/.test(c.body.systemInstruction?.parts[0].text)) {
+      const { fresh } = JSON.parse(c.body.contents[0].parts[0].text);
+      const items = fresh.map(x => ({ n: x.n, part: x.words.includes('arm') ? 4 : 7, same: 0 }));
+      return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ items }) }] } }] } };
+    }
     if (!/A program took sentences of Nikhil's out of a recorded talk/.test(JSON.stringify(c.body.systemInstruction || {}))) return before(c);
     const text = c.body.contents[0].parts[0].text; asks.push(text); env.gemCalls.pop();
     const is = (l) => /broke my arm/.test(l) ? { is: 'past', then: 'in school' } : /always been hard/.test(l) ? { is: 'general' } : /Do you want some tea/.test(l) ? { is: 'nothing' } : { is: 'now' };
@@ -233,6 +239,14 @@ test('a first talk with somebody new: how he has been lately is filed on that da
   env.go(); assert.equal(asks.length, 1); assert.deepEqual(joys(env).map(e => e.what).sort(), ['This week I cooked twice by myself', 'lately I wake up at four every night and lie there']);
   const went = (re) => said(env).find(r => re.test(r.Quote)).Went_To; assert.match(went(/broke my arm/), /^history \(in school\), told in a talk: kept for the history page/); assert.match(went(/always been hard/), /^about himself in general, told in a talk: kept for the history page/); assert.match(went(/Do you want some tea/), /no task: kept in this log only/);
   const tasks = env.ledgerObjs().map(x => x.Parent_Task); assert.ok(tasks.includes('Send the sleep diary')); assert.ok(!tasks.includes('Ask about tea')); assert.ok(!/broke my arm|always been hard/.test(JSON.stringify(env.fs)));
+  const history = env.docs[env.props.HISTORY_DOC_ID];
+  assert.ok(history, JSON.stringify(env.ctx.NWC?.notes));
+  const page = history.children.map(l => l.text).join('\n');
+  assert.match(page, /Health\nI broke my arm in school and it healed slowly.*in a phone call/);
+  assert.match(page, /What I'm like\nStarting things has always been hard for me/);
+  assert.doesNotMatch(page, /wake up at four|cooked twice|tea/);
+  const current = env.ctx.nwjCurrent_('I broke my arm in school and it healed slowly. This week I cooked twice by myself.');
+  assert.equal(current, 'This week I cooked twice by myself.');
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

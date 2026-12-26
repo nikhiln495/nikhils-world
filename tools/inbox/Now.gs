@@ -60,7 +60,9 @@ function nwyLinesOf_(x) {
   String(x.t).split(/[\n\r\v]+/).forEach(function (l) {
     var t = l.replace(/^\[[^\]]{6,40}\]\s*/, '').trim(), his = /^HIS (?:WORDS|COMMENT):\s*/.exec(t);
     if (x.s === 'Recorded talk' && !his) return;
-    t = his ? t.slice(his[0].length) : t; if (t.split(/\s+/).length > 2) nwcPieces_(t, 900).forEach(function (p) { out.push(p); });
+    t = his ? t.slice(his[0].length) : t;
+    if (/^(Recorded talk|Voice memo)$/.test(x.s) && typeof nwjCurrent_ === 'function') t = nwjCurrent_(t);
+    if (t.split(/\s+/).length > 2) nwcPieces_(t, 900).forEach(function (p) { out.push(p); });
   });
   return out;
 }
@@ -84,6 +86,7 @@ function nwyNotes_(k, now, first, most) { // first: how far back the first time;
   });
   var others = /^(?:email|Drive|WhatsApp|Screenshot|Siri recap)$/, his = /^(?:Brain Dump|Voice memo|Recorded talk|Nikhil's World)$/, day = nwcDay_(new Date(from - 86400000));
   var rows = NWC.logRows.filter(function (r) {
+    if (typeof nwjRow_ === 'function' && nwjRow_(r)) return false;
     var own = !k.to && his.test(r.Source);
     return r.Quote && String(r.Time || '').slice(0, 10) >= day && NWY_KINDS.test(r.Kind) && (own || others.test(r.Source)) && !/^(?:ignore|not mine|no)$/i.test(r.Correct_To || '') && !nwcWorkText_(r.Quote) &&
       (own ? /your words/.test(r.Went_To) && !/^(?:taken out|dropped|asked in that chat|only )/.test(r.Went_To) : /^(?:filed|check)$/.test(r.Status));
