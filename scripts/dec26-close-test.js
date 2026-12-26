@@ -118,6 +118,18 @@ test('"Is this yours?": a line that waited because it can be a pasted answer; hi
   tap(env, mine.find(x => /glue/.test(x.t)).id, 'yes'); tap(env, mine.find(x => /lamp/.test(x.t)).id, 'no'); later(env, 1); assert.deepEqual(said(env), ['saved', 'left out']); assert.equal(asks(env, 'Is this yours?').length, 0);
   assert.ok(((env.fsVal('practice_joy_2026_11') || {}).entries || []).some(e => e.what === L1 && !e.deleted), 'the win is filed'); assert.ok(!JSON.stringify(env.fsVal('dump_captures_2026_11') || {}).includes('lamp is too heavy'));
 });
+test('"Is this yours?" brings back nothing old that was hard, and nothing that stands in the app already', () => {
+  const { item } = require('./consolidate-test'), env = world(), NEW = "You're worried that the lamp is too heavy for you", OLD = "You're worried that the boat has a hole and you can't swim", WON = 'you kept your cool when the glue ran out', HAS = 'you fixed the kite and you flew it';
+  env.fsPut('practice_joy_2026_11', { month: '2026_11', entries: [{ id: 'joy_9', at: iso(T0 - 9 * DAY), what: HAS, win: true, u: 1 }] });
+  env.setBd([{ h: TODAY }, NEW, { h: 'Friday, Nov 20, 2026' }, OLD, WON, HAS]); env.bd.title = 'Brain Dump Nov 2026';
+  env.say(/lamp is too heavy|boat has a hole|glue ran out|flew it/, [item({ kind: 'worry', quote: NEW, what: NEW }), item({ kind: 'worry', quote: OLD, what: OLD }), item({ kind: 'win', quote: WON, what: WON }), item({ kind: 'win', quote: HAS, what: HAS })]); for (let i = 0; i < 4; i++) later(env, 1);
+  const kinds = env.rows().filter(r => r.Status === 'check' && /someone talking to you/.test(r.Note + r.Went_To)).map(r => r.Quote); assert.ok([NEW, OLD, WON, HAS].every(q => kinds.includes(q)), 'all four wait in the log: ' + JSON.stringify(env.rows().map(r => [r.Kind, r.Status, r.Note, r.Quote])));
+  assert.deepEqual(asks(env, 'Is this yours?').map(x => x.t).sort(), ['“' + WON + '” Is that a win of yours?', '“' + NEW + '” Is that a worry of yours?'].sort());
+});
+test('a line with his own tag is his, also when it says "I can figure out the rest later"; "you know that feeling when" is how he tells it', () => {
+  const env = world(), it = (kind, quote) => inCtx(env, 'nwcAddressedToHim_(' + JSON.stringify({ kind, quote }) + ')');
+  assert.deepEqual([it('win', 'wins: saw that I could put the tent in the small bag. later I can figure out what goes into the big one'), it('joy', 'you know that feeling when you open the oven and your bread has risen? that was today'), it('joy', 'joy: you know how you wait for the first snow'), it('win', 'win: you kept your cool when your glue ran out'), it('win', 'Send me the plan and I can figure out the rest'), it('worry', "You're worried that you can't swim")], [false, false, false, true, true, true]);
+});
 
 console.log('\n[The other things that stay open]');
 test('a challenge and what went wrong close when he says that it is solved; an item for the session when he brought it up there', () => {
@@ -130,6 +142,10 @@ test('a challenge and what went wrong close when he says that it is solved; an i
   assert.ok(!env.asks[0].includes('danced in the kitchen') && !env.asks[0].includes('an old one')); assert.equal(env.fsVal('practice_wrong_2026_11').entries[0].settled.say, 'you said sorry to Jo'); assert.equal(env.fsVal('practice_joy_2026_11').entries[0].settled.how, 'settled');
   const q = env.fsVal('practice_shobha-queue').items[0]; assert.deepEqual([q.status, q.coveredOn], ['covered', '2026-11-29']); assert.deepEqual(closed(env).map(l => l.s).sort(), ['settled', 'settled', 'talked about']);
   tap(env, closed(env).find(l => l.s === 'talked about').id, 'undo'); later(env, 1); const r = env.fsVal('practice_shobha-queue').items[0]; assert.deepEqual([r.status, r.coveredOn], ['open', undefined]);
+});
+test('half sure about something that was hard or went wrong: it stays as it is, and he is not asked about it', () => {
+  const env = world(); env.fsPut('practice_wrong_2026_11', { month: '2026_11', entries: [{ id: 'w_1', at: iso(T0 - 2 * DAY), happenedAt: iso(T0 - 2 * DAY), what: 'I left the garage door open all night', u: 1, source: 'app' }] }); type(env, "the garage door has a new lock (from Nikhil's World, 9:10 AM)");
+  env.answer = by(/garage door open/, /new lock/, { how: 'settled', say: 'the door has a new lock', sure: 0.7 }); go(env); assert.equal(env.checks.length, 1); assert.equal(asks(env, 'Is this settled?').length, 0); assert.equal(env.fsVal('practice_wrong_2026_11').entries[0].settled, undefined);
 });
 test('opened again in the app: it leaves the list at once, and the same proof does not close it again', () => {
   const env = world(); caps(env, cap('d_1', T0 - 3 * DAY, LEAK)); type(env, CALL); env.answer = by(/pipe under/, /plumber/); go(env); assert.equal(closed(env).length, 1);
@@ -145,6 +161,29 @@ test('it looks at most every five hours and only when there is something new; sw
   const env = world(); caps(env, cap('d_1', T0 - 3 * DAY, LEAK)); type(env, CALL); go(env); assert.equal(env.asks.length, 1); later(env, 2); later(env, 2); later(env, 2); assert.equal(env.asks.length, 1, 'nothing new');
   type(env, "I bought a bucket (from Nikhil's World, 7:10 PM)", CALL); later(env, 2); assert.equal(env.asks.length, 1, 'not yet'); later(env, 4); assert.equal(env.asks.length, 2); assert.ok(!/called the plumber/.test(env.asks[1]), 'and what it has read is not read again');
   const off = world({ props: { CONSOLIDATE_CLOSE: 'false' } }); caps(off, cap('d_1', T0 - 3 * DAY, LEAK)); type(off, CALL); off.answer = by(/pipe under/, /plumber/); go(off); assert.equal(off.asks.length, 0); assert.equal(get(off, 'd_1').settled, undefined);
+});
+const ROOF = 'the roof is not strong enough for the snow', MASON = "A mason looked at the roof, it holds (from Nikhil's World, 9:12 AM)";
+// Every ask of the better model about what is open, with what came before it: look(sys, body, text) may answer in its place.
+const between = (env, look) => { const before = env.gemReply; env.looks = []; env.gemReply = (c) => { const sys = JSON.stringify(c.body.systemInstruction || {}), g = c.body.generationConfig, kind = /what is still open for Nikhil/.test(sys) ? 'look' : /Each line has something that was open for a man/.test(sys) ? 'check' : ''; if (!kind) return before(c); env.looks.push([kind, (g.thinkingConfig || {}).thinkingLevel || '', g.maxOutputTokens]); const r = look && look(kind, c.body.contents[0].parts[0].text, env.looks.length); if (r) { env.gemCalls.pop(); return r; } return before(c); }; };
+test('many notes go in portions: each is saved when it is done, so a busy Google or the clock takes back nothing; the rest comes an hour later', () => {
+  const env = world(); caps(env, cap('d_1', T0 - 3 * DAY, LEAK), cap('d_2', T0 - 3 * DAY, ROOF)); type(env, MASON, CALL); inCtx(env, 'NWZ_PART = 60'); const pipe = by(/pipe under/, /plumber/), roof = by(/roof/, /mason/, { say: 'a mason looked at it, it holds' });
+  env.answer = (o, n) => ({ closed: pipe(o, n).closed.concat(roof(o, n).closed) }); let busy = true; between(env, (kind, text) => busy && kind === 'look' && /mason looked/.test(text) ? { code: 429, body: {} } : null); go(env);
+  assert.equal(get(env, 'd_1').settled.length, 1); assert.equal(get(env, 'd_2').settled, undefined); assert.equal(closed(env).length, 1, 'the one that closed stands in the brief, with "undo"'); const undo = closed(env)[0].id;
+  assert.ok(env.looks.filter(l => l[0] === 'look').every(l => l[1] === 'LOW') && env.looks.filter(l => l[0] === 'check').every(l => l[1] === ''), 'a quick look, a careful check: ' + JSON.stringify(env.looks));
+  busy = false; tap(env, undo, 'undo'); const n = env.asks.length; later(env, 1); assert.deepEqual(said(env), ['open again'], 'and the tap works in the next run'); assert.equal(get(env, 'd_2').settled.length, 1, 'the portion that waited comes an hour later');
+  assert.ok(env.asks.slice(n).every(t => !/called the plumber/.test(t)), 'what was read is not read again');
+});
+test('an answer that can\'t be read twice is asked for in halves, and one that never can holds up nothing', () => {
+  const env = world(), more = Array.from({ length: 9 }, (_, i) => 'the garden bed number ' + (i + 1) + " is dug over (from Nikhil's World, 8:0" + i + ' AM)'); caps(env, cap('d_1', T0 - 3 * DAY, LEAK)); type(env, CALL, ...more); env.answer = by(/pipe under/, /plumber/);
+  const cut = { code: 200, body: { candidates: [{ finishReason: 'MAX_TOKENS', content: { parts: [{ text: '{"closed": [{"n": 1, "how": "wor' }] } }], usageMetadata: {} } };
+  between(env, (kind, text) => kind === 'look' && (text.match(/^\[\d+\]/gm) || []).length > 7 ? cut : null); go(env); assert.equal(get(env, 'd_1').settled.length, 1); assert.deepEqual(env.looks.filter(l => l[0] === 'look').map(l => l.slice(1)), [['', 16384], ['LOW', 32768], ['', 16384], ['', 16384]], 'the second try thinks less, then both halves: ' + JSON.stringify(env.looks));
+  assert.deepEqual([40000, 200000, -20000].map(ms => inCtx(env, 'NWC = nwcFresh_(); NWC.model = "better"; NWC_DEADLINE = Date.now() + ' + ms + '; [nwcRoom_(), (NWC.model = "", nwcRoom_())].join()')), ['6600,8192', '16384,8192', '4096,8192'], 'the better model gets as much room as the time that is left allows'); inCtx(env, 'NWC_DEADLINE = 0');
+  const bad = world(); caps(bad, cap('d_1', T0 - 3 * DAY, LEAK)); type(bad, CALL); between(bad, (kind) => kind === 'look' ? cut : null); go(bad); const n = bad.looks.length; assert.equal(n, 2); later(bad, 6); later(bad, 6); assert.equal(bad.looks.length, n, 'it is not asked for every hour'); assert.ok(bad.fsVal('brief_today'), 'and the brief is there');
+});
+test('closeTry shows what it found, also when Google is busy in the middle, and changes nothing', () => {
+  const env = world(); go(env); caps(env, cap('d_1', T0 - 3 * DAY, LEAK), cap('d_2', T0 - 3 * DAY, ROOF)); type(env, MASON, CALL); env.answer = () => ({ closed: [] }); inCtx(env, "NWZ_PART = 60; nwzOn_was = nwzOn_; nwzOn_ = function () { return false; }"); later(env, 1); inCtx(env, 'nwzOn_ = nwzOn_was');
+  env.answer = by(/pipe under/, /plumber/); between(env, (kind, text) => kind === 'look' && /mason looked/.test(text) ? { code: 429, body: {} } : null); const s = quiet(() => inCtx(env, 'closeTry()'));
+  assert.match(s, /^\d+ open, \d+ notes\ncloses 0\.95 \| worry 2026-11-26 "the pipe under the sink/); assert.match(s, /\(no time left for \d+ notes: Gemini busy \(429\)/); assert.equal(get(env, 'd_1').settled, undefined);
 });
 test('the words are shared with the list of what is true now: neither look takes them away from the other', () => {
   const env = world(); caps(env, cap('d_1', T0 - 3 * DAY, LEAK)); type(env, CALL); let facts = 0; const before = env.gemReply; env.gemReply = (c) => { if (/short list of what is true now/.test(JSON.stringify(c.body.systemInstruction || {}))) { facts++; env.gemCalls.pop(); assert.match(c.body.contents[0].parts[0].text, /called the plumber/); return json({ changes: [] }); } return before(c); };

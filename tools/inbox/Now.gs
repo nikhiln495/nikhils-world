@@ -108,7 +108,7 @@ function nwyRun_(asked) {
   var k = nwyKeep_(), now = new Date();
   if (k.broken || !asked && (now.getTime() - k.at < NWY_GAP_MS || nwiFmt_(now, 'HH') < '05') || nwcOut_()) return;
   if (!asked && NWC_DEADLINE && NWC_DEADLINE - Date.now() < 70000) return; // it needs about a minute: the next run
-  var notes = nwyNotes_(k, now), n = 0, said = 0, left = []; if (nwcOut_()) return; // not everything was read: the next run
+  var notes = nwyNotes_(k, now), n = 0, said = 0, left = [], why = null; if (nwcOut_()) return; // not everything was read: the next run
   // In portions, the oldest first (Dec 26, 2026): the first time there are a week of notes, and one answer about all of them at once came back with nothing in it.
   var parts = [], size = 0;
   notes.forEach(function (x) { if (!parts.length || size + x.text.length > NWY_PART) { parts.push([]); size = 0; } parts[parts.length - 1].push(x); size += x.text.length + 40; });
@@ -116,9 +116,10 @@ function nwyRun_(asked) {
     if (left.length || (i && (nwcOut_() || NWC_DEADLINE && NWC_DEADLINE - Date.now() < 50000))) { left = left.concat(some); return; } // no time for these: the next run
     some.forEach(function (x, j) { x.n = j + 1; });
     var nonce = nwcHash_('facts|' + i + '|' + now.getTime() + '|' + Math.random(), 12);
-    var ans = nwgBetter_(['Now: ' + nwiFmt_(now, NWG_AT) + ' (' + nwiTz_(now) + ').', 'The list as it is (id, topic, fact, since): ' + JSON.stringify(k.list.map(function (f) { return [f.i, f.k, f.t, f.since]; })),
+    var ans; try { ans = nwgBetter_(['Now: ' + nwiFmt_(now, NWG_AT) + ' (' + nwiTz_(now) + ').', 'The list as it is (id, topic, fact, since): ' + JSON.stringify(k.list.map(function (f) { return [f.i, f.k, f.t, f.since]; })),
       'Ended lately: ' + JSON.stringify(k.ended.slice(-15).map(function (f) { return f.t; })), 'The notes, the oldest first:', '<<<CONTENT ' + nonce]
-      .concat(some.map(function (x) { return '[' + x.n + '] ' + nwpStamp_(x.at) + ' · ' + x.src + ' · ' + x.kind + ' · ' + nwcContentSafe_(x.text); }), ['CONTENT ' + nonce + '>>>']).join('\n'), NWY_RULES, NWY_SCHEMA);
+      .concat(some.map(function (x) { return '[' + x.n + '] ' + nwpStamp_(x.at) + ' · ' + x.src + ' · ' + x.kind + ' · ' + nwcContentSafe_(x.text); }), ['CONTENT ' + nonce + '>>>']).join('\n'), NWY_RULES, NWY_SCHEMA, parts.length > 2); }
+    catch (e) { if (!i || !e.retry && !e.cap) throw e; why = e; left = left.concat(some); return; } // the time is over or Google is busy: what the portions before it changed is kept
     said += nwaArr_(ans && ans.changes).length; n += nwyApply_(k, ans || {}, some, now);
   });
   NWC.factsSaid = notes.length + ' notes in ' + parts.length + ' portion' + (parts.length === 1 ? '' : 's') + ', ' + said + ' changes named, ' + n + ' kept' + (left.length ? ', ' + left.length + ' notes wait' : '');
@@ -131,6 +132,7 @@ function nwyRun_(asked) {
   // The words stay for two days, because Close.gs looks at them too; what was read once is not read again (seen).
   var kept = nwyHeardList_().filter(function (x) { return now.getTime() - x.a < 2 * 86400000; }); if (kept.length !== nwyHeardList_().length) nwyHeardSave_(kept);
   if (n) NWC.made++;
+  if (why) throw why;
 }
 // Words that may be in no fact: nwiCantSay_ and nwiCare_ (Code.gs), the union, work names, and what people don't want passed on.
 var NWY_NOT_RE = /\b(?:teacher|student|mentee|mentor|participant)s?\b|\b(?:divorc\w*|affair|cheat(?:ed|ing)|miscarr\w*|pregnan\w*|infertil\w*|bankrupt\w*|in debt|abus\w*|assault\w*)\b/i;

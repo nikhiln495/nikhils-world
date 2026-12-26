@@ -10,7 +10,7 @@
 //   sure: it closes by itself. The proof stays next to it, and "undo" is behind the one quiet line of the brief for what was marked done (never the old worry on the Home screen: seeing it
 //     again can bring it back), and as "Open again" under the entry itself. Undo lasts: the same proof never closes it again. One undo raises the bar for that kind for two weeks, a second
 //     one and it only asks (nwzBar_).
-//   half sure: the brief asks. One question at a time, the next one right after his tap, five a day; all the others wait behind "Catch up" (nwzAsks_), so none is lost and none nags.
+//   half sure: the brief asks (about a worry, a prediction or a point for a session). One question at a time, the next one right after his tap, five a day; all the others wait behind "Catch up" (nwzAsks_), so none is lost and none nags.
 //   Working on a worry is enough to count as addressed (his words). It says nothing about how things turned out: a prediction from the same moment waits for its own proof. Nothing closes
 //   because time went by. A prediction whose day is over gets one question, "How did it go?", and "don't know yet" counts as an answer. When a worry comes back it is a new one.
 //
@@ -19,7 +19,7 @@
 // or hurting himself, work and the union are neither shown to the model nor closed. Only words of his own, or a plain line about what he did, are saved with it.
 // Settings: CONSOLIDATE_CLOSE "false" turns it off. State row close:look. By hand in the editor: closeShow() lists what is open, closeNow() looks now.
 
-var NWZ_STATE = 'close:look', NWZ_GAP_MS = 5 * 3600000, NWZ_SURE = 0.8, NWZ_MAYBE = 0.5, NWZ_PART = 24000, NWZ_DAYS = 75, NWZ_SOFT_DAYS = 35, NWZ_FIRST_MS = 33 * 86400000;
+var NWZ_STATE = 'close:look', NWZ_GAP_MS = 5 * 3600000, NWZ_SURE = 0.8, NWZ_MAYBE = 0.5, NWZ_PART = 16000, NWZ_ROOM_MS = 60000, NWZ_DAYS = 75, NWZ_SOFT_DAYS = 35, NWZ_FIRST_MS = 33 * 86400000;
 var NWZ_NAME = { worry: 'worry', prediction: 'prediction', challenge: 'challenge', went_wrong: 'what went wrong', session: 'for the session' };
 var NWZ_SCHEMA = { type: 'OBJECT', properties: {
   closed: { type: 'ARRAY', items: { type: 'OBJECT', properties: { n: { type: 'INTEGER' }, how: { type: 'STRING', enum: ['worked on it', 'settled', 'came true', 'partly', "didn't", 'talked about'] }, notes: { type: 'ARRAY', items: { type: 'INTEGER' } }, quote: { type: 'STRING' }, say: { type: 'STRING' }, sure: { type: 'NUMBER' } },
@@ -50,7 +50,7 @@ function nwzSave_(s) {
   if (s.broken) return;
   var now = Date.now();
   s.made = s.made.filter(function (x) { return now - x.at < 40 * 86400000; }).slice(-120); s.ask = s.ask.filter(function (x) { return now - x.at < 14 * 86400000; }).slice(-30);
-  var text = function () { return JSON.stringify({ at: s.at, to: s.to, no: s.no, ask: s.ask, made: s.made, days: s.days, went: s.went, undone: s.undone.slice(-20), seen: s.seen.slice(-700).join(' ') }); };
+  var text = function () { return JSON.stringify({ at: s.at, to: s.to, no: s.no, ask: s.ask, made: s.made, days: s.days, went: s.went, undone: s.undone.slice(-20), seen: s.seen.slice(-1500).join(' ') }); };
   while (text().length > 45000 && s.made.length > 10) s.made.shift(); // a cell holds 50,000 characters
   nwcStateText_(NWZ_STATE, text());
 }
@@ -102,37 +102,58 @@ function nwzWorries_(c) {
 function nwzHash_(t) { var h = 2166136261, s = String(t).toLowerCase().replace(/\s+/g, ' ').trim(); for (var i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return ('0000000' + (h >>> 0).toString(16)).slice(-8); }
 
 // ── The look ──
+// The notes in portions, the oldest first.
+function nwzParts_(notes) {
+  var parts = [], size = 0;
+  notes.forEach(function (x) { if (!parts.length || size + x.text.length > NWZ_PART) { parts.push([]); size = 0; } parts[parts.length - 1].push(x); size += x.text.length + 40; });
+  return parts;
+}
+// One portion after the other: take(answers) and kept(what still waits) after each. An answer that can't be read is asked for again in halves. → { left: notes for the next run, why: the error that ended it }
+function nwzEach_(notes, open, s, now, take, kept) {
+  var rest = nwzParts_(notes), many = rest.length > 1, why = null, flat = function () { return [].concat.apply([], rest); };
+  for (var i = 0; rest.length; i++) {
+    if (i && (nwcOut_() || (NWC_DEADLINE && NWC_DEADLINE - Date.now() < NWZ_ROOM_MS))) break;
+    var some = rest[0], last = some[some.length - 1].at, list = open().filter(function (o) { return o.at < last; }), ans = [];
+    try { if (list.length) ans = nwzAsk_(list, some, s, now, many || (NWC_DEADLINE && NWC_DEADLINE - Date.now() < 110000)); }
+    catch (e) {
+      if (e.garbled) { rest.shift(); if (some.length > 7 && !some.half) { var mid = some.length >> 1, a = some.slice(0, mid), b = some.slice(mid); a.half = b.half = true; rest.unshift(a, b); } else NWC.notes.push('open things: the answer about ' + some.length + ' notes could not be read; they are left out'); continue; }
+      if (!e.retry && !e.cap) throw e; why = e; break; // the time is over, or Google is busy: these wait
+    }
+    try { take(ans, some); } catch (e) { kept(flat()); throw e; } // what is closed by then is saved, and the portion is looked at again
+    rest.shift(); kept(flat());
+  }
+  return { left: flat(), why: why };
+}
 function nwzRun_(asked) {
   if (!nwzOn_() || typeof nwyNotes_ !== 'function') return;
   nwyHeardKeep_();
   var s = nwzKeep_(), now = new Date();
   if (s.broken || (!asked && now.getTime() - s.at < NWZ_GAP_MS) || nwcOut_()) return;
-  if (!asked && NWC_DEADLINE && NWC_DEADLINE - Date.now() < 60000) return; // it needs up to a minute: the next run
-  var k = { to: s.to, seen: s.seen }, notes = nwyNotes_(k, now, NWZ_FIRST_MS, 140000), open = nwzOpen_(now), left = [], gone = {}, n = 0, said = 0;
+  if (!asked && NWC_DEADLINE && NWC_DEADLINE - Date.now() < 75000) return; // it needs up to a minute: the next run
+  var k = { to: s.to, seen: s.seen }, notes = nwyNotes_(k, now, NWZ_FIRST_MS, 140000), open = nwzOpen_(now), gone = {}, n = 0, said = 0;
   if (nwcOut_()) return;
   s.made.slice().forEach(function (m) { if (open.some(function (o) { return o.i === m.i; })) nwzAgain_(s, m, now.getTime()); }); // open although it was closed: he opened it himself
-  if (notes.length && open.length) {
-    var parts = [], size = 0;
-    notes.forEach(function (x) { if (!parts.length || size + x.text.length > NWZ_PART) { parts.push([]); size = 0; } parts[parts.length - 1].push(x); size += x.text.length + 40; });
-    parts.forEach(function (some, i) {
-      if (left.length || (i && (nwcOut_() || (NWC_DEADLINE && NWC_DEADLINE - Date.now() < 45000)))) { left = left.concat(some); return; }
-      var last = some[some.length - 1].at, list = open.filter(function (o) { return !gone[o.i] && o.at < last; }); if (!list.length) return;
-      var ans = nwzAsk_(list, some, s, now); said += ans.length;
-      ans.forEach(function (c) { gone[c.o.i] = 1; try { n += nwzTake_(s, c, now) ? 1 : 0; } catch (e) { if (e.cap) throw e; NWC.notes.push('open things: ' + nwcClip_(e.message, 120)); } }); // one that can't be saved stays open and holds up nothing
-    });
-  }
-  var off = {}; left.forEach(function (x) { off[x.h] = 1; });
-  s.seen = nwaArr_(k.next).filter(function (h) { return !off[h]; }); s.at = now.getTime(); if (!left.length) s.to = now.getTime(); else s.at = now.getTime() - NWZ_GAP_MS + 3000000; // the rest in the next run
-  NWC.closeSaid = open.length + ' open, ' + notes.length + ' notes, ' + said + ' closed by the model, ' + n + ' taken' + (left.length ? ', ' + left.length + ' notes wait' : '');
-  nwzSave_(s); if (n) NWC.made++;
+  // Saved after every portion (Dec 26, 2026): what closed keeps its "undo" also when the time is over in the middle, or Google is busy.
+  var kept = function (left) {
+    var off = {}; left.forEach(function (x) { off[x.h] = 1; });
+    s.seen = nwaArr_(k.next).filter(function (h) { return !off[h]; }); s.at = left.length ? now.getTime() - NWZ_GAP_MS + 3000000 : now.getTime(); if (!left.length) s.to = now.getTime(); // the rest in the next run
+    nwzSave_(s);
+  };
+  var end = open.length ? nwzEach_(notes, function () { return open.filter(function (o) { return !gone[o.i]; }); }, s, now, function (ans) {
+    said += ans.length;
+    ans.forEach(function (c) { gone[c.o.i] = 1; try { n += nwzTake_(s, c, now) ? 1 : 0; } catch (e) { if (e.cap) throw e; NWC.notes.push('open things: ' + nwcClip_(e.message, 120)); } }); // one that can't be saved stays open and holds up nothing
+  }, kept) : { left: [] };
+  kept(end.left); if (n) NWC.made++;
+  NWC.closeSaid = open.length + ' open, ' + notes.length + ' notes, ' + said + ' closed by the model, ' + n + ' taken' + (end.left.length ? ', ' + end.left.length + ' notes wait' : '');
+  if (end.why) throw end.why;
 }
 // One question to the better model, and what is left of the answer after the checks: [{ o, how, say, words, note, sure }]
-function nwzAsk_(list, notes, s, now) {
+function nwzAsk_(list, notes, s, now, quick) {
   notes.forEach(function (x, j) { x.n = j + 1; });
   var nonce = nwcHash_('close|' + now.getTime() + '|' + Math.random(), 12);
   var ans = nwgBetter_(['Now: ' + nwiFmt_(now, NWG_AT) + ' (' + nwiTz_(now) + ').', 'Open, the oldest first:', '<<<CONTENT ' + nonce + 'a']
     .concat(list.map(function (o, j) { return '#' + (j + 1) + ' ' + NWZ_NAME[o.k] + ', ' + nwpStamp_(o.at) + (o.k === 'prediction' && s.days[o.i] === undefined ? ' (day?)' : '') + ': ' + nwcContentSafe_(nwcClip_(o.t, 300)); }), ['CONTENT ' + nonce + 'a>>>', 'The notes, the oldest first:', '<<<CONTENT ' + nonce + 'b'],
-      notes.map(function (x) { return '[' + x.n + '] ' + nwpStamp_(x.at) + ' · ' + x.src + ' · ' + x.kind + ' · ' + nwcContentSafe_(x.text); }), ['CONTENT ' + nonce + 'b>>>']).join('\n'), NWZ_RULES, NWZ_SCHEMA);
+      notes.map(function (x) { return '[' + x.n + '] ' + nwpStamp_(x.at) + ' · ' + x.src + ' · ' + x.kind + ' · ' + nwcContentSafe_(x.text); }), ['CONTENT ' + nonce + 'b>>>']).join('\n'), NWZ_RULES, NWZ_SCHEMA, quick);
   nwaArr_(ans && ans.days).forEach(function (d) { var o = list[d.n - 1]; if (o && o.k === 'prediction' && nwgDayOk_(d.day)) s.days[o.i] = d.day; });
   list.forEach(function (o) { if (o.k === 'prediction' && s.days[o.i] === undefined) s.days[o.i] = ''; });
   var had = {}, out = nwaArr_(ans && ans.closed).slice(0, 40).map(function (c) {
@@ -147,8 +168,9 @@ function nwzAsk_(list, notes, s, now) {
     had[c.n] = 1; return sure >= NWZ_MAYBE ? { o: o, how: c.how, say: nwcClip_(nwaStr_(c.say).replace(/\s+/g, ' ').replace(/[.\s]+$/, ''), 110), words: words, note: note, sure: sure } : null;
   }).filter(Boolean);
   if (out.length) {
-    var got = nwcCall_([{ text: out.map(function (c, i) { return '[' + (i + 1) + '] ' + NWZ_NAME[c.o.k] + ', ' + nwpStamp_(c.o.at) + ': "' + nwcContentSafe_(nwcClip_(c.o.t, 240)) + '" closed by: ' + c.how + ', ' + nwpStamp_(c.note.at) + ' (' + c.note.kind + '): "' + nwcContentSafe_(nwcClip_(c.words, 240)) + '" ' + nwcContentSafe_(c.say); }).join('\n') }], NWZ_CHECK,
-      { type: 'OBJECT', properties: { wrong: { type: 'ARRAY', items: { type: 'INTEGER' } } }, required: ['wrong'] });
+    // The second look is the careful one: a few lines, the better model with all of its thinking, and the whole note around the words.
+    var got = nwgBetter_(out.map(function (c, i) { var whole = nwcClip_(c.note.text, 500); return '[' + (i + 1) + '] ' + NWZ_NAME[c.o.k] + ', ' + nwpStamp_(c.o.at) + ': "' + nwcContentSafe_(nwcClip_(c.o.t, 240)) + '" closed by: ' + c.how + ', ' + nwpStamp_(c.note.at) + ' (' + c.note.kind + '): "' + nwcContentSafe_(nwcClip_(c.words, 240)) + '" ' + nwcContentSafe_(c.say) + (nwcNorm_(whole).length > nwcNorm_(c.words).length + 12 ? ' | the whole note: ' + nwcContentSafe_(whole.replace(/\s+/g, ' ')) : ''); }).join('\n'), NWZ_CHECK,
+      { type: 'OBJECT', properties: { wrong: { type: 'ARRAY', items: { type: 'INTEGER' } } }, required: ['wrong'] }, false, true);
     var bad = nwaArr_(got && got.wrong); out = out.filter(function (c, i) { return bad.indexOf(i + 1) < 0; });
   }
   return out;
@@ -160,7 +182,8 @@ function nwzSafe_(t) { t = String(t || '').trim(); return t && nwyOk_(t) && !nwc
 function nwzTake_(s, c, now) {
   var o = c.o, id = nwcHash_(o.i, 10);
   if (c.sure < nwzBar_(s, o.k)) {
-    if (s.ask.some(function (x) { return x.i === o.i; }) || s.no[o.i]) return false;
+    // A challenge or something that went wrong is a record of that day, no open question: it closes when it is sure, and he is not asked about it.
+    if (/^(?:challenge|went_wrong)$/.test(o.k) || s.ask.some(function (x) { return x.i === o.i; }) || s.no[o.i]) return false;
     var say = nwzSafe_(c.say), q = /not his words/.test(c.note.kind) ? '' : nwzSafe_(nwcClip_(c.words, 140)); if (!say && !q) return false;
     s.ask.push({ h: id, i: o.i, k: o.k, t: nwcClip_(o.t, 140), was: o.at, how: c.how, say: say, q: q, by: c.note.at, src: c.note.src, sure: c.sure, at: now.getTime(), ref: o.ref }); return true;
   }
@@ -228,12 +251,21 @@ function nwzMarked_(from, only) {
 var NWZ_YOURS = { win: 'a win of yours', joy: 'a joy of yours', challenge: 'something that was hard for you', worry: 'a worry of yours', prediction: 'something you expect or expected', went_wrong: 'something that went wrong for you' };
 var NWZ_UNSURE = /read as someone talking to you|check the original words|check the concern|belongs to him/i;
 function nwzMineRows_() { // the newest first
-  var from = Date.now() - 14 * 86400000, seen = {};
-  return NWC.logRows.filter(function (r) {
+  var now = Date.now(), from = now - 14 * 86400000, seen = {}, rows = NWC.logRows.filter(function (r) {
     var q = String(r.Quote || '').trim(); if (r.Status !== 'check' || r.Correct_To || !NWZ_YOURS[r.Kind] || !/^(?:Brain Dump|Nikhil's World)/.test(String(r.Source)) || !NWZ_UNSURE.test(r.Went_To + ' ' + r.Note)) return false;
     var at = nwaMs_(r.Time); if (at && at < from || q.length < 12 || q.length > 400 || !nwyOk_(q) || nwcPrivateLine_(q) || seen[nwcNorm_(q)]) return false;
     return (seen[nwcNorm_(q)] = 1);
-  }).reverse().slice(0, 8);
+  }).reverse().slice(0, 60), out = [];
+  // Dec 26, 2026: older Brain Dump days are still being read, so the words can be weeks older than their row. What was hard then is not brought back: only wins and joys may be older than three days.
+  if (rows.length) try { nwcPlansLoad_(rows); } catch (e) { return []; }
+  rows.forEach(function (r) {
+    var plan = r.Plan ? nwcParsePlan_(r) : null, said = plan && plan.u && Date.parse(plan.u.when) || nwaMs_(r.Time) || 0, good = /^(?:win|joy)$/.test(r.Kind);
+    if (out.length > 7 || said < (good ? from : now - 3 * 86400000)) return;
+    // What stands among his wins and joys already is not asked about.
+    if (good && nwaLive_((nwcFsGet_('practice:joy:' + nwiFmt_(new Date(said), 'yyyy_MM')) || {}).entries).some(function (e) { return nwcSim_(e.what, r.Quote) >= 0.6 || nwcSourceSpan_(String(e.what || ''), String(r.Quote).replace(/^\s*[a-z]+:\s*/i, '').trim()); })) return;
+    out.push(r);
+  });
+  return out;
 }
 function nwzAsks_(now) {
   if (!nwzOn_()) return [];
@@ -282,10 +314,11 @@ function nwzAnswer_(item, answer) {
 function closeTry() {
   return nwgByHand_(function () {
     NWC.step = 'open things'; nwcReadLedger_(); nwyHeardKeep_();
-    var s = nwzKeep_(), now = new Date(), notes = nwyNotes_({ to: s.to, seen: s.seen }, now, NWZ_FIRST_MS, 140000), open = nwzOpen_(now), out = [], parts = [], size = 0, copy = JSON.parse(JSON.stringify(s));
-    notes.forEach(function (x) { if (!parts.length || size + x.text.length > NWZ_PART) { parts.push([]); size = 0; } parts[parts.length - 1].push(x); size += x.text.length + 40; });
-    parts.forEach(function (some) { if (nwcOut_()) { out.push('(no time left for ' + some.length + ' notes)'); return; } nwzAsk_(open.filter(function (o) { return o.at < some[some.length - 1].at; }), some, copy, now).forEach(function (c) { out.push((c.sure >= nwzBar_(s, c.o.k) ? 'closes ' : 'asks ') + c.sure + ' | ' + NWZ_NAME[c.o.k] + ' ' + nwcDay_(new Date(c.o.at)) + ' "' + nwcClip_(c.o.t, 110) + '" | ' + c.how + ' ' + nwcDay_(new Date(c.note.at)) + ' "' + nwcClip_(c.words, 110) + '" | ' + c.say); }); });
-    return [open.length + ' open, ' + notes.length + ' notes'].concat(out, NWC.notes).join('\n');
+    var s = nwzKeep_(), now = new Date(), notes = nwyNotes_({ to: s.to, seen: s.seen }, now, NWZ_FIRST_MS, 140000), open = nwzOpen_(now), out = [], gone = {}, copy = JSON.parse(JSON.stringify(s));
+    var end = nwzEach_(notes, function () { return open.filter(function (o) { return !gone[o.i]; }); }, copy, now, function (ans) {
+      ans.forEach(function (c) { gone[c.o.i] = 1; out.push((c.sure >= nwzBar_(s, c.o.k) ? 'closes ' : 'asks ') + c.sure + ' | ' + NWZ_NAME[c.o.k] + ' ' + nwcDay_(new Date(c.o.at)) + ' "' + nwcClip_(c.o.t, 110) + '" | ' + c.how + ' ' + nwcDay_(new Date(c.note.at)) + ' "' + nwcClip_(c.words, 110) + '" | ' + c.say); });
+    }, function () {});
+    return [open.length + ' open, ' + notes.length + ' notes'].concat(out, end.left.length ? ['(no time left for ' + end.left.length + ' notes' + (end.why ? ': ' + end.why.message : '') + ')'] : [], NWC.notes).join('\n');
   });
 }
 function closeNow() { return nwgByHand_(function () { NWC.step = 'open things'; nwcReadLedger_(); nwzRun_(true); return [NWC.closeSaid || 'nothing to look at'].concat(nwzKeep_().made.slice(-40).map(function (m) { return '- ' + NWZ_NAME[m.k] + ' ' + nwcDay_(new Date(m.was)) + ' "' + nwcClip_(m.t, 70) + '" ' + m.how + ': ' + m.say; }), nwzKeep_().ask.map(function (x) { return '? ' + NWZ_NAME[x.k] + ' "' + nwcClip_(x.t, 70) + '" ' + x.how + ', ' + x.sure + ': ' + (x.q || x.say); }), NWC.notes).join('\n'); }); }

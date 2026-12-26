@@ -1757,3 +1757,35 @@ nothing he finished, and praise for an answer is no win of his (`nwcAskedThere_`
 
 1. Add the file `Close` with `tools/inbox/Close.gs`. Replace Now.gs, Learn.gs, Provider.gs, Sort.gs, Recorder.gs and Consolidate.gs. Save once, when all are in.
 2. Run `closeTry` and read what it would close, then `closeNow`.
+
+## Dec 26, 2026: one more look before a task closes, and what he says to an assistant
+
+Three tasks had been closed by words about something else: "it sent the form for me" closed the wait for the answer to that form, and a request in a mail ("two crates were not sealed,
+would you tell Sam …") closed a task about those crates. And talk with an assistant had become entries of his: thanks as a win, a remark about the work at hand as a struggle, a
+week-old request as a new task.
+
+| What it reads | What happens now |
+|---|---|
+| words that would mark an open task done | the model is asked once more, about this step and these words only (`NWC_DONE_LOOK`). When it says that they are about something else, only an earlier part, a request or a plan, the task stays open and the brief asks "Probably done?". Nothing more is asked for a line he marked himself, a tap in the app, or his correction |
+| "were not sealed", "did not", "would you tell Sam …" | not finished. What he asks somebody else to do is open to the end of that sentence |
+| "- finished", "(completed)", "- complete" at the end of a line | done, like "- DONE" (docs/DATA-FORMAT.md, "Done marks"); the app shows no "Mark DONE" button for it either |
+| thanks to an assistant, with or without a remark behind it | no win. What he did himself in the same words stays one |
+| in a chat with an assistant: a struggle or a mistake with no word that says it was hard (`NWC_HARD_WORD`) | stays in the log; `Correct_To` files it. A line he typed himself is filed as before |
+| in a chat with an assistant: a worry with no word of fear or doubt (`NWC_CHAT_WORRY`) | the same: it stays in the log |
+| "you better never …", "you should …" as a prediction | no prediction: it says what one should do, not what he expects |
+| "New rule for your AIs?" with a long text | the brief keeps the short form; "The whole line" shows all his words (`more` on the line), and Claude gets them too when he comments on it. A question goes away when its row in the log says corrected or ignored |
+| a line the script itself puts into the Brain Dump (`nwiBdsLine_`) | the stamp goes before the done mark, whatever the mark looks like, so "paint the shed (done)" is read as done |
+| "Is this yours?" about lines from older Brain Dump days, which are still being read | asked about a worry, a challenge or a prediction only when the words are from the last three days, about a win or a joy for two weeks, and never about what stands in the app already |
+| "wins: … later I can figure out the rest", "you know that feeling when …" | his own: a line that starts with his tag and says "I", and the way he tells things. They were taken for a pasted answer |
+| in a chat with an assistant: a request older than two days (`NWC_OLD_CHAT_DAYS`) | no new task: it was dealt with there. What he typed himself still becomes one for a week, a request in a mail for three weeks |
+
+The better model (`CALENDAR_MODEL`: calendar, what is true now, learning, what closes) thinks before it answers, and its thinking counts as answer. At 8,192 it was cut off in the
+middle of it, after a minute, and the second try found no time left. It now gets up to 16,384, never more than the time left allows (`nwcRoom_`), and a second try thinks less.
+What closes by itself is looked for in portions of 16,000 characters: a quick look first, then a careful one at the few lines it named, with the whole note around the words. Each
+portion is saved when it is done, so "Undo" is there also when the time ends in the middle. A challenge or something that went wrong is
+closed only when that is sure; the brief doesn't ask about it, because it is a record of that day and no open question. An answer that can't be read is asked for in halves. `closeTry` shows what it found so far.
+
+### Install steps (about 5 minutes)
+
+1. Replace Consolidate.gs, BdSend.gs, Calendar.gs, Now.gs and Close.gs. Save once, when all are in.
+2. Run `closeTry` and read what it would close, then `closeNow`, until it says that no notes wait.

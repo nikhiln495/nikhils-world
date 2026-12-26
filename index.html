@@ -15384,10 +15384,10 @@ function nwMarkSplit(line, word) {
   // The tags in front ("task: ", "task: wins: ") are never part of a mark, and something must be done: "task: done" is not a done task.
   // Only real tags are skipped (D_LEAD_TAGS); any other word and a colon ("laundry: Done") is the task's own text.
   const lead = D_LEAD_TAGS_RE.exec(full), skip = lead ? lead[0].length : 0, body = full.slice(skip);
-  const w = word === 'addressed' ? 'addressed' : 'done';
+  const w = word === 'addressed' ? 'addressed' : 'done', near = w === 'done' ? '(?:done|finished|completed?)' : w; // after a dash or in brackets, "finished" and "completed" say it too (Dec 26, 2026)
   const m = (w === 'done' ? /^([\s\S]*?)(\s*[✓✔✅☑]\uFE0F?)$/.exec(body) : null)
-    || new RegExp(`^([\\s\\S]*?)(\\s*(?:\\(\\s*${w}\\s*[.!]?\\s*\\)|\\[\\s*${w}\\s*[.!]?\\s*\\])\\s*[.!]?)$`, 'i').exec(body)
-    || new RegExp(`^([\\s\\S]*?)(\\s*[-–—]\\s*${w}\\s*[.!]?)$`, 'i').exec(body)
+    || new RegExp(`^([\\s\\S]*?)(\\s*(?:\\(\\s*${near}\\s*[.!]?\\s*\\)|\\[\\s*${near}\\s*[.!]?\\s*\\])\\s*[.!]?)$`, 'i').exec(body)
+    || new RegExp(`^([\\s\\S]*?)(\\s*[-–—]\\s*${near}\\s*[.!]?)$`, 'i').exec(body)
     || new RegExp(`^([\\s\\S]*?)(\\s*[:,/]\\s*${w}\\s*[.!]?)$`, 'i').exec(body)
     || (() => {
       const p = w === 'done' ? /^([\s\S]*?)(\s+done\s*[.!]?)$/i.exec(body) : /^([\s\S]*?)(\s+ADDRESSED\s*[.!]?)$/.exec(body);
@@ -20577,7 +20577,7 @@ function nwbLike(words, list, least, max, budget) {
 async function nwbFacts(x, L, day, words) {
   const r = nwbRow(x, L), rows = nwbAllRows(L), st = nwbSteps(x, L), id = nwbTalkId(x), name = nwbName(x, L), clip = (s, n) => { const t = String(s || '').trim(); return t.length > n ? `${t.slice(0, n)}…` : t; };
   const say = (q) => [`row ${q.row}`, q.Parent_Task, nwStepLabel(q.Step_Num), nwIsDone(q) ? `done ${q.Completed_At || ''}`.trim() : 'open', q.Deadline ? `due ${q.Deadline}` : '', q.Step_Action, q.First_Physical_Step ? `first: ${clip(q.First_Physical_Step, 200)}` : '', q.Hands_On_Mins ? nwMinsText(q.Hands_On_Mins) : '', q.Waiting_Time ? `waits for: ${q.Waiting_Time}` : '', q.Comments ? `comments: ${clip(q.Comments, 900)}` : ''].filter(Boolean).join(' | ');
-  const out = [`The line (${day === (NWB.brief || {}).day ? "today's brief" : 'the brief of'} ${nwbDate(day)}): ${[x.k, x.when, x.mins, x.at ? `marked done ${nwbStamp(x.at)}` : '', name].filter(Boolean).join(' · ')}${st.step ? `\nThe step: ${st.step}` : ''}${st.first ? `\nFirst: ${st.first}` : ''}${x.q ? `\nHis words behind it: "${x.q}"` : ''}`];
+  const out = [`The line (${day === (NWB.brief || {}).day ? "today's brief" : 'the brief of'} ${nwbDate(day)}): ${[x.k, x.when, x.mins, x.at ? `marked done ${nwbStamp(x.at)}` : '', name].filter(Boolean).join(' · ')}${st.step ? `\nThe step: ${st.step}` : ''}${st.first ? `\nFirst: ${st.first}` : ''}${x.q ? `\nHis words behind it: "${x.q}"` : ''}${x.more ? `\nThe whole of it: ${x.more}` : ''}`];
   if (r) out.push(`The Ledger, this task (row | task | step | …), read ${L.readAt ? nwbStamp(nwLedgerStamp(new Date(L.readAt))) : 'earlier'}:\n${rows.filter(q => q.Parent_Task === r.Parent_Task).sort(nwByFlow).slice(0, 25).map(say).join('\n')}`);
   else out.push(rows.length ? "This step is not in this device's copy of the Ledger." : 'The Ledger is not on this device, so only the line itself is known.');
   const about = `${name} ${st.step} ${st.first} ${words}`;
@@ -20796,7 +20796,7 @@ function NwBriefItem({ x, L, day, onAnswer, last, state }) {
         {row && !timeOpen && <button style={nwbBtn} disabled={busy} onClick={openTime}>New time</button>}
         {row && (x.old || state || timeOpen) && <button style={nwbBtn} disabled={busy} onClick={() => tap('drop')}>Drop it</button>}
         {open && (x.taps || []).map(t => <button key={t} style={nwbBtn} disabled={busy} onClick={() => tap(t)}>{NWB_TAPS[t] || nwbCap(t)}</button>)}
-        {x.more && !more && <button data-nw-brief-which style={nwbBtn} onClick={() => setMore(true)}>Which one?</button>}
+        {x.more && !more && <button data-nw-brief-which style={nwbBtn} onClick={() => setMore(true)}>{NWB_ASK_ID.test(x.id) ? 'Which one?' : 'The whole line'}</button>}
         {state && state.waits && <button style={nwbBtn} disabled={busy} onClick={wrap(() => nwbTakeBack(state.waits.id))}>Undo</button>}
         {x.url && <a href={x.url} target="_blank" rel="noreferrer" style={{ ...nwbBtn, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', boxSizing: 'border-box' }}>{x.k === 'Ready to send' ? 'Open drafts' : 'Open'}</a>}
         {talkBtn}

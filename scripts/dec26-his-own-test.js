@@ -3,7 +3,7 @@
 // Run: NODE_PATH=$(npm root -g) node scripts/dec26-his-own-test.js
 // Every Google service is mocked (scripts/consolidate-test.js, scripts/inbox-test.js). Invented people and lines only.
 const assert = require('node:assert/strict');
-const { cEnv, item } = require('./consolidate-test');
+const { cEnv, item } = require('./consolidate-test'), { inCtx } = require('./dec24-drive-test');
 let passed = 0, failed = 0;
 const quiet = (fn) => { const log = console.log; console.log = () => {}; try { return fn(); } finally { console.log = log; } };
 function test(name, fn) { if (process.argv[2] && !name.includes(process.argv[2])) return; try { quiet(fn); console.log('  ✓', name); passed++; } catch (e) { console.log('  ✗', name, '→', String(e.stack || e.message).split('\n').slice(0, 9).join(' | ')); failed++; } }
@@ -73,6 +73,65 @@ test('in a chat with an assistant: a prompt he wants, a look he wants taken and 
   none.forEach(([q, kind]) => assert.match(log(env, new RegExp(q.slice(0, 24).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), kind).Went_To, kind === 'win' ? /^about an answer he got/ : /^asked in that chat/, q));
   his.forEach(([q, kind]) => assert.doesNotMatch(log(env, new RegExp(q.slice(0, 24).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), kind).Went_To, /^about an answer he got|^asked in that chat/, q));
   assert.deepEqual(joys(env).map(e => e.what).sort(), ["I finished the shed door, it's perfect", 'this lamp works because I soldered the wire myself'].sort());
+});
+
+test('before an open task closes the model looks once more at the step and the words: something about it that is another thing leaves it open and asks him', () => {
+  const steps = [['Insurance: the answer about the roof', 'Look in the mailbox for the answer about the roof', 'until March'], ['Paint the shed', 'Paint the shed', '']], run = (say, line, quote, task) => {
+    const env = cEnv({ ledger: undefined, props: {} }).setup(), L = env.ledger(), h = L[0], put = (o) => L.push(h.map(c => (o[c] === undefined ? '' : o[c]))), looks = [], before = env.gemReply;
+    steps.forEach(([Parent_Task, Step_Action, Waiting_Time]) => put({ Done: false, Bucket: '5. Personal', Parent_Task, Step_Num: 'Step 1', Step_Action, Waiting_Time }));
+    env.gemReply = (c) => { if (/about to be marked as finished/.test(JSON.stringify(c.body.systemInstruction || {}))) { env.gemCalls.pop(); looks.push(c.body.contents[0].parts[0].text); return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ finished: say }) }] } }], usageMetadata: {} } }; } return before(c); };
+    env.setBd([{ h: TODAY }, / - DONE$/.test(line) ? line.replace(/ - DONE$/, ' ' + st('9:10 AM') + ' - DONE') : line + ' ' + st('9:10 AM')]); tell(env, [item({ kind: 'done', quote, what: task, title: task, said: 'plain', match_tasks: [task], confidence: 0.95 })]); env.go();
+    const r = env.ledgerObjs().find(x => x.Parent_Task === task); return { env, looks, done: r.Done === true || r.Done === 'TRUE', row: log(env, new RegExp(quote.slice(0, 20)), 'done') };
+  };
+  const a = run('no', 'the roofer sent the insurance papers in for me', 'the roofer sent the insurance papers in for me', steps[0][0]); assert.equal(a.done, false); assert.equal(a.looks.length, 1, JSON.stringify(a.row)); assert.match(a.looks[0], /^Task: Insurance: the answer about the roof\nStep: Look in the mailbox.+\(waiting: until March\)\nHis words, .+: "the roofer sent/); assert.match(a.row.Note + a.row.Went_To, /Probably done\? .+a second look/); assert.equal(a.row.Status, 'check');
+  const b = run('yes', 'painted the shed, all green now', 'painted the shed', steps[1][0]); assert.equal(b.done, true, JSON.stringify(b.row)); assert.equal(b.looks.length, 1);
+  const c = run('no', 'task: Paint the shed - DONE', 'Paint the shed', steps[1][0]); assert.equal(c.done, true, 'a line he marked himself needs no second look'); assert.equal(c.looks.length, 0);
+});
+test('what was not done, and what he asks somebody else to do, is nothing he finished', () => {
+  const env = world(), of = (t) => inCtx(env, 'nwcSaysDone_(' + JSON.stringify(t) + ')');
+  ['Two of the crates were not sealed. Would you tell Sam to close them with the tape I bought?', 'the lamps were not finished', "they weren't painted", 'can you check what was delivered', 'I did not post it'].forEach(t => assert.equal(of(t), false, t));
+  ['I labelled the boxes', 'it was not hard, I painted it all', 'could not sleep, so I fixed the lamp', 'sent it'].forEach(t => assert.equal(of(t), true, t));
+});
+test('"- finished", "(completed)" and "- complete" at the end of a line say done too; "finished" in the line does not', () => {
+  const env = world(), mark = (t) => !!inCtx(env, 'nwcDoneMark_(' + JSON.stringify(t) + ')');
+  ['paint the shed - finished', 'paint the shed (completed)', 'paint the shed – Complete.', 'task: paint the shed [finished]'].forEach(t => assert.equal(mark(t), true, t));
+  ['get the shed finished', 'the shed is finished', 'see that it is complete', 'finished', 'task: - finished'].forEach(t => assert.equal(mark(t), false, t));
+});
+test('a line the script puts into the Brain Dump for him keeps its done mark at the end, whatever it looks like, and is read as done there', () => {
+  const env = world(), line = (text, tag) => inCtx(env, 'nwiBdsLine_(' + JSON.stringify({ id: 'd_x', text, tag: tag || 'task:', at: '2026-11-29T18:10:00Z' }) + ')'), stamp = /^task: paint the shed \(from Nikhil's World, \d{1,2}:\d\d [AP]M\)/;
+  ['paint the shed - DONE', 'paint the shed done', 'paint the shed (done)', 'paint the shed ✅', 'paint the shed - finished', 'paint the shed, done'].forEach(t => { const p = line(t); assert.match(p, stamp, p); assert.ok(p.endsWith(t.slice('paint the shed'.length).trim()), p); assert.ok(inCtx(env, '!!nwcDoneMark_(' + JSON.stringify(p) + ')'), p); });
+  ['get the shed done', 'paint the shed'].forEach(t => { const p = line(t); assert.match(p, /[AP]M\)$/, p); assert.ok(!inCtx(env, '!!nwcDoneMark_(' + JSON.stringify(p) + ')'), p); });
+});
+test('thanks to an assistant are no win of his, with or without a remark behind them; what he did himself stays one', () => {
+  const env = world(), of = (t) => inCtx(env, 'nwcPraise_(' + JSON.stringify(t) + ')');
+  ['tysm for the drawing. small steps are the way', 'thank you for waiting!', 'thanks so much for the list'].forEach(t => assert.equal(of(t), true, t));
+  ['thanks for the list, I bought all of it', 'it was wonderful. it was great.', 'painted the shed today. it is green', 'thank you, my shed is painted'].forEach(t => assert.equal(of(t), false, t));
+});
+test('in a chat with an assistant a struggle needs a word that says it was one; a line he typed himself does not', () => {
+  const env = world(), hardOnes = ['the glue kept coming off and I am so tired of it', 'ugh the lamp again', 'I have a dilemma with the two lamps'], none = ['this one goes in the green list too', 'not decided so far, as you see'];
+  env.setBd([{ h: TODAY }, 'Sunday, Nov 29, 2026, Personal Support chat: the lamp (verbatim)'].concat(hardOnes.concat(none).map((l, i) => '9:' + (10 + i) + ' AM Nikhil: ' + l))); tell(env, hardOnes.concat(none).map(q => hard(q))); env.go(); env.go();
+  assert.deepEqual(joys(env).map(e => e.what).sort(), hardOnes.slice().sort(), JSON.stringify(env.rows().map(r => [r.Quote, r.Went_To]))); none.forEach(q => assert.match(log(env, new RegExp(q.slice(0, 16)), 'challenge').Went_To, /^nothing in these words says that it was hard/));
+  const e2 = world(); typed(e2, none.slice(0, 1)); tell(e2, [hard(none[0])]); e2.go(); e2.go(); assert.doesNotMatch(log(e2, /green list/).Went_To, /^nothing in these words/);
+});
+test('in a chat with an assistant a worry needs a word of fear or doubt; "you better never …" is no prediction', () => {
+  const env = world(), fears = ['I am afraid the lamp falls on the cat', 'the paint is still wet and it might smear, yikes'], none = ['why does the list take so long today?', 'I will not use my voucher when the entry is free'], worry = (quote) => item({ kind: 'worry', quote, what: quote, confidence: 0.95 });
+  env.setBd([{ h: TODAY }, 'Sunday, Nov 29, 2026, Personal Support chat: the lamp (verbatim)'].concat(fears.concat(none).map((l, i) => '9:' + (10 + i) + ' AM Nikhil: ' + l))); tell(env, fears.concat(none).map(worry)); env.go(); env.go();
+  none.forEach(q => assert.match(log(env, new RegExp(q.slice(0, 16)), 'worry').Went_To, /^nothing in these words says that he is worried/)); fears.forEach(q => assert.doesNotMatch(log(env, new RegExp(q.slice(0, 16)), 'worry').Went_To, /^nothing in these words/));
+  const e2 = world(); typed(e2, ['you better never drop that vase', 'you will never see that vase again, I think']); tell(e2, ['you better never drop that vase', 'you will never see that vase again, I think'].map(q => item({ kind: 'prediction', quote: q, prediction: q, confidence: 0.95 }))); e2.go(); e2.go();
+  assert.match(log(e2, /better never drop/, 'prediction').Went_To, /^what one should do/); assert.doesNotMatch(log(e2, /never see that vase/, 'prediction').Went_To, /^what one should do/);
+});
+test('the files of the script share one space for names: no function and no list is named twice', () => {
+  const fs = require('fs'), dir = require('path').join(__dirname, '../tools/inbox/'), seen = {}, twice = [];
+  fs.readdirSync(dir).filter(f => /\.gs$/.test(f)).forEach(f => fs.readFileSync(dir + f, 'utf8').split('\n').forEach((l, i) => {
+    const fn = /^function (\w+)\s*\(/.exec(l), names = fn ? [fn[1]] : /^(?:var|const|let) /.test(l) ? [...l.matchAll(/(?:^(?:var|const|let) |, )([A-Z][A-Z0-9_]{3,}) = /g)].map(m => m[1]) : [];
+    names.forEach(n => { if (seen[n]) twice.push(n + ': ' + seen[n] + ', ' + f + ':' + (i + 1)); seen[n] = f + ':' + (i + 1); });
+  }));
+  assert.deepEqual(twice, []); assert.ok(Object.keys(seen).length > 1000, String(Object.keys(seen).length));
+});
+test('what he said to an assistant more than two days ago makes no new task; a line he typed himself does for a week', () => {
+  const { taskItem } = require('./consolidate-test'), day = 'Wednesday, Nov 25, 2026', q = 'the lamp has to go to the repair shop', run = (lines) => { const env = world(); env.setBd([{ h: day }, ...lines]); tell(env, [taskItem({ quote: q, title: 'Lamp to the repair shop', domain: 'Home', steps: [{ action: 'Bring the lamp to the repair shop' }] })]); env.go(); return { env, row: log(env, /repair shop/, 'task') }; };
+  const a = run(['Wednesday, Nov 25, 2026, Personal Support chat: the lamp (verbatim)', '9:10 AM Nikhil: ' + q, '9:11 AM Claude: Noted.']); assert.match(a.row.Went_To, /^old words, so nothing new/, JSON.stringify(a.row)); assert.ok(!a.env.ledgerObjs().some(r => /repair shop/.test(r.Parent_Task)));
+  const b = run([q + ' ' + st('9:10 AM')]); assert.equal(b.row.Status, 'filed', JSON.stringify(b.row)); assert.ok(b.env.ledgerObjs().some(r => /repair shop/.test(r.Parent_Task)));
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
