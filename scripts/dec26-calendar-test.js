@@ -630,6 +630,60 @@ test("review 19.1: an old mail of work makes no entry when the calendar is switc
   assert.equal(list(e).length,0)
 });
 
+test('review 19.2: a dry-run, waiting or older plan cannot schedule an app note he deleted', () => {
+  const key = 'notes_2026_11_29', text = 'The kite festival is on Saturday at 2 pm';
+  const note = { id: 'note1', text, at: '2026-11-29T23:10:00.000Z' };
+  for (const mode of ['dry', 'waiting', 'older', 'during']) for (const remove of [true, false]) {
+    const env = world({ dry: mode === 'dry', props: { CONSOLIDATE_CALENDAR_ALL: mode === 'older' ? 'false' : 'true' } });
+    const save = deleted => env.fsPut(key, { notes: [{ ...note, deleted }] });
+    go(env); env.advance(3600000);
+    save(false); env.say(/kite festival/, [event({ quote: text, title: 'Kite festival' })]);
+    env.look = () => {
+      if (mode === 'during' && remove) save(true);
+      return [{ n: 1, what: 'plan', title: 'Kite festival', day: '2026-12-05', time: '14:00', sure: 85 }];
+    };
+    if (mode === 'waiting') env.calBreak = c => c.method === 'post' ? { code: 503, body: {} } : null;
+    go(env);
+    const r = rowOf(env, /kite/);
+    assert.ok(r, mode);
+    if (mode !== 'during') {
+      assert.equal(list(env).length, 0, mode);
+      env.calBreak = null; env.props.CONSOLIDATE_DRY_RUN = 'false'; env.props.CONSOLIDATE_CALENDAR_ALL = 'true';
+      if (remove) save(true);
+    }
+    env.advance(3600000); go(env); go(env);
+    assert.equal(list(env).length, remove ? 0 : 1, mode + ' ' + rowOf(env, /kite/).Went_To);
+    if (remove) assert.match(rowOf(env, /kite/).Went_To, /no longer there/);
+  }
+});
+test('review 19.2: a deleted capture leaves a marked Doc line but no calendar entry', () => {
+  for (const deleted of [true, false]) {
+    const env = world(), quote = 'The kite festival is on Saturday at 2 pm';
+    type(env, quote, [event({ quote })]);
+    env.bd.named = [{ name: 'nw-app:cap1', r: env.bd.children[1] }];
+    const save = off => env.fsPut('dump_captures_2026_11', { entries: [{ id: 'cap1', text: quote, status: 'sent', at: '2026-11-29T21:05:00.000Z', deleted: off }] });
+    save(false);
+    env.look = () => {
+      save(deleted);
+      return [{ n: 1, what: 'plan', title: 'Kite festival', day: '2026-12-05', time: '14:00', sure: 85 }];
+    };
+    go(env);
+    assert.equal(list(env).length, deleted ? 0 : 1);
+    assert.match(env.bd.children[1].text, /kite festival/);
+  }
+});
+test('review 19.2: a paragraph removed from the Brain Dump between the dry run and replay stays out too', () => {
+  const env = world({ dry: true }), quote = 'The kite festival is on Saturday at 2 pm';
+  type(env, quote, [event({ quote })]); go(env);
+  assert.equal(rowOf(env, /kite/).Status, 'dry-run');
+  env.bd.children.splice(1, 1);
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  env.look = () => [{ n: 1, what: 'plan', title: 'Kite festival', day: '2026-12-05', time: '14:00', sure: 85 }];
+  go(env); go(env);
+  assert.equal(env.looks.length, 0);
+  assert.equal(list(env).length, 0);
+});
+
 test("review 20.1: a visit he deleted does not come back under a slightly other name", () => {
   const e=booked()
   list(e)[0].status='cancelled'

@@ -267,6 +267,49 @@ function partApp() {
     ok(pd.children.filter(r => r.text === 'TEST pasted line 13').length === 1, 'running again does not paste it twice');
   }
   {
+    console.log('\n[review 46. Pastes have their own parts, and a retry keeps both destinations]');
+    const lines = Array.from({ length: 13 }, (_, i) => 'TEST long paste line ' + i);
+    const c = appCap({ text: lines.join('\n'), tag: '' });
+    c.send = { sig: sigOf(c), paras: ["paste: 13 lines, 301 characters, starts 'TEST long' (from Nikhil's World, 1:10 PM)"], paste: ["paste (from Nikhil's World, 1:10 PM)", ...lines], tz: 'America/Anchorage' };
+    const env = appEnv([c], { props: { BD_PART_CHARS: '300' } }), name = 'Brain Dump Pastes Nov 2026';
+    const folder = env.DriveApp.createFolder('Brain Dumps'); env.drive.files[env.bd.id].parent = folder.getId();
+    const doc = title => Object.values(env.docs).find(d => d.name === title);
+    const full = env.newDoc(name, ['x'.repeat(300)]);
+    env.docsFail = d => d.id === env.bd.id ? { code: 503, body: { error: { message: 'interrupted before the pointer' } } } : null;
+    const first = JSON.parse(send(env)), two = doc(name + ' part 2');
+    ok(two && env.drive.files[two.id].parent === folder.getId() && first.made.includes(two.name), 'a full Pastes Doc alone starts part 2 in the Brain Dump folder');
+    ok(first.problems.length && caps(env)[0].delivery.pasteDoc.id === two.id && two.children.some(p => p.text === lines[12]) && !env.bdTexts().includes(c.send.paras[0]), 'the full paste is there, the pointer is still waiting');
+    env.docsFail = null; env.advance(15 * 60000);
+    const second = JSON.parse(send(env)), three = doc(name + ' part 3');
+    ok(three && second.made.includes(three.name) && !three.children.some(p => p.text === lines[12]), 'part 2 filled up, yet a retry adds nothing to part 3');
+    const ptr = env.bd.children.find(p => p.text === c.send.paras[0]);
+    ok(ptr && ptr.link.includes('/' + two.id + '/') && caps(env)[0].status === 'sent' && two.children.filter(p => p.text === lines[12]).length === 1, 'the pointer links back to part 2, delivered exactly once');
+    const v = env.fsVal('dump_captures_2026_11'); v.entries[0] = c; env.fsPut('dump_captures_2026_11', v);
+    env.advance(15 * 60000); send(env);
+    ok(caps(env)[0].delivery.pasteDoc.id === two.id && caps(env)[0].status === 'sent' && two.children.filter(p => p.text === lines[12]).length === 1, 'without the receipt its marker still identifies the right part');
+    ok(full.children[0].text === 'x'.repeat(300) && !doc(name + ' part 4') && three.children.length === 1, 'the original stays intact and an empty part does not roll again');
+  }
+  {
+    const c = appCap({ text: 'TEST claim', tag: '' }), title = 'Brain Dump Pastes Nov 2026';
+    c.send.paste = ['TEST a heading', 'TEST a paste'];
+    const env = appEnv([c]), original = env.newDoc(title, ['']), two = env.newDoc(title + ' part 2', ['']);
+    const base = env.route; let changed = false;
+    env.route = call => {
+      const m = DOCS_RE.exec(call.url);
+      if (!changed && m && !m[2] && caps(env)[0].dev === 'NW Inbox') {
+        changed = true;
+        const v = env.fsVal('dump_captures_2026_11');
+        v.entries[0].delivery.pasteDoc = { id: original.id, title };
+        env.fsPut('dump_captures_2026_11', v);
+      }
+      return base(call);
+    };
+    send(env);
+    ok(changed && caps(env)[0].status === 'device' && two.children.length === 1 && !env.bdTexts().includes(c.send.paras[0]), 'a changed paste destination alone stops the stale writer');
+    send(env);
+    ok(caps(env)[0].status === 'sent' && original.children.some(p => p.text === 'TEST a paste') && two.children.length === 1, 'the next run completes the claim where it says');
+  }
+  {
     console.log('\n[40e. What it never writes]');
     const conf = appCap({ id: 'd_conf9', tag: 'confidential:' });
     const stale = appCap({ id: 'd_stale9' }); stale.text = 'TEST changed on another device';

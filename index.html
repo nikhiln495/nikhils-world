@@ -15579,12 +15579,26 @@ async function nwDumpFindDoc(now = new Date()) {
   if (!f) throw Object.assign(new Error(`No Google Doc named "${title}" (or any "Brain Dump …") was found.`), { code: 'no-doc' });
   return f;
 }
+// Both the Brain Dump and Pastes use monthly parts. List all of them to recover older markers,
+// even when the newest part is on another Drive page or an older part was edited today.
+async function nwDumpMonthParts(title) {
+  const q = `mimeType='application/vnd.google-apps.document' and name contains '${title.replace(/'/g, "\\'")}'${NW_MINE} and trashed=false`;
+  const files = [];
+  let token = '';
+  do {
+    const r = await nwGFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&pageSize=100&fields=nextPageToken,files(id,name,parents)${token ? `&pageToken=${encodeURIComponent(token)}` : ''}`);
+    files.push(...(r.files || []).filter(f => nwDumpPartOf(f.name, title)));
+    token = r.nextPageToken || '';
+  } while (token);
+  return files.sort((a, b) => nwDumpPartOf(b.name, title) - nwDumpPartOf(a.name, title));
+}
 // This month's Pastes doc, made on first use in the Brain Dump's folder. The Confidential doc is for him alone (Dec 26, 2026): it is made at the top of his Drive, because the Brain Dump's folder can be
 // opened with a link and a new Doc gets the sharing of its folder; and while the one that is there can be opened by anyone else, the line stays on this device and the screen says why.
 async function nwDumpPasteDoc(now = new Date(), title = nwDumpPasteTitle(now), conf = false) {
   const q = `mimeType='application/vnd.google-apps.document' and name='${title.replace(/'/g, "\\'")}'${NW_MINE} and trashed=false`;
-  const res = await nwGFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&orderBy=modifiedTime%20desc&pageSize=5&fields=files(id,name,modifiedTime,parents,ownedByMe,shared)`);
-  const own = (res.files || []).filter(x => x.ownedByMe !== false), f = conf ? own.find(x => !x.shared) : own[0];
+  const res = conf ? await nwGFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&orderBy=modifiedTime%20desc&pageSize=5&fields=files(id,name,modifiedTime,parents,ownedByMe,shared)`) : null;
+  const own = conf ? (res.files || []).filter(x => x.ownedByMe !== false) : await nwDumpMonthParts(title);
+  const f = conf ? own.find(x => !x.shared) : own[0];
   if (f) return f;
   if (conf && own.length) throw Object.assign(new Error(`"${title}" can be opened by someone else too, so this line stays on this device. In Google Drive, set its sharing to "Restricted" and send again.`), { code: 'conf-open' });
   const main = conf ? {} : await nwDumpFindDoc(now);
@@ -15604,18 +15618,9 @@ async function nwDumpFindCapture(c, paste = false) {
   if (paste && c.pasteLink) { const m = /\/document\/d\/([^/]+)/.exec(c.pasteLink); if (m) files.set(m[1], { id: m[1], name: '' }); }
   let current = null;
   for (const title of titles) {
-    const q = `mimeType='application/vnd.google-apps.document' and name contains '${title.replace(/'/g, "\\'")}' and trashed=false`;
-    let token = '';
-    do {
-      const r = await nwGFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&pageSize=100&fields=nextPageToken,files(id,name,parents)${token ? `&pageToken=${encodeURIComponent(token)}` : ''}`);
-      const list = (r.files || []).filter(f => paste ? f.name === title : nwDumpPartOf(f.name, title));
-      list.forEach(f => files.set(f.id, f));
-      if (title === titleOf(now)) {
-        const top = list.sort((a, b) => paste ? 0 : nwDumpPartOf(b.name, title) - nwDumpPartOf(a.name, title))[0];
-        if (top && (!current || paste || nwDumpPartOf(top.name, title) > nwDumpPartOf(current.name, title))) current = top;
-      }
-      token = r.nextPageToken || '';
-    } while (token);
+    const list = await nwDumpMonthParts(title);
+    list.forEach(f => files.set(f.id, f));
+    if (title === titleOf(now)) current = list[0] || null;
   }
   let found = null;
   const mark = nwDumpCaptureMark(c.id, paste);
@@ -15867,12 +15872,14 @@ async function nwCapDeliveryStart(c) {
   if (!nwCapCanSend(hit, me) || !hit.delivery || hit.delivery.done) return null;
   return { capture: { ...hit, storageMonth: mk }, delivery: hit.delivery };
 }
+const nwCapSameDelivery = (a, b) => a && !a.done && a.sig === b.sig && a.doc.id === b.doc.id && a.pasteDoc?.id === b.pasteDoc?.id &&
+  JSON.stringify(a.paras) === JSON.stringify(b.paras) && JSON.stringify(a.paste) === JSON.stringify(b.paste);
 async function nwCapDeliveryFinish(c, delivery, pasteLink) {
   const mk = c.storageMonth || nwCapMonth(c);
   const r = await window.storage.updateCapture(nwCapKey(mk), c.id, hit => {
     if (!nwCapCanSend(hit, nwCapMe()) || nwCapIsConf(hit)) return null;
     const active = hit.delivery;
-    if (!active || active.sig !== delivery.sig || active.doc.id !== delivery.doc.id || JSON.stringify(active.paras) !== JSON.stringify(delivery.paras)) return null;
+    if (!nwCapSameDelivery(active, delivery)) return null;
     const same = nwCapSendSig(hit) === delivery.sig, out = { ...hit, delivery: { ...active, done: true }, sentDoc: delivery.doc };
     delete out.delivery.previousParas;
     if (delivery.paste) delete out.delivery.previousPaste;
@@ -15891,7 +15898,7 @@ async function nwCapDeliveryCheck(c, delivery) {
   const mk = c.storageMonth || nwCapMonth(c);
   const r = await window.storage.updateCapture(nwCapKey(mk), c.id, () => null), hit = r && r.capture;
   const d = hit && hit.delivery;
-  if (!nwCapCanSend(hit, nwCapMe()) || nwCapIsConf(hit) || !d || d.sig !== delivery.sig || d.doc.id !== delivery.doc.id || JSON.stringify(d.paras) !== JSON.stringify(delivery.paras)) throw new Error('This capture changed hands or was removed while sending; its saved delivery is left for the current writer.');
+  if (!nwCapCanSend(hit, nwCapMe()) || nwCapIsConf(hit) || !nwCapSameDelivery(d, delivery)) throw new Error('This capture changed hands or was removed while sending; its saved delivery is left for the current writer.');
 }
 // The captures this device sends: its own (and its confidential: captures), oldest first, so the newest ends up on top.
 const nwCapMine = () => { const me = nwCapMe(); return nwCaptures().filter(c => c.status === 'device' && (c.onlyHere || !c.dev || c.dev === me)); };
@@ -16046,10 +16053,12 @@ async function nwDumpEditPasted(c) {
   let pasteDoc = c.delivery && c.delivery.pasteDoc || (linked ? { id: linked[1], title: nwDumpPasteTitle(sentAt) } : null);
   if (!pasteDoc) {
     const title = nwDumpPasteTitle(sentAt);
-    const res = await nwGFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(`mimeType='application/vnd.google-apps.document' and name='${title.replace(/'/g, "\\'")}' and trashed=false`)}&orderBy=modifiedTime%20desc&pageSize=5&fields=files(id,name,modifiedTime)`);
-    const f = (res.files || [])[0];
+    // A receipt lost by an older device may still have its marker in any part. Deliveries before markers
+    // predate numbered parts, so the exact unmarked block can only be in the original monthly Doc.
+    const recovered = await nwDumpFindCapture(c, true);
+    const f = recovered.doc || (await nwDumpMonthParts(title)).find(x => x.name === title);
     if (!f) return { changed: false, why: `the Doc with its full text ("${title}") was not found` };
-    pasteDoc = { id: f.id, title: f.name };
+    pasteDoc = { id: f.id, title: f.title || f.name };
   }
   // Where these paragraphs stand one after the other, in a Doc's list.
   const runs = (list, texts) => list.map((_, i) => i).filter(i => texts.every((t, j) => list[i + j] && list[i + j].text === t && list[i + j].n === list[i].n + j));

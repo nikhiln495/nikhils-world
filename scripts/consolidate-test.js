@@ -911,6 +911,23 @@ t('B5. closing a loop: evidence that finishes a task: line appends " - DONE" and
   ok(e2.bdText().includes(taskLine + ' - DONE') && !e2.bdText().includes(taskLine), '...and the line now ends " - DONE"');
 });
 
+t('review 46: the paste reader looks in each part, and requires a marker when times collide', () => {
+  const env = cEnv().setup(), title = 'Brain Dump Pastes Nov 2026', date = { text: TODAY, heading: 'HEADING1' };
+  const heading = "paste (from Nikhil's World, 1:18 PM)";
+  const one = env.newDoc(title, [date, heading, 'TEST red flowers']);
+  const two = env.newDoc(title + ' part 2', [date, heading, 'TEST blue flowers', "note: paste (from Nikhil's World, 2:40 PM)", 'TEST seedlings']);
+  one.named = [{ name: 'nw-app-paste:first', r: one.children[1] }];
+  two.named = [{ name: 'nw-app-paste:second', r: two.children[1] }];
+  env.newDoc(title + ' part 3 copy', [date, "paste (from Nikhil's World, 2:40 PM)", 'TEST copy']);
+  env.run('(function () { NWC = nwcFresh_(); })');
+  const read = (time, id, day = '2026-11-29') => env.ctx.nwcPasteText_(day, time, id && { captureId: id });
+  eq(read('2:40 PM'), 'TEST seedlings', 'unique full text in part 2');
+  eq(read('1:18 PM'), '', 'a minute in two parts alone proves nothing');
+  eq(read('1:18 PM', 'first'), 'TEST red flowers', 'the original marked block');
+  eq(read('1:18 PM', 'second'), 'TEST blue flowers', 'the second marked block, without the next paste');
+  eq(read('1:18 PM', 'second', '2026-12-01'), 'TEST blue flowers', 'a pointer completed next month still finds its own full text');
+});
+
 t('B5b. " - DONE" is never added to a line that already ends in DONE, or one that changed since it was read', () => {
   const env = cEnv().setup();
   env.setBd([{ h: TODAY }, 'task: a (from Nikhil\'s World, 1:00 PM) - DONE', 'task: b (from Nikhil\'s World, 1:01 PM)']);

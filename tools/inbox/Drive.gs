@@ -210,13 +210,17 @@ function nwdListen_() {
   if (D.listed) return;
   if (first) { pos.since = nwcGet_('CONSOLIDATE_DRIVE_SINCE') || new Date().toISOString(); pos.at = { '': { list: true } }; pos.drives = {}; }
   if (pos.day !== today) {
-    var names = {};
-    (nwdGet_('drives?pageSize=100&fields=drives(id,name)').drives || []).forEach(function (d) {
-      var what = nwdNamed_(D.set.union, [d.name], [], ['d/' + d.id]) ? 'union' : nwdNamed_(D.set.work, [d.name], [], ['d/' + d.id]) || NWC_WORK_RE.test(d.name) ? 'work' : 'read';
-      names[d.id] = [d.name, what];
-      if (what === 'read' && !pos.at[d.id]) pos.at[d.id] = { list: first }; // one he joins later is followed from then on
-      if (what !== 'read') delete pos.at[d.id];
-    });
+    // Only drop a drive's place after reading the whole list, including any after the first hundred.
+    var names = {}, page;
+    do {
+      page = nwdGet_('drives?pageSize=100&fields=nextPageToken,drives(id,name)' + (page && page.nextPageToken ? '&pageToken=' + encodeURIComponent(page.nextPageToken) : ''));
+      (page.drives || []).forEach(function (d) {
+        var what = nwdNamed_(D.set.union, [d.name], [], ['d/' + d.id]) ? 'union' : nwdNamed_(D.set.work, [d.name], [], ['d/' + d.id]) || NWC_WORK_RE.test(d.name) ? 'work' : 'read';
+        names[d.id] = [d.name, what];
+        if (what === 'read' && !pos.at[d.id]) pos.at[d.id] = { list: first }; // one he joins later is followed from then on
+        if (what !== 'read') delete pos.at[d.id];
+      });
+    } while (page.nextPageToken);
     Object.keys(pos.at).forEach(function (id) { if (id && !names[id]) delete pos.at[id]; });
     pos.drives = names; pos.day = today;
     nwcPut_('CONSOLIDATE_DRIVE_POS', JSON.stringify(pos));

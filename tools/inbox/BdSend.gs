@@ -181,7 +181,7 @@ function nwiBdsWrite_(doc, c, para) {
 // (nwDumpSendWaiting and nwDumpPlan in index.html), through the Google Docs API with the same requests:
 //   1. claims it: `dev` becomes "NW Inbox" and `madeOn` keeps the device that made it. The conditional write also pins `delivery`:
 //      the signature, exact paragraphs and destination Docs. An existing pending delivery is adopted, never rerouted;
-//   2. a paste (over 12 lines or 1,500 characters) goes in full to "Brain Dump Pastes <Mon yyyy>" (made in the Brain Dump's folder if
+//   2. a paste (over 12 lines or 1,500 characters) goes in full to the highest part of "Brain Dump Pastes <Mon yyyy>" (made in the Brain Dump's folder if
 //      missing) under its own heading, and the Brain Dump gets its pointer line, linked to that heading;
 //   3. the lines go under the capture's day heading when the doc has it, else under today's heading at the top (made if missing), in
 //      the highest part of the month's Brain Dump, in the device's time zone; with a hidden named range "nw-app:<id>" (not "nw-cap:",
@@ -249,13 +249,12 @@ function nwiBdsDelivery_(c, now, tz) {
 }
 // Recover a receipt lost by an older device's whole-capture save. Identity markers, not matching words, prove delivery.
 function nwiBdsFindMarkedDoc_(c, now, tz, mark, paste) {
-  var seen = {}, found = null, dates = [now, new Date(c.at || c.happenedAt)];
+  var seen = {}, found = null, dates = [now, new Date(c.at || c.happenedAt)], months = {};
   dates.forEach(function (when) {
-    var files = [];
-    if (paste) {
-      var it = DriveApp.getFilesByName('Brain Dump Pastes ' + Utilities.formatDate(when, tz, 'MMM yyyy'));
-      while (it.hasNext()) { var f = it.next(); if (f.getMimeType() === 'application/vnd.google-apps.document' && !f.isTrashed() && (!f.getOwner() || f.getOwner().getEmail() === Session.getEffectiveUser().getEmail())) files.push({ file: f, name: f.getName() }); }
-    } else files = nwiBrainDumpParts_(when, tz);
+    var month = Utilities.formatDate(when, tz, 'yyyy_MM');
+    if (months[month]) return;
+    months[month] = true;
+    var files = nwiBrainDumpParts_(when, tz, paste);
     files.forEach(function (p) {
       var id = p.file.getId(); if (seen[id]) return; seen[id] = true;
       var doc = nwiDocsGet_(id, 'title,namedRanges');
@@ -268,6 +267,11 @@ function nwiBdsFindMarkedDoc_(c, now, tz, mark, paste) {
   return found;
 }
 
+// A claim includes both destinations. Never finish a newer claim just because the main Doc is the same.
+function nwiBdsSameDelivery_(a, b) {
+  return a && !a.done && a.sig === b.sig && a.doc.id === b.doc.id && (a.pasteDoc || {}).id === (b.pasteDoc || {}).id &&
+    JSON.stringify(a.paras) === JSON.stringify(b.paras) && JSON.stringify(a.paste) === JSON.stringify(b.paste);
+}
 // Sends one app capture. An unwritable list is left for the app: writing without a durable receipt could lose edits or duplicate.
 function nwiBdsAppOne_(key, c, why) {
   if (why === 'look') return nwiBdsAppLook_(key, c);
@@ -296,15 +300,15 @@ function nwiBdsAppOne_(key, c, why) {
   var w;
   try { w = nwiBdsAppWrite_(key, c.id, delivery, now); }
   catch (e) {
-    nwiBdsUnclaim_(key, c.id, dev);
+    nwiBdsUnclaim_(key, c.id, dev, delivery);
     throw e;
   }
-  if (!w) { nwiBdsUnclaim_(key, c.id, dev); return false; }
+  if (!w) { nwiBdsUnclaim_(key, c.id, dev, delivery); return false; }
   var sent = false;
   nwiFsUpdate_(key, null, function (v) {
     var hit = nwiBdsFind_(v, c.id);
     sent = false;
-    if (!hit || hit.deleted || hit.status !== 'device' || hit.dev !== NWI_BDS_DEV || hit.madeOn !== dev || !hit.delivery || hit.delivery.sig !== delivery.sig || hit.delivery.doc.id !== delivery.doc.id || /(^|\s)confidential:/i.test(String(hit.tag || ''))) return 0;
+    if (!hit || hit.deleted || hit.status !== 'device' || hit.dev !== NWI_BDS_DEV || hit.madeOn !== dev || !nwiBdsSameDelivery_(hit.delivery, delivery) || /(^|\s)confidential:/i.test(String(hit.tag || ''))) return 0;
     hit.delivery.done = true; delete hit.delivery.previousParas;
     if (hit.delivery.paste) delete hit.delivery.previousPaste;
     hit.sentBy = NWI_BDS_DEV;
@@ -323,15 +327,15 @@ function nwiBdsAppOne_(key, c, why) {
   });
   return sent;
 }
-function nwiBdsUnclaim_(key, id, dev) {
-  try { nwiFsUpdate_(key, null, function (v) { var hit = nwiBdsFind_(v, id); if (!hit || hit.dev !== NWI_BDS_DEV || hit.status !== 'device' || hit.madeOn !== dev) return 0; hit.dev = dev; delete hit.madeOn; delete hit.claimedAt; hit.u = Date.now(); return 1; }); } catch (x) { /* next run */ }
+function nwiBdsUnclaim_(key, id, dev, delivery) {
+  try { nwiFsUpdate_(key, null, function (v) { var hit = nwiBdsFind_(v, id); if (!hit || hit.dev !== NWI_BDS_DEV || hit.status !== 'device' || hit.madeOn !== dev || delivery && !nwiBdsSameDelivery_(hit.delivery, delivery)) return 0; hit.dev = dev; delete hit.madeOn; delete hit.claimedAt; hit.u = Date.now(); return 1; }); } catch (x) { /* next run */ }
 }
 
 // Writes only the pinned snapshot. A delete, confidentiality change or replaced claim is checked again before each Docs write.
 function nwiBdsAppWrite_(key, id, delivery, now) {
   var canWrite = function () {
     var hit = nwiBdsFind_(nwiFsValue_(key), id);
-    return hit && !hit.deleted && hit.status === 'device' && hit.dev === NWI_BDS_DEV && hit.delivery && hit.delivery.sig === delivery.sig && hit.delivery.doc.id === delivery.doc.id && !/(^|\s)confidential:/i.test(String(hit.tag || ''));
+    return hit && !hit.deleted && hit.status === 'device' && hit.dev === NWI_BDS_DEV && nwiBdsSameDelivery_(hit.delivery, delivery) && !/(^|\s)confidential:/i.test(String(hit.tag || ''));
   };
   var pasteLink = null;
   if (delivery.paste && delivery.paste.length) {
@@ -343,12 +347,20 @@ function nwiBdsAppWrite_(key, id, delivery, now) {
   if (w.cancelled) return null;
   return { id: delivery.doc.id, title: delivery.doc.title, pasteLink: pasteLink, skipped: w.skipped };
 }
-// This month's Pastes doc, made on first use in the Brain Dump's folder (as nwDumpPasteDoc does).
-function nwiBdsPasteDoc_(now, tz, mainFile) {
-  var name = 'Brain Dump Pastes ' + Utilities.formatDate(now, tz, 'MMM yyyy'), it = DriveApp.getFilesByName(name);
-  while (it.hasNext()) { var f = it.next(); if (f.getMimeType() === 'application/vnd.google-apps.document' && !f.isTrashed() && (!f.getOwner() || f.getOwner().getEmail() === Session.getEffectiveUser().getEmail())) return f; } // only his own
+// Start the next part on the regular check and when a new delivery needs one (possibly in the device's month).
+// An existing receipt or marker wins before this function is called, even when its part is full.
+function nwiBdsPasteDoc_(now, tz, mainFile, parts, madeNames) {
+  parts = parts || nwiBrainDumpParts_(now, tz, true);
+  var last = parts[parts.length - 1], name = nwiBdBase_(now, tz, true);
+  if (last && (nwiBdSize_(last.file, true) < (Number(nwiProp_('BD_PART_CHARS')) || NWI_BD_PART_CHARS) || nwiProp_('BD_NEW_DOCS') === 'false')) return last.file;
+  if (nwiProp_('BD_NEW_DOCS') === 'false') throw new Error('No Pastes doc yet. BD_NEW_DOCS is off.');
+  if (last) {
+    if (last.part >= NWI_BD_PARTS_MAX) throw new Error('Too many parts of ' + name);
+    name += ' part ' + (last.part + 1);
+  }
   var made = DriveApp.getFileById(DocumentApp.create(name).getId());
   try { var ps = mainFile.getParents(); if (ps.hasNext()) made.moveTo(ps.next()); } catch (e) { /* stays in My Drive */ }
+  if (madeNames) madeNames.push(name); else nwiSet_('BD_DOCS_SEEN', '{}'); // first use may be after a check that found no Pastes Doc
   nwiLog_('brain dump lines', '', '', '', 'made "' + name + '"');
   return made;
 }
@@ -503,8 +515,9 @@ function nwiBdEnsureDocs_() {
   // Dec 24, 2026: finding the month's parts by name took 1.9 s in every run. Once it knows the newest part, it only looks at that one's
   // size (read again when the doc changed), and at the names again after an hour or when the part is full.
   var known = nwiJson_('BD_DOCS_SEEN', {}) || {};
+  var small = function (id, paste) { var f = DriveApp.getFileById(id); return !f.isTrashed() && nwiBdSize_(f, paste) < limit; };
   if (known.month === month && known.id && now.getTime() - known.at < NWI_BD_DOCS_MS) {
-    try { var f0 = DriveApp.getFileById(known.id); if (!f0.isTrashed() && nwiBdSize_(f0) < limit) return made; } catch (e) { /* looked up by name below */ }
+    try { if (small(known.id) && (known.paste === '' || known.paste && small(known.paste, true))) return made; } catch (e) { /* looked up by name below */ }
   }
   var parts = nwiBrainDumpParts_(now), folder = nwiBdFolder_(now, parts);
   var make = function (name) {
@@ -514,12 +527,12 @@ function nwiBdEnsureDocs_() {
     nwiLog_('brain dump docs', '', '', '', 'made "' + name + '"');
     return f;
   };
-  if (!parts.length) make(nwiBdBase_(now));
-  else {
-    var last = parts[parts.length - 1], size = nwiBdSize_(last.file);
-    if (size >= limit) make(nwiBdBase_(now) + ' part ' + (last.part + 1));
-    else nwiSet_('BD_DOCS_SEEN', JSON.stringify({ month: month, id: last.file.getId(), at: now.getTime() }));
-  }
+  var last = parts[parts.length - 1], main = last ? last.file : make(nwiBdBase_(now));
+  if (last && nwiBdSize_(main) >= limit) main = make(nwiBdBase_(now) + ' part ' + (last.part + 1));
+  // Keep the first Pastes Doc on demand. Only an existing full one needs another part.
+  var pastes = nwiBrainDumpParts_(now, null, true);
+  var paste = pastes.length ? nwiBdsPasteDoc_(now, null, main, pastes, made) : null;
+  if (!made.length) nwiSet_('BD_DOCS_SEEN', JSON.stringify({ month: month, id: main.getId(), paste: paste ? paste.getId() : '', at: now.getTime() }));
   var ahead = new Date(now.getTime() + 36 * 3600000);
   if (nwiFmt_(ahead, 'yyyy_MM') !== nwiFmt_(now, 'yyyy_MM') && !nwiBrainDumpParts_(ahead).length) make(nwiBdBase_(ahead));
   return made;
@@ -533,12 +546,13 @@ function nwiBdFolder_(now, parts) {
   return null;
 }
 // A doc's size in characters, read again only when the doc changed since the last look.
-function nwiBdSize_(file) {
+function nwiBdSize_(file, paste) {
+  var key = paste ? 'BD_PASTE_SIZE_SEEN' : 'BD_SIZE_SEEN';
   var id = file.getId(), upd = 0, c = {};
   try { upd = file.getLastUpdated().getTime(); } catch (e) { upd = 0; }
-  try { c = JSON.parse(nwiProp_('BD_SIZE_SEEN') || '{}'); } catch (e) { c = {}; }
+  try { c = JSON.parse(nwiProp_(key) || '{}'); } catch (e) { c = {}; }
   if (c.id === id && upd && c.upd === upd) return c.len;
   var len = DocumentApp.openById(id).getBody().getText().length;
-  nwiPropPut_('BD_SIZE_SEEN', JSON.stringify({ id: id, upd: upd, len: len }));
+  nwiPropPut_(key, JSON.stringify({ id: id, upd: upd, len: len }));
   return len;
 }

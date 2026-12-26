@@ -204,13 +204,48 @@ function nwgBetter_(text, rules, schema, quick, late) {
 }
 // Time for one more answer: a call that starts at the end of a run goes past it, and Google stops a run at 6 minutes.
 function nwgRoom_(ms) { return !nwcOut_() && (!NWC_DEADLINE || NWC_DEADLINE - Date.now() >= ms); }
+// The plan is a snapshot. A note may have been removed during a dry run, while Calendar was off,
+// or while the model was thinking. Refresh an app document once per batch, even if this run read it before.
+function nwgCurrent_(c, read, asked) {
+  var u = c.u, origin = u.appOrigin || {};
+  if (u.srcKey === 'app') {
+    if (!read[origin.key]) { nwcFsDrop_(origin.key); read[origin.key] = true; }
+    return nwcAppReplayCurrent_(nwcUnitFromPlan_(u), asked ? '' : c.it.kind);
+  }
+  if (u.srcKey !== 'braindump' || u.otherChat) return true;
+  // Deleting a capture leaves its paragraph in the Doc.
+  if (origin.captureId && typeof nweCapture_ === 'function') {
+    var hit = nweCapture_(origin.captureId);
+    if (hit) {
+      if (!read[hit.key]) { nwcFsDrop_(hit.key); read[hit.key] = true; }
+      if (!nwaLive_((nwcFsGet_(hit.key) || {}).entries).some(function (x) { return x.id === origin.captureId; })) return false;
+    }
+  }
+  // A row already in the log at the start of the run may rest on a paragraph he has since removed.
+  // Reuse the replay check, which reads each Doc once. A new row came from this run's scan.
+  if (asked || (c.row && !(NWC.ids[c.row.Item_Id] || {}).row)) return true;
+  return nwcOldEvidence_(nwcUnitFromPlan_(u), c.it);
+}
+var NWG_GONE = 'not for the calendar: the note changed or is no longer there';
 // o.asked: he set Correct_To, so it goes in; o.preview: nothing is written. → [{ c, status, went, cal }], one for each candidate.
 function nwgDo_(list, o) {
+  var skipped = [], read = Object.create(null);
+  list = list.filter(function (c) {
+    if (nwgCurrent_(c, read, o.asked)) return true;
+    skipped.push({ c: c, status: 'ignored', went: NWG_GONE, all: [{ went: NWG_GONE }] });
+    return false;
+  });
+  if (!list.length) return skipped;
   list = list.slice().sort(function (a, b) { return a.when - b.when; }); // as written: a plan stands before the words that move it
   var now = new Date(), early = Math.min.apply(null, list.map(function (c) { return isFinite(+c.when) ? +c.when : +now; }));
   var cal = o.cal || nwgCalendar_(new Date(Math.min(Math.max(early - 3 * 86400000, now.getTime() - 120 * 86400000), now.getTime() - 7 * 86400000)), new Date(now.getTime() + 120 * 86400000));
   var ans = nwgBetter_(nwgPrompt_(list, cal, now), NWG_RULES, NWG_SCHEMA, o.quick), by = {}, out = []; ((ans && ans.items) || []).forEach(function (x) { if (x && x.n >= 1 && x.n <= list.length) (by[x.n] = by[x.n] || []).push(x); });
+  read = Object.create(null);
   list.forEach(function (c, i) {
+    if ((c.u.srcKey === 'app' || (c.u.appOrigin || {}).captureId) && by[i + 1] && !nwgCurrent_(c, read, o.asked)) {
+      out.push({ c: c, status: 'ignored', went: NWG_GONE, all: [{ went: NWG_GONE }] });
+      return;
+    }
     var res = (by[i + 1] || []).slice(0, 3).map(function (x) {
       try {
         var like = x.like >= 1 && x.like <= i ? out[x.like - 1].all.filter(function (r) { return r.entry; })[0] : null, named = x.same >= 1 && cal[x.same - 1] || like && like.entry || null;
@@ -243,7 +278,7 @@ function nwgDo_(list, o) {
   var left = o.again ? [] : list.filter(function (c, i) { return !by[i + 1]; });
   if (left.length && !nwgRoom_(25000)) out.forEach(function (g) { if (left.indexOf(g.c) >= 0) g.wait = true; });
   else if (left.length) nwgDo_(left, Object.assign({}, o, { cal: cal, again: true })).forEach(function (g) { out.forEach(function (x, i) { if (x.c === g.c) out[i] = g; }); });
-  return out;
+  return out.concat(skipped);
 }
 // Every entry of his in these days. mine: this script wrote it and he has not changed it.
 var NWG_FIELDS = 'id,status,summary,description,location,attendees(email),start,end,recurringEventId,extendedProperties(private)';

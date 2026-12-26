@@ -238,6 +238,41 @@ async function main() {
     assert.equal(t.capture(c.id).pasteLink, undefined);
     assert(oldPaste.paras.some(p => p.text === 'TEST former paste 0'));
   });
+  await test('review 46: a paste starts in the highest part; its interrupted delivery, recovery and edits stay there', async () => {
+    const title = 'Brain Dump Pastes Dec 2026';
+    const t = setup({ extraDocs: [{ id: 'p1', title, paras: [], modifiedTime: '2026-12-19T11:00:00Z' },
+      { id: 'p2', title: title + ' part 2', paras: [] }, { id: 'copy', title: title + ' part 3 copy', paras: [] }] });
+    t.fake.driveFiles.push({ id: 'other', name: title + ' part 4', ownedByMe: false });
+    const text = Array.from({ length: 14 }, (_, i) => 'TEST flower list ' + i).join('\n');
+    const c = t.call("nwCapAdd(input, 'note:')", { input: text }); await c.saved;
+    const two = t.fake.extra.get('p2');
+    t.hookGoogle(url => { if (url.includes('/' + t.fake.DOC_ID + ':batchUpdate')) throw new Error('TEST interrupted'); });
+    assert.match((await t.send()).error, /interrupted/);
+    assert.equal(t.capture(c.id).delivery.pasteDoc.id, 'p2');
+    assert.equal(two.paras.filter(p => p.text === 'TEST flower list 13').length, 1);
+    t.fake.extra.set('p3', { id: 'p3', title: title + ' part 3', revision: 1, paras: [], namedRanges: {} });
+    t.fake.driveFiles.push({ id: 'p3', name: title + ' part 3' });
+    t.hookGoogle(null);
+    assert.equal((await t.send()).error, '');
+    assert.match(t.capture(c.id).pasteLink, /\/p2\//);
+    t.mutate(c.id, x => { x.status = 'device'; delete x.delivery; delete x.pasteLink; });
+    await t.call('nwCapReady(true)');
+    assert.equal((await t.send()).error, '');
+    assert.equal(t.capture(c.id).delivery.pasteDoc.id, 'p2');
+    assert.equal(two.paras.filter(p => p.text === 'TEST flower list 13').length, 1);
+    await t.call('nwCapEdit(cap, {text: edited})', { cap: t.capture(c.id), edited: text.replace('flower list 13', 'flower list changed') });
+    assert.equal(two.paras.filter(p => p.text === 'TEST flower list changed').length, 1);
+    for (const id of ['p1', 'p3', 'copy']) assert.equal(t.fake.extra.get(id).paras.length, 0);
+  });
+  await test('review 46: a concurrent claim changing only the paste destination stops the stale writer', async () => {
+    const t = setup(), text = Array.from({ length: 14 }, (_, i) => 'TEST pot ' + i).join('\n');
+    const c = t.call("nwCapAdd(input, 'note:')", { input: text }); await c.saved;
+    let n = 0;
+    t.hookTransaction(() => { if (++n === 2) t.mutate(c.id, x => { x.delivery.pasteDoc.id = 'another'; }); });
+    assert.match((await t.send()).error, /changed hands/);
+    assert.equal(t.capture(c.id).status, 'device');
+    assert.equal(t.fake.writes.filter(w => w.api === 'docs').length, 0);
+  });
   await test('the same words in another dated paste do not suppress a new paste; retries use its marker', async () => {
     const t = setup();
     const text = Array.from({ length: 14 }, (_, i) => 'TEST shared paste line ' + i).join('\n');
