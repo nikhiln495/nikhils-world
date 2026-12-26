@@ -587,6 +587,8 @@ function nwiSortOne_(key, it, manual, strict) {
   if (nwiSortRepairLate_(key, it, !!manual) || it.repairAt !== tried) { var q0 = nwiSortQueueRead_(); q0[key] = it; nwiSortSave_(q0); }
   // Old queues can be in arrival order. Never read part 3 as the opening words.
   if (it.nums) it.ids.sort(function (a, b) { return (it.nums[a] || Infinity) - (it.nums[b] || Infinity); });
+  // Dec 26, 2026: a talk that the hourly run has read (Talks.gs, Recorder.gs) no longer waits here for a part that never comes.
+  if (typeof nwkHere_ === 'function' && nwkHere_(key)) { nwiSortNote_(it, '(not sorted into Nikhil\'s World: read from the recorder\'s own transcript)'); nwiLog_(key, '', '', '', 'sort: not sorted here: read from the recorder\'s own transcript'); return { done: true, found: it.ids.slice() }; }
   var reason = strict ? nwiRecManifest_(key,it) : null;
   if (reason) return nwiRecWait_(reason);
   var blocks = [], lateBlocks = [], missing = 0, found, input = '', complete;
@@ -594,7 +596,7 @@ function nwiSortOne_(key, it, manual, strict) {
   catch (err) { if (reason === '') return nwiRecWait_('archive temporarily unavailable'); throw err; }
   if (reason === '') {
     complete = it.ids.map(function (id) { return nwiRecWords_(found[id]); });
-    if (complete.some(function (s) { return !s; })) return nwiRecWait_('missing or incomplete linked drafts');
+    if (complete.some(function (s, i) { return !s && !(typeof nwtSilent_ === 'function' && nwtSilent_(found[it.ids[i]])); })) return nwiRecWait_('missing or incomplete linked drafts');
     if (NWI_DEADLINE && Date.now() > NWI_DEADLINE) return nwiRecWait_('time budget');
     input = nwiSortHash_(JSON.stringify([it.ids,complete]));
     var stored = nwiGetText_('SORT_PLAN_' + nwiSortHash_(key).slice(0,16));
@@ -676,6 +678,11 @@ function nwiSortOne_(key, it, manual, strict) {
   if (keep.cant || keep.care) {
     text = keep.text;
     if (!text) { note('(left where it is)'); return { done: true, found: got }; }
+  }
+  // Dec 26, 2026: several voices in the recorder's own text. The hourly run reads it as a talk, where it is known which one is his.
+  if (typeof nwtTalk_ === 'function' && nwtTalk_(blocks, text)) {
+    note('(not sorted into Nikhil\'s World here: a talk, read in the hourly run)'); nwiLog_(key, '', '', '', 'sort: not sorted here: a talk, read in the hourly run');
+    return { done: true, found: got };
   }
   // Stage before filing so a failed queue save keeps the original sort pending. During
   // paste, don't enable the separated review channel before its consumer is installed.
@@ -832,6 +839,7 @@ function nwiVoiceBody_(o, found) {
   };
   for (var i = 0; i < o.ids.length; i++) {
     var block = found[o.ids[i]], spoken = nwiRecWords_(block);
+    if (!spoken && typeof nwtSilent_ === 'function' && nwtSilent_(block)) { original.push(block.text); parts.push([]); continue; }
     if (!spoken || nwiFailedSections_(block.text)) return null;
     var header = block.text.split(/[\n\r\u000b]/)[0], num = /\bpart (\d+)(?: of (\d+))?/.exec(header);
     if ((!i && !/^\(voice memo, /.test(header)) || (num && (+num[1] !== i + 1 || +num[2] > o.ids.length))) return null;
@@ -982,7 +990,7 @@ function nwiConsolidateVoice_() {
     var here = typeof nwkHas_ === 'function' ? nwkHas_(o.group) : '';
     if (here === 'read') { done[o.hash] = true; continue; }
     if (here === 'wait') { held++; continue; }
-    var state = nwcStateRead_(id).list, next = state[0] === o.hash ? state[1] : '';
+    var state = nwcStateRead_(id).list, next = state[0] === o.hash || state[0] === 'here' ? state[1] : ''; // here: Recorder.gs read it
     if (next === 'done') { done[o.hash] = true; continue; }
     o.covered = Number(state[2] || 0);
     var body = nwiVoiceRead_(o);

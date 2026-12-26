@@ -11,7 +11,7 @@
 // Settings: CONSOLIDATE_FACTS "false" turns it off. The list is in the private log: State row "now:facts" = { at, to, n, list: [{ i, k, t, since, by }], ended: [{ t, at, why }],
 // ideas: [{ t, at, on }], seen }. By hand in the editor: factsNow() brings it up to date at once.
 
-var NWY_STATE = 'now:facts', NWY_MAX = 80, NWY_GAP_MS = 10 * 3600000, NWY_FIRST_MS = 7 * 86400000;
+var NWY_STATE = 'now:facts', NWY_MAX = 80, NWY_GAP_MS = 10 * 3600000, NWY_FIRST_MS = 7 * 86400000, NWY_PART = 26000;
 var NWY_TOPICS = ['Where he is', 'Decided', 'People', 'Home and things', 'Money and subscriptions', 'Health', 'Courses', 'Work', 'Apps and AIs', 'Other'];
 var NWY_SCHEMA = { type: 'OBJECT', properties: {
   changes: { type: 'ARRAY', items: { type: 'OBJECT', properties: { what: { type: 'STRING', enum: ['add', 'change', 'end'] }, id: { type: 'STRING', nullable: true }, topic: { type: 'STRING', enum: NWY_TOPICS, nullable: true }, fact: { type: 'STRING', nullable: true },
@@ -49,7 +49,7 @@ function nwySave_(k) {
 function nwyNotes_(k, now) {
   var from = k.to ? k.to - 2 * 86400000 : now.getTime() - NWY_FIRST_MS, out = [], seen = {}, read = {}, all = {}, was = NWP, put = function (at, src, kind, hard, good, text) {
     var key = nwcNorm_(text).slice(0, 200); if (!key || seen[key] || !(at >= from) || at > now.getTime() + 60000) return; seen[key] = 1;
-    var h = nwcHash_(src + '|' + key, 8); all[h] = 1; if (!read[h]) out.push({ at: at, src: src, kind: kind, text: text });
+    var h = nwcHash_(src + '|' + key, 8); all[h] = 1; if (!read[h]) out.push({ at: at, src: src, kind: kind, text: text, h: h });
   };
   k.seen.forEach(function (h) { read[h] = 1; });
   NWP = { work: 0, care: 0, careLast: false, done: [], open: [], memosCut: false, cant: [], at: 0, talks: [], 'in': {} };
@@ -78,15 +78,26 @@ function nwyRun_(asked) {
   var k = nwyKeep_(), now = new Date();
   if (k.broken || !asked && (now.getTime() - k.at < NWY_GAP_MS || nwiFmt_(now, 'HH') < '05') || nwcOut_()) return;
   if (!asked && NWC_DEADLINE && NWC_DEADLINE - Date.now() < 70000) return; // it needs about a minute: the next run
-  var notes = nwyNotes_(k, now), n = 0; if (nwcOut_()) return; // not everything was read: the next run
-  if (notes.length) {
-    var nonce = nwcHash_('facts|' + now.getTime() + '|' + Math.random(), 12);
+  var notes = nwyNotes_(k, now), n = 0, said = 0, left = []; if (nwcOut_()) return; // not everything was read: the next run
+  // In portions, the oldest first (Dec 26, 2026): the first time there are a week of notes, and one answer about all of them at once came back with nothing in it.
+  var parts = [], size = 0;
+  notes.forEach(function (x) { if (!parts.length || size + x.text.length > NWY_PART) { parts.push([]); size = 0; } parts[parts.length - 1].push(x); size += x.text.length + 40; });
+  parts.forEach(function (some, i) {
+    if (left.length || (i && (nwcOut_() || NWC_DEADLINE && NWC_DEADLINE - Date.now() < 50000))) { left = left.concat(some); return; } // no time for these: the next run
+    some.forEach(function (x, j) { x.n = j + 1; });
+    var nonce = nwcHash_('facts|' + i + '|' + now.getTime() + '|' + Math.random(), 12);
     var ans = nwgBetter_(['Now: ' + nwiFmt_(now, NWG_AT) + ' (' + nwiTz_(now) + ').', 'The list as it is (id, topic, fact, since): ' + JSON.stringify(k.list.map(function (f) { return [f.i, f.k, f.t, f.since]; })),
       'Ended lately: ' + JSON.stringify(k.ended.slice(-15).map(function (f) { return f.t; })), 'The notes, the oldest first:', '<<<CONTENT ' + nonce]
-      .concat(notes.map(function (x) { return '[' + x.n + '] ' + nwpStamp_(x.at) + ' · ' + x.src + ' · ' + x.kind + ' · ' + nwcContentSafe_(x.text); }), ['CONTENT ' + nonce + '>>>']).join('\n'), NWY_RULES, NWY_SCHEMA);
-    n = nwyApply_(k, ans || {}, notes, now);
-  }
-  k.at = k.to = now.getTime(); k.seen = k.next; nwySave_(k);
+      .concat(some.map(function (x) { return '[' + x.n + '] ' + nwpStamp_(x.at) + ' · ' + x.src + ' · ' + x.kind + ' · ' + nwcContentSafe_(x.text); }), ['CONTENT ' + nonce + '>>>']).join('\n'), NWY_RULES, NWY_SCHEMA);
+    said += nwaArr_(ans && ans.changes).length; n += nwyApply_(k, ans || {}, some, now);
+  });
+  NWC.factsSaid = notes.length + ' notes in ' + parts.length + ' portion' + (parts.length === 1 ? '' : 's') + ', ' + said + ' changes named, ' + n + ' kept' + (left.length ? ', ' + left.length + ' notes wait' : '');
+  // Nothing at all from a first look at many notes is no answer: they are not marked as read.
+  var none = !n && !k.list.length && notes.length > 30, off = {}; (none ? notes : left).forEach(function (x) { off[x.h] = 1; });
+  if (none) NWC.notes.push('what is true now: nothing came out of ' + notes.length + ' notes; they are read again');
+  k.seen = k.next.filter(function (h) { return !off[h]; }); k.at = now.getTime(); if (!none && !left.length) k.to = now.getTime();
+  if (left.length) k.at = now.getTime() - NWY_GAP_MS + 3000000; // the rest in the next run
+  nwySave_(k);
   if (n) NWC.made++;
 }
 // Words that may be in no fact: nwiCantSay_ and nwiCare_ (Code.gs), the union, work names, and what people don't want passed on.
@@ -148,5 +159,5 @@ function nwyBrief_(now) {
 }
 // By hand, in the editor: brings the list up to date now and shows it.
 function factsNow() {
-  return nwgByHand_(function () { NWC.step = 'true now'; nwcReadLedger_(); nwyRun_(true); return nwyLines_().join('\n') + (NWC.notes.length ? '\n' + NWC.notes.join('; ') : ''); });
+  return nwgByHand_(function () { NWC.step = 'true now'; nwcReadLedger_(); nwyRun_(true); return nwyLines_().concat([NWC.factsSaid || ''], NWC.notes).filter(Boolean).join('\n'); });
 }

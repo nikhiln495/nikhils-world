@@ -36,7 +36,7 @@
 var NWC_DEFAULTS = {
   CONSOLIDATE_ENABLED: 'true', CONSOLIDATE_CALENDAR: 'false', CONSOLIDATE_SUGGESTIONS: 'false', CONSOLIDATE_DRAFTS: 'false', CONSOLIDATE_DRY_RUN: 'true', CONSOLIDATE_FROM: '2026-11-16', CONSOLIDATE_DAILY_MAX: '300',
   CONSOLIDATE_BUDGET_MINUTES: '45', CONSOLIDATE_WORK_DOMAINS: 'alaska.edu', CONSOLIDATE_SCREENS: 'false', CONSOLIDATE_SCREENS_DAILY: '20', CONSOLIDATE_KEEP_LISTS: 'true',
-  CONSOLIDATE_CALENDAR_ALL: 'true', CALENDAR_MODEL: 'gemini-3.8-flash', CONSOLIDATE_FACTS: 'true', CONSOLIDATE_LEARN: 'true' // Calendar.gs, Now.gs, Learn.gs (Dec 26, 2026)
+  CONSOLIDATE_CALENDAR_ALL: 'true', CALENDAR_MODEL: 'gemini-3.8-flash', CONSOLIDATE_FACTS: 'true', CONSOLIDATE_LEARN: 'true', RECORDINGS_ALL: 'true' // Calendar.gs, Now.gs, Learn.gs, Recorder.gs (Dec 26, 2026)
 };
 // Verify the original Ledger without including its link in public code.
 var NWC_LEDGER_HASH = 'e6ec0176113b37ff9409ec10cdc79f9a1e5ba88ea6bc09411bf1eda8db14ddcf';
@@ -7338,6 +7338,7 @@ function nwcAnswer_(item, answer, value, e) {
   if (/^(?:way|provider):/.test(item)) return typeof nwpAnswer_ === 'function' ? nwpAnswer_(item, answer) : ''; // Provider.gs
   if (item.indexOf('gone:') === 0) return typeof nweAnswer_ === 'function' ? nweAnswer_(item, answer) : ''; // Edits.gs
   if (item.indexOf('talk:') === 0) return typeof nwkAnswer_ === 'function' ? nwkAnswer_(item, answer) : ''; // Talks.gs
+  if (item.indexOf('rec:') === 0) return typeof nwtAnswer_ === 'function' ? nwtAnswer_(item, answer) : ''; // Recorder.gs
   var ask = nwcAsks_().filter(function (a) { return a.i === item; })[0], mark = nwcMarks_().filter(function (m) { return m.i === item; })[0];
   var r = NWC.logRows.filter(function (x) { return x.Item_Id === item && x.Status !== 'stale'; })[0];
   if (!r) return 'not found in the log';
@@ -7557,6 +7558,7 @@ function nwcBrief_(L, now) {
   if (typeof nwpBrief_ === 'function') nwpBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Provider.gs (Dec 25, 2026)
   if (typeof nweBrief_ === 'function') nweBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Edits.gs: what he took out of his words
   if (typeof nwkBrief_ === 'function') nwkBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Talks.gs: who was in a recorded talk
+  if (typeof nwtBrief_ === 'function') nwtBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Recorder.gs: a recording that could not be read
   if (typeof nwgBrief_ === 'function') nwgBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Calendar.gs: what went into his calendar
   if (typeof nwhBrief_ === 'function') nwhBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Watch.gs: what stopped coming in
   if (typeof nwlBrief_ === 'function') nwlBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Learn.gs: how many new things were learned
