@@ -100,7 +100,7 @@ test('a new fear about it is no outcome, and "worked on it" is none either', () 
   }
 });
 test('a question or being scared of it is no outcome, wherever it was said', () => {
-  const env = world(), bad = ['what does that mean for the speech?!', 'I am so scared of the speech', "still afraid that nobody laughs", 'and what if they boo?'], good = ['They laughed. What a day!', 'it was fine, I was scared for nothing', 'nobody came?! No, all of them came.'];
+  const env = world(), bad = ['and how will the speech go now?!', 'I am so scared of the speech', "still afraid that nobody laughs", 'and what if they boo?'], good = ['They laughed. What a day!', 'it was fine, I was scared for nothing', 'nobody came?! No, all of them came.'];
   assert.deepEqual(bad.concat(good).map(t => inCtx(env, 'nwiPredHypothetical_(' + JSON.stringify(t) + ',' + JSON.stringify(t) + ')')), [true, true, true, true, false, false, false]);
 });
 test('when the day of a prediction is over, the brief asks how it went: one question at a time, two a day, each one once, and the tap is the outcome', () => {
