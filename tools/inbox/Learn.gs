@@ -47,11 +47,12 @@ function nwlSave_(k) {
   nwcStateText_('learn', text()); k.dirty = false;
 }
 // One thing he did, once. key: what makes it the same thing.
-function nwlSaw_(k, kind, key, text) {
+// act: what counts as one and the same thing he did (several sentences of one note, several rows corrected at once). A line is learned from two of them, never from one seen twice.
+function nwlSaw_(k, kind, key, text, act) {
   var h = nwcHash_(kind + '|' + key, 12);
   if (k.seen.indexOf(h) >= 0) return false;
   k.seen.push(h); k.dirty = true;
-  if (text && nwlFit_(text)) k.obs.push({ k: kind, at: nwcDay_(new Date()), x: nwcClip_(text, 1900) });
+  if (text && nwlFit_(text)) k.obs.push({ k: kind, at: nwcDay_(new Date()), x: nwcClip_(text, 1900), a: nwcHash_(kind + '|' + (act || key), 8) });
   return true;
 }
 function nwlFit_(t) { return !!t && !nwcPrivateLine_(t) && !nwiCantSay_(t) && !nwiCare_(t) && !nwcWorkText_(t) && !(typeof nwkIntimate_ === 'function' && nwkIntimate_(t)); }
@@ -105,8 +106,8 @@ function nwlMessages_(k) {
     nwaLive_(v && v.entries).forEach(function (e) {
       var g = e.msg; if (!g || !g.sent || !g.text || !e.id) return;
       var same = nwcNorm_(g.text) === nwcNorm_(g.sent), him = (g.to ? 'to ' + (/\b(?:team|office|clinic|bank|support|desk|company|service)\b/i.test(g.to) ? 'an office' : 'a person') : 'to somebody');
-      if (nwlSaw_(k, 'msg', e.id + '|' + nwcHash_(g.sent, 8), same ? '' : 'A text message ' + him + ' that Claude wrote for him in the app, and what he sent. The draft: “' + nwcClip_(g.text.replace(/\s+/g, ' '), 800) + '” What he sent: “' + nwcClip_(g.sent.replace(/\s+/g, ' '), 800) + '”')) {
-        k.sent.sent = (k.sent.sent || 0) + 1; if (same) k.sent.same = (k.sent.same || 0) + 1;
+      if (nwlSaw_(k, 'msg', e.id + '|' + nwcHash_(g.sent, 8), same ? '' : 'A text message ' + him + ' that Claude wrote for him in the app, and what he sent. The draft: “' + nwcClip_(g.text.replace(/\s+/g, ' '), 800) + '” What he sent: “' + nwcClip_(g.sent.replace(/\s+/g, ' '), 800) + '”', e.id)) {
+        k.sent.app = (k.sent.app || 0) + 1; if (same) k.sent.appSame = (k.sent.appSame || 0) + 1; // he copied it or opened it in another app: whether it went out is not known
       }
     });
   });
@@ -119,10 +120,10 @@ function nwlHow_() {
 // ── What he corrected, tapped, took out ──
 function nwlDid_(k) {
   var alike = {}, L = null;
-  (NWC.heard || []).slice(0, 25).forEach(function (x) { nwlSaw_(k, 'said', x.h + '|' + x.t, (x.to ? 'An assistant wrote: “' + nwcClip_(x.to, 220) + '” He answered: “' : 'He said to an assistant: “') + nwcClip_(x.t, 400) + '”'); }); NWC.heard = [];
+  (NWC.heard || []).slice(0, 25).forEach(function (x) { nwlSaw_(k, 'said', x.h + '|' + x.t, (x.to ? 'An assistant wrote: “' + nwcClip_(x.to, 220) + '” He answered: “' : 'He said to an assistant: “') + nwcClip_(x.t, 400) + '”', x.h); }); NWC.heard = [];
   nwcCorrections_().forEach(function (c) {
     var a = [c.at, c.to, c.source, c.kind, c.folder].join('|'); alike[a] = (alike[a] || 0) + 1;
-    if (alike[a] <= 3) nwlSaw_(k, 'corrected', JSON.stringify([c.at, c.kind, c.to, c.quote]), 'From ' + c.source + ', the words “' + c.quote + '” were filed as ' + String(c.kind).replace('_', ' ') + '. That was corrected to "' + c.to + '"');
+    if (alike[a] <= 3) nwlSaw_(k, 'corrected', JSON.stringify([c.at, c.kind, c.to, c.quote]), 'From ' + c.source + ', the words “' + c.quote + '” were filed as ' + String(c.kind).replace('_', ' ') + '. That was corrected to "' + c.to + '"', c.at + '|' + c.source);
   });
   var ans = nwcFsGet_('brief:answers');
   nwaLive_(ans && ans.entries).forEach(function (a) {
@@ -130,7 +131,7 @@ function nwlDid_(k) {
     var tag = /^row:(.+)$/.exec(a.item || ''), r = null;
     if (tag) { L = L || nwcLedgerNow_(); r = L.rows.filter(function (x) { return nwcKeyTag_(nwcRowKey_(L, x)) === tag[1]; })[0] || null; }
     var name = r ? (nwcWorkRow_(r) ? '' : nwcClip_(nwcHandoffClean_(r.Parent_Task), 90)) : '', from = r ? (/From (Gmail|email|Drive|WhatsApp|Siri recap|Brain Dump|Nikhil's World)/i.exec(r.Comments || '') || [])[1] || 'himself' : '';
-    nwlSaw_(k, 'tap', a.id, name ? 'In the brief he tapped "' + a.answer + '" on the task “' + name + '” (' + (r.Domain || 'no domain') + '; it came from ' + from + ')' + (a.answer === 'time' ? ', new time ' + a.value : '') + ', at ' + nwiFmt_(new Date(nwaMs_(a.at)), 'EEE, h:mm a') : '');
+    nwlSaw_(k, 'tap', a.id, name ? 'In the brief he tapped "' + a.answer + '" on the task “' + name + '” (' + (r.Domain || 'no domain') + '; it came from ' + from + ')' + (a.answer === 'time' ? ', new time ' + a.value : '') + ', at ' + nwiFmt_(new Date(nwaMs_(a.at)), 'EEE, h:mm a') : '', a.item);
   });
   if (typeof nwgNot_ === 'function') { nwgNot_(); (NWC.calNot || []).forEach(function (x) { nwlSaw_(k, 'calendar', x.id, 'He deleted this entry from his calendar, which the script had put in: “' + x.t + '”'); }); }
   NWC.logRows.forEach(function (r) { if (r.Kind === 'rule' && /^corrected: (?:ignore|not mine)/.test(r.Went_To)) nwlSaw_(k, 'rule', r.Item_Id, 'Asked if this is a rule for his assistants, he said no: “' + r.Quote + '”'); });
@@ -146,13 +147,14 @@ function nwlDigest_(k, asked) {
   nwaArr_(ans && ans.lines).slice(0, 12).forEach(function (x) {
     var by = nwaArr_(x.by).filter(function (n, i, a) { return n >= 1 && n <= obs.length && a.indexOf(n) === i; }), l = k.lines.filter(function (y) { return y.i === x.id; })[0], t = nwcClip_(nwaStr_(x.line).replace(/\s+/g, ' ').replace(/[“”"]/g, ''), 200), day = nwcDay_(now);
     if (!by.length) return;
-    if (x.what === 'again' && l) { l.n += by.length; l.last = day; return; }
-    if (x.what === 'drop' && l && l.st !== 'his') { l.st = 'off'; return; }
+    var acts = by.map(function (n) { return obs[n - 1].a || obs[n - 1].x; }).filter(function (y, i, a) { return a.indexOf(y) === i; }).length, enough = acts >= 2 || by.some(function (n) { return obs[n - 1].k === 'said'; }); // his own words about it are enough
+    if (x.what === 'again' && l) { l.n += acts; l.last = day; return; }
+    if (x.what === 'drop' && l && l.st !== 'his') { if (enough) l.st = 'off'; return; }
     if (!t || t.split(' ').length < 4 || !nwlFit_(t) || nwcUnionHit_(t) || k.struck.some(function (s) { return nwcSim_(s.t, t) >= 0.5; })) return;
-    if (x.what === 'change' && l) { if (l.st !== 'his') { l.t = t; l.n += by.length; l.last = day; } return; }
+    if (x.what === 'change' && l) { if (l.st !== 'his' && enough) { l.t = t; l.n += acts; l.last = day; } return; }
     var twin = on.filter(function (y) { return y.st !== 'off' && nwcSim_(y.t, t) >= 0.6; })[0];
-    if (twin) { twin.n += by.length; twin.last = day; return; }
-    if (x.what === 'add' && by.length >= 2) { l = { i: 'l' + (++k.n), t: t, a: x.about || 'other', n: by.length, first: day, last: day, st: 'on' }; k.lines.push(l); k.fresh = (k.fresh || 0) + 1; }
+    if (twin) { twin.n += acts; twin.last = day; return; }
+    if (x.what === 'add' && acts >= 2) { l = { i: 'l' + (++k.n), t: t, a: x.about || 'other', n: acts, first: day, last: day, st: 'on' }; k.lines.push(l); k.fresh = (k.fresh || 0) + 1; }
   });
   // The page stays short: the ones seen least and longest ago go first; his own stay.
   var mine = k.lines.filter(function (l) { return l.st === 'on'; }); if (mine.length > NWL_MAX) mine.sort(function (a, b) { return a.n - b.n || (a.last < b.last ? -1 : 1); }).slice(0, mine.length - NWL_MAX).forEach(function (l) { l.st = 'off'; });
@@ -162,6 +164,20 @@ function nwlDigest_(k, asked) {
 }
 
 // ── The numbers ──
+var NWL_NUMS = ['fears', 'worries', 'helps', 'hours', 'up', 'sent'];
+// His worries since then: { all, done: he did something about them or they are settled, days: how long that took, lately: closed by themselves in the last seven days }
+function nwlWorries_(from, now) {
+  var w = { all: 0, done: 0, days: [], lately: 0 };
+  if (typeof nwzWorries_ !== 'function') return w;
+  nwpDays_(from, now).map(function (d) { return d.slice(0, 7); }).filter(function (m, i, a) { return a.indexOf(m) === i; }).forEach(function (m) {
+    var v = nwcFsGet_('dump:captures:' + m);
+    nwaLive_(v && v.entries).forEach(function (c) {
+      var at = Date.parse(c.happenedAt || c.at); if (!(at >= from) || c.status === 'removed' || (c.suggested && c.attribution !== 'mine')) return;
+      nwzWorries_(c).forEach(function (x) { w.all++; if (!x.closed) return; w.done++; var y = nwaArr_(c.settled).filter(function (z) { return z && z.l === x.h && !z.off; })[0]; if (!y) return; w.days.push(Math.max(0, nwcHandoffDays_(y.day, nwcDay_(new Date(at))))); if (now.getTime() - Date.parse(y.at) < 7 * 86400000) w.lately++; });
+    });
+  });
+  return w;
+}
 function nwlNumbers_(k, asked) {
   var now = new Date();
   if (!asked && (now.getTime() - k.num < 6 * 86400000 || k.num && nwiFmt_(now, 'EEE') !== 'Sun') || nwcOut_()) return;
@@ -172,13 +188,16 @@ function nwlNumbers_(k, asked) {
     nwaLive_(v && v.entries).forEach(function (e) {
       if (e.suggested && (e.consolidator || {}).attribution !== 'mine' && !e.confirmedMine) return;
       var est = e.est || {}, num = function (x) { return typeof x === 'number' && isFinite(x); };
-      if (e.practiceId === 'prediction-log') { if (e.result in n) { n[e.result]++; if (num(e.before) && num(e.after)) { dread.push(e.before); after.push(e.after); } } return; }
+      if (e.practiceId === 'prediction-log') { if (e.result in n && !est.result) { // a guessed result proves nothing
+         n[e.result]++; if (num(e.before) && num(e.after)) { dread.push(e.before); after.push(e.after); } } return; }
       if (e.practiceId === 'waking-ladder') { var m = /^(\d{1,2}):(\d\d)$/.exec(String(e.time || '')); if (m && now.getTime() - Date.parse(nwaDayOf_(d)) < 21 * 86400000) up.push(Number(m[1]) * 60 + Number(m[2])); return; }
       if (num(e.before) && num(e.after) && !est.before && !est.after) (pr[e.practiceId] = pr[e.practiceId] || []).push([e.before, e.after]);
     });
   });
   var out = {}, all = n["didn't"] + n.partly + n['came true'], clock = function (m) { return nwcHandoffClock_(('0' + Math.floor(m / 60)).slice(-2) + ':' + ('0' + Math.round(m % 60)).slice(-2)); };
   if (all >= 10) out.fears = 'Of ' + all + ' things I was afraid of, ' + n["didn't"] + ' did not happen, ' + n.partly + ' happened partly and ' + n['came true'] + ' came true' + (dread.length >= 5 ? '. The dread was ' + avg(dread) + ' of 10 before and ' + avg(after) + ' after' : '') + '.';
+  var wor = nwlWorries_(from.getTime(), now), half = wor.days.sort(function (a, b) { return a - b; })[Math.floor(wor.days.length / 2)];
+  if (wor.done >= 5) out.worries = 'I did something about ' + wor.done + ' of the worries I wrote down in the last 75 days, or they settled' + (wor.days.length >= 5 ? ', half of them within ' + (half < 1 ? 'a day' : half === 1 ? '1 day' : half + ' days') : '') + '.';
   var best = Object.keys(pr).filter(function (id) { return pr[id].length >= 3; }).map(function (id) { return { id: id, n: pr[id].length, b: avg(pr[id].map(function (x) { return x[0]; })), a: avg(pr[id].map(function (x) { return x[1]; })) }; }).filter(function (x) { return x.b - x.a >= 1; }).sort(function (x, y) { return (y.b - y.a) - (x.b - x.a); }).slice(0, 4);
   if (best.length) out.helps = 'What brought the feeling down the most: ' + best.map(function (x) { return nwaPractice_(x.id) + ' (' + x.b + ' to ' + x.a + ', ' + x.n + ' times)'; }).join('; ') + '.';
   var hours = [], sum = 0, since = nwcDay_(new Date(now.getTime() - 30 * 86400000)); for (var h = 0; h < 24; h++) hours.push(0);
@@ -188,9 +207,10 @@ function nwlNumbers_(k, asked) {
     out.hours = 'I tick off the most from ' + say(one) + (two && two.n >= sum * 0.15 ? ' and from ' + say(two) : '') + ', over the last 30 days.';
   }
   if (up.length >= 5) { up.sort(function (a, b) { return a - b; }); out.up = 'Over the last three weeks I got up at ' + clock(up[Math.floor(up.length / 2)]) + ' on a middle day, between ' + clock(up[Math.floor(up.length * 0.1)]) + ' and ' + clock(up[Math.min(up.length - 1, Math.floor(up.length * 0.9))]) + ' on most.'; }
-  if ((k.sent.sent || 0) >= 4) out.sent = 'Messages and mails written for me: ' + k.sent.sent + ' sent, ' + (k.sent.same || 0) + ' of them unchanged; ' + (k.sent.thrown || 0) + ' deleted.';
+  var sent = k.sent.sent || 0, app = k.sent.app || 0;
+  if (sent + app >= 4) out.sent = [sent ? 'Mails written for me: ' + sent + ' sent, ' + (k.sent.same || 0) + ' of them unchanged; ' + (k.sent.thrown || 0) + ' deleted.' : '', app ? 'Messages from the app: ' + app + ' copied or opened to send, ' + (k.sent.appSame || 0) + ' of them unchanged.' : ''].filter(Boolean).join(' ');
   if (nwcOut_()) return; // not everything was read: next time
-  ['fears', 'helps', 'hours', 'up', 'sent'].forEach(function (id) { var o = k.nums[id] = k.nums[id] || {}; if (out[id] && o.st !== 'off') o.t = out[id]; });
+  NWL_NUMS.forEach(function (id) { var o = k.nums[id] = k.nums[id] || {}; if (out[id] && o.st !== 'off') o.t = out[id]; });
   k.num = now.getTime(); k.dirty = true;
 }
 
@@ -203,14 +223,14 @@ function nwlWeek_(k) {
   });
   days.forEach(function (d) { var v = nwcFsGet_('practice:log:' + d), day = nwaDayOf_(d); nwaLive_(v && v.entries).forEach(function (e) { if (e.practiceId !== 'prediction-log' || !(nwpChecked_(e, day) >= from)) return; w.fears++; if (e.result === 'came true') w.came++; if (e.result === 'partly') w.partly++; }); });
   nwcLedgerNow_().rows.forEach(function (r) { var due = nwcIsDone_(r) && nwcHandoffDue_(r.Completed_At); if (due && due.day > nwcDay_(new Date(from))) tasks[nwcNorm_(r.Parent_Task || r.Step_Action)] = 1; });
-  w.done = Object.keys(tasks).length; if (!nwcOut_()) { k.week = w; k.dirty = true; nwcPut_('LEARN_WEEK', JSON.stringify(w)); }
+  w.done = Object.keys(tasks).length; w.worries = nwlWorries_(now.getTime() - 60 * 86400000, now).lately; if (!nwcOut_()) { k.week = w; k.dirty = true; nwcPut_('LEARN_WEEK', JSON.stringify(w)); }
 }
 
 // ── The page ──
 // Brings the two parts of his rules Doc in line with what is kept: reads what he did there first, then writes. Both parts are made once, above "Rules for one AI only".
 function nwlPage_(k, asked) {
   var parts = nwcRulesRead_(); if (NWC.rulesOld) return; // the page could not be opened: the next run
-  var due = k.lines.some(function (l) { return l.st === 'off' || l.st === 'on' && l.w !== nwlLine_(l); }) || ['fears', 'helps', 'hours', 'up', 'sent'].some(function (id) { var o = k.nums[id]; return o && o.t && o.st !== 'off' && o.w !== o.t; });
+  var due = k.lines.some(function (l) { return l.st === 'off' || l.st === 'on' && l.w !== nwlLine_(l); }) || NWL_NUMS.some(function (id) { var o = k.nums[id]; return o && o.t && o.st !== 'off' && o.w !== o.t; });
   var here = parts.filter(function (x) { return x.h === NWL_HEAD; })[0], nums = parts.filter(function (x) { return x.h === NWL_NUM; })[0], on = k.lines.filter(function (l) { return l.w; });
   if (k.made && !here && !nums) { if (due && k.off !== nwcDay_(new Date())) { NWC.notes.push('the parts "' + NWL_HEAD + '" are gone from the rules page, so nothing is written there; learnNow() makes them again'); k.off = nwcDay_(new Date()); } if (!asked) return; k.made = false; k.lines.forEach(function (l) { l.w = ''; }); Object.keys(k.nums).forEach(function (id) { k.nums[id].w = ''; }); }
   // What he changed or struck there. Only when the page itself was read (not the last copy).
@@ -246,7 +266,7 @@ function nwlPage_(k, asked) {
   };
   k.lines.forEach(function (l) { if (l.st === 'off') { write(NWL_HEAD, l.w, ''); l.w = ''; } else { var t = l.st === 'his' ? l.w || l.t : nwlLine_(l); if (l.w !== t) { write(NWL_HEAD, l.w, t); l.w = t; } } });
   k.lines = k.lines.filter(function (l) { return l.st !== 'off'; });
-  ['fears', 'helps', 'hours', 'up', 'sent'].forEach(function (id) { var o = k.nums[id]; if (o && o.t && o.st !== 'off' && o.w !== o.t) { write(NWL_NUM, o.w, o.t); o.w = o.t; } });
+  NWL_NUMS.forEach(function (id) { var o = k.nums[id]; if (o && o.t && o.st !== 'off' && o.w !== o.t) { write(NWL_NUM, o.w, o.t); o.w = o.t; } });
   doc.saveAndClose(); NWC.rulesParts = null; k.made = true; k.dirty = true;
 }
 function nwlLine_(l) { return l.t + ' (seen ' + (l.n === 1 ? 'once' : l.n + ' times') + ', last ' + nwcHandoffDate_(nwcBdWhen_(l.last, '')) + ')'; }
@@ -265,7 +285,7 @@ function nwlRun_(asked) {
 function nwlBrief_(now) {
   if (nwcCfg_('CONSOLIDATE_LEARN') === 'false') return [];
   var out = [], w = nwcGetJson_('LEARN_WEEK', {}), ago = w.day ? nwcHandoffDays_(nwcDay_(now), w.day) : 9, x = nwcGetJson_('LEARN_NEW', {});
-  if (ago === 0 || ago === 1 && nwiFmt_(now, 'HH') < '12') out.push({ rank: 4.5, key: '0', line: { k: 'Your week', id: 'week:' + w.day, t: [w.good ? w.good + (w.good === 1 ? ' win or joy' : ' wins and joys') : '', w.done ? w.done + (w.done === 1 ? ' thing' : ' things') + ' finished' : '', w.fears ? w.fears + (w.fears === 1 ? ' fear' : ' fears') + ' checked: ' + (w.came ? w.came + ' came true' : w.partly ? 'none came true, ' + w.partly + ' partly' : 'none came true') : ''].filter(Boolean).join(', ') } });
+  if (ago === 0 || ago === 1 && nwiFmt_(now, 'HH') < '12') out.push({ rank: 4.5, key: '0', line: { k: 'Your week', id: 'week:' + w.day, t: [w.good ? w.good + (w.good === 1 ? ' win or joy' : ' wins and joys') : '', w.done ? w.done + (w.done === 1 ? ' thing' : ' things') + ' finished' : '', w.worries ? w.worries + (w.worries === 1 ? ' worry' : ' worries') + ' dealt with' : '', w.fears ? w.fears + (w.fears === 1 ? ' fear' : ' fears') + ' checked: ' + (w.came ? w.came + ' came true' : w.partly ? 'none came true, ' + w.partly + ' partly' : 'none came true') : ''].filter(Boolean).join(', ') } });
   if (!x.n || x.day !== nwcDay_(now)) return out;
   return out.concat([{ rank: 8.5, key: '0', line: { k: 'Learned', id: 'learned:' + x.day, t: (x.n === 1 ? 'one new thing' : x.n + ' new things') + ' about how you like it, on your rules page under "' + NWL_HEAD + '". Delete there what is wrong' } }]);
 }

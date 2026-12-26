@@ -1502,7 +1502,9 @@ function nwiPredHypothetical_(text, quote) {
   var at = String(text || '').indexOf(quote);
   var lead = at > 0 ? text.slice(Math.max(0, at - 120), at).split(/[.!?\n]/).pop() : '';
   return /\b(?:what if|if only|suppose|imagine|maybe|perhaps|i (?:hope|wonder|fear|worry|wish)|might (?:say|reply|happen))\b/i.test(lead) ||
-    /^(?:maybe|perhaps|what if|if only|suppose|imagine|I (?:hope|wonder|fear|worry|wish))\b/i.test(quote);
+    /^(?:maybe|perhaps|what if|if only|suppose|imagine|I (?:hope|wonder|fear|worry|wish))\b/i.test(quote) ||
+    /\?[\s!?"'”’)]*$/.test(quote) && !/[.!]\s+\S/.test(quote) || // Dec 26, 2026: a question, or being scared of it, does not say what happened
+    /^(?:\w+:\s*)?(?:(?:and|but|so|now|still|also) )*(?:i ?['’]?a?m |i am |it )?(?:still |so |really |just |very )*(?:scared|afraid|worried|terrified|anxious|scares me|worries me)\b/i.test(quote);
 }
 function nwiPredDetails_(entry, raw, history, set) {
   var prediction = nwiPredText_(entry), said = entry.outcome || nwiSortStepNote_(entry, 3);
@@ -2120,7 +2122,7 @@ function nwiFsDropPieces_(id, fields, keep) {
 // (brief:days:<month>) are made by the script too. No backup is kept of either.
 var NWI_FS_MADE = /^brief:(?:today|days:\d{4}_\d\d)$/;
 function nwiFsCheckList_(key, value) {
-  var field = /^notes:/.test(key) ? 'notes' : key === 'brief:today' ? 'lines' : 'entries';
+  var field = /^notes:/.test(key) ? 'notes' : key === 'brief:today' ? 'lines' : key === 'practice:shobha-queue' ? 'items' : 'entries';
   if (!value || !Array.isArray(value[field])) throw nwiFsStop_(key + ' has no readable ' + field);
 }
 // Save the exact Firestore document, including its updateTime, outside publicly readable

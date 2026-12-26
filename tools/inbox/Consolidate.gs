@@ -36,7 +36,7 @@
 var NWC_DEFAULTS = {
   CONSOLIDATE_ENABLED: 'true', CONSOLIDATE_CALENDAR: 'false', CONSOLIDATE_SUGGESTIONS: 'false', CONSOLIDATE_DRAFTS: 'false', CONSOLIDATE_DRY_RUN: 'true', CONSOLIDATE_FROM: '2026-11-16', CONSOLIDATE_DAILY_MAX: '300',
   CONSOLIDATE_BUDGET_MINUTES: '45', CONSOLIDATE_WORK_DOMAINS: 'alaska.edu', CONSOLIDATE_SCREENS: 'false', CONSOLIDATE_SCREENS_DAILY: '20', CONSOLIDATE_KEEP_LISTS: 'true',
-  CONSOLIDATE_CALENDAR_ALL: 'true', CALENDAR_MODEL: 'gemini-3.8-flash', CONSOLIDATE_FACTS: 'true', CONSOLIDATE_LEARN: 'true', RECORDINGS_ALL: 'true' // Calendar.gs, Now.gs, Learn.gs, Recorder.gs (Dec 26, 2026)
+  CONSOLIDATE_CALENDAR_ALL: 'true', CALENDAR_MODEL: 'gemini-3.8-flash', CONSOLIDATE_FACTS: 'true', CONSOLIDATE_LEARN: 'true', RECORDINGS_ALL: 'true', CONSOLIDATE_CLOSE: 'true' // Calendar.gs, Now.gs, Learn.gs, Recorder.gs, Close.gs (Dec 26, 2026)
 };
 // Verify the original Ledger without including its link in public code.
 var NWC_LEDGER_HASH = 'e6ec0176113b37ff9409ec10cdc79f9a1e5ba88ea6bc09411bf1eda8db14ddcf';
@@ -5935,7 +5935,7 @@ var NWA_FIELDS = {
     ['use', '', 'month'],
     ['use', 'entries[]', 'change.checks[].id change.checks[].u change.checks[].deleted change.quiet'],
     ['use', 'entries[]', 'id time source by device u deleted deletedAt restoredAt seeded bd edits[] suggested confirmedMine addedAt pred'],
-    ['else', 'entries[]', 'voice consolidator consolidatorCorrection link', NWA_BY_SCRIPT],
+    ['else', 'entries[]', 'voice consolidator consolidatorCorrection link settled', NWA_BY_SCRIPT],
   ],
   'practice:wrong:<month>': [
     ['his', 'entries[]', 'what did part myTry myNote thread[].text'],
@@ -5943,7 +5943,7 @@ var NWA_FIELDS = {
     ['read', 'entries[]', 'who[] at happenedAt thread[].kind thread[].at'],
     ['use', '', 'month'],
     ['use', 'entries[]', 'id time thread[].mode source by device u deleted deletedAt restoredAt bd edits[] suggested confirmedMine thread[].id addedAt'],
-    ['else', 'entries[]', 'voice consolidator consolidatorCorrection link', NWA_BY_SCRIPT],
+    ['else', 'entries[]', 'voice consolidator consolidatorCorrection link settled', NWA_BY_SCRIPT],
   ],
   'practice:three:<month>': [
     ['his', 'entries[]', 'text myNote'],
@@ -5970,7 +5970,7 @@ var NWA_FIELDS = {
     ['his', 'items[]', 'item'],
     ['read', 'items[]', 'since status coveredOn'],
     ['use', 'items[]', 'by added'],
-    ['else', 'items[]', 'note updates[]', 'written by the Deep Pass out of the Brain Dump and the sessions'],
+    ['else', 'items[]', 'note updates[] settled', 'written by the Deep Pass out of the Brain Dump and the sessions'],
     ['skip', '', 'updated', NWA_ID],
   ],
   'practice:outside-map': [
@@ -6012,6 +6012,7 @@ var NWA_FIELDS = {
     ['use', 'entries[]', 'docPara docBody', 'the line it is in the Brain Dump, so an edit in the app can change that line'],
     ['use', 'entries[]', 'docKeep', 'its words are inside a longer text in the Doc, so an edit in the app leaves the Doc as it is'],
     ['use', 'entries[]', 'sentAt sentParas[] sentDoc edits[] docEdit delivery', 'a note he changed after it went to the Doc is read here, with the time of the change (Edits.gs)'],
+    ['else', 'entries[]', 'settled[]', NWA_BY_SCRIPT],
     ['skip', '', 'month entries[].claimedAt entries[].pasteLink entries[].madeOn entries[].sentBy entries[].taskSplit entries[].suggested entries[].attribution entries[].send entries[].sentPaste[] entries[].pasteDoc entries[].claimedBy entries[].docGone entries[].undone entries[].split entries[].was entries[].doneMark', 'how a line got to the Brain Dump: receipts, copies of the same text and the ids of the Docs'],
   ],
   'feedback:app': [
@@ -7358,6 +7359,7 @@ function nwcAnswer_(item, answer, value, e) {
   if (item.indexOf('gone:') === 0) return typeof nweAnswer_ === 'function' ? nweAnswer_(item, answer) : ''; // Edits.gs
   if (item.indexOf('talk:') === 0) return typeof nwkAnswer_ === 'function' ? nwkAnswer_(item, answer) : ''; // Talks.gs
   if (item.indexOf('rec:') === 0) return typeof nwtAnswer_ === 'function' ? nwtAnswer_(item, answer) : ''; // Recorder.gs
+  if (/^(?:close|settled|went):/.test(item)) return typeof nwzAnswer_ === 'function' ? nwzAnswer_(item, answer) : ''; // Close.gs
   var ask = nwcAsks_().filter(function (a) { return a.i === item; })[0], mark = nwcMarks_().filter(function (m) { return m.i === item; })[0];
   var r = NWC.logRows.filter(function (x) { return x.Item_Id === item && x.Status !== 'stale'; })[0];
   if (!r) return 'not found in the log';
@@ -7581,10 +7583,11 @@ function nwcBrief_(L, now) {
   if (typeof nwgBrief_ === 'function') nwgBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Calendar.gs: what went into his calendar
   if (typeof nwhBrief_ === 'function') nwhBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Watch.gs: what stopped coming in
   if (typeof nwlBrief_ === 'function') nwlBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Learn.gs: how many new things were learned
+  if (typeof nwzBrief_ === 'function') nwzBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Close.gs: what closed by itself, and what he is asked
   if (typeof nwyBrief_ === 'function') nwyBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Now.gs: an old idea of his at the weekend
   var marked = nwcBriefMarked_(now), tail = [];
   if (maybe.length) tail.push({ k: 'Probably done?', id: 'maybe', t: maybe.map(function (a) { return a.w ? 'a work task' : nwcClip_(nwcHandoffClean_(a.t), 60); }).slice(-5).join('; '), n: maybe.length });
-  if (marked.length) tail.push({ k: 'Marked done since yesterday', id: 'marked', t: String(marked.length), n: marked.length });
+  if (marked.length) tail.push({ k: marked.some(function (m) { return m.closed; }) ? 'Marked done or closed since yesterday' : 'Marked done since yesterday', id: 'marked', t: String(marked.length), n: marked.length });
   list.sort(function (a, b) { return a.rank - b.rank || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0); });
   var lines = list.slice(0, NWC_BRIEF_MAX - tail.length).map(function (x) { return x.line; });
   nwcBriefAge_(L, lines, today);
@@ -7606,14 +7609,14 @@ function nwcBriefAge_(L, lines, today) {
   var rows = JSON.stringify(lines.filter(function (x) { return x.id.indexOf('row:') === 0; }).map(function (x) { return x.id.slice(4); }));
   if (rows !== nwiProp_('NWC_BRIEF_ROWS')) nwiSet_('NWC_BRIEF_ROWS', rows);
 }
-function nwcBriefMarked_(now, only) { // the done marks this script made since the start of yesterday (only: on that day), the newest first
-  var from = nwcDay_(new Date(now.getTime() - 86400000));
+function nwcBriefMarked_(now, only) { // the done marks this script made since the start of yesterday (only: on that day), the newest first; after them what closed by itself (Close.gs)
+  var from = nwcDay_(new Date(now.getTime() - 86400000)), closed = typeof nwzMarked_ === 'function' ? nwzMarked_(from, only) : [];
   return nwcMarks_().filter(function (m) { var on = nwcDay_(new Date(m.m)); return !m.x && (only ? on === only : on >= from); }).sort(function (a, b) { return b.m - a.m; }).map(function (m) {
     var o = { id: m.i, t: m.w ? 'a work task' : nwcHandoffClean_(m.t), at: m.at, n: m.n };
     if (m.w) { o.work = 1; o.tag = m.k[0] || ''; } else { if (m.s) o.s = nwcHandoffClean_(m.s); o.q = nwcHandoffClean_(m.q); }
     if (m.a) o.never = 1;
     return o;
-  });
+  }).concat(closed);
 }
 function nwcBriefRules_(now) { // rules added since yesterday, from the log
   var from = nwcDay_(new Date(now.getTime() - 86400000));
@@ -7677,6 +7680,8 @@ function nwcBriefSend_(b, now) {
   if (last.sig === sig && now.getTime() - last.at < 55 * 60000) return false; // unchanged: the time is brought up to date once an hour
   nwcFsWrite_('brief:today', { lines: [] }, function (v) { Object.keys(v).forEach(function (k) { delete v[k]; }); Object.assign(v, body, { at: now.toISOString(), u: now.getTime(), device: NWC_DEVICE }); return 1; });
   nwcPut_('BRIEF_SIG', JSON.stringify({ sig: sig, at: now.getTime() }));
+  // What is shown once (an old idea, a question) counts as shown only now that it is really in the app: a full brief leaves the last lines out.
+  try { if (typeof nwyShown_ === 'function') nwyShown_(lines, now); if (typeof nwzShown_ === 'function') nwzShown_(lines, now); } catch (e) { NWC.notes.push('what the brief showed was not kept: ' + e.message); }
   try { nwcBriefDay_(body, now); } catch (e) { NWC.notes.push('the brief of the day was not kept: ' + e.message); }
   return true;
 }
@@ -8859,6 +8864,7 @@ function nwcRun_(fromTrigger, maxMs) {
     if (typeof nwgRun_ === 'function') runStep(['Calendar', nwgRun_], false, true); // Dec 26, 2026: what has a day, from all the sources above, in one go
     if (typeof nwlRun_ === 'function') runStep(['learning', nwlRun_], false, true); // what he did with what was made for him (Learn.gs)
     if (typeof nwyRun_ === 'function') runStep(['true now', nwyRun_], false, true); // the facts every AI reads first, twice a day (Now.gs)
+    if (typeof nwzRun_ === 'function') runStep(['open things', nwzRun_], false, true); // worries, predictions and other open things that are dealt with (Close.gs)
     // Dec 24, 2026: the handoff Doc is written here, before the older things, so a run that is stopped in them has written it.
     handoff();
     var made = NWC.made; try { nwcFlush_(); count(); } catch (e) { NWC.notes.push('log: ' + e.message); }

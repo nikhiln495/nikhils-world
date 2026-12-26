@@ -15405,6 +15405,31 @@ const nwIsAddressedLine = (line) => !!nwAddressedSplit(line);
 const nwIsWorryText = (text) => /^\s*(?:(?:[a-z]+):\s*)*worry:/i.test(String(text || '')) && !/^\s*(?:(?:[a-z]+):\s*)*task:/i.test(String(text || ''));
 // Closed: a task by a done mark; a worry by "addressed" or, for worries closed before Dec 21, 2026, a done mark.
 const nwIsClosedLine = (line, worry) => nwIsDoneLine(line) || (!!worry && nwIsAddressedLine(line));
+// Closed by itself (Dec 26, 2026; tools/inbox/Close.gs): settled: [{ l, at, day, how, say, words, sure, by, off? }] on the capture, one for each line that is a worry; his words are not
+// changed. `l` is nwSettledHash of the line without its tags, the same function as nwzHash_ there; `off` is when he opened it again.
+const nwSettledHash = (line) => { const s = String(line || '').replace(/^\s*(?:[a-z]+:\s*)+/i, '').toLowerCase().replace(/\s+/g, ' ').trim(); let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return ('0000000' + (h >>> 0).toString(16)).slice(-8); };
+const nwSettledOf = (c, line) => { const l = nwSettledHash(line), s = (Array.isArray(c && c.settled) ? c.settled : []).filter(x => x && x.l === l).pop(); return s && !s.off ? s : null; };
+const NW_SETTLED_SAID = { 'worked on it': 'Addressed', settled: 'Settled', 'talked about': 'Talked about' };
+// Under a worry, a challenge or what went wrong that closed by itself: what he did about it, his words that show it, and "Open again". onOff(off): saves when it was opened again (null: closed after all).
+function NwSettledLine({ s, about, tab, id, onOff, onChanged }) {
+  const [busy, wrap] = window.useBusy();
+  const [err, setErr] = useState('');
+  if (!s || s.off) return null;
+  const day = /^\d{4}-\d\d-\d\d$/.test(s.day || '') ? new Date(`${s.day}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
+  const again = wrap(async () => {
+    setErr('');
+    try {
+      const where = await onOff(new Date().toISOString());
+      window.nwShowBar({ tab, mode: 'saved', what: 'Open again', savedLabel: 'Open again', where, ref: { id, what: about || 'worry' }, undo: async () => { const w = await onOff(null); onChanged && onChanged(); return w; } });
+      onChanged && onChanged();
+    } catch (e) { setErr(e.message); }
+  });
+  return <div data-nw-settled style={{ fontSize: 13, color: '#86efac', lineHeight: 1.45, marginTop: 4, overflowWrap: 'anywhere' }}>
+    {about ? `${about}: ` : ''}{NW_SETTLED_SAID[s.how] || 'Settled'}{day ? `, ${day}` : ''}{s.say ? `: ${s.say}` : ''}{s.words ? ` (“${s.words}”)` : ''}{' '}
+    <button style={{ ...nwQuickBtn, minHeight: 32, padding: '2px 10px' }} disabled={busy} onClick={again}>Open again</button>
+    {err && <div role="alert" style={{ color: '#fca5a5' }}>{err}</div>}
+  </div>;
+}
 // What a capture becomes: { paras, paste }.
 //  • task:, worry:, done:, wins: — one paragraph per line with all tags, stamped once on the last line.
 //    A grouped task, worry or win stays in a single paragraph with soft line breaks, regardless of its length.
@@ -16152,7 +16177,8 @@ function NwCapExtras({ capture, tab, onChanged }) {
     onChanged && onChanged();
   })();
   const line = nwDocEditLine(c);
-  const open = items.filter(t => !nwIsClosedLine(t.line, t.worry));
+  const settled = items.map(t => (t.worry && !nwIsClosedLine(t.line, true) ? { t, s: nwSettledOf(c, t.line) } : null)).filter(x => x && x.s); // closed by itself (Close.gs)
+  const open = items.filter(t => !nwIsClosedLine(t.line, t.worry) && !settled.some(x => x.t === t));
   const addressed = items.filter(t => t.worry && nwIsClosedLine(t.line, true));
   const long = nwCapLong(c);
   const label = (t) => {
@@ -16171,6 +16197,8 @@ function NwCapExtras({ capture, tab, onChanged }) {
     {addressed.length > 0 && <div data-nw-cap-addressed style={{ fontSize: 12, color: '#86efac', marginTop: 4 }}>
       {addressed.map(t => <div key={t.i}>{items.length > 1 ? `Addressed: ${t.line.replace(D_ITEM_PREFIX, '').replace(/\s*[-–—]\s*(?:ADDRESSED|DONE)\s*[.!]?$/i, '').slice(0, 40)}` : 'Addressed'}</div>)}
     </div>}
+    {settled.map(({ t, s }) => <NwSettledLine key={`${t.i}-${s.at}`} s={s} tab={tab} id={c.id} about={items.length > 1 ? t.line.replace(D_ITEM_PREFIX, '').slice(0, 40) : ''} onChanged={onChanged}
+      onOff={(off) => nwCapMark(c, { settled: (c.settled || []).map(x => { if (x !== s && !(x.l === s.l && x.at === s.at)) return x; const { off: was, ...rest } = x; return off ? { ...rest, off } : rest; }) })} />)}
     {line && <div data-nw-doc-edit style={{ fontSize: 12, color: c.docEdit.status === 'sent' ? '#86efac' : '#fbbf24', marginTop: 4 }}>{line}</div>}
     {err && <div role="alert" style={{ fontSize: 12, color: '#fca5a5' }}>{err}</div>}
   </div>;
@@ -19069,6 +19097,7 @@ function WrongRow({ e, tab, onChanged, startOpen = false }) {
     <div data-nw-wrong-row style={{ fontSize: 13, padding: '6px 0', borderBottom: '1px solid #262626', overflowWrap: 'anywhere' }}>
       <div><span style={{ color: '#9ca3af' }}>{e.iso.slice(5)} {pAMPM(e.time)}{e.onlyHere ? ' · on this device only' : ''}</span> · {e.what}</div>
       {(e.did || (e.who || []).length || e.part) && <div style={{ color: '#ccc' }}>{[e.did ? `Did next: ${e.did}` : '', (e.who || []).length ? `With: ${e.who.join(', ')}` : '', e.part ? `Part: ${e.part}` : ''].filter(Boolean).join(' · ')}</div>}
+      <NwSettledLine s={e.settled} tab={tab} id={e.id} onChanged={onChanged} onOff={(off) => pWrongWrite(e, (l) => l.map(x => { if (x.id !== e.id || !x.settled) return x; const { off: was, ...rest } = x.settled; return { ...x, settled: off ? { ...rest, off } : rest, u: Date.now() }; }))} />
       {e.compare && (e.compare.mine || e.compare.works) && <div style={{ color: '#9ca3af' }}>Compared: {e.compare.mine ? e.compare.mine.matches : e.compare.works}</div>}
       {!open ? (
         <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
@@ -19605,6 +19634,10 @@ function WinRow({ j, onChanged, onClose }) {
       {!onClose && <MomentAttribution entry={j} />}
       <div style={{ fontSize: 15, color: PC.text, lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{j.what}</div>
       <NwChangeLines e={j} />
+      <NwSettledLine s={j.settled} tab={tab} id={j.id} onChanged={onChanged} onOff={async (off) => {
+        const d = await pUpdate(P_KEYS.joy(mk), null, (x) => { const it = (x.entries || []).find(e => e.id === j.id); if (!it || !it.settled) throw new Error('That entry changed.'); const { off: was, ...rest } = it.settled; it.settled = off ? { ...rest, off } : rest; it.u = Date.now(); return x; });
+        return pWhere.get(d) || 'cloud';
+      }} />
       {j.myNote && <div style={{ fontSize: 13, color: PC.muted, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>Note: {j.myNote}</div>}
       {link && <a href={link} target="_blank" rel="noopener noreferrer" style={{ fontSize: 13, color: PC.accent || '#7dd3c0' }}>Open the original</a>}
       {!open ? (
@@ -20439,7 +20472,7 @@ function nwbStateOf(x, L) {
   const e = NWB.answers.filter(v => !v.deleted && v.item === x.id).sort((a, b) => (String(a.at) < String(b.at) ? -1 : 1)).slice(-1)[0], r = nwbRow(x, L);
   if (e && !e.applied) return { open: false, waits: e, text: `${e.answer === 'time' ? `New time, ${nwbStamp(e.value)}` : nwbCap(NWB_SAID[e.answer] || e.answer)}. Waits for the next check.` };
   if (r && nwIsDone(r)) return { open: false, text: `Done${r.Completed_At ? `, ${nwbStamp(r.Completed_At) || r.Completed_At}` : ''}.` };
-  if (e && /^(marked done|already done|dropped|added|left open|undone|left out|in the handoff|taken off|kept)/.test(e.result || '')) return { open: false, text: `${nwbCap(e.result)}.` };
+  if (e && /^(marked done|already done|dropped|added|left open|undone|left out|in the handoff|taken off|kept|closed|stays open|open again|saved|it (?:has|was|could)|nothing to change)/.test(e.result || '')) return { open: false, text: `${nwbCap(e.result)}.` };
   if (e && /^moved/.test(e.result || '')) return { open: true, text: `${nwbCap(e.result)}.` };
   return { open: true, text: r ? `Still open${r.Deadline ? `, due ${nwbStamp(r.Deadline) || r.Deadline}` : ''}.` : '' };
 }
@@ -20736,7 +20769,7 @@ function NwBriefItem({ x, L, day, onAnswer, last, state }) {
   const [timeOpen, setTimeOpen] = React.useState(false);
   const [when, setWhen] = React.useState('');
   const [busy, wrap] = window.useBusy();
-  const [talk, talkBtn, setTalk] = useBriefTalk(x), [write, setWrite] = React.useState(0), st = nwbSteps(x, L), open = !state || state.open;
+  const [talk, talkBtn, setTalk] = useBriefTalk(x), [write, setWrite] = React.useState(0), [more, setMore] = React.useState(false), st = nwbSteps(x, L), open = !state || state.open;
   const r = nwbRow(x, L), says = [nwbName(x, L), st.step, st.first].join(' \n '), phone = open && /\b(?:call|phone|ring)\b/i.test(says) ? nwbPhone(r) : '', site = open ? (/https?:\/\/[^\s)>\]]+/.exec(says) || [])[0] : '';
   const row = String(x.id || '').indexOf('row:') === 0 && open, tap = (a, v) => wrap(() => onAnswer(x, a, v))();
   const openTime = () => { const d = new Date(Date.now() + 86400000); d.setMinutes(0, 0, 0); setWhen(window.nwEntryDateTime(d)); setTimeOpen(true); };
@@ -20747,6 +20780,7 @@ function NwBriefItem({ x, L, day, onAnswer, last, state }) {
       {st.step && <div data-nw-brief-step style={{ fontSize: 15, lineHeight: 1.45, overflowWrap: 'anywhere' }}><NwbLinks text={st.step} /></div>}
       {st.first && <div style={{ fontSize: 14, lineHeight: 1.45, color: '#d1d5db', overflowWrap: 'anywhere' }}>First: <NwbLinks text={st.first} /></div>}
       {x.up && <div data-nw-brief-up style={{ fontSize: 14, lineHeight: 1.45, color: '#d1d5db', overflowWrap: 'anywhere' }}>Latest: {x.up}</div>}
+      {more && <div data-nw-brief-more style={{ fontSize: 14, lineHeight: 1.45, color: '#d1d5db', overflowWrap: 'anywhere' }}>{x.more}</div>}
       {x.tip && <div style={{ fontSize: 14, lineHeight: 1.45, color: '#d1d5db' }}>My guess: {x.tip}</div>}
       {x.helped && <div data-nw-brief-helped style={{ fontSize: 14, lineHeight: 1.45, color: '#d1d5db', overflowWrap: 'anywhere' }}>What helped before: {x.helped}</div>}
       {x.see && !nwbRow(x, L) ? <div style={nwbSmall}>The link or number is in the Ledger, row {x.row}.</div> : null}
@@ -20761,6 +20795,7 @@ function NwBriefItem({ x, L, day, onAnswer, last, state }) {
         {row && !timeOpen && <button style={nwbBtn} disabled={busy} onClick={openTime}>New time</button>}
         {row && (x.old || state || timeOpen) && <button style={nwbBtn} disabled={busy} onClick={() => tap('drop')}>Drop it</button>}
         {open && (x.taps || []).map(t => <button key={t} style={nwbBtn} disabled={busy} onClick={() => tap(t)}>{NWB_TAPS[t] || nwbCap(t)}</button>)}
+        {x.more && !more && <button data-nw-brief-which style={nwbBtn} onClick={() => setMore(true)}>Which one?</button>}
         {state && state.waits && <button style={nwbBtn} disabled={busy} onClick={wrap(() => nwbTakeBack(state.waits.id))}>Undo</button>}
         {x.url && <a href={x.url} target="_blank" rel="noreferrer" style={{ ...nwbBtn, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', boxSizing: 'border-box' }}>{x.k === 'Ready to send' ? 'Open drafts' : 'Open'}</a>}
         {talkBtn}
@@ -20832,7 +20867,7 @@ function NwBrief({ active }) {
           )}
           {marked.length > 0 && (
             <div data-nw-brief-marked style={{ padding: '10px 0', borderTop: '1px solid #2a2e3d' }}>
-              <button aria-expanded={marks} onClick={() => setMarks(v => !v)} style={{ ...nwbBtn, width: '100%', textAlign: 'left' }}>Marked done since yesterday: {marked.length} {marks ? '▾' : '▸'}</button>
+              <button aria-expanded={marks} onClick={() => setMarks(v => !v)} style={{ ...nwbBtn, width: '100%', textAlign: 'left' }}>{marked.some(x => x.closed) ? 'Marked done or closed since yesterday' : 'Marked done since yesterday'}: {marked.length} {marks ? '▾' : '▸'}</button>
               {marks && marked.map(x => <NwBriefMark key={x.id} x={x} L={L} day={b.day} onAnswer={answer} />)}
             </div>
           )}
@@ -20898,7 +20933,7 @@ function NwBriefMark({ x, L, day, onAnswer, undone }) {
       <div style={{ display: 'flex', gap: 10, alignItems: 'flex-start' }}>
         <div style={{ flex: 1, minWidth: 0 }}>
           <div style={{ fontSize: 15, lineHeight: 1.4, overflowWrap: 'anywhere' }}>{name}{x.s ? `: ${x.s}` : x.n > 1 ? ` (${x.n} steps)` : ''}</div>
-          <div style={{ ...nwbSmall, overflowWrap: 'anywhere' }}>{nwbStamp(x.at)}{x.never ? " · wasn't a task" : ''}{x.q ? ` · “${x.q}”` : ''}</div>
+          <div style={{ ...nwbSmall, overflowWrap: 'anywhere' }}>{nwbStamp(x.at)}{x.never ? " · wasn't a task" : ''}{x.q ? (x.closed ? ` · ${x.q}` : ` · “${x.q}”`) : ''}</div>
         </div>
         {off ? <span style={nwbSmall}>{undone.applied ? nwbCap(undone.result) : 'Undo waits'}</span> : <button style={{ ...nwbBtn, minHeight: 36, padding: '4px 12px' }} disabled={busy} onClick={wrap(() => onAnswer(x, 'undo'))}>Undo</button>}
       </div>

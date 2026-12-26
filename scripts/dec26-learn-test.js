@@ -50,7 +50,7 @@ const cell = (env, key) => (env.gs[env.logId()].tabs.State.find(r => r[0] === ke
 const seed = (env, key, v) => env.gs[env.logId()].tabs.State.push([key, '', '2026-11-20T00:00:00Z', 1, JSON.stringify(v)]);
 const num = (user, re) => { const l = user.split('\n').find(x => /^\[\d+\]/.test(x) && re.test(x)); return l ? Number(/^\[(\d+)\]/.exec(l)[1]) : 0; };
 const type = (env, line) => env.bd.children.splice(1, 0, { text: line + ' ' + AT, heading: 'NORMAL', attrs: {}, doc: env.bd });
-const seedObs = (env) => { const t = env.gs[env.logId()].tabs.State, r = t.find(x => x[0] === 'learn'), k = JSON.parse(r[4]); k.obs.push({ k: 'corrected', at: '2026-11-28', x: 'He put "ignore" on a joy' }); r[4] = JSON.stringify(k); };
+const seedObs = (env, same) => { const t = env.gs[env.logId()].tabs.State, r = t.find(x => x[0] === 'learn'), k = JSON.parse(r[4]); k.obs.push({ k: 'corrected', at: '2026-11-28', x: 'He put "ignore" on a joy', a: 'act' + (same ? 0 : k.obs.length) }); r[4] = JSON.stringify(k); };
 const LONG = 'Hi Pat, I hope you are well and that the week was kind to you. I am so sorry for the late answer, there was a lot going on here with the boat and the shed. I would love to come to the lantern walk on Friday, if there is still room, and I can bring the soup.';
 const SHORT = 'Hi Pat, I would love to come to the lantern walk on Friday. I can bring the soup.';
 const LONG2 = 'Hello Jo, thank you so much for your kind note, and please excuse that I answer only now. Things have been a little full here. The kayak is free on Sunday, so please take it whenever you like, the key hangs by the door.', SHORT2 = 'Hello Jo, the kayak is free on Sunday. The key hangs by the door.';
@@ -91,7 +91,7 @@ test('a message Claude wrote for him in the app is laid next to what he sent; on
   const env = world(), E = (id, text, sent, more) => ({ id, at: '2026-11-29T19:00:00Z', day: '2026-11-29', item: 'row:x', who: 'claude', to: '', text: 'It is for Pat.', u: 1, msg: { to: 'Pat', subject: '', text, ...(sent ? { sent, via: 'WhatsApp', at: '2026-11-29T19:01:00Z' } : {}) }, ...more });
   env.fsPut('brief_talk_2026_11', { month: '2026_11', entries: [E('b1', 'Hi Pat, are you free on Friday for the lantern walk?', 'free friday? lantern walk!'), E('b2', 'The key hangs by the door.', 'The key hangs by the door.'), E('b3', 'Not sent yet', ''), E('b4', 'x y z', 'a b c', { deleted: true })] });
   go(env); const k = kept(env, 'learn'); assert.deepEqual(k.obs.map(o => o.x), ['A text message to a person that Claude wrote for him in the app, and what he sent. The draft: “Hi Pat, are you free on Friday for the lantern walk?” What he sent: “free friday? lantern walk!”']);
-  assert.deepEqual(k.sent, { sent: 2, same: 1 }); later(env); assert.deepEqual(kept(env, 'learn').sent, { sent: 2, same: 1 }, 'once');
+  assert.deepEqual(k.sent, { app: 2, appSame: 1 }, 'copied or opened: whether it went out is not known'); later(env); assert.deepEqual(kept(env, 'learn').sent, { app: 2, appSame: 1 }, 'once');
 });
 
 // ── The page is his ──
@@ -111,11 +111,15 @@ test('a line he deletes never comes back, also not in other words; a line he cha
   assert.match(env.learns[0], /Struck out by him: \["Tasks from adverts are not wanted\."\]/);
 });
 test('a line that is shown again counts up in place, one that no longer holds goes, and when both parts are gone nothing is written behind his back', () => {
-  const env = learned(); seedObs(env); seedObs(env); env.teach = () => [{ what: 'again', id: 'l1', by: [1, 2] }, { what: 'drop', id: 'l2', by: [2] }]; quiet(() => env.run('learnNow'));
+  const env = learned(); seedObs(env); seedObs(env); env.teach = () => [{ what: 'again', id: 'l1', by: [1, 2] }, { what: 'drop', id: 'l2', by: [1, 2] }]; quiet(() => env.run('learnNow'));
   assert.deepEqual(part(env, HEAD).slice(1), ['Messages to friends: one or two short sentences, no explanation. (seen 5 times, last Nov 29, 2026)']);
   const gone = learned(), a = page(gone).indexOf(HEAD), b = page(gone).indexOf('Rules for one AI only'); gone.rulesDoc.children.splice(a, b - a); const was = page(gone).join('\n'); later(gone); later(gone);
   assert.equal(page(gone).join('\n'), was); assert.equal(kept(gone, 'learn').lines.length, 2, 'they are not struck, only not written');
   quiet(() => gone.run('learnNow')); assert.equal(part(gone, HEAD).length, 3, 'by hand they are made again');
+});
+test('one thing he did, seen twice, is no habit: no new line, none changed and none dropped because of it', () => {
+  const env = learned(), was = part(env, HEAD).slice(1); seedObs(env, 1); seedObs(env, 1);
+  env.teach = () => [{ what: 'add', line: 'Never file a joy from a talk.', by: [1, 2] }, { what: 'change', id: 'l1', line: 'Messages to friends are long.', by: [1, 2] }, { what: 'drop', id: 'l2', by: [1, 2] }]; quiet(() => env.run('learnNow')); assert.deepEqual(part(env, HEAD).slice(1), was);
 });
 test('when the page cannot be opened nothing counts as deleted', () => {
   const env = learned(), id = env.props.RULES_DOC_ID, open = env.ctx.DocumentApp.openById; env.ctx.DocumentApp.openById = (x) => { if (x === id) throw new Error('not now'); return open(x); }; later(env);

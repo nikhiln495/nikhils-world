@@ -70,8 +70,8 @@ function nwyHeardKeep_() { if (NWC.nowHeard && NWC.nowHeard.length && nwcIsLive_
 
 // The notes since then: his own words, what he finished, and what mails, files and messages said. The first time there are no words kept yet, so what was filed from them stands in for them.
 var NWY_KINDS = /^(?:done|task_update|note|event|reminder|outcome|win)$/, NWY_ROWS = 700;
-function nwyNotes_(k, now) {
-  var from = k.to ? k.to - 2 * 86400000 : now.getTime() - NWY_FIRST_MS, out = [], seen = {}, read = {}, all = {}, put = function (at, src, kind, text) {
+function nwyNotes_(k, now, first, most) { // first: how far back the first time; most: characters (Close.gs asks for more)
+  var from = k.to ? k.to - 2 * 86400000 : now.getTime() - (first || NWY_FIRST_MS), out = [], seen = {}, read = {}, all = {}, put = function (at, src, kind, text) {
     var key = nwcNorm_(text).slice(0, 200); if (!key || seen[key] || !(at >= from) || at > now.getTime() + 60000) return; seen[key] = 1;
     var h = nwcHash_(src + '|' + key, 8); all[h] = 1; if (!read[h]) out.push({ at: at, src: src, kind: kind, text: text, h: h });
   };
@@ -97,7 +97,7 @@ function nwyNotes_(k, now) {
     put(ms, r.Source === 'email' ? 'his mail' : r.Source, (/your words/.test(r.Went_To) ? '' : 'not his words, ') + r.Kind.replace('_', ' '), '“' + nwcClip_(r.Quote, 260) + '”');
   });
   out.sort(function (a, b) { return a.at - b.at; });
-  var size = 0; out = out.reverse().filter(function (x) { size += x.text.length + 40; return size < 70000; }).reverse();
+  var size = 0; out = out.reverse().filter(function (x) { size += x.text.length + 40; return size < (most || 70000); }).reverse();
   out.forEach(function (x, i) { x.n = i + 1; }); k.next = Object.keys(all);
   return out;
 }
@@ -128,7 +128,8 @@ function nwyRun_(asked) {
   k.seen = k.next.filter(function (h) { return !off[h]; }); k.at = now.getTime(); if (!none && !left.length) k.to = now.getTime();
   if (left.length) k.at = now.getTime() - NWY_GAP_MS + 3000000; // the rest in the next run
   nwySave_(k);
-  if (!none) { var wait = {}; left.forEach(function (x) { if (x.kind === 'his words') wait[x.text] = 1; }); nwyHeardSave_(nwyHeardList_().filter(function (x) { return nwyLinesOf_(x).some(function (p) { return wait['“' + p + '”']; }); })); }
+  // The words stay for two days, because Close.gs looks at them too; what was read once is not read again (seen).
+  var kept = nwyHeardList_().filter(function (x) { return now.getTime() - x.a < 2 * 86400000; }); if (kept.length !== nwyHeardList_().length) nwyHeardSave_(kept);
   if (n) NWC.made++;
 }
 // Words that may be in no fact: nwiCantSay_ and nwiCare_ (Code.gs), the union, work names, and what people don't want passed on.
@@ -185,8 +186,13 @@ function nwyLines_() {
 function nwyBrief_(now) {
   var wd = nwiFmt_(now, 'EEE'); if (!/^(?:Sat|Sun)$/.test(wd) || nwcCfg_('CONSOLIDATE_FACTS') === 'false') return [];
   var k = nwyKeep_(), week = nwgNext_(nwcDay_(now), wd === 'Sun' ? -1 : 0), old = nwgNext_(week, -14), pick = k.ideas.filter(function (x) { return x.on === week; })[0];
-  if (!pick) { pick = k.ideas.filter(function (x) { return x.at <= old && (!x.on || x.on < nwgNext_(week, -120)); })[0]; if (!pick || !nwcIsLive_()) return []; pick.on = week; nwySave_(k); }
+  if (!pick) { pick = k.ideas.filter(function (x) { return x.at <= old && (!x.on || x.on < nwgNext_(week, -120)); })[0]; if (!pick || !nwcIsLive_()) return []; } // it is this weekend's only once it was in the app (nwyShown_)
   return [{ rank: 8.7, key: '0', line: { k: 'An idea of yours', id: 'idea:' + nwcHash_(pick.t, 8), t: '“' + nwcHandoffClean_(pick.t) + '” (' + nwcHandoffDate_(nwcBdWhen_(pick.at, '')) + ')' } }];
+}
+function nwyShown_(lines, now) {
+  var id = lines.map(function (x) { return String(x.id || ''); }).filter(function (x) { return x.indexOf('idea:') === 0; })[0]; if (!id) return;
+  var k = nwyKeep_(), week = nwgNext_(nwcDay_(now), nwiFmt_(now, 'EEE') === 'Sun' ? -1 : 0), x = k.ideas.filter(function (y) { return 'idea:' + nwcHash_(y.t, 8) === id; })[0];
+  if (x && x.on !== week) { x.on = week; nwySave_(k); }
 }
 // By hand, in the editor: brings the list up to date now and shows it.
 function factsNow() {
