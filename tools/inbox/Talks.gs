@@ -190,10 +190,12 @@ function nwkRead_(t, turns, how) {
 }
 // What he says in a talk and still stays in the private log sheet: words about sex, abuse or a disorder (anybody can read the app's data), and what he tells
 // about years ago, which would be filed as a moment of today. Correct_To files it anyway. Asked by nwcDecide_.
-var NWK_INTIMATE_RE = /\b(?:sex(?:ual\w*|y|ting)?|dating apps?|tinder|bumble|hinge|grindr|hook(?:ed|ing)?[- ]?ups?|naked|nudes?|porn\w*|kinks?|fetish\w*|abus(?:e|ed|er|ers|ive|ing)|assault\w*|raped?|(?:eating |bipolar |personality |dysmorphic )?disorders?|\w*dysmorphi\w*|anorexi\w*|bulimi\w*|addict(?:ed|ion|s)?|hiv|stds?|stis?)\b/i;
+var NWK_INTIMATE_RE = /\b(?:sex(?:ual\w*|y|ting)?|dating apps?|hook(?:ed|ing)?[- ]?ups?|naked|nudes?|porn\w*|kinks?|fetish\w*|abus(?:e|ed|er|ers|ive|ing)|assault\w*|raped?|(?:eating |bipolar |personality |dysmorphic )?disorders?|\w*dysmorphi\w*|anorexi\w*|bulimi\w*|addict(?:ed|ion|s)?|hiv|stds?|stis?)\b/i;
+var NWK_APPS_RE = /\b(?:Tinder|Bumble|Grindr|Hinge)\b/; // by their names: "the hinge of the door" is none of them
+function nwkIntimate_(t) { return NWK_INTIMATE_RE.test(t) || NWK_APPS_RE.test(t); }
 var NWK_LONG_AGO_RE = /\b(?:years ago|back (?:then|in (?:the )?(?:19|20)?\d\ds?)|when i was (?:a (?:kid|child|teen(?:ager)?|boy)|little|young(?:er)?|in (?:school|college|(?:high|middle) school|\d))|for (?:like |about )?(?:[\w'’-]+,? ){0,4}years)\b/i;
 function nwkKeep_(it) {
-  if (NWK_INTIMATE_RE.test(it.quote)) return 'intimate words from a talk: kept in this log only';
+  if (nwkIntimate_(it.quote)) return 'intimate words from a talk: kept in this log only';
   return /^(?:joy|win|challenge|worry|prediction|went_wrong|rep)$/.test(it.kind) && NWK_LONG_AGO_RE.test(it.quote) ? 'something from years ago, told in a talk: kept in this log only' : '';
 }
 // One waiting recording. { done } or { wait }.

@@ -54,7 +54,7 @@ function nwlSaw_(k, kind, key, text) {
   if (text && nwlFit_(text)) k.obs.push({ k: kind, at: nwcDay_(new Date()), x: nwcClip_(text, 1900) });
   return true;
 }
-function nwlFit_(t) { return !!t && !nwcPrivateLine_(t) && !nwiCantSay_(t) && !nwiCare_(t) && !nwcWorkText_(t) && !(typeof NWK_INTIMATE_RE !== 'undefined' && NWK_INTIMATE_RE.test(t)); }
+function nwlFit_(t) { return !!t && !nwcPrivateLine_(t) && !nwiCantSay_(t) && !nwiCare_(t) && !nwcWorkText_(t) && !(typeof nwkIntimate_ === 'function' && nwkIntimate_(t)); }
 
 // ── A draft, and what he sent ──
 var NWL_MAIL = 'https://gmail.googleapis.com/gmail/v1/users/me/', NWL_OFFICE = /^(?:info|support|help|hello|contact|care|service|customer|claims?|billing|office|admin|desk|team|sales|booking|reservations?|noreply|no-reply)\b|@(?:.*\.)?(?:support|help|mail|service)\b/i;

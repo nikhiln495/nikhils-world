@@ -133,7 +133,7 @@ function nwyRun_(asked) {
 }
 // Words that may be in no fact: nwiCantSay_ and nwiCare_ (Code.gs), the union, work names, and what people don't want passed on.
 var NWY_NOT_RE = /\b(?:teacher|student|mentee|mentor|participant)s?\b|\b(?:divorc\w*|affair|cheat(?:ed|ing)|miscarr\w*|pregnan\w*|infertil\w*|bankrupt\w*|in debt|abus\w*|assault\w*)\b/i;
-function nwyOk_(t) { return !!t && !nwcPrivateLine_(t) && !nwiCantSay_(t) && !nwiCare_(t) && !nwcUnionHit_(t) && !NWY_NOT_RE.test(t) && !(typeof NWK_INTIMATE_RE !== 'undefined' && NWK_INTIMATE_RE.test(t)); }
+function nwyOk_(t) { return !!t && !nwcPrivateLine_(t) && !nwiCantSay_(t) && !nwiCare_(t) && !nwcUnionHit_(t) && !NWY_NOT_RE.test(t) && !(typeof nwkIntimate_ === 'function' && nwkIntimate_(t)); }
 function nwyApply_(k, ans, notes, now) {
   var by = {}, today = nwcDay_(now), done = 0; k.list.forEach(function (f) { by[f.i] = f; });
   var list = nwaArr_(ans.changes).slice(0, 40).map(function (c) {

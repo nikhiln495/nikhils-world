@@ -86,7 +86,7 @@ function nwtTurns_(text) {
   return out;
 }
 // Most of it in another script than Latin.
-function nwtOther_(text) { var all = (text.match(/\p{L}/gu) || []).length, latin = (text.match(/\p{Script=Latin}/gu) || []).length; return all > 40 && latin < all * 0.65; }
+function nwtOther_(text) { var all = (text.match(/\p{L}/gu) || []).length, latin = (text.match(/\p{Script=Latin}/gu) || []).length; return all > 20 && latin < all * 0.65; }
 // The recorder's voices in this project's labels: S2 is Speaker 2, a voice it knows by name keeps the name, his own is Nikhil, and one voice alone is Speaker 1.
 function nwtNames_(turns) {
   var map = {}, used = {}, order = turns.map(function (t) { return t.l; }).filter(function (l, i, a) { return a.indexOf(l) === i; });
@@ -116,6 +116,7 @@ function nwtWrite_(f, folders, docRef, prop, state) {
 }
 // The parts the recorder wrote down itself need no cloud job, so two jobs under way never hold them up: they go first, and the rest is left for the worker.
 function nwtFirst_(fresh, folders) {
+  NWT = { by: '', recs: {} };
   if (!fresh.some(function (f) { return f.keepInPlace; }) || nwtBy_() !== 'elevenlabs') return fresh;
   return fresh.filter(function (f) {
     if (NWI_DEADLINE && Date.now() > NWI_DEADLINE) return true;
