@@ -130,6 +130,8 @@ The app opens and saves without internet (`sw.js`, registered at the end of `ind
    lines on how he likes messages and answers (`brief:today` `how`), which `pHow()` adds to every Claude call of the app.
    Since Dec 26, 2026 its `Recorder.gs` reads every recording that nothing has read 12 hours after it ended, and takes the recorder's own transcript (ElevenLabs) unless the switch in the app says Gemini
    (`settings:recordings`); the cloud worker is the fallback. Words of somebody else that he pasted under "her post:" are not his (`nwcNotPasted_`). A day without a year is the one that comes, or one of the last 90 days.
+   Since Dec 26, 2026 its `Close.gs` closes worries, predictions, challenges, what went wrong and items for the session when what he said or did shows it (`settled` in `docs/DATA-FORMAT.md`): with the proof, undone in one tap,
+   never because time went by. A worry and a prediction close separately. The words of an old worry never stand on the first screen. Its questions (`asks` in `brief:today`) come one at a time, five a day, and the rest wait behind "Catch up".
    Since Dec 26, 2026 the part of its messages to the model that is the same for a run (rules and lists) is sent once (`nwcSameStart_`, `nwcKept_`): put what is the same for every text before `NWC_SPLIT`, what belongs to one text after it.
    **A new key or field the app saves goes into `NWA_FIELDS`** in `tools/inbox/Consolidate.gs`, with what the consolidator does with it (read as his
    words, context, read elsewhere, or skipped and why). `scripts/dec24-coverage-test.js` runs last in the harness, sees what every page test saved,

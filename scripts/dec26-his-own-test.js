@@ -65,5 +65,15 @@ test('"all of it is done" names nothing that was finished, also when the reader 
   assert.ok(!env.ledgerObjs().some(r => /Complete action/.test(r.Parent_Task))); assert.match(log(env, /all of it/).Went_To, /kept in this log only.*do not say what was finished/);
 });
 
+test('in a chat with an assistant: a prompt he wants, a look he wants taken and "finish the form for me" are no tasks and nothing he finished; praise for an answer is no win of his', () => {
+  const env = world(), chat = (lines) => [{ h: TODAY }, 'Sunday, Nov 29, 2026, Personal Support chat: the lamp and the shed (verbatim)'].concat(lines.map((l, i) => '9:' + (10 + i) + ' AM Nikhil: ' + l));
+  const none = [['draft a prompt for gemini that compares the lamp drawings', 'task'], ['how can we get this going, and make me a prompt for codex about the shed plan?', 'task'], ["codex changed some lines in the shed plan. take another look at them and tell me what you think.", 'task'], ['right. please finish the shed form for me', 'done'], ['your letter to the lamp shop is perfect, thank you. add it to the shed folder', 'win']];
+  const his = [['ask Gemini to compare the two lamps', 'task'], ['done, I sent the shed form for you to see', 'done'], ["I finished the shed door, it's perfect", 'win'], ['this lamp works because I soldered the wire myself', 'win']];
+  env.setBd(chat(none.concat(his).map(x => x[0]))); tell(env, none.concat(his).map(([quote, kind]) => kind === 'win' ? item({ kind, quote, what: quote }) : kind === 'done' ? item({ kind, quote, title: 'Send the shed form', summary: 'Send the shed form' }) : require('./consolidate-test').taskItem({ quote, title: quote.slice(0, 40), domain: 'Home', steps: [{ action: quote.slice(0, 60) }], ai: /Gemini/.test(quote) ? 'Gemini' : null }))); env.go(); env.go();
+  none.forEach(([q, kind]) => assert.match(log(env, new RegExp(q.slice(0, 24).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), kind).Went_To, kind === 'win' ? /^about an answer he got/ : /^asked in that chat/, q));
+  his.forEach(([q, kind]) => assert.doesNotMatch(log(env, new RegExp(q.slice(0, 24).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), kind).Went_To, /^about an answer he got|^asked in that chat/, q));
+  assert.deepEqual(joys(env).map(e => e.what).sort(), ["I finished the shed door, it's perfect", 'this lamp works because I soldered the wire myself'].sort());
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exit(failed ? 1 : 0);

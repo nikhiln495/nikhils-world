@@ -36,7 +36,7 @@
 var NWC_DEFAULTS = {
   CONSOLIDATE_ENABLED: 'true', CONSOLIDATE_CALENDAR: 'false', CONSOLIDATE_SUGGESTIONS: 'false', CONSOLIDATE_DRAFTS: 'false', CONSOLIDATE_DRY_RUN: 'true', CONSOLIDATE_FROM: '2026-11-16', CONSOLIDATE_DAILY_MAX: '300',
   CONSOLIDATE_BUDGET_MINUTES: '45', CONSOLIDATE_WORK_DOMAINS: 'alaska.edu', CONSOLIDATE_SCREENS: 'false', CONSOLIDATE_SCREENS_DAILY: '20', CONSOLIDATE_KEEP_LISTS: 'true',
-  CONSOLIDATE_CALENDAR_ALL: 'true', CALENDAR_MODEL: 'gemini-3.8-flash', CONSOLIDATE_FACTS: 'true', CONSOLIDATE_LEARN: 'true', RECORDINGS_ALL: 'true' // Calendar.gs, Now.gs, Learn.gs, Recorder.gs (Dec 26, 2026)
+  CONSOLIDATE_CALENDAR_ALL: 'true', CALENDAR_MODEL: 'gemini-3.8-flash', CONSOLIDATE_FACTS: 'true', CONSOLIDATE_LEARN: 'true', RECORDINGS_ALL: 'true', CONSOLIDATE_CLOSE: 'true' // Calendar.gs, Now.gs, Learn.gs, Recorder.gs, Close.gs (Dec 26, 2026)
 };
 // Verify the original Ledger without including its link in public code.
 var NWC_LEDGER_HASH = 'e6ec0176113b37ff9409ec10cdc79f9a1e5ba88ea6bc09411bf1eda8db14ddcf';
@@ -4248,9 +4248,9 @@ function nwcSettleOne_(v, it, id, mode) {
 // Dec 22, 2026: his words to an AI in a conversation with it. True when every sentence asks it something or tells it what to do ("why is
 // it blocked?", "find out if we can…", "draft it for me"). "Put it in the Ledger", "remind me" and a request for another AI are not:
 // those are his own item or a step for that AI. A sentence about himself ("I still didn't send it") keeps the item.
-var NWC_CHAT_LEAD = /^(?:(?:thanks|thank you|ty|thx|kk|cool|great|perfect|sure|nope|yep|yup|lol|haha|so|ok|okay|and|also|but|now|then|yes|yeah|no|hey|hi|please|pls|well|hmm|actually|maybe|claude|tomo|gemini|chatgpt|gpt|duet)\b[\s,:;.!?-]*)+/i;
+var NWC_CHAT_LEAD = /^(?:(?:thanks|thank you|ty|thx|kk|cool|great|perfect|sure|nope|yep|yup|lol|haha|so|ok|okay|and|also|but|now|then|yes|yeah|no|hey|hi|please|pls|well|hmm|actually|maybe|exactly|right|agreed|totally|btw|claude|tomo|gemini|chatgpt|gpt|duet)\b[\s,:;.!?-]*)+/i;
 var NWC_CHAT_QUESTION = /^(?:can|could|would|will|do|does|did|is|are|am|was|were|should|shall|may|might|have|has|had|what|whats|what['’]s|why|how|hows|how['’]s|when|where|who|whos|who['’]s|which|whose)\b/i;
-var NWC_CHAT_ORDER = /^(?:you|(?:i |we )?(?:just )?(?:need|want) (?:you|u) to|(?:just )?(?:gimme|give me)|decide (?:what|whether|which|if|how|for me)|find|look|check|read|see|tell|show|give|make|draft|write|build|create|add|update|fix|explain|help|figure|search|compare|list|summari[sz]e|research|use|try|let['’]?s|let me know|lmk|review|rewrite|edit|change|redo|continue|go ahead|keep going|think|recommend|suggest|pull up|dig|walk me|do (?:it|that|this)|factor|remember|run)\b|\b(?:lmk|let me know)\b/i;
+var NWC_CHAT_ORDER = /^(?:you|(?:i |we )?(?:just )?(?:need|want) (?:you|u) to|(?:just )?(?:gimme|give me)|decide (?:what|whether|which|if|how|for me)|find|look|take (?:a|another) (?:look|peek|pass|stab)|check|read|see|tell|show|give|make|draft|write|build|create|add|update|fix|explain|help|figure|search|compare|list|summari[sz]e|research|use|try|let['’]?s|let me know|lmk|review|rewrite|edit|change|redo|continue|go ahead|keep going|think|recommend|suggest|pull up|dig|walk me|do (?:it|that|this)|factor|remember|run)\b|\b(?:lmk|let me know)\b/i;
 // Dec 25, 2026: also "open each file in turn", "cut it in two if you like", "save this conversation": what the assistant is told to do with what is in front
 // of it. A sentence about himself ("I need to send it") stays his.
 var NWC_CHAT_TOLD = /^[a-z]+ (?:it|them)\b|^[a-z]+ (?:this|that|these|those)(?=\s*(?:[.,!:;]|$)|\s+(?:up|down|out|again|too|also|please|pls|for|in|into|with|and|as|to me)\b)|\b(?:if|as|when|where|whatever|unless) (?:you|u)\b|\b(?:our|this|the|that|whole|entire) (?:chat|conversation|thread)\b|^open (?:each|every|all|the|those|these)\b[^.]*\b(?:docs?|files?|sheets?|links?|folders?|dumps?|pages?|pdfs?|tabs?)\b/i;
@@ -4260,15 +4260,28 @@ var NWC_CHAT_TOGETHER = /^we (?:should|could|can|need to|have to|gotta)(?: (?:al
 var NWC_CHAT_TIME = /\b(?:tonight|tomorrow|today|this (?:morning|afternoon|evening|week|weekend)|(?:mon|tues|wednes|thurs|fri|satur|sun)day|(?:at|by|before|after) \d)\b/i;
 var NWC_CHAT_HOW = /^(?:rely|include|incorporate|assume|prefer|refer|base|consider|double[- ]?check|cross[- ]?check)\b/i;
 var NWC_CHAT_HIMSELF = /\b(?:i|we)(?:['’](?:ll|m|ve|d|re))?\b/i;
+// Dec 26, 2026: a prompt is what he wants from the assistant he talks to, whoever it is for ("make me a prompt for codex"); and what another assistant did ("codex changed three files") is
+// nothing for him to do. Asking another assistant himself ("ask Gemini to …") is still his step.
+var NWC_CHAT_PROMPT = /\b(?:write|make|draft|create|give|gimme|build|prep(?:are)?|update|rewrite)\b[^.?!]{0,60}\bprompts?\b/i;
+var NWC_CHAT_AI_DID = /^(?:(?:so|and|also|but|ok(?:ay)?|hey|hi|btw|well|then|now)\b[\s,]*)*(?:claude|gemini|chatgpt|gpt|tomo|duet|codex|copilot)\s+(?:(?:has|had|just|already|also|then|even|again)\s+)*(?:made|did|said|says|wrote|gave|told|suggest\w*|found|built|changed|fixed|added|thinks?|keeps?|kept|is|was|has|can['’]?t|couldn['’]?t|didn['’]?t|won['’]?t)\b/i;
 function nwcAskedThere_(quote) {
-  var parts = String(quote || '').replace(/([.!?…])(?=\s|$)/g, '$1\n').split(/\n+/).map(function (x) { return x.trim(); }).filter(Boolean);
+  var parts = String(quote || '').replace(/^\s*\(reply to "[^"]*"\)\s*/i, '').replace(/([.!?…])(?=\s|$)/g, '$1\n').split(/\n+/).map(function (x) { return x.trim(); }).filter(Boolean);
   return parts.length > 0 && parts.every(function (part) {
     var s = part.replace(NWC_CHAT_LEAD, '').trim();
-    if (!s) return true;
+    if (!s || NWC_CHAT_PROMPT.test(s) || NWC_CHAT_AI_DID.test(part)) return true;
     if (/\b(?:put|add|log|note|record|save|file)\b[^.?!]{0,80}\b(?:ledger|lists?|spark|tasks?|to-?do|calendar|brain dump|nikhil['’]s world)\b|\bremind me\b(?! (?:again )?(?:what|which|who|how|why|when|where)\b)|\b(?:claude|gemini|chatgpt|tomo|duet|codex|copilot)\b(?!['’]?s?\s+(?:summar|transcript|answer|repl(?:y|ies)|version|output|notes?\b|recaps?\b|chats?\b|drafts?\b))/i.test(s)) return false;
     if (/^remind me (?:again )?(?:what|which|who|how|why|when|where)\b/i.test(s) || /\b(?:please|pls|plz|thank you|for me)\b/i.test(s) && !/\b(?:i|we)(?:['’](?:ll|m|ve|d))? /i.test(s.replace(/\bfor me\b.*$/i, ''))) return true;
     return nwcIsAsking_(s) || NWC_CHAT_ORDER.test(s) || NWC_CHAT_HOW.test(s) || NWC_CHAT_TOGETHER.test(s) && !NWC_CHAT_TIME.test(s) || NWC_CHAT_TOLD.test(s) && !NWC_CHAT_HIMSELF.test(s) || parts.length > 1 && /^\W*(?:it['’]?s |that['’]?s )?(?:pretty |very |really |super |kinda )?(?:important|urgent|curious|weird|confusing|no rush|asap)\W*$/i.test(s);
   });
+}
+// What he says about an answer he got ("your letter is perfect, thank you. add it to the folder") is no win of his. With anything he did himself in it, it stays one.
+var NWC_CHAT_GOOD = '(?:spot on|great|perfect|amazing|awesome|brilliant|excellent|helpful|lovely|nice|good|genius|exactly right|right|better|best|smart|incredible|fantastic|wonderful)';
+var NWC_CHAT_PRAISE = new RegExp("^(?:(?:your|ur)\\b[^.!?]*\\b" + NWC_CHAT_GOOD + "\\b|(?:you['’]re|you are|u r) (?:(?:so|really|very|just|absolutely|the) )*" + NWC_CHAT_GOOD + "\\b|you (?:nailed|crushed|rock)\\b)", 'i');
+var NWC_CHAT_PRAISE_TOO = new RegExp("^(?:that|this|it)(?:['’]s| is| was| looks| sounds)? (?:(?:so|really|very|just|absolutely|pretty) )*" + NWC_CHAT_GOOD + "\\W*$", 'i'); // only next to one of the others: alone it can be about his day
+function nwcPraise_(quote) {
+  var parts = String(quote || '').replace(/^\s*\(reply to "[^"]*"\)\s*/i, '').replace(/([.!?…])(?=\s|$)/g, '$1\n').split(/\n+/).map(function (x) { return x.replace(NWC_CHAT_LEAD, '').trim(); }).filter(Boolean);
+  var praise = function (s) { return NWC_CHAT_PRAISE.test(s) && !/\b(?:i|we|my|me|mine|our)\b/i.test(s.replace(/\bthank you\b|\bi (?:really )?love (?:it|this|that)\b/ig, '')); };
+  return parts.some(praise) && parts.every(function (s) { return praise(s) || NWC_CHAT_PRAISE_TOO.test(s) || nwcAskedThere_(s); });
 }
 function nwcIsAsking_(s) { return NWC_CHAT_QUESTION.test(s) || /\?\s*$/.test(s); }
 // Dec 25, 2026: an answer to a line he quoted ("what is that note?") is a question to the assistant when all of it asks. What it says or orders can be
@@ -4519,6 +4532,13 @@ function nwcHandleUnit_(u) {
     if (v.chatTurn && /^(task|event|reminder|follow_up)$/.test(it.kind) && !(dated && /^(?:reminder|follow_up)$/.test(it.kind) && /\bremind(?:er)?\b/i.test(it.quote)) && (it.replyTo ? nwcOnlyAsks_(it.replyWords || it.quote) || /\b(?:can|could|will|would) (?:you|u)\b|\bfor me\b/i.test(it.replyWords || it.quote) && nwcAskedThere_(it.replyWords || it.quote) : nwcAskedThere_(it.quote) || nwcAskedAbout_(u.text, it.quote))) {
       var cid = nwcItemId_(v, it);
       if (!NWC.ids[cid]) nwcLogRow_(v, it, { status: 'ignored', went: 'asked in that chat', note: 'a question or request to the assistant, handled there' + (it.kind === 'task' ? '; Correct_To "task" files it' : ''), id: cid, plan: { it: it, u: nwcUnitPlan_(v), where: null } });
+      return;
+    }
+    // Dec 26, 2026: "please finish it for me" is no thing he finished, and praise for an answer is no win of his.
+    var words = it.replyWords || it.quote, told = !v.chatTurn ? '' : it.kind === 'done' && /\b(?:please|pls|plz|for me|(?:can|could|will|would) (?:you|u))\b/i.test(words) && !/\b(?:done|did|finished|sent|paid|bought|called|booked|cancell?ed)\b/i.test(words) && nwcAskedThere_(words) ? 'asked in that chat' : /^(?:win|joy)$/.test(it.kind) && nwcPraise_(words) ? 'about an answer he got, not a win of his' : '';
+    if (told) {
+      var pid = nwcItemId_(v, it);
+      if (!NWC.ids[pid]) nwcLogRow_(v, it, { status: 'ignored', went: told, note: 'Correct_To "' + it.kind + '" files it', id: pid, plan: { it: it, u: nwcUnitPlan_(v), where: null } });
       return;
     }
     // Dec 22, 2026: the check the replay makes (nwcAddressedToHim_) also holds for a typed Brain Dump line read now: about 240 older
@@ -5935,7 +5955,7 @@ var NWA_FIELDS = {
     ['use', '', 'month'],
     ['use', 'entries[]', 'change.checks[].id change.checks[].u change.checks[].deleted change.quiet'],
     ['use', 'entries[]', 'id time source by device u deleted deletedAt restoredAt seeded bd edits[] suggested confirmedMine addedAt pred'],
-    ['else', 'entries[]', 'voice consolidator consolidatorCorrection link', NWA_BY_SCRIPT],
+    ['else', 'entries[]', 'voice consolidator consolidatorCorrection link settled', NWA_BY_SCRIPT],
   ],
   'practice:wrong:<month>': [
     ['his', 'entries[]', 'what did part myTry myNote thread[].text'],
@@ -5943,7 +5963,7 @@ var NWA_FIELDS = {
     ['read', 'entries[]', 'who[] at happenedAt thread[].kind thread[].at'],
     ['use', '', 'month'],
     ['use', 'entries[]', 'id time thread[].mode source by device u deleted deletedAt restoredAt bd edits[] suggested confirmedMine thread[].id addedAt'],
-    ['else', 'entries[]', 'voice consolidator consolidatorCorrection link', NWA_BY_SCRIPT],
+    ['else', 'entries[]', 'voice consolidator consolidatorCorrection link settled', NWA_BY_SCRIPT],
   ],
   'practice:three:<month>': [
     ['his', 'entries[]', 'text myNote'],
@@ -5970,7 +5990,7 @@ var NWA_FIELDS = {
     ['his', 'items[]', 'item'],
     ['read', 'items[]', 'since status coveredOn'],
     ['use', 'items[]', 'by added'],
-    ['else', 'items[]', 'note updates[]', 'written by the Deep Pass out of the Brain Dump and the sessions'],
+    ['else', 'items[]', 'note updates[] settled', 'written by the Deep Pass out of the Brain Dump and the sessions'],
     ['skip', '', 'updated', NWA_ID],
   ],
   'practice:outside-map': [
@@ -6012,6 +6032,7 @@ var NWA_FIELDS = {
     ['use', 'entries[]', 'docPara docBody', 'the line it is in the Brain Dump, so an edit in the app can change that line'],
     ['use', 'entries[]', 'docKeep', 'its words are inside a longer text in the Doc, so an edit in the app leaves the Doc as it is'],
     ['use', 'entries[]', 'sentAt sentParas[] sentDoc edits[] docEdit delivery', 'a note he changed after it went to the Doc is read here, with the time of the change (Edits.gs)'],
+    ['else', 'entries[]', 'settled[]', NWA_BY_SCRIPT],
     ['skip', '', 'month entries[].claimedAt entries[].pasteLink entries[].madeOn entries[].sentBy entries[].taskSplit entries[].suggested entries[].attribution entries[].send entries[].sentPaste[] entries[].pasteDoc entries[].claimedBy entries[].docGone entries[].undone entries[].split entries[].was entries[].doneMark', 'how a line got to the Brain Dump: receipts, copies of the same text and the ids of the Docs'],
   ],
   'feedback:app': [
@@ -6077,7 +6098,7 @@ var NWA_FIELDS = {
   'med-log-daily': [['skip', '<day>', '', 'one tick for each tablet and day, which the app counts itself: a finished row for each would bury the rest']],
   'apple-health-import': [['skip', '', '', 'numbers from Apple Health']],
   'nw:return': [['skip', '', 'on at card', 'a copy of the step he was in; the step itself is read where it is']],
-  'brief:today': [['skip', '', 'day tz at u device lines[] marked[] maybe[] first[] how[]', 'made by this script out of the Ledger on every run']],
+  'brief:today': [['skip', '', 'day tz at u device lines[] marked[] maybe[] first[] how[] asks[]', 'made by this script out of the Ledger on every run']],
   'brief:answers': [['else', 'entries[]', 'item answer value', 'his taps in the brief: carried out at the start of the same run (nwcAnswers_)'], ['use', 'entries[]', 'id at u device deleted applied result']],
   'brief:talk:<month>': [
     ['his', 'entries[]', 'text', 'his comments on a line of the brief; an answer of Claude (who: claude) is read next to them as context'],
@@ -7358,6 +7379,7 @@ function nwcAnswer_(item, answer, value, e) {
   if (item.indexOf('gone:') === 0) return typeof nweAnswer_ === 'function' ? nweAnswer_(item, answer) : ''; // Edits.gs
   if (item.indexOf('talk:') === 0) return typeof nwkAnswer_ === 'function' ? nwkAnswer_(item, answer) : ''; // Talks.gs
   if (item.indexOf('rec:') === 0) return typeof nwtAnswer_ === 'function' ? nwtAnswer_(item, answer) : ''; // Recorder.gs
+  if (/^(?:close|settled|went|mine):/.test(item)) return typeof nwzAnswer_ === 'function' ? nwzAnswer_(item, answer) : ''; // Close.gs
   var ask = nwcAsks_().filter(function (a) { return a.i === item; })[0], mark = nwcMarks_().filter(function (m) { return m.i === item; })[0];
   var r = NWC.logRows.filter(function (x) { return x.Item_Id === item && x.Status !== 'stale'; })[0];
   if (!r) return 'not found in the log';
@@ -7584,7 +7606,7 @@ function nwcBrief_(L, now) {
   if (typeof nwyBrief_ === 'function') nwyBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Now.gs: an old idea of his at the weekend
   var marked = nwcBriefMarked_(now), tail = [];
   if (maybe.length) tail.push({ k: 'Probably done?', id: 'maybe', t: maybe.map(function (a) { return a.w ? 'a work task' : nwcClip_(nwcHandoffClean_(a.t), 60); }).slice(-5).join('; '), n: maybe.length });
-  if (marked.length) tail.push({ k: 'Marked done since yesterday', id: 'marked', t: String(marked.length), n: marked.length });
+  if (marked.length) tail.push({ k: marked.some(function (m) { return m.closed; }) ? 'Marked done or closed since yesterday' : 'Marked done since yesterday', id: 'marked', t: String(marked.length), n: marked.length });
   list.sort(function (a, b) { return a.rank - b.rank || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0); });
   var lines = list.slice(0, NWC_BRIEF_MAX - tail.length).map(function (x) { return x.line; });
   nwcBriefAge_(L, lines, today);
@@ -7606,14 +7628,14 @@ function nwcBriefAge_(L, lines, today) {
   var rows = JSON.stringify(lines.filter(function (x) { return x.id.indexOf('row:') === 0; }).map(function (x) { return x.id.slice(4); }));
   if (rows !== nwiProp_('NWC_BRIEF_ROWS')) nwiSet_('NWC_BRIEF_ROWS', rows);
 }
-function nwcBriefMarked_(now, only) { // the done marks this script made since the start of yesterday (only: on that day), the newest first
-  var from = nwcDay_(new Date(now.getTime() - 86400000));
+function nwcBriefMarked_(now, only) { // the done marks this script made since the start of yesterday (only: on that day), the newest first; after them what closed by itself (Close.gs)
+  var from = nwcDay_(new Date(now.getTime() - 86400000)), closed = typeof nwzMarked_ === 'function' ? nwzMarked_(from, only) : [];
   return nwcMarks_().filter(function (m) { var on = nwcDay_(new Date(m.m)); return !m.x && (only ? on === only : on >= from); }).sort(function (a, b) { return b.m - a.m; }).map(function (m) {
     var o = { id: m.i, t: m.w ? 'a work task' : nwcHandoffClean_(m.t), at: m.at, n: m.n };
     if (m.w) { o.work = 1; o.tag = m.k[0] || ''; } else { if (m.s) o.s = nwcHandoffClean_(m.s); o.q = nwcHandoffClean_(m.q); }
     if (m.a) o.never = 1;
     return o;
-  });
+  }).concat(closed);
 }
 function nwcBriefRules_(now) { // rules added since yesterday, from the log
   var from = nwcDay_(new Date(now.getTime() - 86400000));
@@ -7671,12 +7693,16 @@ function nwcBriefSend_(b, now) {
   var lines = b.lines.map(function (x) { var y = {}; Object.keys(x).forEach(function (k) { if (k !== 'doc') y[k] = x[k]; }); return y; });
   var body = { day: nwcDay_(now), tz: nwiTz_(now), lines: lines, marked: b.marked, maybe: b.maybe }, how = typeof nwlHow_ === 'function' ? nwlHow_() : [];
   if (how.length) body.how = how; // how he likes messages and answers: every Claude call in the app gets it
+  var asks = typeof nwzAsks_ === 'function' ? nwzAsks_(now) : [];
+  if (asks.length) body.asks = asks; // the questions that wait (Close.gs): the app shows one at a time, the rest behind "Catch up"
   var sig = nwcHash_(JSON.stringify([body, b.first]), 24);
   if (b.first.length) body.first = b.first.map(function (x) { return { at: x.at, id: x.id }; });
   var last = nwcGetJson_('BRIEF_SIG', {});
   if (last.sig === sig && now.getTime() - last.at < 55 * 60000) return false; // unchanged: the time is brought up to date once an hour
   nwcFsWrite_('brief:today', { lines: [] }, function (v) { Object.keys(v).forEach(function (k) { delete v[k]; }); Object.assign(v, body, { at: now.toISOString(), u: now.getTime(), device: NWC_DEVICE }); return 1; });
   nwcPut_('BRIEF_SIG', JSON.stringify({ sig: sig, at: now.getTime() }));
+  // An old idea counts as shown only now that it is really in the app: a full brief leaves the last lines out.
+  try { if (typeof nwyShown_ === 'function') nwyShown_(lines, now); } catch (e) { NWC.notes.push('what the brief showed was not kept: ' + e.message); }
   try { nwcBriefDay_(body, now); } catch (e) { NWC.notes.push('the brief of the day was not kept: ' + e.message); }
   return true;
 }
@@ -8859,6 +8885,7 @@ function nwcRun_(fromTrigger, maxMs) {
     if (typeof nwgRun_ === 'function') runStep(['Calendar', nwgRun_], false, true); // Dec 26, 2026: what has a day, from all the sources above, in one go
     if (typeof nwlRun_ === 'function') runStep(['learning', nwlRun_], false, true); // what he did with what was made for him (Learn.gs)
     if (typeof nwyRun_ === 'function') runStep(['true now', nwyRun_], false, true); // the facts every AI reads first, twice a day (Now.gs)
+    if (typeof nwzRun_ === 'function') runStep(['open things', nwzRun_], false, true); // worries, predictions and other open things that are dealt with (Close.gs)
     // Dec 24, 2026: the handoff Doc is written here, before the older things, so a run that is stopped in them has written it.
     handoff();
     var made = NWC.made; try { nwcFlush_(); count(); } catch (e) { NWC.notes.push('log: ' + e.message); }

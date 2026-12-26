@@ -120,7 +120,7 @@ function world(opts = {}) {
 const lrow = (env, o) => { const t = env.ledger(), h = t[0]; t.push(h.map(k => (k in o ? o[k] : k === 'Done' ? false : ''))); };
 
 test('a quiet day with an older backlog: all 24 hourly runs go ahead, the day stays within its 80 minutes, and the backlog moves on', () => {
-  const env = world(), out = quiet(() => day(env));
+  const env = world({ props: { CONSOLIDATE_CLOSE: 'true' } }), out = quiet(() => day(env));
   assert.equal(runs(env).length, 24, 'hours with a run: ' + out.cons.join(' '));
   assert.equal(skips(env).length, 0, 'none is skipped');
   assert.ok(usedMin(env) <= 80, 'used ' + usedMin(env).toFixed(1) + ' of 80 minutes');
@@ -224,7 +224,7 @@ test("Drive costs an hour with nothing new two short calls: no run lists every f
 
 test('when Google is much slower than usual, a run stops early enough to write the handoff and its line in the log (Dec 26, 3:20 PM: Google stopped it at 6 minutes)', () => {
   for (const slow of [1, 4, 10]) {
-    const env = world({ old: 0, gemMs: 20000 }), went = env.ctx.__went; quiet(() => env.go()); env.advance(H); env.slow = slow; const n = runs(env).length;
+    const env = world({ old: 0, gemMs: 20000, props: { CONSOLIDATE_CLOSE: 'true' } }), went = env.ctx.__went; quiet(() => env.go()); env.advance(H); env.slow = slow; const n = runs(env).length;
     env.ctx.__went = (id) => { went(id); env.advance(8000 * slow); }; // writing the Doc itself, which this clock does not count otherwise
     for (let i = 0; i < 160; i++) env.write(`TEST line ${i} about the ${['garden', 'kitchen', 'roof', 'cellar'][i % 4]}: ` + 'what I did there today and what is left of it. '.repeat(20) + ` (from Nikhil's World, 8:${10 + i % 50} AM)`);
     const at = clock(env); quiet(() => env.run('runConsolidator')); const took = (clock(env) - at) / 1000;

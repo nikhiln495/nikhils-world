@@ -438,6 +438,7 @@ and attribution corrections do not create those rules on their own.
 | `CONSOLIDATE_LEARN` | `true` | since Dec 26, 2026: learn from what he does, on his rules page (Learn.gs). Needs the handoff Doc |
 | `CONSOLIDATE_FACTS` | `true` | since Dec 26, 2026: the list of what is true now (Now.gs). Needs the handoff Doc |
 | `RECORDINGS_ALL` | `true` | since Dec 26, 2026: a recording that nothing has read 12 hours after it ended is read by the hourly run (Recorder.gs). `false` turns that off |
+| `CONSOLIDATE_CLOSE` | `true` | since Dec 26, 2026: worries, predictions and other open things close by themselves (Close.gs) |
 | `RECORDINGS_FROM` | `2026-12-01` | the first day of recordings that is looked at for it |
 | `VOICE_TEXT_BY` | `elevenlabs` | written by the script: who wrote the recordings down last time. The switch itself is in the app (System, "Who writes my recordings down") |
 | `CONSOLIDATE_CALENDAR_SENDERS` | unset | older rules only: comma-separated exact email addresses approved for confirmed incoming bookings |
@@ -1717,3 +1718,42 @@ reply:", or in text he typed into the Doc himself at an empty line (`nwcNotPaste
 
 1. Add the file `Recorder` with `tools/inbox/Recorder.gs`. Replace Talks.gs, Drive.gs, Sort.gs, Voice.gs, Cloud Bridge.gs, Calendar.gs, Learn.gs, Now.gs and Consolidate.gs. Save once, when all are in.
 2. Run `recordingsShow`, then `recordingsNow` until nothing is left.
+
+## Dec 26, 2026: open things close by themselves (Close.gs)
+
+He asked that worries count as addressed when it shows that he worked on them, and the same for predictions, follow-ups and everything else that stayed open until somebody closed it by hand. Tasks
+already did (`nwcDone_`). Now a few times a day, and only when there is something new, what is open is laid next to what he said, did, ticked off and got as an answer since.
+
+| Open | Closed by | What is saved |
+|---|---|---|
+| a worry (`dump:captures`, `worry:`), line by line | something he did about it ("Addressed"), or it settled | `settled` on the capture; his words stay as they are |
+| a prediction without an outcome | what really happened, never what he did about it | the outcome, the way every other one is filed (`nwcApp_`) |
+| a challenge, what went wrong (the last five weeks) | words that it is solved or easier now | `settled` on the entry |
+| an item for the next session (`practice:shobha-queue`) | he brought it up there | `status: "covered"`, `coveredOn` |
+
+**The checks.** A better model proposes each closing with the note that shows it. The code checks that the words stand in that note, that the note is younger than the open thing, and that it is not the worry
+said again. The usual model looks once more: a plan, a wish, a draft, a calendar entry, somebody's guess, another day or event and an assistant's suggestion prove nothing. A mail alone is only a reason to ask.
+A worry about who he is or about losing somebody is not closed by one thing he did. A question or a new fear is never an outcome (`nwiPredHypothetical_`).
+
+**Sure (80% or more):** it closes. The proof and the day stay next to it. In the brief there is one line, "Marked done or closed since yesterday", with the list and "Undo" behind it; under the entry itself
+"Addressed, Dec 26: … Open again". The words of an old worry never stand on the first screen, because seeing them again can bring it back.
+
+**Half sure:** the brief asks "Is this settled?". The same list has "How did it go?" for a prediction whose day is over ("don't know yet" counts as an answer: it comes back after four days, three times at most)
+and "Is this yours?" for a typed line that waited in the log because it can be a pasted answer (his tap is the same as `Correct_To`). The script sends all of them (`asks` in `brief:today`). The app shows one at a
+time, the next one right after his tap, five a day; all the others wait behind "Catch up", so none is lost and none nags. Nothing closes because time went by.
+
+**Undo lasts.** The same proof never closes it again; something newer can. After one undo that kind needs 92% for two weeks, after two it only asks (`nwzBar_`).
+
+**What stays out:** private lines, what he says he can't talk about, words about dying or hurting himself, work and the union are neither shown to the model nor closed.
+
+**Small corrections made at the same time:** a guessed result no longer counts in "What the numbers say", a message that was copied or opened in the app is no longer called sent, a line about how he likes things
+needs two separate acts of his (`nwlSaw_`, `act`), and an old idea counts as shown only once it was in the app (`nwyShown_`). A long talk where it is not clear which voice is his is asked about in several
+runs (`nwtMine_`, `part` on its entry in `talk:log`); before, such a talk could take a run past Google's 6 minutes. In a chat with an assistant, a request ("make me a prompt", "please finish it for me") is no task and
+nothing he finished, and praise for an answer is no win of his (`nwcAskedThere_`, `nwcPraise_`).
+
+`closeShow()` counts what is open, `closeTry()` shows what a look would close and changes nothing, `closeNow()` looks now. `CONSOLIDATE_CLOSE` = `false` turns it off.
+
+### Install steps (about 5 minutes)
+
+1. Add the file `Close` with `tools/inbox/Close.gs`. Replace Now.gs, Learn.gs, Provider.gs, Sort.gs, Recorder.gs and Consolidate.gs. Save once, when all are in.
+2. Run `closeTry` and read what it would close, then `closeNow`.

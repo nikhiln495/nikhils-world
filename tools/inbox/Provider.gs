@@ -130,6 +130,9 @@ var NWP_LOW_RE = new RegExp('\\b(?:' + [
   'overwhelm\\w*', 'exhausted', 'panic\\w*', 'spiral(?:l?ing|l?ed)', 'shut(?:ting)? ?down', 'melt(?:ing)? ?down', '(?:cried|crying)(?! (?:laughing|with (?:joy|laughter))\\b)', 'burn(?:ed|t)? ?out', 'dread\\w*', 'depress(?:ed|ing)', '(?:give|giving|gave) up', '(?:fall|break)ing (?:apart|down)', 'hate myself',
   "can(?:no|n?[\u2019']?)t (?:cope|breathe|do this|take (?:it|this))", "(?:can|will|i[\u2019']?ll) never(?! forget\\b)"].join('|') + ')\\b', 'i'), NWP_MACHINE_RE = /\b(?:app|site|page|tab|mac|laptop|computer|phone|browser|script|server|car|flight|gmail|chrome)\b[^.!?\n]{0,25}\b(?:crash|shut|down)/i;
 function nwpLow_(t) { return String(t || '').length <= 400 && NWP_LOW_RE.test(t) && !NWP_MACHINE_RE.test(t); }
+// A worry he did something about, or that is settled (Close.gs): both the worry and what came of it are told.
+function nwpWorryOpen_(e) { var w = typeof nwzWorries_ === 'function' ? nwzWorries_(e) : []; return w.length ? w.some(function (x) { return !x.closed; }) : !/- ?(?:ADDRESSED|DONE)\s*$/i.test(e.text); }
+function nwpWorryDone_(e) { return nwaArr_(e.settled).filter(function (y) { return y && !y.off && (y.say || y.words); }).slice(-3).map(function (y) { return ' (' + (y.how === 'worked on it' ? 'he worked on it' : 'settled') + ', ' + nwiFmt_(nwcBdWhen_(y.day, ''), 'MMM d') + ': ' + (y.say || '“' + y.words + '”') + ')'; }).join(''); }
 var NWP_LOOK_BACK = 30 * 86400000; // a prediction checked in this time can be from before it
 function nwpFrom_(ms, from) { return ms >= from ? ms : 0; }
 function nwpChecked_(e, day) { var t = e.result ? nwaMs_(e.outcomeAt) || nwiEntryMs_(e, day) : 0; return isFinite(t) ? t : 0; }
@@ -146,13 +149,13 @@ function nwpApp_(from, now, put) {
       var l = nwcMomentLabels_(e), c = e.change || null, hard = l.indexOf('challenge') >= 0 || !!(c && c.dir !== 'easier'), good = l.indexOf('joy') >= 0 || l.indexOf('win') >= 0;
       var more = [e.myNote && 'his note: ' + quote(nwpWords_(e.myNote, 400))].concat(c ? ['this is a change: ' + (c.dir === 'both' ? 'easier, and some of it still hard' : c.dir), c.since && 'since: ' + quote(nwpWords_(c.since, 200)), c.why && 'his theory: ' + quote(nwpWords_(c.why, 400)), c.still && 'still hard: ' + quote(nwpWords_(c.still, 400))]
         .concat(nwaLive_(c.checks).map(function (x) { return 'asked again ' + nwpStamp_(nwaMs_(x.at)) + ': ' + (NWA_CHECKS[x.how] || x.how) + (x.note ? ', ' + quote(nwpWords_(x.note, 200)) : ''); })) : []).filter(function (x) { return x && !/“”$/.test(x); });
-      var w = nwpWords_(e.what); if (w) put(at(e, nwaDayOf_(m) + '-01'), 'app', (l.join(' and ') || 'moment') + (sure(e) ? '' : unsure), hard && sure(e), good && sure(e), quote(w) + (more.length ? ' (' + more.join('; ') + ')' : ''));
+      var w = nwpWords_(e.what); if (w) put(at(e, nwaDayOf_(m) + '-01'), 'app', (l.join(' and ') || 'moment') + (sure(e) ? '' : unsure), hard && sure(e), good && sure(e), quote(w) + (more.length ? ' (' + more.join('; ') + ')' : '') + nwpWorryDone_({ settled: [e.settled] }));
     });
     list('practice:wrong:' + m).forEach(function (e) {
       if (skip(e)) return;
       NWP.at = nwpFrom_(at(e, nwaDayOf_(m) + '-01'), from);
       var w = nwpWords_(e.what), did = nwpWords_(e.did, 300), note = nwpWords_(e.myNote, 300);
-      if (w) put(at(e, nwaDayOf_(m) + '-01'), 'app', 'went wrong' + (sure(e) ? '' : unsure), sure(e), false, quote(w) + (did ? ' What he did: ' + quote(did) : '') + (note ? ' His note: ' + quote(note) : ''));
+      if (w) put(at(e, nwaDayOf_(m) + '-01'), 'app', 'went wrong' + (sure(e) ? '' : unsure), sure(e), false, quote(w) + (did ? ' What he did: ' + quote(did) : '') + (note ? ' His note: ' + quote(note) : '') + nwpWorryDone_({ settled: [e.settled] }));
     });
     list('dump:captures:' + m).forEach(function (e) {
       var tag = String(e.tag || '').toLowerCase();
@@ -160,7 +163,7 @@ function nwpApp_(from, now, put) {
       NWP.at = nwpFrom_(at(e, e.day || nwaDayOf_(m) + '-01'), from);
       var mine = sure(e) || e.attribution === 'mine', study = (/class|geog|stagecraft/.exec(tag) || [])[0];
       if (!mine && !NWP['in'].others || /predict|joy|win|wrong|task|done|feedback|email|link/.test(tag) || (study && !NWP['in'].work) || /^https?:\S+$/.test(String(e.text || '').trim())) return;
-      var worry = /worry/.test(tag), w = nwpWords_(e.text); if (w) put(at(e, e.day || nwaDayOf_(m) + '-01'), worry ? 'app' : 'Brain Dump', (worry ? 'worry' : /waking/.test(tag) ? 'waking up' : study ? 'note for ' + study.replace('class', 'a class') : 'note') + (mine ? '' : unsure), mine && (worry ? !/- ?(?:ADDRESSED|DONE)\s*$/i.test(e.text) : nwpLow_(w)), false, quote(w));
+      var worry = /worry/.test(tag), w = nwpWords_(e.text); if (w) put(at(e, e.day || nwaDayOf_(m) + '-01'), worry ? 'app' : 'Brain Dump', (worry ? 'worry' : /waking/.test(tag) ? 'waking up' : study ? 'note for ' + study.replace('class', 'a class') : 'note') + (mine ? '' : unsure), mine && (worry ? nwpWorryOpen_(e) : nwpLow_(w)), false, quote(w) + (worry ? nwpWorryDone_(e) : ''));
     });
   });
   var forecast = function (e, day, when) {

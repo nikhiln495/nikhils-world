@@ -1295,7 +1295,23 @@ In the private log (sheet `State`, the text in column Hashes) and in two Docs of
 - Script Properties `LEARN_NEW` = `{ day, n }` and `LEARN_WEEK` = `{ day, good, done, fears, came, partly }`, for the brief.
 - On his rules page: the sections "Learned from what I do" and "What the numbers say", above "Rules for one AI only". In the daily handoff: "True now", before his rules.
 
-- `now:heard` = `[{ a, s, t }]`: his own words the hourly run has read since the last look at that list (when, from where, the text), private lines and work already taken out; emptied when the look is done.
+- `now:heard` = `[{ a, s, t }]`: his own words the hourly run has read since the last look at that list (when, from where, the text), private lines and work already taken out. Kept for two days, because Close.gs reads them too; `now:facts` and `close:look` each keep which ones they have read (`seen`).
+
+### What closed by itself (`settled`, NW Inbox, since Dec 26, 2026)
+
+`Close.gs` closes a worry, a challenge or what went wrong when his own words or deeds show that it is dealt with. His words are never changed; the entry gets a field:
+
+- On a capture (`dump:captures:<month>`) `settled` is a list, one for each line that closed: `[{ l, at, day, how, say, words, sure, by, off? }]`. `l` is the hash of that line without its tags, in small letters and
+  with single spaces (FNV-1a, `nwSettledHash` in the app, `nwzHash_` in the script: change both). A line that is edited afterwards has another hash, so it is open again.
+- On an entry of `practice:joy:<month>` (a challenge) and `practice:wrong:<month>` it is one such object without `l`. On an item of `practice:shobha-queue` too, next to `status: "covered"` and `coveredOn`.
+- `how`: `worked on it` (shown as "Addressed"), `settled` or `talked about`. `at` when it closed, `day` the day of the proof, `say` one plain line about it, `words` his own words (missing when the proof is
+  somebody else's), `sure` 0 to 1, `by` `consolidator`. `off` is when he opened it again ("Open again" in the app, "undo" in the brief): the entry counts as open from then on, and older proof never closes it again.
+- An outcome of a prediction that was found this way is a normal outcome (`outcome`, `result`, `outcomeAt`).
+- The mark he sets himself (` - ADDRESSED`) stays what it was and wins.
+- In `brief:today`: a closed thing is in `marked` as `{ id: "close:<hash>", t, s, q, at, n, closed: 1 }` (answer `undo`). `asks` is the list of questions that wait, `[{ k, id, t, more?, taps }]`:
+  `settled:<hash>` (`Is this settled?`, `more` the words it is about, shown on tap; answers `yes`, `not yet`), `went:<prediction id>` (`How did it go?`; answers `it didn't happen`, `partly`, `it did`,
+  `don't know yet`) and `mine:<hash of an Item_Id>` (`Is this yours?`; answers `yes`, `no`). The app shows one at a time, five a day, the rest behind "Catch up".
+- In the private log, State row `close:look` = `{ at, to, seen, no: { "<open thing>": ms }, ask, made, days: { "p:<id>": "yyyy-MM-dd" | "" }, went: { "p:<id>": how often "don't know yet" }, undone: [{ k, at }] }`.
 
 ### His recordings (NW Inbox, since Dec 26, 2026)
 

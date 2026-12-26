@@ -172,7 +172,7 @@ function nwtAll_(all) {
   try {
     for (var i = 0; i < open.length; i++) {
       var r = open[i], bad = s.bad[r.b] || { n: 0 };
-      if (now - r.end < NWT_LATE_MS || bad.n >= NWT_TRIES) continue;
+      if (now - r.end < NWT_LATE_MS || bad.n >= (/which voice/.test(bad.why) ? 1 : NWT_TRIES)) continue; // whose voice it is, only he can say: the brief asks, and nothing is asked twice
       if (NWC.stop || nwcOut_() || (!all && n >= NWT_RUN_MAX)) break;
       var res = null;
       try { res = nwtRead_(r); }
@@ -186,7 +186,7 @@ function nwtAll_(all) {
       nwcFlush_(); nwtSave_();
     }
     // Up to here everything is settled, so the next list is short. What could not be read in three tries is in the brief, and no longer holds this up.
-    var held = open.filter(function (r) { return !nwtSettled_(r) && !((s.bad[r.b] || {}).n >= NWT_TRIES); }).map(function (r) { return r.at; });
+    var held = open.filter(function (r) { return !nwtSettled_(r) && !((s.bad[r.b] || {}).n >= (/which voice/.test((s.bad[r.b] || {}).why) ? 1 : NWT_TRIES)); }).map(function (r) { return r.at; });
     s.from = new Date(Math.min.apply(null, held.concat([now - 3 * 86400000]))).toISOString();
     Object.keys(s.bad).forEach(function (b) { if (now - s.bad[b].end > 60 * 86400000) delete s.bad[b]; });
   } finally { nwtSave_(); }
@@ -213,7 +213,7 @@ function nwtRead_(r) {
     nwkWho_(t, turns, null, nwkPlanned_(t.at, t.end));
     nwkLog_().push(t); NWC.talks.sort(function (a, b) { return a.at - b.at; });
   }
-  if (t.how !== 'played' && !(t.me && !t.mine && got.own) && !t.mine) nwtMine_(t, turns, s.hint && s.hint[r.b]);
+  if (t.how !== 'played' && !(t.me && !t.mine && got.own) && !t.mine && nwtMine_(t, turns, s.hint && s.hint[r.b]) === 'later') { nwkLogSave_(); return { later: true }; }
   nwkLogSave_();
   if (t.how === 'played') { nwkLogRow_(t, link, 'nothing of his in it'); nwtDone_(r, 0); return { done: true }; }
   if (!t.me) return { why: 'which voice is yours is not clear', ask: true };
@@ -264,9 +264,11 @@ function nwtShort_(on) {
   ns.forEach(function (n) { var last = out[out.length - 1]; if (last && last[1] === n - 1) last[1] = n; else out.push([n, n]); });
   return out.map(function (x) { return x[0] === x[1] ? String(x[0]) : x[0] + '-' + x[1]; }).join(',');
 }
+// A long talk takes one question for every few minutes of it. When the time of the run is up, what is known so far stays on the talk (t.part) and the next run goes on from there: 'later'.
 function nwtMine_(t, turns, hint) {
-  var on = {}, sure = 1, played = 0, asked = 0, i = 0, his = [];
+  var was = t.part && t.part.of === turns.length ? t.part : {}, on = nwtRanges_(was.on || '', turns.length), sure = was.i ? was.sure : 1, played = was.played || 0, asked = was.asked || 0, i = was.i || 0, his = [];
   while (i < turns.length) {
+    if (nwcOut_()) { t.part = { of: turns.length, i: i, on: nwtShort_(on), sure: sure, played: played, asked: asked }; return 'later'; }
     var from = i, size = 0, lines = [];
     while (i < turns.length && size < 14000) { var l = (i + 1) + ' | ' + turns[i].l + ': ' + nwcClip_(turns[i].t, 400); lines.push(l); size += l.length + 1; i++; }
     var near = turns.slice(Math.max(0, from - 6), from).map(function (x, k) { return (on[from - Math.min(6, from) + k + 1] ? 'his' : 'not his') + ' | ' + nwcClip_(x.t, 160); });
@@ -277,6 +279,7 @@ function nwtMine_(t, turns, hint) {
     var mine = nwtRanges_(a.mine, i), said = turns.slice(from, i).filter(function (x, k) { return mine[from + k + 1]; }).map(function (x) { return x.t; }).join('\n');
     if (said) { sure = Math.min(sure, nwkProof_(said, a.proof) ? Number(a.sure) || 0 : 0.5); Object.keys(mine).forEach(function (n) { if (Number(n) > from) on[n] = 1; }); }
   }
+  delete t.part;
   // One label in one section is one voice.
   var groups = {}, wordsOf = function (x) { return (x.match(/[\p{L}\p{N}'’]+/gu) || []).length; };
   turns.forEach(function (x, k) { if (/unsure|unknown/i.test(x.l)) return; var g = groups[(x.g || '') + '|' + x.l] = groups[(x.g || '') + '|' + x.l] || { all: 0, his: 0, at: [] }; g.all += wordsOf(x.t); if (on[k + 1]) g.his += wordsOf(x.t); g.at.push(k + 1); });
