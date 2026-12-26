@@ -6566,7 +6566,7 @@ var NWA_FIELDS = {
     ['ai', 'entries[]', 'compare thread[].result'],
     ['read', 'entries[]', 'who[] at happenedAt thread[].kind thread[].at'],
     ['use', '', 'month'],
-    ['use', 'entries[]', 'id time thread[].mode source by device u deleted deletedAt restoredAt bd edits[] suggested confirmedMine thread[].id addedAt'],
+    ['use', 'entries[]', 'id time thread[].mode thread[].note thread[].time thread[].edits[] source by device u deleted deletedAt restoredAt bd edits[] suggested confirmedMine thread[].id addedAt'],
     ['else', 'entries[]', 'voice consolidator consolidatorCorrection link settled', NWA_BY_SCRIPT],
   ],
   'practice:three:<month>': [
@@ -6580,34 +6580,34 @@ var NWA_FIELDS = {
   'practice:today:<day>': [
     ['did', 'practices[]', 'firstStep'],
     ['read', 'practices[]', 'when'],
-    ['use', '', 'date practices[].id practices[].source practices[].name'],
+    ['use', '', 'date practices[].id practices[].source practices[].name practices[].edits[] sleep.edits[] progressNotes[].edits[]'],
     ['skip', '', 'practices[].why homework[] sleep progressNotes[] builtBy', 'written by the daily brief of October out of the playbook, the homework list and the calendar, none of it his words'],
   ],
   'practice:homework': [
     ['his', 'items[]', 'updates[].text updates[].note'],
     ['read', 'items[]', 'title due status updates[].date'],
-    ['use', 'items[]', 'id updates[].by'],
+    ['use', 'items[]', 'id updates[].by note happenedAt time edits[] updates[].happenedAt updates[].time updates[].edits[]'],
     ['else', '', 'items[].source items[].given items[].note items[].hard items[].assigned items[].added items[].by items[].link owedByDrShobha[] nextSession sheet', 'the session it came from, read through Fireflies; the open ones are in the Ledger'],
     ['skip', '', 'updated', NWA_ID],
   ],
   'practice:shobha-queue': [
     ['his', 'items[]', 'item'],
     ['read', 'items[]', 'since status coveredOn'],
-    ['use', 'items[]', 'by added'],
+    ['use', 'items[]', 'by added happenedAt time edits[]'],
     ['else', 'items[]', 'note updates[] settled', 'written by the Deep Pass out of the Brain Dump and the sessions'],
     ['skip', '', 'updated', NWA_ID],
   ],
   'practice:outside-map': [
     ['his', 'items[]', 'theme'],
     ['read', 'items[]', 'since options[] owners[]'],
-    ['use', 'items[]', 'id added history[] by'],
+    ['use', 'items[]', 'id added history[] by note happenedAt time edits[]'],
     ['else', 'items[]', 'words dates[] decision nextDate updates[] status', 'written by the Deep Pass; his words in it are quoted from the Brain Dump, with the day'],
     ['skip', '', 'updated', NWA_ID],
   ],
   'practice:playbook': [
     ['his', 'practices[].history[]', 'reason'],
     ['read', 'practices[]', 'name history[].change history[].date'],
-    ['use', 'practices[]', 'id history[].by'],
+    ['use', 'practices[]', 'id history[].by edits[] history[].note history[].time history[].happenedAt history[].edits[]'],
     ['else', 'practices[]', 'cat when now steps[] stage status note evidence source reminders season rule alt flow[] outcome resources[] history[].source ifThen', 'the practice itself: the model gets the list of practices, with when to use each and what to do'],
     ['skip', '', 'version updated builtBy sources[] rules[] categories[] categories course', 'how the page is built'],
   ],
@@ -6618,7 +6618,7 @@ var NWA_FIELDS = {
     ['else', '', 'situations[]', 'which practices the Stuck screen offers; the practices are in the playbook'],
     ['skip', '', 'version updated rules[] history[].source', 'how the page is built'],
   ],
-  'practice:progress': [['else', '', 'items[]', 'counts the Deep Pass worked out from practice:log; no words of his'], ['skip', '', 'updated note updatedNov24', NWA_ID]],
+  'practice:progress': [['else', '', 'items[]', 'counts the Deep Pass worked out from practice:log'], ['skip', '', 'updated note updatedNov24 edits[] items[].edits[]', NWA_ID]],
   'practice:moved:<month>': [['use', 'entries[]', 'key entryId field day', 'which entries happened on another day; the day itself is on the entry (happenedAt)'], ['skip', '', 'month entries[].id entries[].u entries[].deleted', NWA_ID]],
   'practice:seeds': [['skip', '', 'counts_v1 joys_v1', 'marks that a one-time fill was done']],
   'practice:drafts': [['his', '', 'drafts.<name>.v', 'unsaved text: listed in the log, nothing is filed until he saves it'], ['read', '', 'drafts.<name>.at']],
@@ -6643,7 +6643,7 @@ var NWA_FIELDS = {
     ['his', 'entries[]', 'text revisions[].text'],
     ['ai', 'entries[]', 'revisions[].answer revisions[].resolution'],
     ['read', 'entries[]', 'screen status revisions[].status at happenedAt'],
-    ['use', 'entries[]', 'id date u revisions[].at revisions[].happenedAt device deleted'],
+    ['use', 'entries[]', 'id date u revisions[].at revisions[].happenedAt revisions[].withdrawn device deleted'],
   ],
   'creative-log-v2': [
     ['his', '[]', 'notes'],
@@ -6711,6 +6711,7 @@ var NWA_FIELDS = {
     ['use', '', 'month'],
     ['use', 'entries[]', 'id at item row to u device deleted deletedAt restoredAt edits[] quiet moved led changes[].asked changes[].go changes[].ans', 'which line it is on, and what this script has carried out (nwcTalk_)'],
   ],
+  'brief:edits:<month>': [['skip', '', 'month entries[]', 'wording for one day in the app, never a new command or proof']],
   'brief:days:<month>': [['skip', '', 'month entries[]', 'made by this script: the brief of each day, kept']],
   'gatekeeper-name': [['skip', '', '', 'the name he gave the inner critic: a setting']],
   'device-timezone': [['use', '', 'zone', 'which day it is where he is'], ['skip', '', 'label offset at', NWA_ID]],
@@ -7107,11 +7108,12 @@ function nwaCaptures_(key, period, v) {
 function nwaFeedback_(key, period, v) {
   return nwaLive_(v.entries).filter(function (e) { return e.id; }).map(function (e) {
     var now = { text: e.text, status: e.status, at: nwaMs_(e.at), saved: nwaMs_(e.at), answer: '' };
-    nwaArr_(e.revisions).forEach(function (r) { if (r.text) { now.text = r.text; now.saved = nwaMs_(r.at) || now.saved; } if (r.status) now.status = r.status; if (r.answer || r.resolution) now.answer = r.answer || r.resolution; if (r.happenedAt) now.happened = r.happenedAt; });
+    nwaArr_(e.revisions).forEach(function (r) { if (r.text) { now.text = r.text; now.saved = nwaMs_(r.at) || now.saved; } if (r.status) now.status = r.status; if (typeof r.answer === 'string' || r.resolution) now.answer = typeof r.answer === 'string' ? r.answer : r.resolution; if (r.happenedAt) now.happened = r.happenedAt; if (r.withdrawn !== undefined) now.withdrawn = r.withdrawn; });
+    if (now.withdrawn) return null;
     var day = String(e.date || nwcDay_(new Date(now.at || Date.now())));
     return nwaBlock_(key, now.happened ? { id: e.id, happenedAt: now.happened, at: e.at } : e, '', day, { name: 'feedback he typed about the app itself (a build reads it: never a task)', drop: NWA_TASKS.concat(['done', 'rep']),
       parts: [nwaPart_('app', 'where in the app, and how it stands', [e.screen, now.status].filter(Boolean).join(' · ')), nwaPart_('me', 'his feedback', now.text, { saved: now.saved, changed: now.saved }), nwaPart_('ai', 'what the build answered', now.answer)] });
-  });
+  }).filter(Boolean);
 }
 // His comments in the brief, one thread (a line, one day) at a time, with Claude's answers as context. They are in the Ledger row's Comments
 // already and what he asked for is done (nwcTalk_, nwcAnswers_), so an update of that task is not read out of them again.
@@ -8170,7 +8172,98 @@ function nwcAnswers_() {
     return n;
   });
 }
+// Before a brief tap changes a deadline or drops a whole task, write the old
+// cells in the private log. Names and old Ledger values never go to the app.
+// A delivery retry must not replace the originals with the values just written.
+function nwcBriefReceipt_(item, id, save) {
+  if (!id) return null;
+  var key = 'brief:undo:' + nwcHash_(JSON.stringify([item, id]), 32), row = nwcStateIndex_()[key];
+  if (row) {
+    var text = (nwcValues_(nwcLogId_(), 'State!E' + row + ':E' + row)[0] || [])[0], old = JSON.parse(text);
+    if (old.item !== item || old.id !== id) throw new Error('the saved change could not be verified');
+    return old;
+  }
+  if (!save) return null;
+  var value = Object.assign({}, Array.isArray(save) ? { cells: save } : save, { item: item, id: id, at: Date.now() });
+  if (JSON.stringify(value).length > 48000) throw new Error('too much to keep for Undo, nothing changed');
+  nwcStateText_(key, JSON.stringify(value));
+  return value;
+}
+function nwcBriefConsumed_(saved) {
+  saved.undone = Date.now();
+  nwcStateText_('brief:undo:' + nwcHash_(JSON.stringify([saved.item, saved.id]), 32), JSON.stringify(saved));
+  return 'undone';
+}
+function nwcBriefWrite_(L, cells, item, id) {
+  if (!id) return nwcSetCells_(L, cells);
+  var records = cells.map(function (c) {
+    var row = L.rows.filter(function (r) { return r.row === c.row; })[0], changed = Object.assign({}, row);
+    cells.forEach(function (v) { if (v.row === c.row) changed[v.col] = v.value; });
+    return { before: nwcRowKey_(L, row), after: nwcRowKey_(L, changed), col: c.col, was: nwcShown_(row[c.col]), value: nwcShown_(c.value) };
+  });
+  var saved = nwcBriefReceipt_(item, id, records);
+  if (!saved.cells || saved.undone) return -1;
+  // If the first write succeeded but the acknowledgement did not, there is
+  // nothing left to write. Never extend a retry to newly added steps.
+  if (saved.cells.every(function (c) {
+    var row = nwcFindByKey_(L, c.after);
+    return row && nwcShown_(row[c.col]) === c.value;
+  })) return saved.cells.length;
+  if (JSON.stringify(saved.cells) !== JSON.stringify(records)) return -1;
+  return nwcSetCells_(L, cells);
+}
+function nwcBriefRestore_(item, id) {
+  var saved = nwcBriefReceipt_(item, id), L = nwcLedgerNow_(), cells = [], refused = 'a later change was kept';
+  if (!saved) return 'no matching change';
+  if (saved.undone) return 'undone';
+  if (saved.task) {
+    var log = NWC.ids[saved.task];
+    if (!log || !log.row || log.Kind !== 'task' || log.Correct_To && log.Correct_To !== 'ignore') return refused;
+    if (!log.Correct_To) {
+      if (log.Status !== 'filed') return refused;
+      var plan = nwcParsePlan_(log), w = plan && plan.where && plan.where.ledger;
+      if (!w || !w.keys || w.keys.length !== 1) return refused;
+      var target = nwcFindByKey_(L, w.keys[0]);
+      if (!target || nwcIsDone_(target) || !w.comment || String(target.Comments || '').indexOf(w.comment) < 0) return refused;
+      // A new task goes to Dropped. If the task already existed, the
+      // ordinary correction removes just the comment the brief added.
+      if (w.added && (target.Comments !== w.comment || !nwcBucketList_(L).dropped)) return refused;
+      nwcSetLogCells_(log, { Correct_To: 'ignore' }); log.Correct_To = 'ignore';
+    }
+    return nwcBriefConsumed_(saved);
+  }
+  if (saved.step) {
+    var step = nwcFindByKey_(L, saved.step);
+    if (!step || nwcIsDone_(step)) return refused;
+    // Only clear an untouched step we inserted. A handwritten cell, a new
+    // Trello id or a missing column stops the entire operation.
+    if (Object.keys(L.idx).concat(Object.keys(saved.written)).some(function (col) {
+      if (NWC.formulaCols[col] || col === 'Done') return false;
+      return nwcShown_(step[col]) !== nwcShown_(saved.written[col]);
+    })) return refused;
+    cells = Object.keys(saved.written).map(function (col) { return { row: step.row, col: col, value: '' }; });
+    if (cells.some(function (cell) { return !nwcWritable_(L, cell.col); }) || nwcSetCells_(L, cells) !== cells.length) return refused;
+    NWC.ledger = null;
+    return nwcBriefConsumed_(saved);
+  }
+  if (!saved.cells || !saved.cells.length) return 'no matching change';
+  for (var i = 0; i < saved.cells.length; i++) {
+    var c = saved.cells[i], r = nwcFindByKey_(L, c.after);
+    if (!r || nwcShown_(r[c.col]) !== c.value) {
+      var old = nwcFindByKey_(L, c.before);
+      if (!old || nwcShown_(old[c.col]) !== c.was) return refused;
+      continue;
+    }
+    if (nwcIsDone_(r) || !nwcWritable_(L, c.col)) return refused;
+    cells.push({ col: c.col, row: r.row, value: c.was });
+  }
+  if (cells.length && nwcSetCells_(L, cells) !== cells.length) { NWC.ledger = null; return refused; }
+  return nwcBriefConsumed_(saved);
+}
+
+
 function nwcAnswer_(item, answer, value, e) {
+  if (answer === 'undo' && value && /^(row|talkedit):/.test(item)) return nwcBriefRestore_(item, value);
   if (item.indexOf('check:') === 0 && answer === 'seen') return 'seen'; // no change to the log
   if (item.indexOf('first:') === 0) {
     var id = item.slice(6);
@@ -8179,11 +8272,11 @@ function nwcAnswer_(item, answer, value, e) {
     return 'seen';
   }
   if (item.indexOf('row:') === 0) return nwcAnswerRow_(item.slice(4), answer, value, e || {});
-  if (/^(?:way|provider):/.test(item)) return typeof nwpAnswer_ === 'function' ? nwpAnswer_(item, answer) : ''; // Provider.gs
-  if (item.indexOf('gone:') === 0) return typeof nweAnswer_ === 'function' ? nweAnswer_(item, answer) : ''; // Edits.gs
-  if (item.indexOf('talk:') === 0) return typeof nwkAnswer_ === 'function' ? nwkAnswer_(item, answer) : ''; // Talks.gs
-  if (item.indexOf('rec:') === 0) return typeof nwtAnswer_ === 'function' ? nwtAnswer_(item, answer) : ''; // Recorder.gs
-  if (/^(?:close|settled|went|mine):/.test(item)) return typeof nwzAnswer_ === 'function' ? nwzAnswer_(item, answer) : ''; // Close.gs
+  if (/^(?:way|provider):/.test(item)) return typeof nwpAnswer_ === 'function' ? nwpAnswer_(item, answer, e, value) : ''; // Provider.gs
+  if (item.indexOf('gone:') === 0) return typeof nweAnswer_ === 'function' ? nweAnswer_(item, answer, e, value) : ''; // Edits.gs
+  if (item.indexOf('talk:') === 0) return typeof nwkAnswer_ === 'function' ? nwkAnswer_(item, answer, e, value) : ''; // Talks.gs
+  if (item.indexOf('rec:') === 0) return typeof nwtAnswer_ === 'function' ? nwtAnswer_(item, answer, e, value) : ''; // Recorder.gs
+  if (/^(?:close|settled|went|mine):/.test(item)) return typeof nwzAnswer_ === 'function' ? nwzAnswer_(item, answer, e, value) : ''; // Close.gs
   var ask = (answer === 'undo' ? [] : nwcAsksTidy_(nwcLedgerNow_())).filter(function (a) { return a.i === item; })[0], mark = nwcMarks_().filter(function (m) { return m.i === item; })[0];
   var r = NWC.logRows.filter(function (x) { return x.Item_Id === item && x.Status !== 'stale'; })[0];
   if (!r) return 'not found in the log';
@@ -8209,7 +8302,7 @@ function nwcAnswerRow_(tag, answer, value, e) {
     cells = open.map(function (x) { return { col: 'Bucket', row: x.row, value: gone }; }); say = 'dropped (' + (open.length > 1 ? open.length + ' steps, ' : '') + 'Bucket "' + gone + '")';
   }
   if (!cells.length) return '';
-  if (nwcSetCells_(L, cells) < 0) { NWC.ledger = null; throw new Error('the Ledger changed; tried again next run'); }
+  if (nwcBriefWrite_(L, cells, 'row:' + tag, e.id) < 0) { NWC.ledger = null; throw new Error('the Ledger changed; tried again next run'); }
   return say;
 }
 // His "Done" on a line of the brief takes the same path as a finished thing he wrote: a repeating task closes this round only, Completed_At
@@ -8278,17 +8371,27 @@ function nwcTalkDo_(e, c, i) { // what came of a change, in words
     if (!nwcWritable_(L, col)) return 'the ' + col + ' column cannot be written';
     var cells = [{ col: col, row: row.row, value: v }]; // the old words stay in Comments
     if (was && nwcWritable_(L, 'Comments')) cells.push(nwcCommentCell_(row, nwcTalkLine_((c.do === 'reword' ? 'the step was' : 'the first step was') + ' "' + was + '"', c.go)));
-    if (nwcSetCells_(L, cells) < 0) { NWC.ledger = null; throw new Error('the Ledger changed; tried again next run'); }
+    if (nwcBriefWrite_(L, cells, 'talkedit:' + e.id + ':' + i, c.go) < 0) { NWC.ledger = null; throw new Error('the Ledger changed; tried again next run'); }
     return 'changed';
   }
   if (c.do !== 'step') return 'left as it is';
   var t = nwcTaskOf_(L, row), there = t.all.filter(function (r) { return nwcNorm_(r.Step_Action) === nwcNorm_(v); })[0];
-  if (there) return 'added, row ' + there.row;
+  if (there) return nwcBriefReceipt_('talkedit:' + e.id + ':' + i, c.go) ? 'added, row ' + there.row : 'the step is there already';
   nwcBeforeWrite_(); NWC.ledger = null; L = nwcReadLedger_(); // read again right before the row is added
   var again = nwcTalkRow_(L, e); if (!again) return 'that step is not in the Ledger any more';
   t = nwcTaskOf_(L, again);
   var base = t.rows[t.rows.length - 1] || again, add = { Parent_Task: again.Parent_Task, Step_Num: nwcStepValue_(nwcLedgerStyle_(L), nwcLastStepNum_(t) + 1), Step_Action: v, Domain: base.Domain, Priority_Labels: base.Priority_Labels, Bucket: base.Bucket, Comments: nwcTalkLine_('added in the brief', c.go) };
   if (['Parent_Task', 'Step_Num', 'Step_Action'].some(function (x) { return !nwcWritable_(L, x); })) return 'a column of the Ledger cannot be written';
+  if (t.all.some(function (r) { return nwcNorm_(r.Step_Action) === nwcNorm_(v); })) return 'the step is there already';
+  var written = {};
+  Object.keys(add).forEach(function (col) { if (nwcWritable_(L, col) && nwcShown_(add[col])) written[col] = nwcShown_(add[col]); });
+  var saved = nwcBriefReceipt_('talkedit:' + e.id + ':' + i, c.go, { step: nwcRowKey_(L, add), written: written });
+  if (!saved || saved.undone || JSON.stringify(saved.written) !== JSON.stringify(written)) return 'left as it is';
+  nwcBeforeWrite_(); NWC.ledger = null; L = nwcReadLedger_();
+  again = nwcTalkRow_(L, e);
+  if (!again || again.Parent_Task !== add.Parent_Task || nwcTaskOf_(L, again).all.some(function (r) {
+    return nwcNorm_(r.Step_Action) === nwcNorm_(v) || String(r.Step_Num) === String(add.Step_Num);
+  })) return 'the task changed meanwhile';
   nwcAppendRows_(L, [add]);
   var at = nwcAddedRows_(L, [{ task: add.Parent_Task, step: String(add.Step_Num), action: v }], L.lastRow + 1);
   NWC.ledger = null;
@@ -8297,6 +8400,8 @@ function nwcTalkDo_(e, c, i) { // what came of a change, in words
 // A new task goes the way every new task goes (nwcTask_): the same look for one that is there, and a row in the log that can be corrected.
 function nwcTalkTask_(e, c, i) {
   var id = 'talk:' + e.id + ':' + i, v = String(c.value).trim();
+  var saved = nwcBriefReceipt_('talkedit:' + e.id + ':' + i, c.go, { task: id });
+  if (!saved || saved.undone || saved.task !== id) return 'left as it is';
   if (NWC.ids[id]) return 'added';
   var u = { label: "Nikhil's World", from_label: 'the brief', srcKey: 'app', link: '', idBase: id, own: true, work: nwcWorkText_(v), when: new Date(Date.parse(c.go) || Date.now()), text: v, openLines: [] };
   var it = nwcNormItem_({ kind: 'task', quote: v, title: v, confidence: 1, speaker_role: 'mine', match_tasks: [], steps: [] }), plan = { it: it, u: nwcUnitPlan_(u), where: null }, res;

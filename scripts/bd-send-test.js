@@ -139,8 +139,9 @@ function withDocsApi(env) {
     } else if (q.deleteContentRange) {
       const { startIndex: a, endIndex: b } = q.deleteContentRange.range, L = layout(d);
       const first = L.find(x => a >= x.start && a < x.end), last = L.find(x => b > x.start && b <= x.end);
-      if (first && first === last && a === first.start && b === first.end && first !== L[L.length - 1]) {
-        d.children.splice(d.children.indexOf(first.r), 1); return;
+      if (first && last && a === first.start && b === last.end && last !== L[L.length - 1]) {
+        // An entire span of blocks above a following paragraph (e.g. a provider handoff).
+        d.children.splice(d.children.indexOf(first.r), L.indexOf(last) - L.indexOf(first) + 1); return;
       }
       if (!first || !last || b > last.end - 1) throw new Error('fake Docs: unsupported deletion boundary');
       first.r.text = first.r.text.slice(0, a - first.start) + last.r.text.slice(b - last.start);

@@ -40,6 +40,10 @@ async function finish(ctx, label) {
 }
 
 const checks = {
+  async 'linked Ledger helpers'() {
+    await require('./ledger-completion-test')();
+    ok(true, 'Linked actions respect prior values, newer changes and the offline queue');
+  },
   async 'offline undone'() {
     console.log('\n[P1 Offline Undone: Done online, Undone offline, reopen Practice Today, reconnect, send]');
     const fake = newFake();
@@ -129,6 +133,32 @@ const checks = {
     await finish(ctx2, 'stale undo on open');
   },
 
+  async 'linked slot undo'() {
+    const fake = newFake();
+    const before = structuredClone(fake.sheets.Ledger);
+    const ctx = await openLedger(fake, { seed: { ...F.base(), 'practice:three-start': JSON.stringify({ start: '2026-10-20' }) } });
+    const { page } = ctx;
+    const slot = page.locator('[data-pr-three-slot="academic"]');
+    const undo = async () => { await wait(page, 850); await btn(page.locator('[data-nw-savedbar]'), 'Undo').click(); await wait(page, 900); };
+    await page.waitForSelector('[data-pr-ledger-open]');
+    await btn(slot, 'Pick').click();
+    await page.locator('[data-pr-three-ledger]').first().click();
+    await btn(slot, 'Done').click();
+    await btn(slot, 'Undone').waitFor();
+    await undo();
+    const doc = await memJSON(page, 'practice:three:2026_11');
+    ok(JSON.stringify(fake.sheets.Ledger) === JSON.stringify(before) && (await btn(slot, 'Done').count()) === 1 &&
+      !doc.entries.some(e => e.kind === 'done' && !e.deleted), "Today's three: Saved bar Undo restores the sheet and the app pick");
+    await btn(slot, 'Done').click();
+    await btn(slot, 'Undone').waitFor();
+    const complete = structuredClone(fake.sheets.Ledger);
+    await btn(slot, 'Undone').click();
+    await btn(slot, 'Done').waitFor();
+    await undo();
+    ok(JSON.stringify(fake.sheets.Ledger) === JSON.stringify(complete) && (await btn(slot, 'Undone').count()) === 1,
+      'Undo after Undone restores the same completion and its original timestamp');
+    await finish(ctx, 'linked slot undo');
+  },
   async 'what now partial save'() {
     console.log('\n[P2 What now?: the Ledger write worked, the Practice log write did not]');
     const plan = { patterns: ['The tax folder keeps coming up'], options: [{ title: 'Short start', steps: [
@@ -137,6 +167,8 @@ const checks = {
     ] }], parked: [], new_tasks: [], question: '' };
     const proxy = async () => ({ status: 200, json: { model: 'claude-sonnet-5-5', usage: { input_tokens: 9, output_tokens: 3 }, content: [{ type: 'text', text: JSON.stringify(plan) }] } });
     const fake = newFake();
+    fake.sheets.Ledger[1][17] = 'TEST previous duration';
+    const original = structuredClone(fake.sheets.Ledger);
     const ctx = await openLedger(fake, { proxy });
     const { page } = ctx;
     await page.waitForSelector('[data-pr-ledger-open]');
@@ -165,6 +197,11 @@ const checks = {
     ok(en && en.actualMins === 7 && en.ledgerStep === true, 'the retry saves the log entry with the same minutes');
     ok(writes(fake, 'update').length === n, 'the retry writes nothing to the Ledger');
     ok(await page.locator('[data-pr-now-run]').count() === 0, 'then the step form closes');
+    await btn(page.locator('[data-nw-savedbar]'), 'Undo').click();
+    await wait(page, 900);
+    const restored = await memJSON(page, 'practice:log:2026_11_03');
+    ok(JSON.stringify(fake.sheets.Ledger) === JSON.stringify(original) && !restored.entries.some(x => x.id === en.id && !x.deleted) &&
+      await btn(page.locator('[data-pr-now-plan]'), 'Undone').count() === 0, 'one Undo after retry restores the previous duration, reopens the step and removes its log');
     await finish(ctx, 'what now partial');
   },
 

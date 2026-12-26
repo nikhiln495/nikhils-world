@@ -59,12 +59,93 @@ function editor(e, initial) {
     lines, writes,
     append: text => e.context.pAppendEntryNote(...args, text, 'bd-1'),
     edit: (original, patch) => e.context.pEditEntry(...args, patch, { original }),
-    undo: doc => e.context.pUndoEntry(...args, doc),
+    undo: (...docs) => e.context.pUndoEntry(...args, ...docs),
   };
 }
 const change = v => { v.entries[1].outcome = 'I got a nice reply.'; return 1; };
 const tests = [];
 function test(name, run) { tests.push({ name, run }); }
+
+test('One Undo rolls back a result and added outcome note together, unless a newer edit intervened', async () => {
+  for (const changed of [false, true]) {
+    const e = env();
+    const stepNotes = [{ step: 1, note: prediction.prediction }];
+    e.put(id, raw({ ...prediction, stepNotes }));
+    const ui = editor(e);
+    const tap = await ui.edit(load(e), { result: 'partly', stepNotes: [...stepNotes, { step: 4, note: 'partly' }] });
+    const note = await ui.edit(load(e), { outcome: 'TEST better', stepNotes: [...load(e).stepNotes, { step: 3, note: 'TEST better' }] });
+    if (changed) {
+      await ui.edit(load(e), { result: 'came true' });
+      await assert.rejects(ui.undo(tap, note), /prediction changed/);
+      assert.equal(load(e).outcome, 'TEST better');
+      assert.equal(load(e).result, 'came true');
+    } else {
+      await ui.undo(tap, note);
+      assert.deepEqual(load(e).stepNotes, stepNotes);
+      assert.equal(load(e).result, null);
+      assert.equal(load(e).outcome, null);
+    }
+  }
+});
+
+// Exercise the actual timeline helpers, save bar and storage merge without contacting a real account.
+function timeline(e) {
+  editor(e);
+  const part = (start, end) => {
+    const a = html.indexOf(start), b = html.indexOf(end, a);
+    assert(a >= 0 && b > a);
+    return html.slice(a, b);
+  };
+  Object.assign(e.context, { pWhere: { get: () => 'cloud' }, window: { storage: {}, nwShowBar: bar => e.bar = bar } });
+  vm.runInContext([part('const pTwo = (n)', 'function EntryDateTime('), part('const pEditStart =', 'window.NwEntryDateTime ='),
+    part('const pUpdLive =', 'function PredUpdateForm('), 'this.conflicts = pUpdConflicts;'].join('\n'), e.context);
+  return { id: prediction.id, storageDay: '2026-12-08', entry: load(e), prediction: prediction.prediction };
+}
+const voice = { id: 'pu_memo', at: '2026-12-09T18:02:00.000Z', happenedAt: '2026-12-09T18:00:00.000Z', time: '09:00',
+  source: { kind: 'voice', file: 'TEST' }, speaker: 'mine', quote: 'TEST first quote', outcome: 'TEST original', result: 'partly',
+  conflict: true, fear: 0, consequences: [{ text: 'TEST first', severity: 0 }, { text: 'TEST second', severity: 6 }], u: 1 };
+test('Editing an update keeps the source and prior corrections. One Undo restores only this edit and refreshes the timeline', async () => {
+  const e = env();
+  const prior = { id: 'pu_fix', at: '2026-12-10T18:00:00.000Z', corrects: { update: voice.id, field: 'severity', index: 1, from: 6, to: 5 }, u: 2 };
+  e.put(id, raw({ ...prediction, result: "didn't", updates: [voice, prior] }));
+  const p = timeline(e), { pUpdValues, pUpdChanges, pUpdCorrect, conflicts } = e.context;
+  const v = pUpdValues(p.entry, voice);
+  assert.equal(v.when, '2026-12-09T09:00');
+  assert.equal(v.consequences[1].severity, 5);
+  assert.equal(conflicts(p.entry).length, 1);
+  const form = { ...v, quote: 'TEST corrected', outcome: 'TEST now', when: '2026-12-10T10:30', myNote: 'TEST my note',
+    wentBetter: 'TEST fine', result: "didn't", consequences: [v.consequences[0], { text: 'TEST changed', severity: 0 }] };
+  let refreshed = 0;
+  await pUpdCorrect(p, voice, pUpdChanges(p.entry, voice, form), 'Edited', () => refreshed++);
+  let updated = load(e);
+  assert.deepEqual(updated.updates.find(u => u.id === voice.id), voice);
+  assert.deepEqual(updated.updates.find(u => u.id === prior.id), prior);
+  assert.equal(updated.result, "didn't");
+  assert.equal(conflicts(updated).length, 0);
+  assert.deepEqual(structuredClone(pUpdValues(updated, voice)), structuredClone(form));
+  assert.equal(e.context.pUpdCurrent(updated, voice, 'happenedAt'), '2026-12-10T19:30:00.000Z');
+  assert.equal(await e.bar.undo(), 'cloud');
+  assert.equal(refreshed, 1);
+  updated = load(e);
+  assert.equal(conflicts(updated).length, 1);
+  assert.deepEqual(updated.updates.filter(u => !u.deleted), [voice, prior]);
+  assert.deepEqual(pUpdValues(updated, voice), v);
+});
+test('Another speaker’s ratings stay theirs. Stale and removed updates cannot be overwritten', async () => {
+  const e = env(), other = { ...voice, speaker: 'to_me' };
+  e.put(id, raw({ ...prediction, updates: [other] }));
+  const p = timeline(e), { pUpdValues, pUpdChanges, pUpdCorrect } = e.context;
+  const v = pUpdValues(p.entry, other);
+  const changes = pUpdChanges(p.entry, other, { ...v, quote: 'TEST clearer', fear: 8, consequences: v.consequences.map(c => ({ ...c, severity: 9 })) });
+  assert.deepEqual(Array.from(changes, c => c.field), ['quote']);
+  await pUpdCorrect(p, other, changes, 'Edited');
+  await assert.rejects(pUpdCorrect(p, other, changes, 'Edited'), /update changed/);
+  assert.equal(load(e).updates.length, 2);
+  assert.equal(pUpdValues(load(e), other).quote, 'TEST clearer');
+  e.put(id, raw({ ...prediction, updates: [{ ...other, deleted: true }] }));
+  await assert.rejects(pUpdCorrect(p, other, changes, 'Edited'), /update changed/);
+  assert.equal(load(e).updates.length, 1);
+});
 
 test('Inbox verifies the exact private snapshot of every version before a conditional write and rereads the result', () => {
   const e = sortEnv();

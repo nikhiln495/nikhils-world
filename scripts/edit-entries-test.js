@@ -14,6 +14,15 @@ const asDocs = (entries) => Object.fromEntries(Object.entries(entries).map(([key
 ]));
 const picker = (scope) => scope.locator('input[type="datetime-local"]').first();
 
+const storedValue = (page, key) => page.evaluate(async key => JSON.parse((await window.storage.get(key)).value), key);
+async function undoLast(page) {
+  const saved = page.locator('[data-nw-savedbar]');
+  await saved.getByRole('button', { name: 'Undo', exact: true }).waitFor({ timeout: 3500 });
+  await page.waitForTimeout(750);
+  await click(saved, 'Undo');
+  await page.waitForTimeout(850);
+}
+
 const checks = {
   async 'quick entry dates'(page) {
     for (const [id, attr] of [['joy', 'joy'], ['wrong', 'wrong'], ['predict', 'predict'], ['dump', 'dump']]) {
@@ -24,6 +33,92 @@ const checks = {
       assert.equal(await picker(panel).inputValue(), when);
       await quick(page, id);
     }
+  },
+  async 'Recovered voice text stays on the device'(page) {
+    await page.evaluate(() => {
+      // Only invented rows. No Drive request or paid transcription.
+      nwVrList = async () => ({ archive: true, rows: [], queue: {} });
+      nwVrReadReview = async () => [{ audio: 'invented-audio-1', title: 'Original title', kind: 'draft', text: 'Booked a ferry' }];
+    });
+    await quick(page, 'dump');
+    await click(page, 'Recover voice');
+    await click(page, 'Load recordings');
+    await click(page, 'Open recovered text');
+    const list = page.getByRole('region', { name: 'Recovered text' });
+    await list.locator('summary').click();
+    await click(list, 'Edit text');
+    await list.getByLabel('Edit recovered title').fill('Corrected title');
+    await list.getByLabel('Edit recovered text').fill('Booked a train');
+    await click(list, 'Save correction');
+    assert.match(await list.innerText(), /Corrected title[\s\S]*Booked a train/);
+    await click(list, 'Undo');
+    assert.match(await list.innerText(), /Original title[\s\S]*Booked a ferry/);
+    await click(list, 'Edit text');
+    await list.getByLabel('Edit recovered text').fill('Booked a tram');
+    await click(list, 'Save correction');
+    await click(list, 'Close recovered text');
+    await click(page, 'Open recovered text');
+    await list.locator('summary').click();
+    assert.match(await list.innerText(), /Booked a tram/);
+    await click(list, 'Restore original');
+    assert.match(await list.innerText(), /Booked a ferry/);
+    assert.doesNotMatch(await page.evaluate(() => JSON.stringify([...window.__fakeDocs])), /Booked a (train|tram|ferry)|Corrected title/);
+  },
+  async 'Vitals imported measurements and workouts'(page) {
+    await click(page, 'Vitals');
+    const key = 'apple-health-import';
+    const input = { daily: { '2026-11-20': { steps: 523, hrv: 45 }, '2026-11-21': { steps: 52 } },
+      workouts: [{ date: '2026-11-19', type: 'Walking', dur: 21, cal: 30 }] };
+    await page.getByPlaceholder(/^Paste JSON from Health/).fill(JSON.stringify(input));
+    await click(page, 'Import');
+    const select = page.getByLabel('Edit imported health entry');
+    await select.selectOption('2026-11-20');
+    const pane = page.locator('[data-health-import-edit]');
+    await pane.getByLabel('Date', { exact: true }).fill('2026-11-21');
+    assert.equal(await pane.getByRole('button', { name: 'Save health entry' }).isDisabled(), true);
+    await pane.getByLabel('Date', { exact: true }).fill('2026-11-22');
+    await pane.getByLabel('steps').fill('928');
+    await click(pane, 'Save health entry');
+    await pane.waitFor({ state: 'hidden' });
+    // The moved day leaves the menu immediately. The import lock clears after the storage callback.
+    await page.locator('select[aria-label="Edit imported health entry"]:enabled').waitFor();
+    assert.deepEqual((await storedValue(page, key)).daily, { '2026-11-21': { steps: 52 }, '2026-11-22': { steps: 928, hrv: 45 } });
+    await undoLast(page);
+    assert.deepEqual((await storedValue(page, key)).daily, input.daily);
+    await select.selectOption('w:0');
+    await pane.getByLabel('type').fill('Cycling');
+    await click(pane, 'Save health entry');
+    await pane.waitFor({ state: 'hidden' });
+    assert.equal((await storedValue(page, key)).workouts[0].type, 'Cycling');
+    await undoLast(page);
+    assert.deepEqual((await storedValue(page, key)).workouts, input.workouts);
+  },
+  async 'Fuel label undo'(page) {
+    await click(page, 'Fuel');
+    await click(page, 'edit label');
+    const label = page.getByPlaceholder('What kind of day?');
+    await label.fill('Invented day label');
+    await click(page, 'Save');
+    await label.waitFor({ state: 'hidden' });
+    const hasLabel = async () => Object.values(await storedValue(page, 'nikhil-food-log-v1')).some(d => d.label === 'Invented day label');
+    assert.equal(await hasLabel(), true);
+    await undoLast(page);
+    assert.equal(await hasLabel(), false);
+  },
+  async 'Kaizen project and generated tasks undo'(page) {
+    await click(page, 'Kaizen');
+    await click(page, 'Projects');
+    await click(page, 'New');
+    await page.getByPlaceholder('Project name').fill('Invented project');
+    await click(page, 'Create + auto-build tasks');
+    await page.waitForTimeout(850);
+    const project = (await storedValue(page, 'kaizen3:projects')).find(p => p.name === 'Invented project');
+    assert.ok(project);
+    const attached = t => t.projectId === project.id;
+    assert.ok((await storedValue(page, 'kaizen3:tasks')).some(attached));
+    await undoLast(page);
+    assert.ok(!(await storedValue(page, 'kaizen3:projects')).some(p => p.id === project.id));
+    assert.ok(!(await storedValue(page, 'kaizen3:tasks')).some(attached));
   },
   async 'Play capture dates'(page) {
     await page.getByRole('button', { name: 'Play', exact: true }).click();
@@ -43,6 +138,11 @@ const checks = {
     assert.equal(hit.text, 'Changed catch');
     assert.equal(hit.happenedAt, '2026-11-26T19:00:00.000Z');
     assert.match(hit.date, /^2026-11-28T21:/);
+    page.once('dialog', d => d.accept());
+    await click(pane.locator('[data-play-catch-entry]').filter({ hasText: 'Changed catch' }), 'delete');
+    await pane.getByText('Changed catch', { exact: true }).waitFor({ state: 'hidden' });
+    await undoLast(page);
+    assert.deepEqual((await storedValue(page, 'creative-catch'))[0], hit);
   },
   async 'Fuel meal date'(page) {
     await click(page, 'Fuel');
@@ -82,12 +182,32 @@ const checks = {
     await row.getByText('Brighton session', { exact: false }).click();
     await click(row, 'Edit session');
     await row.getByLabel('Edit session notes').fill('Edited session notes');
+    await row.getByLabel('Quotes, one per line').fill('Invented first line\nInvented second line');
     await row.getByLabel('Edit session date and time').fill('2026-11-26T10:00');
     await click(row, 'Save edit');
     await row.getByRole('button', { name: 'Edit session' }).waitFor();
     const [hit] = await page.evaluate(async () => JSON.parse((await window.storage.get('session-summaries')).value));
     assert.equal(hit.raw_notes, 'Edited session notes');
+    assert.deepEqual(hit.notable_quotes, ['Invented first line', 'Invented second line']);
+    await undoLast(page);
+    const [restored] = await storedValue(page, 'session-summaries');
+    assert.deepEqual(restored.notable_quotes, []);
+    assert.equal(restored.raw_notes, 'Invented session notes');
     assert.equal(hit.happenedAt, '2026-11-26T19:00:00.000Z');
+  },
+  async 'Feedback withdrawal undo'(page) {
+    await click(page, 'System');
+    const list = page.locator('[data-nw-feedback-list]');
+    await list.getByLabel('Feedback for the app (System tab)').fill('Withdraw this invented feedback');
+    await click(list, 'Save feedback');
+    const row = list.locator('[data-nw-feedback-item]').filter({ hasText: 'Withdraw this invented feedback' });
+    await row.waitFor();
+    await undoLast(page);
+    assert.equal(await row.count(), 0);
+    const { entries: [original] } = await storedValue(page, 'feedback:app');
+    assert.equal(original.text, 'Withdraw this invented feedback');
+    assert.equal(original.status, 'new');
+    assert.equal(original.revisions[0].withdrawn, true);
   },
   async 'Feedback append-only edit'(page) {
     await click(page, 'System');
@@ -132,6 +252,117 @@ const checks = {
     const stored = await page.evaluate(async () => JSON.parse((await window.storage.get('med-log-daily')).value));
     assert.equal(stored['2026-11-28'].Etilaam, true);
     assert.equal(stored['2026-11-28'].__timing.Etilaam.happenedAt, '2026-11-26T19:00:00.000Z');
+  },
+  async 'Practice writing and restored originals'(page) {
+    const ask = 'practice:asks:2026_11_28', ramp = 'practice:ramp:2026_11_28', wrong = 'practice:wrong:2026_11';
+    const read = key => page.evaluate(async k => JSON.parse((await window.storage.get(k)).value).entries[0], key);
+    const answer = JSON.stringify({ works: 'First observation', question: 'What next?' });
+    const turn = { id: 'try1', at: now, kind: 'try', text: 'Initial attempt', mode: 'ask', result: JSON.parse(answer) };
+    const original = {
+      [ask]: { id: 'a-test', at: now, kind: 'compare', words: 'A question', text: answer, prompt: 'Original prompt', myTry: 'First try' },
+      [ramp]: { id: 'r-test', at: now, words: 'Plan request', result: { options: [{ title: 'Make tea', steps: [{ text: 'Set out kettle', minutes: 4, kind: 'other' }] }] } },
+      [wrong]: { id: 'w-test', at: now, what: 'Wrong turn', myTry: turn.text, compare: turn.result, thread: [turn] },
+    };
+    await page.evaluate(async entries => {
+      for (const [key, entry] of Object.entries(entries)) await window.storage.set(key, JSON.stringify({ entries: [entry] }));
+    }, original);
+    await click(page, 'Practice');
+    await page.getByRole('tab', { name: 'History' }).click();
+    const row = text => page.locator('[data-pr-hist-item]').filter({ hasText: text });
+    const undo = () => undoLast(page);
+    const q = row('A question');
+    await click(q, 'Edit');
+    await q.getByLabel('Claude’s answer · What works').fill('Corrected observation');
+    await q.getByLabel('Your try').fill('Corrected try');
+    await q.getByLabel('Entry note').fill('My own note');
+    await picker(q).fill('2026-11-28T08:15');
+    await click(q, 'Save');
+    await q.locator('[data-pr-writing-edit]').waitFor({ state: 'hidden' });
+    await q.getByText('Corrected observation', { exact: true }).waitFor();
+    const saved = await read(ask);
+    assert.equal(saved.prompt, 'Original prompt');
+    assert.deepEqual(JSON.parse(saved.text), { works: 'Corrected observation', question: 'What next?' });
+    assert.equal(saved.edits[0].from.text, answer);
+    assert.equal(saved.myTry, 'Corrected try');
+    assert.equal(saved.myNote, 'My own note');
+    assert.equal(saved.happenedAt, '2026-11-28T17:15:00.000Z');
+    assert.equal(saved.at, now);
+    await undo();
+    assert.equal((await read(ask)).text, answer);
+    assert.equal((await read(ask)).myNote, undefined);
+    await q.getByText('First observation', { exact: true }).waitFor();
+
+    const plan = row('Plan request');
+    await click(plan, 'Edit');
+    const step = plan.getByLabel('Claude’s answer · Option 1 · Step 1 · Text');
+    await step.fill('Fill the kettle');
+    await click(plan, 'Save');
+    await plan.locator('[data-pr-writing-edit]').waitFor({ state: 'hidden' });
+    await plan.getByText(/Option 1: Make tea.*Fill the kettle/).waitFor();
+    assert.deepEqual((await read(ramp)).result.options[0].steps[0], { text: 'Fill the kettle', minutes: 4, kind: 'other' });
+    await undo();
+    assert.deepEqual((await read(ramp)).result, original[ramp].result);
+
+    const w = row('Wrong turn');
+    await click(w, 'Edit');
+    await click(w, 'Compare');
+    const reply = w.locator('[data-nw-wrong-turn]');
+    await click(reply, 'Edit reply');
+    await reply.getByLabel('Your reply').fill('Revised attempt');
+    await reply.getByLabel('Claude’s answer · What works').fill('Different assessment');
+    await click(reply, 'Save');
+    await w.locator('[data-nw-wrong-turn]').waitFor({ state: 'hidden' });
+    const revised = await read(wrong);
+    assert.equal(revised.thread[0].result.works, 'Different assessment');
+    assert.equal(revised.myTry, 'Revised attempt');
+    assert.deepEqual(revised.compare, revised.thread[0].result);
+    await undo();
+    assert.deepEqual((await read(wrong)).thread, [turn]);
+  },
+  async 'Practice lists keep sources and undo'(page) {
+    const item = (key, index) => page.evaluate(async ([k, i]) => JSON.parse((await window.storage.get(k)).value).items[i], [key, index]);
+    const hw = 'practice:homework', queue = 'practice:shobha-queue', gaps = 'practice:outside-map';
+    const undo = () => undoLast(page);
+    await click(page, 'Practice');
+    await page.getByRole('tab', { name: 'Dr. Shobha' }).click();
+    await click(page, 'Edit update');
+    const form = page.locator('[data-pr-writing-edit]');
+    await form.getByLabel('Homework update').fill('Once, not twice');
+    await form.getByLabel('Entry note').fill('After lunch');
+    await picker(form).fill(when);
+    await click(form, 'Save');
+    await form.waitFor({ state: 'hidden' });
+    const update = (await item(hw, 1)).updates[0];
+    assert.equal(update.by, 'Nikhil (app)');
+    assert.equal(update.text, 'Once, not twice');
+    assert.equal(update.note, 'After lunch');
+    assert.equal(update.date, '2026-11-27');
+    await undo();
+    assert.deepEqual(await item(hw, 1), F.homework.items[1]);
+    await click(page, 'Reopen');
+    await page.getByText(/Queue for Dr. Shobha \(3 open\)/).waitFor();
+    assert.equal((await item(queue, 2)).status, 'open');
+    await undo();
+    assert.deepEqual(await item(queue, 2), F.shobhaQueue.items[2]);
+    await page.getByRole('tab', { name: 'Gaps' }).click();
+    await click(page, 'Edit gap');
+    await form.getByLabel('Option 1').fill('Window insulation');
+    await click(form, 'Save');
+    await form.waitFor({ state: 'hidden' });
+    assert.deepEqual((await item(gaps, 0)).options, ['Window insulation']);
+    await undo();
+    assert.deepEqual(await item(gaps, 0), F.outsideMap.items[0]);
+    await click(page, 'Edit gap');
+    await form.getByLabel('Option 1').fill('My draft');
+    await page.evaluate(async k => {
+      const doc = JSON.parse((await window.storage.get(k)).value);
+      doc.items[0].options = ['Changed elsewhere'];
+      await window.storage.set(k, JSON.stringify(doc));
+    }, gaps);
+    await click(form, 'Save');
+    await form.getByRole('alert').waitFor();
+    assert.deepEqual((await item(gaps, 0)).options, ['Changed elsewhere']);
+    assert.equal(await form.getByLabel('Option 1').inputValue(), 'My draft');
   },
   async 'Count attempt edit'(page) {
     await click(page, 'Practice');
@@ -229,7 +460,7 @@ async function main() {
         now, fakeFirestore: asDocs({ ...F.base(),
           'transition-log': JSON.stringify([{ from: 'Closed notebook', to: 'Read book', secs: 5, at: '2026-11-28T18:00:00.000Z' }]), 'practice:log:2026_11_27': JSON.stringify({ date: '2026-11-27', entries: [
           { id: 'voice-fixture', practiceId: 'countdown', source: 'voice', note: 'Voice fixture', counts: [{ n: 1, seconds: 53, at: '2026-11-27T18:00:00.000Z' }], time: '09:00', at: '2026-11-27T18:00:00.000Z' },
-        ] }) }), token: ledger || name.startsWith('cascade'), google: fake.handler,
+        ] }) }), token: ledger || name.startsWith('cascade') || name.startsWith('Recovered voice'), google: fake.handler,
         device: ledger ? { __nw_ledger_link: JSON.stringify(sheetLink) } : null,
       });
       await check(ctx.page, fake);

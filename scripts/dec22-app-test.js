@@ -66,6 +66,13 @@ const parts = {
     await hum.click();
     await btn(open1, 'Save edit').click(); await wait(page, 1500);
     ok(await kind('the dog sneezed') === 'Joy · Win', 'after a tap it is off → ' + await kind('the dog sneezed'));
+    const waiting = page.locator('[data-nw-win-capture]');
+    await btn(waiting, 'Edit capture').click();
+    await waiting.getByLabel('Edit capture text').fill('TEST swept under the table');
+    await btn(waiting, 'Save edit').click(); await wait(page, 1200);
+    ok(/under the table/.test(await waiting.innerText()), 'a Win still waiting for sorting can be edited at its source');
+    await btn(page.locator('[data-nw-savedbar]'), 'Undo').click(); await wait(page, 1200);
+    ok(/under the bed/.test(await waiting.innerText()), 'Undo puts back the original capture in Wins');
     await finish(ctx, 'wins');
   },
   async add() {
@@ -135,6 +142,10 @@ const parts = {
     e = (await cloud(page, 'practice_log_2026_12_11')).entries.find(x => x.id === 'w1');
     ok(e.outcome === 'TEST it was two minutes early' && e.result === "didn't" && !e.myNote, 'the note is what happened → ' + JSON.stringify(e.outcome));
     ok(JSON.stringify(await line()) === `["TEST it was two minutes early (didn't)"]`, 'on its line too → ' + JSON.stringify(await line()));
+    await btn(bar, 'Undo').click(); await wait(page, 1500);
+    e = (await cloud(page, 'practice_log_2026_12_11')).entries.find(x => x.id === 'w1');
+    ok(!e.result && !e.outcomeAt && !e.outcome && (await line()).length === 0 && await bus.count() === 1,
+      'Undo after Add note restores the waiting prediction and takes back its linked outcome line');
     await btn(cards.filter({ hasText: 'nobody will come' }), 'Partly').click(); await wait(page, 1500);
     await btn(bar, 'Undo').click(); await wait(page, 1500);
     e = (await cloud(page, 'practice_log_2026_12_11')).entries.find(x => x.id === 'w2');
@@ -187,6 +198,14 @@ const parts = {
     await wait(page, 800);
     const item = page.locator('[data-nw-feedback-item]').filter({ hasText: 'please add a bell' });
     ok(await item.locator('[data-nw-feedback-answer]').innerText() === 'Answer: TEST It is on the Wins tab.' && /done/.test(await item.locator('[data-nw-feedback-meta]').innerText()), 'status and answer show under the words');
+    await btn(item, 'Edit').click();
+    await item.getByLabel('Edit feedback answer').fill('TEST It is on the Play tab.');
+    await btn(item, 'Save edit').click(); await wait(page, 900);
+    const beforeUndo = (await cloud(page, 'feedback_app')).entries[0];
+    ok(beforeUndo.revisions[0].answer === 'TEST It is on the Wins tab.' && beforeUndo.revisions[1].answer === 'TEST It is on the Play tab.' &&
+      /Play tab/.test(await item.innerText()), 'the answer is editable and the previous revision remains intact');
+    await btn(page.locator('[data-nw-savedbar]'), 'Undo').click(); await wait(page, 900);
+    ok(/Wins tab/.test(await item.innerText()) && /done/.test(await item.locator('[data-nw-feedback-meta]').innerText()), 'Undo restores the answer and preserves the status');
     await finish(ctx, 'feedback');
   },
 };

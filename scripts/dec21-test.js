@@ -149,6 +149,22 @@ const checks = {
       await wait(page, 1500);
       e = (await cloud(page, 'practice_log_2026_11_28')).entries[0];
       ok(e.updates.find(u => u.id === 'pu_voice').deleted === false, 'Undo brings back just that update');
+      const restored = card.locator('[data-pr-pred-update]').filter({ hasText: 'Voice memo' });
+      await btn(restored, 'Edit update').click();
+      const edit = restored.locator('[data-pr-pred-update-edit]');
+      ok(await edit.getByLabel('Wording of the quote').inputValue() === P.updates[0].quote, 'edit starts from the existing voice wording');
+      await edit.getByLabel('Wording of the quote').fill('TEST corrected wording');
+      await edit.getByLabel('Update note').fill('TEST I meant the later train');
+      await btn(edit, 'Save update').click();
+      await restored.getByText('Your wording: TEST corrected wording', { exact: true }).waitFor();
+      e = (await cloud(page, 'practice_log_2026_11_28')).entries[0];
+      ok(e.updates.find(u => u.id === 'pu_voice').quote === P.updates[0].quote && e.updates.filter(u => u.corrects?.update === 'pu_voice').length === 2,
+        'editing an update preserves the voice evidence and saves both corrections');
+      ok((await restored.innerText()).includes('TEST I meant the later train'), 'the new note is visible on the timeline');
+      await wait(page, 800);
+      await btn(bar, 'Undo').click();
+      await restored.getByText('“' + P.updates[0].quote + '”', { exact: true }).waitFor();
+      ok(!(await restored.innerText()).includes('TEST I meant the later train') && /how bad 3\/10/.test(await upd.innerText()), 'Undo restores both fields immediately and keeps the earlier rating correction');
       ok(e.prediction === P.prediction && e.before === 7, 'the prediction and its before rating are unchanged');
     } finally { await finish(ctx, '3'); }
   },

@@ -823,6 +823,30 @@ test('"Check everything now" in the app gives the consolidator its turn after th
   assert.ok(!env.props.CONSOLIDATE_WAITS); assert.equal(inCtx(env, 'nwiAskedRun_()'), false, 'one ask, one run');
   assert.equal(appOf(env, 'brief_answers').entries[0].result, 'checked');
 });
+test('undo a moved deadline and a dropped task, without reverting a newer manual change', () => {
+  for (const action of ['time', 'drop']) for (const newer of [false, true]) {
+    const rows = [row({ Parent_Task: 'Return the drill', Step_Action: 'Put it by the door', Deadline: '2026-11-29 17:00' }),
+      row({ Parent_Task: 'Return the drill', Step_Num: 'Step 2', Step_Action: 'Drive it to the shop' })];
+    const env = withDoc({ rows }); day(env); go(env);
+    const item = appOf(env, 'brief_today').lines.find(l => l.t.startsWith('Return the drill')).id;
+    const before = of(env, 'Return the drill').map(r => [r.Deadline, r.Bucket]);
+    answer(env, [{ id: 'change1', at: '2026-11-29T22:31:00Z', item, answer: action, value: '2026-12-04 10:00' }]); go(env);
+    const after = of(env, 'Return the drill').map(r => [r.Deadline, r.Bucket]);
+    assert.notDeepEqual(after, before);
+    if (newer) {
+      const sheet = env.gs[env.props.CONSOLIDATE_LEDGER_ID].tabs.Ledger;
+      const col = sheet[0].indexOf(action === 'time' ? 'Deadline' : 'Bucket');
+      sheet[1][col] = action === 'time' ? '2026-12-05 12:30' : 'A different bucket';
+    }
+    const expected = newer ? of(env, 'Return the drill').map(r => [r.Deadline, r.Bucket]) : before;
+    env.advance(3600000);
+    env.fsPut('brief_answers', { entries: appOf(env, 'brief_answers').entries.concat([{ id: 'restore1', at: '2026-11-29T23:31:00Z', item, answer: 'undo', value: 'change1' }]) });
+    go(env);
+    assert.deepEqual(of(env, 'Return the drill').map(r => [r.Deadline, r.Bucket]), expected);
+    assert.equal(appOf(env, 'brief_answers').entries.slice(-1)[0].result, newer ? 'a later change was kept' : 'undone');
+  }
+});
+
 test('Done, New time and Drop on a line of the brief', () => {
   const rows = [
     row({ Parent_Task: 'Return the drill', Step_Action: 'Put the drill by the door', Deadline: '2026-11-29 17:00' }), row({ Parent_Task: 'Return the drill', Step_Num: 'Step 2', Step_Action: 'Walk it over', Deadline: '2026-11-30' }),

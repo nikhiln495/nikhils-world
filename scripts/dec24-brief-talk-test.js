@@ -337,6 +337,42 @@ const parts = {
     ok(await page.evaluate(() => { const p = document.querySelector('[data-nw-first]'); return p.scrollWidth <= p.clientWidth; }), 'nothing is wider than the screen');
     await finish(ctx, 'days');
   },
+  async wording() {
+    const ordinary = { k: 'Read', t: 'A music book will arrive', id: 'news:music', up: 'It is at the library', helped: 'Read the index' };
+    const ctx = await open({}, { brief: BRIEF({ lines: [...LINES, ordinary] }), proxy: claude(() => ({ answer: 'Look for an orange cover.', changes: [] })) });
+    const { page } = ctx, each = page.locator('[data-nw-brief-line]').filter({ hasText: 'Read the index' });
+    await each.locator('[data-nw-brief-edit]').click();
+    await each.getByLabel('Edit wording').fill('The piano book is here');
+    await each.getByLabel('Edit latest').fill('Collected at noon');
+    await btn(each.locator('[data-nw-brief-editor]'), 'Save').click(); await wait(page, 1100);
+    ok(await line(page, 'The piano book is here').count() === 1 && /Collected at noon/.test(await each.innerText()), 'A generated title and its latest update can be corrected together');
+    const entries = (await cloud(page, 'brief_edits_2026_12'))?.entries || [];
+    ok(entries.length === 1 && entries[0].item === ordinary.id && entries[0].day === '2026-12-24' && entries[0].fields.t === 'The piano book is here', 'a separate edit keeps the item, day and original text intact');
+    await page.evaluate(() => { NWB.brief = { ...NWB.brief, lines: NWB.brief.lines.map(x => x.id === 'news:music' ? { ...x, t: 'Automatic update', tip: 'A new tip' } : x) }; nwbEmit(); });
+    await wait(page);
+    ok(/The piano book is here/.test(await each.innerText()) && /A new tip/.test(await each.innerText()), 'a refresh keeps corrected fields and can update other details');
+    await btn(each, 'Undo edit').click(); await wait(page, 850);
+    ok(/Automatic update/.test(await each.innerText()) && !/Collected at noon/.test(await each.innerText()), 'Undo restores the latest uncorrected line');
+    const work = line(page, 'Send the counts');
+    await work.locator('[data-nw-brief-edit]').click();
+    await work.getByLabel('Edit wording').fill('Send the totals at the office TESTWORK');
+    await btn(work.locator('[data-nw-brief-editor]'), 'Save').click(); await wait(page, 900);
+    ok(await line(page, 'TESTWORK').count() === 1 && !/TESTWORK/.test(await everything(page)), 'work wording stays on the device');
+    await btn(page.locator('[data-nw-savedbar]'), 'Undo').click(); await wait(page, 600);
+    ok(await line(page, 'Send the counts').count() === 1, 'Undo puts back the work line');
+    const l = line(page, 'Fix the lamp');
+    await btn(l, 'Comment').click(); await send(page, l, 'Which cover?');
+    const ai = l.locator('[data-nw-talk-msg="claude"]');
+    await btn(ai, 'Edit').click();
+    await l.getByLabel('Edit answer').fill('Look for a green cover.');
+    await btn(l.locator('[data-nw-talk-edit]'), 'Save').click(); await wait(page, 1000);
+    const saved = (await talkDoc(page)).find(e => e.who === 'claude');
+    ok(saved?.text === 'Look for a green cover.' && saved.edits[0].text === 'Look for an orange cover.' && /edited by you/i.test(await ai.innerText()), 'a correction keeps the answer, author and previous wording');
+    await btn(page.locator('[data-nw-savedbar]'), 'Undo').click(); await wait(page, 900);
+    ok(/orange cover/.test(await ai.innerText()) && !(await answers(page)).length, 'undoing an AI edit restores the answer without approving a change');
+    await finish(ctx, 'correcting the brief');
+  },
+
   async edit() {
     console.log('\n[9. A comment can be changed and deleted]');
     const ctx = await open({}, { proxy: claude(() => ({ answer: 'Noted.', changes: [] })) }), { page } = ctx, l = line(page, 'Fix the lamp');

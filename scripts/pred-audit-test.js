@@ -48,6 +48,10 @@ async function main() {
     }, log.entries[0]);
     ok(lines[0] === log.entries[0].prediction + ' (guessed)' && lines[1] === word + ' (guessed) (came true) · result guessed',
       'linked Brain Dump lines label inferred text and results and omit unconfirmed numbers and details');
+    const waiting = page.locator('[data-pr-pred-waiting]').filter({ hasText: 'bus might leave' });
+    await btn(waiting, 'Edit prediction').click();
+    ok(await waiting.getByLabel('Entry text', { exact: true }).inputValue() === log.entries[1].prediction, 'a waiting prediction opens for editing without first recording a result');
+    await btn(waiting, 'Cancel').click();
     await btn(audit, 'Review guesses (1)').click();
     ok(await page.locator('[data-pr-pred]').count() === 1 && await card.locator('[data-pr-guess]').count() === 6, 'review shows only unconfirmed entries and labels every guess');
     ok((await guessed('before').textContent()).includes('Before guessed') && (await guessed('after').textContent()).includes('After guessed'),

@@ -120,6 +120,26 @@ test('one more step, and a new task', () => {
   assert.equal(L(env).length, count, 'a run that stopped halfway adds nothing twice');
   assert.ok(env.rows().some(r => r.Item_Id === 'talk:' + a.id + ':1' && r.Status === 'filed'), 'the new task is in the log, so it can be corrected');
 });
+test('Undo takes back a changed step, a new step or a new task, keeping any more recent edits', () => {
+  for (const action of ['step', 'task', 'reword', 'first']) for (const newer of [false, true]) {
+    const env = world(), c = me(env, 'After the bike class', 'Can you make that easier?'), value = 'Buy new bike gloves';
+    const a = claude(c, 'Like this?', [{ do: action, value, asked: true, go: GO }]);
+    say(env, [c, a]); later(env);
+    const col = { step: 'Step_Action', task: 'Parent_Task', reword: 'Step_Action', first: 'First_Physical_Step' }[action];
+    const i = L(env).findIndex(r => r[col] === value); assert.ok(i >= 0, action);
+    const sheet = env.gs[env.props.CONSOLIDATE_LEDGER_ID].tabs.Ledger;
+    const field = action === 'step' ? 'My_Notes' : action === 'task' ? 'Comments' : col;
+    if (newer) sheet[i+1][HEAD.indexOf(field)] = 'kept by hand';
+    const entry = { id: 'reverse', at: '2026-11-29T23:31:00Z', item: 'talkedit:' + a.id + ':0', answer: 'undo', value: GO };
+    put(env, 'brief_answers', { entries: [entry] }); later(env);
+    const response = appOf(env, 'brief_answers').entries[0].result;
+    assert.equal(response, newer ? 'a later change was kept' : 'undone', action + ' ' + newer + ' ' + response);
+    if (newer) assert.equal(L(env)[i][field], 'kept by hand');
+    else if (action === 'task') assert.match(L(env)[i].Bucket, /STALE|DROPPED/);
+    else if (action === 'step') assert.ok(!L(env).some(r => r.Step_Action === value));
+    else assert.equal(L(env)[i][col], ROWS[0][col]);
+  }
+});
 test('a comment on something that was marked done goes to its row', () => {
   const env = world(), id = lineOf(env, 'Fix the lamp').id;
   env.advance(600000); put(env, 'brief_answers', { entries: [{ id: 'ba1', at: '2026-11-29T22:39:00.000Z', item: id, answer: 'yes', u: 1 }] }); env.go();

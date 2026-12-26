@@ -763,7 +763,7 @@ function nwpRun_() {
 // The one open thing that weighs most, and the draft in the two days before a session. Names that are in no list of the app stay out of it.
 function nwpBrief_(now) {
   var out = [], w = nwiBigJson_('NWP_WAY', null), no = nwiBigJson_('NWP_WAY_NO', []);
-  if (w && w.t && now.getTime() - w.at < 3 * 86400000 && no.indexOf(w.id) < 0 && !nwcWorkText_([w.t, w.step, w.worked].join('\n'))) out.push({ rank: 1.5, key: '0', line: { k: 'Most in the way', id: w.id, t: nwcHandoffClean_(w.t), first: nwcHandoffClean_(w.step), helped: nwcHandoffClean_(w.worked), taps: ['not'] } });
+  if (w && w.t && now.getTime() - w.at < 3 * 86400000 && !no.some(function (x) { return (x.item || x) === w.id; }) && !nwcWorkText_([w.t, w.step, w.worked].join('\n'))) out.push({ rank: 1.5, key: '0', line: { k: 'Most in the way', id: w.id, t: nwcHandoffClean_(w.t), first: nwcHandoffClean_(w.step), helped: nwcHandoffClean_(w.worked), taps: ['not'] } });
   // A line for each session in the next two days. Its id has the day, the version it is about, and the person when it is not the first one.
   var p = nwcGetJson_('NWP_NEXT', {});
   var soon = (p.list || []).some(function (n) { return n.main && n.at > now.getTime() && n.at - now.getTime() < 48 * 3600000; });
@@ -776,20 +776,129 @@ function nwpBrief_(now) {
   return out;
 }
 // "Not this", "Put it in the handoff", "Write it again".
-function nwpAnswer_(item, answer) {
-  if (item.indexOf('way:') === 0) { if (answer !== 'not') return ''; nwiSetBigJson_('NWP_WAY_NO', nwiBigJson_('NWP_WAY_NO', []).filter(function (x) { return x !== item; }).concat([item]).slice(-40)); return 'left out'; }
+function nwpAnswer_(item, answer, e, value) {
+  var tap = e && e.id;
+  if (item.indexOf('way:') === 0) {
+    // Old dismissals were just the item id. Track which tap hid it so Undo cannot
+    // bring back a later dismissal, or undo another suggestion with the same text.
+    if (answer !== 'not' && answer !== 'undo') return '';
+    var list = nwiBigJson_('NWP_WAY_NO', []), was = null, rest = list.filter(function (x) {
+      if ((x.item || x) !== item) return true;
+      was = x; return false;
+    });
+    var undo = answer === 'undo', saved = nwcBriefReceipt_(item, undo ? value : tap, undo ? null : { way: true, was: was });
+    if (!saved || !saved.way) return 'no matching change';
+    if (saved.undone) return 'undone';
+    if (undo) {
+      if (was && was.id === value) nwiSetBigJson_('NWP_WAY_NO', saved.was ? rest.concat([saved.was]) : rest);
+      else if (JSON.stringify(saved.was) !== JSON.stringify(was)) return 'a later change was kept';
+      return nwcBriefConsumed_(saved);
+    }
+    if (was && was.id === tap) return 'left out';
+    if (JSON.stringify(saved.was) !== JSON.stringify(was)) return 'a later change was kept';
+    nwiSetBigJson_('NWP_WAY_NO', rest.concat([{ item: item, id: tap }]).slice(-40));
+    return 'left out';
+  }
+  if (answer === 'undo') return nwpUndoPut_(item, value);
   if (answer === 'again') { nwiSet_('NWP_ASKED', '1'); return 'written again with this check'; }
-  return answer === 'put' ? nwpPut_(item) : '';
+  return answer === 'put' ? nwpPut_(item, tap) : '';
+}
+// Fingerprint only the copied blocks, including spaces, paragraph and list styles,
+// table cells and rich text. Never keep the contents of the handoff in the receipt.
+function nwpCopySig_(body, start, end) {
+  var rows = [], ok = true;
+  function attrs(o) { return Object.keys(o || {}).sort().map(function (k) { return [k, String(o[k])]; }); }
+  function part(el) {
+    var type = String(el.getType()), a = [type, attrs(el.getAttributes && el.getAttributes())];
+    if (type === 'PARAGRAPH') a.push(String(el.asParagraph().getHeading()));
+    if (type === 'LIST_ITEM') a.push(String(el.asListItem().getGlyphType()), el.asListItem().getNestingLevel());
+    if (type === 'TABLE') {
+      var table = el.asTable();
+      for (var r = 0; r < table.getNumRows(); r++) {
+        var row = table.getRow(r), cells = [];
+        for (var j = 0; j < row.getNumCells(); j++) cells.push(row.getCell(j).getText());
+        a.push(cells);
+      }
+    }
+    if (el.getNumChildren) {
+      for (var i = 0; i < el.getNumChildren(); i++) a.push(part(el.getChild(i)));
+    } else if (el.getText) {
+      a.push(el.getText());
+      if (el.getTextAttributeIndices) el.getTextAttributeIndices().forEach(function (k) { a.push([k, attrs(el.getAttributes(k))]); });
+    } else ok = false;
+    return a;
+  }
+  for (var i = start; i < end; i++) rows.push(part(body.getChild(i)));
+  return ok && rows.length ? nwcHash_(JSON.stringify(rows), 32) : '';
+}
+function nwpPutState_(set, version, tap) {
+  set.put = version; set.putBy = tap; nwpKeep_(set);
+  var next = nwcGetJson_('NWP_NEXT', {}); next.put = version; nwcPut_('NWP_NEXT', JSON.stringify(next));
+}
+function nwpBoundary_(doc, name) {
+  var ranges = doc.getNamedRanges(name);
+  if (ranges.length !== 1) return -1;
+  var parts = ranges[0].getRange().getRangeElements(), el = parts.length === 1 && parts[0].getElement();
+  if (!el) return -1;
+  if (el.getType() === DocumentApp.ElementType.TEXT) el = el.getParent();
+  return el.getType() === DocumentApp.ElementType.PARAGRAPH ? doc.getBody().getChildIndex(el) : -1;
+}
+function nwpUndoPut_(item, tap) {
+  var r = nwcBriefReceipt_(item, tap), set = nwpSet_(), refused = 'a later change was kept';
+  if (!r || !r.handoff || !r.sig) return 'no matching change';
+  if (r.undone) return 'undone';
+  if (!set || set.people[0].handoff !== r.handoff || set.putBy !== tap || set.put !== r.version) return refused;
+  // Read the revision first. Docs refuses the single deletion if anything changes
+  // during the checks, including edits made by somebody else in the same document.
+  var url = 'https://docs.googleapis.com/v1/documents/' + encodeURIComponent(r.handoff);
+  var d = nwcFetch_(url + '?fields=revisionId,namedRanges,body/content(startIndex,endIndex,paragraph(paragraphStyle(namedStyleType)))');
+  if (!d.revisionId || !d.namedRanges || !d.body || !d.body.content) return refused;
+  function boundary(name) {
+    var a = d.namedRanges[name], n = a && a.namedRanges;
+    var ranges = n && n.length === 1 && n[0].ranges, range = ranges && ranges.length === 1 && ranges[0];
+    if (!range || range.segmentId || !(range.startIndex > 0)) return -1;
+    return d.body.content.some(function (x) { return x.startIndex === range.startIndex && x.paragraph; }) ? range.startIndex : -1;
+  }
+  var start = boundary(r.mark), end = boundary(r.mark + '_end');
+  if (start < 0 || end <= start) return refused;
+  var doc = DocumentApp.openById(r.handoff), a = nwpBoundary_(doc, r.mark), b = nwpBoundary_(doc, r.mark + '_end');
+  if (a < 0 || b <= a || nwpCopySig_(doc.getBody(), a, b) !== r.sig) return refused;
+  try {
+    nwcPost_(url + ':batchUpdate', { writeControl: { requiredRevisionId: d.revisionId }, requests: [
+      { deleteNamedRange: { name: r.mark } }, { deleteNamedRange: { name: r.mark + '_end' } },
+      { deleteContentRange: { range: { startIndex: start, endIndex: end } } }
+    ] });
+  } catch (err) {
+    if (err.code === 400 || err.code === 409 || err.code === 412) return refused;
+    throw err;
+  }
+  nwpPutState_(set, r.previous, r.previousTap);
+  return nwcBriefConsumed_(r);
 }
 // Copies the version his tap was about into the rolling handoff of the first person: under its opening lines, above the session that is there on top.
-function nwpPut_(item) {
+function nwpPut_(item, tap) {
   var set = nwpSet_(), id = set && set.people[0].handoff, m = /^provider:[\d-]+:([0-9a-z]+)(:\d+)?$/.exec(item || ''); if (!id || !set.doc) return 'there is no handoff Doc in the settings';
   if (m && m[2]) return 'not copied: that line was not about a session with ' + set.people[0].name;
   if (!m || m[1] !== Number(set.at || 0).toString(36)) return 'not copied: it was written again after that line. Open the new one and tap there';
-  if (Number(set.put) && Number(set.put) === Number(set.at)) return 'this version is already in the handoff';
+  if (Number(set.put) && Number(set.put) === Number(set.at)) {
+    // The copy may have succeeded just before the answer acknowledgement was lost.
+    // Keep Undo available on the original tap, never on a later duplicate.
+    return tap && tap === set.putBy && nwcBriefReceipt_(item, tap) ? 'in the handoff, on top' : 'this version is already in the handoff';
+  }
   var from = DocumentApp.openById(set.doc).getBody(), doc = DocumentApp.openById(id), to = doc.getBody(), n = from.getNumChildren(), at = -1, T = DocumentApp.ElementType, title = '';
   for (var i = 0; i < to.getNumChildren() && at < 0; i++) { var el = to.getChild(i); if (el.getType() === T.PARAGRAPH && el.asParagraph().getHeading() === DocumentApp.ParagraphHeading.HEADING1 && /^(?:Session on|Since our session on) /.test(el.asParagraph().getText())) at = i; }
   if (at < 0) return 'the handoff Doc has no "Session on …" heading to go above';
+  var start = at, mark = 'nwp_' + nwcHash_(JSON.stringify([item, tap]), 32);
+  if (tap) {
+    var old = nwcBriefReceipt_(item, tap);
+    if (old) {
+      if (old.undone) return 'undone';
+      var left = nwpBoundary_(doc, mark), right = nwpBoundary_(doc, mark + '_end');
+      if (id !== old.handoff || left < 0 || right <= left || nwpCopySig_(to, left, right) !== old.sig) return 'a later change was kept';
+      nwpPutState_(set, old.version, tap);
+      return 'in the handoff, on top';
+    }
+  }
   for (var k = 0; k < n; k++) {
     var c = from.getChild(k), type = c.getType(), text = nwpHead_(c);
     if (k && /^Kept: /.test(text)) break;
@@ -797,9 +906,14 @@ function nwpPut_(item) {
     if (!k) { title = text; if (to.getChild(at).asParagraph().getText().indexOf(text) === 0) title = text + ', update of ' + nwpStamp_(Number(set.at) || Date.now()); }
     if (type === T.PARAGRAPH) { var p = to.insertParagraph(at++, c.asParagraph().copy()); if (!k && title !== text) p.setText(title); } else if (type === T.LIST_ITEM) to.insertListItem(at++, c.asListItem().copy()).setGlyphType(c.asListItem().getGlyphType()); else if (type === T.TABLE) to.insertTable(at++, c.asTable().copy());
   }
+  if (tap && start < at) {
+    doc.addNamedRange(mark, doc.newRange().addElement(to.getChild(start)).build());
+    doc.addNamedRange(mark + '_end', doc.newRange().addElement(to.getChild(at)).build());
+    nwcBriefReceipt_(item, tap, { handoff: id, mark: mark, sig: nwpCopySig_(to, start, at),
+      version: Number(set.at), previous: Number(set.put) || 0, previousTap: set.putBy || '' });
+  }
   doc.saveAndClose();
-  set.put = Number(set.at) || 0; nwpKeep_(set);
-  var next = nwcGetJson_('NWP_NEXT', {}); next.put = set.put; nwcPut_('NWP_NEXT', JSON.stringify(next));
+  nwpPutState_(set, Number(set.at) || 0, tap || '');
   return 'in the handoff, on top: "' + title + '"';
 }
 // By hand, in the editor: writes it now.

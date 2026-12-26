@@ -54,13 +54,14 @@ function nwzKeep_() {
         k = JSON.parse(parts.join(''));
       }
     } catch (e) { NWC.notes.push('what closed by itself could not be read; it is left as it is'); k = { broken: true }; }
-    NWC.close = { at: Number(k.at) || 0, to: Number(k.to) || 0, seen: String(k.seen || '').split(' ').filter(Boolean), no: k.no || {}, ask: nwaArr_(k.ask), made: nwaArr_(k.made), days: k.days || {}, went: k.went || {}, undone: nwaArr_(k.undone), hints: k.hints || {}, refused: k.refused || {}, pending: k.pending, broken: !!k.broken };
+    NWC.close = { at: Number(k.at) || 0, to: Number(k.to) || 0, seen: String(k.seen || '').split(' ').filter(Boolean), no: k.no || {}, ask: nwaArr_(k.ask), made: nwaArr_(k.made), taps: nwaArr_(k.taps), days: k.days || {}, went: k.went || {}, undone: nwaArr_(k.undone), hints: k.hints || {}, refused: k.refused || {}, pending: k.pending, broken: !!k.broken };
   }
   return NWC.close;
 }
 function nwzSave_(s) {
   if (s.broken) return;
   var now = Date.now();
+  s.taps = (s.taps || []).filter(function (x) { return now - x.at < 14 * 86400000; });
   s.made = s.made.filter(function (x) { return now - x.at < 40 * 86400000; });
   s.ask = s.ask.filter(function (x) { return now - x.at < 14 * 86400000; });
   s.undone = s.undone.filter(function (x) { return now - x.at < 14 * 86400000; });
@@ -286,6 +287,7 @@ function nwzFinish_(s) {
   if (!NWC.ids[p.log.id]) nwcLogRow_({ label: 'What is open', link: '' }, p.log.plan.it || null, p.log);
   nwcFlush_();
   if (!p.tap) s.made.push(m);
+  if (p.answer) s.taps.push({ id: p.answer, at: m.at, item: p.item, mark: m, result: p.tap ? 'saved' : 'closed' });
   delete s.hints[m.i];
   s.ask = s.ask.filter(function (y) { return y.i !== m.i; });
   delete s.pending;
@@ -315,7 +317,7 @@ function nwzClose_(s, o, x, now) {
     (say ? ' · ' + say : '') + ' · ' + x.src + ', ' + mark.day, id: item, plan: { proof: proof, reason: x.say, open: { i: o.i, ref: o.ref, t: o.t, who: o.who, at: o.at } } };
   var stage = function (was) {
     log.plan.was = was || null;
-    s.pending = { m: m, log: log, tap: x.src === 'the brief' };
+    s.pending = { m: m, log: log, tap: x.src === 'the brief', answer: x.answer, item: x.item };
     nwzSave_(s);
   };
   if (o.k === 'worry') done = nwcFsWrite_(o.ref.key, null, function (v) {
@@ -351,17 +353,17 @@ function nwzClose_(s, o, x, now) {
 }
 function nwzReopen_(s, m, now) {
   var off = now.toISOString(), n = 0;
-  if (m.k === 'worry') n = nwcFsWrite_(m.ref.key, null, function (v) { var c = nwaArr_(v && v.entries).filter(function (e) { return e && e.id === m.ref.id; })[0], y = c && nwaArr_(c.settled).filter(function (z) { return z && z.l === m.ref.l && !z.off; })[0]; if (!y) return 0; y.off = off; c.u = Date.now(); return 1; });
-  else if (m.k === 'challenge' || m.k === 'went_wrong') n = nwcFsWrite_(m.ref.key, null, function (v) { var e = nwaArr_(v && v.entries).filter(function (y) { return y && y.id === m.ref.id; })[0]; if (!e || !e.settled || e.settled.off) return 0; e.settled.off = off; e.u = Date.now(); return 1; });
-  else if (m.k === 'session') n = nwcFsWrite_('practice:shobha-queue', null, function (v) { var q = nwaArr_(v && v.items).filter(function (y) { return y && y.item === m.ref.item && y.settled && !y.settled.off; }); q.forEach(function (y) { y.status = 'open'; delete y.coveredOn; y.settled.off = off; }); return q.length; });
+  if (m.k === 'worry') n = nwcFsWrite_(m.ref.key, null, function (v) { var c = nwaArr_(v && v.entries).filter(function (e) { return e && e.id === m.ref.id; })[0], y = c && nwaArr_(c.settled).filter(function (z) { return z && z.l === m.ref.l && !z.off && Date.parse(z.at) === m.at; })[0]; if (!y) return 0; y.off = off; c.u = Date.now(); return 1; });
+  else if (m.k === 'challenge' || m.k === 'went_wrong') n = nwcFsWrite_(m.ref.key, null, function (v) { var e = nwaArr_(v && v.entries).filter(function (y) { return y && y.id === m.ref.id; })[0]; if (!e || !e.settled || e.settled.off || Date.parse(e.settled.at) !== m.at) return 0; e.settled.off = off; e.u = Date.now(); return 1; });
+  else if (m.k === 'session') n = nwcFsWrite_('practice:shobha-queue', null, function (v) { var q = nwaArr_(v && v.items).filter(function (y) { return y && y.item === m.ref.item && y.status === 'covered' && y.settled && !y.settled.off && Date.parse(y.settled.at) === m.at; }); q.forEach(function (y) { y.status = 'open'; delete y.coveredOn; y.settled.off = off; }); return q.length; });
   else { var r = NWC.logRows.filter(function (y) { return y.Item_Id === m.row && y.Status !== 'stale'; })[0]; if (r) { nwcSetLogCells_(r, { Correct_To: 'ignore' }); r.Correct_To = 'ignore'; n = 1; } } // carried out right after this (nwcApplyCorrections_)
-  nwzAgain_(s, m, now.getTime()); return n;
+  if (n) nwzAgain_(s, m, now.getTime()); return n;
 }
 // Opened again, by "undo" in the brief or by himself in the app: only something newer can close it from now on, and it takes more proof to close this kind for a while (nwzBar_).
 function nwzAgain_(s, m, at) {
   if (s.hints) delete s.hints[m.i];
   if (m.hashes) s.refused[m.i] = nwaArr_(s.refused[m.i]).concat(m.hashes);
-  s.no[m.i] = at; s.undone.push({ k: m.k, at: at }); s.made = s.made.filter(function (y) { return y !== m; }); }
+  s.no[m.i] = at; s.undone.push({ k: m.k, at: at }); s.made = s.made.filter(function (y) { return y.i !== m.i || y.at !== m.at; }); }
 // Is it still closed? (worries, challenges and what went wrong can be opened again in the app)
 function nwzStill_(m) {
   if (!/^(?:worry|challenge|went_wrong)$/.test(m.k)) return true;
@@ -432,16 +434,41 @@ function nwzAsks_(now) {
   for (var i = 0; a[i] || b[i] || c[i]; i++) [a[i], b[i], c[i]].forEach(function (x) { if (x) out.push(x); }); // the kinds take turns
   return out.filter(function (x) { return x.until > now.getTime(); });
 }
-function nwzAnswer_(item, answer) {
+function nwzAnswer_(item, answer, entry, undoId) {
   var s = nwzKeep_(), now = new Date(), id = item.slice(item.indexOf(':') + 1), done = '';
   if (s.broken) { var e = new Error('what closed by itself cannot be read right now'); e.retry = true; throw e; }
+  if (s.pending) nwzRecover_(s);
+  var receipt = (s.taps || []).filter(function (t) { return t.item === item && t.id === (undoId || (entry || {}).id); })[0];
+  if (receipt && answer !== 'undo') return receipt.result || 'saved';
+  if (answer === 'undo' && undoId) {
+    if (!receipt) return 'nothing to change';
+    if (receipt.off) return 'undone';
+    if (receipt.mark) {
+      if (!nwzReopen_(s, receipt.mark, now)) return 'a later change was kept';
+    } else if (receipt.ask) {
+      var ask = receipt.ask;
+      if (s.no[ask.i] !== receipt.at || !nwzStillAsked_(ask, nwzOpen_(now), now)) return 'a later change was kept';
+      delete s.no[ask.i];
+      s.ask.push(ask);
+      if (receipt.hint && !s.hints[ask.i]) s.hints[ask.i] = receipt.hint;
+    } else if (receipt.key) {
+      if (s.no[receipt.key] || s.days[receipt.key] !== receipt.next ||
+          JSON.stringify(s.went[receipt.key]) !== JSON.stringify(receipt.went)) return 'a later change was kept';
+      s.days[receipt.key] = receipt.day;
+      if (receipt.previous) s.went[receipt.key] = receipt.previous; else delete s.went[receipt.key];
+    }
+    receipt.off = true; nwzSave_(s); return 'undone';
+  }
   if (item.indexOf('close:') === 0) {
     var m = s.made.filter(function (x) { return x.h === id; }).pop(); if (!m || answer !== 'undo') return 'nothing to change';
     done = nwzReopen_(s, m, now) ? 'open again' : 'it was changed meanwhile';
   } else if (item.indexOf('settled:') === 0) {
     var a = s.ask.filter(function (x) { return x.h === id; })[0]; if (!a || !nwzStillAsked_(a, nwzOpen_(now), now)) return 'nothing to change';
-    if (answer === 'yes') done = nwzClose_(s, { i: a.i, k: a.k, t: a.t, at: a.was, ref: a.ref }, { how: a.how, say: a.say, words: a.q, by: a.by, src: a.src, own: !!a.q, sure: 1 }, now) ? 'closed' : 'it was changed meanwhile';
-    else if (answer === 'not yet') { s.no[a.i] = now.getTime(); delete s.hints[a.i]; done = 'stays open'; } else return '';
+    if (answer === 'yes') done = nwzClose_(s, { i: a.i, k: a.k, t: a.t, at: a.was, ref: a.ref }, { item: item, answer: (entry || {}).id, how: a.how, say: a.say, words: a.q, by: a.by, src: a.src, own: !!a.q, sure: 1 }, now) ? 'closed' : 'it was changed meanwhile';
+    else if (answer === 'not yet') {
+      if (entry && entry.id) s.taps.push({ id: entry.id, item: item, at: now.getTime(), ask: a, hint: s.hints[a.i], result: 'stays open' });
+      s.no[a.i] = now.getTime(); delete s.hints[a.i]; done = 'stays open';
+    } else return '';
     s.ask = s.ask.filter(function (x) { return x !== a; });
   } else if (item.indexOf('went:') === 0) {
     var key = 'p:' + id, prev = s.went[key] || {};
@@ -449,11 +476,13 @@ function nwzAnswer_(item, answer) {
     if (answer === "don't know yet") {
       var n = (Number(prev.n || prev) || 0) + 1;
       s.went[key] = { n: n, from: prev.from || s.days[key] };
-      s.days[key] = n < 3 ? nwgNext_(nwcDay_(now), 4) : ''; nwzSave_(s); return 'stays open';
+      var next = n < 3 ? nwgNext_(nwcDay_(now), 4) : '';
+      if (entry && entry.id) s.taps.push({ id: entry.id, item: item, at: now.getTime(), day: s.days[key], key: key, next: next, previous: prev.n || Number(prev) ? prev : null, went: s.went[key], result: 'stays open' });
+      s.days[key] = next; nwzSave_(s); return 'stays open';
     }
     var how = { "it didn't happen": "didn't", partly: 'partly', 'it did': 'came true' }[answer], w = nwcWaiting_(now).filter(function (x) { return x.id === id; })[0]; if (!how) return ''; if (!w) return 'it has an outcome already';
     var said = { "didn't": "it didn't happen", partly: 'it happened partly', 'came true': 'it happened' }[how] + ' (tapped in the brief)';
-    done = nwzClose_(s, { i: 'p:' + id, k: 'prediction', t: w.text, at: w.at || 0, ref: { id: id, day: w.day } }, { how: how, say: '', words: said, by: now.getTime(), src: 'the brief', own: true, sure: 1 }, now) ? 'saved' : 'it could not be saved';
+    done = nwzClose_(s, { i: 'p:' + id, k: 'prediction', t: w.text, at: w.at || 0, ref: { id: id, day: w.day } }, { how: how, say: '', words: said, by: now.getTime(), src: 'the brief', item: item, answer: (entry || {}).id, own: true, sure: 1 }, now) ? 'saved' : 'it could not be saved';
     delete s.days['p:' + id];
   }
   else if (item.indexOf('mine:') === 0) {
