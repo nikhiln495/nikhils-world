@@ -518,7 +518,8 @@ function nwgOff_(now) {
   var all = nwiBigJson_('NWG_TELL', []), out = [], keep = all.filter(function (t) {
     if (t.until <= now.getTime()) return false;
     var r = t.row && NWC.ids[t.row];
-    if (r && (r.Correct_To || /^(?:corrected|ignored|stale|filed)$/.test(r.Status))) return false;
+    // "filed" can refer to another date in the same message. Check this entry itself.
+    if (r && (r.Correct_To || /^(?:corrected|ignored|stale)$/.test(r.Status))) return false;
     var fresh;
     try { fresh = nwgEntry_(nwcFetch_(NWG_EVENTS + '/' + encodeURIComponent(t.id))); }
     catch (e) { return e.code !== 404 && e.code !== 410; } // unreadable now: hold it for another look

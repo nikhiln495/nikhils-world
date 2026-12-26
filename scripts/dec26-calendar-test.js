@@ -396,6 +396,24 @@ test('off: an entry of his own stays, and the brief asks him to look, with the d
   const e2 = world(); mail(e2, { body: OFF }, [event({ quote: OFF, title: 'visit' })]); e2.look = () => [clinic({ change: 'cancelled' })]; go(e2);
   assert.equal(list(e2).length, 0); assert.match(rowOf(e2, /is cancelled/).Went_To, /it is off, and it was not in there/);
 });
+test('filing a second visit in the same message does not settle the cancellation of his own visit', () => {
+  const env = world({ brief: true });
+  his(env, 'own1', { summary: 'Rook, teeth', start: { dateTime: '2026-12-03T01:00:00Z' }, end: { dateTime: '2026-12-03T01:30:00Z' } });
+  const body = 'Your visit with Dr. Rook on Wednesday, Dec 2 is cancelled. Your visit with Dr. Wren is confirmed for Dec 4 at 3:00 PM.';
+  mail(env, { body }, [event({ quote: body, title: 'visit' })]);
+  env.look = () => [clinic({ same: 1, change: 'cancelled' }), clinic({ title: 'Visit with Dr. Wren', day: '2026-12-04', time: '15:00' })];
+  const questions = () => (env.fsVal('brief_today').asks || []).filter(x => x.k === 'Is it off?');
+  go(env);
+  const added = list(env).find(e => /Wren/.test(e.summary)), row = rowOf(env, /is cancelled/);
+  assert.equal(row.Status, 'filed'); assert.deepEqual(JSON.parse(row.Plan).where.cal.ids, [added.id]);
+  assert.equal(questions().length, 1); assert.equal(questions()[0].need, 1);
+  const id = questions()[0].id;
+  env.advance(3600000); go(env);
+  assert.deepEqual(questions().map(q => q.id), [id]); assert.equal(questions()[0].need, 1);
+  env.cal.delete('own1'); env.advance(3600000); go(env);
+  assert.equal(questions().length, 0); assert.deepEqual(list(env), [added]);
+  assert.deepEqual(env.calls.filter(c => c.method !== 'get').map(c => c.method), ['post']);
+});
 test('a distant cancellation waits, comes into the brief three local days out, and disappears if he moved or removed the entry', () => {
   for (const changed of ['move', 'remove']) {
     const env = world({ brief: true }); his(env, 'own2', { summary: 'Boat show with Pat', start: { dateTime: '2026-12-05T01:00:00Z' }, end: { dateTime: '2026-12-05T02:00:00Z' } });

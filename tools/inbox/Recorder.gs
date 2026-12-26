@@ -163,8 +163,9 @@ function nwtNums_(r) { return Object.keys(r.ids).map(Number).sort(function (a, b
 function nwtFirstId_(r) { return r.ids[nwtNums_(r)[0]]; }
 // 'read', 'silent', 'same' (a copy), or '' while nothing has read it.
 function nwtSettled_(r) {
-  var t = nwkLog_().filter(function (x) { return x.b === r.b; })[0], says = function (re) { return nwtNums_(r).every(function (n) { return re.test(r.said[n]); }); };
-  if (r.receipt[1] === 'done' || (t && (t.st === 'read' || t.how === 'played'))) return 'read';
+  var says = function (re) { return nwtNums_(r).every(function (n) { return re.test(r.said[n]); }); };
+  // The separate talks queue can finish a late transcript while an earlier worker draft is still in this log.
+  if (r.receipt[1] === 'done' || nwkLog_().some(function (t) { return t.b === r.b && (t.st === 'read' || t.how === 'played'); })) return 'read';
   return says(/Skipped: under 3 seconds or no intelligible speech/) ? 'silent' : says(/the same recording was already transcribed/) ? 'same' : '';
 }
 function nwtClear_(s, b) { delete s.bad[b]; delete s.k[b]; }
@@ -188,8 +189,14 @@ function nwtOtherHint_(s, b, bad) {
 }
 // Rotate through blocked recordings, including ones behind the cursor. One light check per run, no model unless something changed.
 function nwtProbe_(s) {
+  // A sibling answer jumps the queue once. If the transcript is temporarily unavailable,
+  // the answer still applies next time, but another recording gets the next turn.
+  function priority(b) {
+    var hint = nwtOtherHint_(s, b, s.bad[b]);
+    return hint && hint.at > (s.bad[b].looked || 0) ? 1 : 0;
+  }
   return Object.keys(s.bad).filter(function (b) { var x = s.bad[b]; return x.n && /which voice/.test(x.why); }).sort(function (a, b) {
-    return Number(!!nwtOtherHint_(s, b, s.bad[b])) - Number(!!nwtOtherHint_(s, a, s.bad[a])) || (s.bad[a].looked || 0) - (s.bad[b].looked || 0);
+    return priority(b) - priority(a) || (s.bad[a].looked || 0) - (s.bad[b].looked || 0);
   })[0];
 }
 // The step of a run (nwdRun_, after the talks). all: by hand, as many as there is time for.
@@ -216,12 +223,12 @@ function nwtAll_(all) {
     for (var i = 0; i < open.length; i++) {
       var r = open[i], bad = s.bad[r.b] || { n: 0 };
       var blocked = bad.n && /which voice/.test(bad.why);
+      if (blocked && r.b === probe) bad.looked = now;
       if (r.queued || now - r.end < NWT_LATE_MS || (blocked ? r.b !== probe : r !== retry && bad.n >= NWT_TRIES)) continue;
       if (NWC.stop || nwcOut_() || (!all && n >= NWT_RUN_MAX)) break;
       var res = null;
       try {
         if (blocked) {
-          bad.looked = now;
           var got = nwtText_(r, true);
           if (!got) continue;
           var named = Object.keys(nwkVoices_(got.turns)).filter(nwtNamed_).sort().join('|');
@@ -254,7 +261,8 @@ function nwtRead_(r, changed) {
   var turns = got.turns, words = turns.map(function (t) { return t.t; }), link = 'https://drive.google.com/file/d/' + nwtFirstId_(r) + '/view';
   if (!/[\p{L}\p{N}]/u.test(words.join(''))) { nwtDone_(r, 0); return { done: true }; }
   if (nwiIsWorkMemo_(words) || nwiSpokenTag_(words) === 'private') { nwtDone_(r, 0); return { done: true }; }
-  var voices = Object.keys(nwkVoices_(turns)), t = nwkLog_().filter(function (x) { return x.b === r.b; })[0], last = turns[turns.length - 1];
+  var voices = Object.keys(nwkVoices_(turns)), same = nwkLog_().filter(function (x) { return x.b === r.b; }), last = turns[turns.length - 1];
+  var t = same.filter(function (x) { return x.id === got.id; })[0] || same[0];
   // One voice, and the recorder knows whose: with somebody else's name on it nothing in it is his (Dec 26, 2026: all of Pat's words had been filed as his). "Speaker 1" alone is his memo, as before.
   var only = voices.length < 2 ? voices[0] || turns[0].l : '';
   if (only && !NWK_NUMBER_RE.test(only) && !NWK_OWN_RE.test(only) && !/^(?:unsure|unknown|speaker)\b/i.test(only)) {
@@ -273,6 +281,9 @@ function nwtRead_(r, changed) {
     nwkWho_(t, turns, null, nwkPlanned_(t.at, t.end));
     nwkLog_().push(t); NWC.talks.sort(function (a, b) { return a.at - b.at; });
   }
+  // A worker-only draft starts with the audio ID. Once the recorder supplies text,
+  // other readers (including nwkWhose_) must be able to open that transcript.
+  if (got.own && t.id !== got.id && !t.k && !t.mine) { t.id = got.id; delete t.part; }
   var own = got.own && voices.filter(function (l) { return NWK_OWN_RE.test(l); }), group = nwtGroup_(turns);
   var hint = s.hint && s.hint[r.b], match = nwtOtherHint_(s, r.b, { group: group });
   if (own && own.length === 1 && !t.mine && !nwkCallsHim_(nwkSaid_(turns, own[0]))) {

@@ -183,6 +183,72 @@ test('an answer about the same voices permits another look, never a guess from a
   assert.equal(env.asksMine.length, 5); assert.equal(env.asksMine.filter(x => /another recording with these voices/.test(x)).length, 1);
   assert.equal(inCtx(env, "nwtGroup_([{l:'S1',t:'one two three four five six seven eight'}, {l:'S2',t:'one two three four five six seven eight'}])"), '', 'voice numbers alone identify nobody');
 });
+test('late voice checks rotate past a missing transcript without losing its matching hint', () => {
+  const env = world(), ask = 'What did you manage to get done yesterday in the garden?';
+  const a = 'I finished building the wooden gate all by myself today.';
+  const b = 'I planted all the tulips in the garden this morning.';
+  const c = 'I fixed the latch on the little garden shed this afternoon.';
+  const text = words => '[00:00:01] Pat: ' + ask + '\n[00:00:08] S2: ' + words;
+  const first = env.rec(T0 - 21 * HOUR, text(a));
+  const missing = env.rec(T0 - 22 * HOUR, text(b));
+  const unrelated = env.rec(T0 - 23 * HOUR, text(c).replace('Pat:', 'Lee:'));
+  env.settled(); env.who_ = () => ({ ...WHO, me: '', me_sure: 0.4 }); tell(env, win(a), win(b), win(c));
+  env.mine = t => /speaks first is somebody else/.test(t) ? { mine: '2', sure: 0.96, proof: a, played: false } :
+    /another recording with these voices/.test(t) ? { mine: '2', sure: 0.98, proof: b, played: false } : { mine: '', sure: 0, proof: '', played: false };
+  env.go();
+  const item = env.fsVal('brief_today').asks.find(q => /^rec:/.test(q.id)).id;
+  env.fsPut('brief_answers', { entries: [{ id: 'tap', at: new Date(env.ctx.Date.now()).toISOString(), item, answer: 'somebody else' }] });
+  env.gd.put({ id: 't_' + missing.b, text: '' });
+  env.gd.put({ id: 't_' + unrelated.b, text: text(c).replace('Pat:', 'Lee:').replace('S2:', 'Nick:') });
+  env.settled(); D.next(env);
+  assert.match(first.mark(), /^here,done,/); assert.equal(missing.mark(), ''); assert.equal(unrelated.mark(), '');
+  D.next(env);
+  assert.match(unrelated.mark(), /^here,done,/, 'a missing transcript must yield the next check to another talk');
+  assert.equal(missing.mark(), '');
+  env.gd.put({ id: 't_' + missing.b, text: text(b) }); env.settled(); D.next(env);
+  assert.match(missing.mark(), /^here,done,/, 'the matching hint still counts after its file returns');
+  assert.deepEqual(joys(env).map(e => e.what).sort(), [a, b, c].sort());
+  assert.equal(env.asksMine.filter(x => /another recording with these voices/.test(x)).length, 1);
+});
+test('late voice checks rotate past a partial receipt still queued in the sorter', () => {
+  const env = world(), text = '[00:00:01] S1: How did the work on the garden shed go yesterday?\n[00:00:08] S2: I painted the little door green all by myself.';
+  const queued = env.rec(T0 - 20 * HOUR, text), waiting = env.rec(T0 - 21 * HOUR, text);
+  env.settled(); env.who_ = () => ({ ...WHO, me: '', me_sure: 0.4 }); env.go();
+  const key = inCtx(env, 'nwtMark_(' + JSON.stringify(queued.ids[0]) + ')');
+  env.gs[env.logId()].tabs.State.push([key, 'Voice memo', '', 3, 'job-hash,1,1']);
+  env.props.VOICE_FACETS = JSON.stringify([{ hash: 'job-hash', ids: queued.ids }]);
+  // Run just the recorder step so the separate sorter cannot finish the queued item first.
+  assert.equal(inCtx(env, 'NWC = nwcFresh_(); nwtProbe_(nwtState_())'), queued.b);
+  env.advance(HOUR);
+  assert.equal(inCtx(env, 'nwtAll_(); nwtProbe_(nwtState_())'), waiting.b);
+  assert.equal(queued.mark(), 'job-hash,1,1');
+});
+test('late voice checks keep the text ID after a worker draft and respect an independently finished talk', () => {
+  for (const read of [false, true]) {
+    const env = world(), ask = 'What did you manage to get done yesterday in the garden?', words = 'I carried the wooden bench up the stairs by myself.';
+    const r = env.rec(T0 - 26 * HOUR, null, { blocks: ['[Section 1/1]\nSpeaker 1: ' + ask + '\nSpeaker 2: ' + words] });
+    env.settled(); env.who_ = () => ({ ...WHO, me: '', me_sure: 0.4 }); tell(env, win(words)); env.go();
+    const logs = () => JSON.parse(state(env, 'talk:log')), pending = logs()[0], id = 't_' + r.b;
+    assert.equal(pending.id, r.ids[0]); assert.equal(r.mark(), '');
+    env.gd.put({ id, name: r.b + '.transcript.txt', mime: 'text/plain', parent: 'fo_' + r.b,
+      text: '[00:00:01] S1: ' + ask + '\n[00:00:08] Nick: ' + words, created: T0, modified: T0 });
+    if (read) {
+      // The separate talks queue may already have read the late file before this hourly check.
+      const row = env.gs[env.logId()].tabs.State.find(x => x[0] === 'talk:log');
+      row[4] = JSON.stringify([pending, { ...pending, id, me: 'Nick', st: 'read' }]);
+    }
+    env.settled(); D.next(env); D.next(env);
+    assert.equal(JSON.parse(state(env, 'rec:open')).bad[r.b], undefined);
+    if (read) {
+      assert.equal(r.mark(), '', 'the other reader owns the receipt');
+      assert.equal(joys(env).length, 0, 'the talk is not filed twice');
+    } else {
+      assert.deepEqual(logs().map(t => [t.id, t.st]), [[id, 'read']], 'a later look should read text, never the audio bytes');
+      assert.match(r.mark(), /^here,done,/);
+      assert.deepEqual(joys(env).map(e => e.what), [words]);
+    }
+  }
+});
 test('another person named later is never taken for him even if the model insists; no more attempts until there is a change', () => {
   const env = world(), words = 'I painted the little door in the hall green all by myself.';
   const text = '[00:00:01] S1: What did you manage to get done yesterday in the hall?\n[00:00:08] S2: ' + words;

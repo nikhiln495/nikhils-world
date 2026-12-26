@@ -503,6 +503,44 @@ test('a thing finished in a mail from his work address is a work row also when n
   assert.ok(row && row.Done === true && /^Work\b/.test(row.Domain), JSON.stringify([row, env.rows().slice(-2).map(r => r.Went_To)]));
   assert.ok(!/Marlow|lantern/.test(docText(env) + JSON.stringify(env.fsVal('brief_today'))), docText(env)); assert.match(docText(env), /a work task/);
 });
+test('a work mail and an older question from it keep their words out of the brief, even without a matching task', () => {
+  const env = withDoc(); day(env); env.props.CONSOLIDATE_OWN_ADDRESSES = 'nik@alaska.edu';
+  const quote = 'I think I sent the Zenith list to you';
+  env.addMail({ id: 'wm4', from: 'Nikhil <nik@alaska.edu>', to: 'Marlow <marlow@alaska.edu>', headers: { 'Authentication-Results': 'mx.google.com; dmarc=pass header.from=alaska.edu' }, body: quote + '.' });
+  env.say(/Zenith list/, [done({ quote, what: 'Send the Zenith list', said: 'hint', important: true })]);
+  const check = () => {
+    const app = appOf(env, 'brief_today'), ask = app.asks.find(x => x.k === 'Probably done?');
+    assert.deepEqual([ask.work, ask.t, ask.q], [1, 'a work task', undefined]);
+    assert.doesNotMatch(JSON.stringify(app), /Zenith/);
+  };
+  go(env); check();
+  inCtx(env, 'var old = nwcAsks_(); delete old[0].w; nwcAsksSave_(old)');
+  go(env); check();
+});
+test('a matched Ledger step can make an urgent question about work on the first or a later run', () => {
+  const name = 'Send the Zenith list', quote = 'the Zenith list was probably sent';
+  for (const moved of [false, true]) {
+    const env = withDoc({ rows: [row({ Parent_Task: name, Step_Action: name, Domain: moved ? 'Personal' : 'Work', Deadline: '2026-11-30' })] }); day(env);
+    type(env, quote + ' ' + AT, [done({ quote, what: name, said: 'hint', match_tasks: [name], important: true })]); go(env);
+    if (moved) {
+      assert.equal(appOf(env, 'brief_today').asks[0].q, quote);
+      env.ledger()[1][HEAD.indexOf('Bucket')] = WORK; go(env);
+    }
+    const app = appOf(env, 'brief_today'), ask = app.asks.find(x => x.k === 'Probably done?');
+    assert.deepEqual([ask.work, ask.t, ask.q, ask.need], [1, 'a work task', undefined, 1]); assert.ok(ask.tag);
+    assert.doesNotMatch(JSON.stringify(app) + part(docText(env), 'Brief for').join(' '), /Zenith/);
+  }
+});
+test('a possible work rule points quietly to the private log and cannot be accepted blind', () => {
+  const env = withDoc(), quote = 'maybe keep the Opal lists short for the people who ask for a copy of the figures'; day(env);
+  type(env, quote + ' ' + AT, [item({ kind: 'rule', quote, what: 'keep the Opal lists short', confidence: 0.8, is_work: true })]); go(env);
+  const app = appOf(env, 'brief_today'), ask = app.asks.find(x => x.k === 'Check');
+  assert.doesNotMatch(JSON.stringify(app), /Opal|figures/);
+  assert.match(ask.t, /proposed rule in row \d+ of the private log/); assert.equal(ask.work, 1); assert.ok(!ask.need); assert.deepEqual(ask.taps, ['seen']);
+  answer(env, [{ id: 's1', at: '2026-11-29T22:31:00Z', item: ask.id, answer: 'seen' }]); go(env);
+  assert.ok(!(appOf(env, 'brief_today').asks || []).some(x => x.id === ask.id));
+  assert.equal(log(env, /Opal/).Status, 'check'); assert.ok(!env.rulesDoc.children.some(x => /Opal/.test(x.text)));
+});
 test('one tap for yes on "Probably done?", and Undo on what was marked', () => {
   const env = withDoc(); day(env);
   type(env, 'mended the strap ' + AT);
@@ -583,6 +621,9 @@ test('need is checked against the local day of the source and the current deadli
   for (const words of ['I walked past a bank today', 'my old doctor', 'no one is waiting for me', 'no payment needed', 'money was refunded years ago', 'The payment was already settled', 'My appointment was cancelled today', 'I paid the bill today', 'I attended a meeting today', 'I walked past the bank today. Check the shed', 'I am waiting for you', 'I saw my doctor today', 'Meeting last Monday', 'Clean the boat', 'I am waiting for Lee', 'Nobody is waiting for me', 'Finish by Thursday', 'Last due on Nov 27', 'Sign in four days', 'Pay attention to the shelves']) assert.equal(check(words), false, words);
   assert.ok(check('The payment was refunded but I still need to call the doctor')); assert.equal(check('No payment needed', '2026-11-30'), false);
   assert.equal(check('by tomorrow', '', '2026-11-27T12:00:00Z'), false);
+  assert.ok(check('Collect books by 30 Nov')); assert.equal(check('Collect books by 4 December'), false);
+  assert.equal(check('I made a deposit last week'), false);
+  assert.ok(check('I made a deposit last week but the payment is still missing'));
   assert.ok(check('Check the strap', '2026-12-02')); assert.equal(check('Check the strap', '2026-12-03'), false);
 });
 test('the full brief leaves room for every needed check, without quotes or links; proof, a correction, Seen and expiry all retire questions', () => {
@@ -627,6 +668,18 @@ test('a check needs his attention only for his responsibility, and the matched t
   go(env); assert.equal(checks().length, 2);
   const task = env.ledger().find(r => r[HEAD.indexOf('Parent_Task')] === 'Pay the electricity bill'); task[HEAD.indexOf('Done')] = true;
   env.advance(3600000); go(env); assert.equal(checks().length, 1); assert.match(checks()[0].t, /row 5 /);
+});
+test('check the deadline on the open step and who a request is for before interrupting', () => {
+  const env = withDoc({ rows: [row({ Parent_Task: 'Green boat', Step_Action: 'Pick up boards', Deadline: '2026-11-30' })] }); day(env);
+  const tab = env.gs[env.logId()].tabs.Log;
+  const add = (text, u, it) => tab.push(['2026-11-29 12:10:00', 'Voice', '', 'task', text, 'unresolved', 0.7, 'check', '', '', 'test-' + tab.length, JSON.stringify({ u, it })]);
+  add('Which lengths of wood?', { own: true }, { match_tasks: ['Green boat'] });
+  add('Please send the signed forms by noon tomorrow', { own: false }, { speakerRole: 'to_me' });
+  add('Please bring the camera by noon tomorrow', { own: false }, { speakerRole: 'uncertain' });
+  const need = () => appOf(env, 'brief_today').asks.filter(x => x.k === 'Check' && x.need).map(x => x.t.match(/row (\d+) /)[1]);
+  go(env); assert.deepEqual(need(), ['3', '2']);
+  env.ledger()[1][HEAD.indexOf('Deadline')] = '2026-12-09';
+  env.advance(3600000); go(env); assert.deepEqual(need(), ['3']);
 });
 test('a rule entered later retires a quiet question and a finished task needs no second tap', () => {
   const env = withDoc(); day(env); go(env);

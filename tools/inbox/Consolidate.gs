@@ -7590,6 +7590,8 @@ function nwcNeedsAnswer_(words, when, now, due) {
 function nwcCostlyClause_(t, when, now, due) {
   if (!t || /\b(?:no (?:more |further )?(?:payment|action|reply|money|appointment|fee|charge)s? (?:is |are )?(?:due|needed|required)|no need to|no longer (?:due|needed|required)|already (?:done|paid|refunded|sent|settled|resolved|closed)|(?:is|was|were|been|all) (?:done|paid|settled|resolved|closed|refunded|cancelled|canceled)|(?:months?|years?) ago|(?:i|we) (?:already )?(?:paid|finished|attended|completed|cancelled|canceled|resolved|settled))\b/.test(t)) return false;
   if (due && nwcSoon_(due, now)) return true;
+  if (/\b(?:made|received|sent|completed|processed) (?:a |the |my |your )?(?:deposit|bank transfer|payment|refund)\b/.test(t) &&
+      !/\b(?:failed|missing|overdue|declined|pending|still|need|must|owe|dispute|check)\b/.test(t)) return false;
   var waiting = /\b(?:(?:waiting|waits|counting) (?:for|on) (?:me|you|(?:my|your) (?:reply|answer|response|signature|approval))|(?:need|needs|awaits?|expects?) (?:my|your) (?:reply|answer|response|signature|approval)|i (?:owe|promised) [\w ]{1,30} (?:a |an )?(?:reply|answer|call))\b/;
   if (waiting.test(t) && !/\b(?:(?:no one|nobody|not|isn['’]?t|aren['’]?t|no longer) (?:is |are )?(?:waiting|waits|counting|needs?|expects?)|i(?:['’]m| am| was)? (?:still )?waiting for you)\b/.test(t)) return true;
   var decision = /\b(?:need|must|should|due|overdue|owe|owes|unpaid|outstanding|pending|failed|declined|missing|late|missed|risk|urgent|expir\w*|run(?:s|ning)? out|out of|worse|worsening|worried|can['’]?t|cannot|haven['’]?t|refill|renew|refinance|collect|pick up|take|check|pay(?! attention)|repay|file|request|claim|dispute|transfer|deposit|call|contact|see|visit|book|confirm|cancel|reschedule|schedule|arrange|follow up|start|stop|change|decide|choose|review)\b/;
@@ -7601,7 +7603,7 @@ function nwcCostlyClause_(t, when, now, due) {
   // A date needs a commitment, a deadline or something still to do.
   if (!decision.test(t) && !/\b(?:by|before|until|deadline|appointment|meeting|flight|train|ticket|reservation|interview|event|due|will|plan to|have to|remind|sign|finish|deliver|send|submit|leave|bring|return|meet|attend|reply|prepare|go|pick|drop|get|buy|order|write|complete|move|present|fix|clean|do)\b/.test(t)) return false;
   var from = nwcDay_(new Date(when));
-  var dates = t.replace(/\b(?:last|previous|past) (?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/g, '').match(/\b(?:day after tomorrow|tomorrow|tonight|today|(?:(?:this|next) )?(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)|\d{4}-\d\d-\d\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d\d?(?:st|nd|rd|th)?(?:,? \d{4})?|in (?:\d{1,3}|one|two|three) days?)\b/g) || [];
+  var dates = t.replace(/\b(?:last|previous|past) (?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/g, '').match(/\b(?:day after tomorrow|tomorrow|tonight|today|(?:(?:this|next) )?(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)|\d{4}-\d\d-\d\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d\d?(?:st|nd|rd|th)?(?:,? \d{4})?|\d\d?(?:st|nd|rd|th)? (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,? \d{4})?|in (?:\d{1,3}|one|two|three) days?)\b/g) || [];
   return dates.some(function (phrase) {
     var rel = /^in (\w+) days?$/.exec(phrase);
     var day = rel ? nwgNext_(from, { one: 1, two: 2, three: 3 }[rel[1]] || Number(rel[1])) : nwcAgendaDay_(phrase === 'tonight' ? 'today' : phrase, from);
@@ -7649,11 +7651,14 @@ function nwcCheckQuestions_(L, now) {
     return nwcEvidenceOk_(r.Quote);
   });
   // Check exact task and step names as well as the quote. A later completion often uses different words.
-  var tasks = Object.create(null);
+  var tasks = Object.create(null), soon = Object.create(null);
   if (rows.length) L.rows.forEach(function (r) {
+    var closed = nwcIsDone_(r) || /STALE|DROPPED/.test(r.Bucket || '');
+    var due = !closed && nwcHandoffDue_(r.Deadline);
     [r.Parent_Task, r.Step_Action].forEach(function (title) {
       var name = nwcNorm_(title);
-      if (name && tasks[name] !== 'open') tasks[name] = nwcIsDone_(r) || /STALE|DROPPED/.test(r.Bucket || '') ? 'done' : 'open';
+      if (name && tasks[name] !== 'open') tasks[name] = closed ? 'done' : 'open';
+      if (name && due && nwcSoon_(due.day, now)) soon[name] = due.day;
     });
   });
   // Batch reads only for the still unanswered rows. An unreadable plan waits for another run.
@@ -7663,15 +7668,19 @@ function nwcCheckQuestions_(L, now) {
     if (!plan) return;
     var u = plan.u || {}, it = plan.it || {}, at = nwaMs_(u.when) || r.checkedAt;
     if (it.asked || it.otherOnly || it.about === 'other' || it.speakerRole === 'other' || it.attribution === 'other') return;
+    var deadline = '';
     if (/^(?:task|task_update|done)$/.test(r.Kind)) {
       var names = nwaArr_(it.match_tasks).length ? it.match_tasks : [it.title || it.what || r.Quote];
       if (names.every(function (name) { return tasks[nwcNorm_(name)] === 'done'; })) return;
+      if (names.length === 1) deadline = soon[nwcNorm_(names[0])];
     }
     // The subject is uncertain. He may still want to look, but the speaker's own bill or doctor needn't interrupt him.
     var uncertain = u.speakerUncertain || u.mixedChat || u.reviewOnly || it.suggested || it.about === 'uncertain' || it.speakerRole === 'uncertain' || it.attribution === 'uncertain';
     var fromOther = u.own === false || it.speakerRole === 'to_me' || it.attribution === 'to_me';
-    var his = !uncertain && (!fromOther || /\b(?:your|you (?:owe|need|must|should))\b/i.test(r.Quote) && !/\b(?:my|our)\b/i.test(r.Quote));
-    out.push(nwcBriefQuestion_({ k: 'Check', id: id, t: 'Check row ' + r.row + ' of the private log (' + nwcHandoffLabel_(nwcDay_(new Date(at))) + ').', taps: ['seen'] }, at, his && nwcNeedsAnswer_(r.Quote, at, now)));
+    var directed = (it.speakerRole === 'to_me' || it.attribution === 'to_me') &&
+      /^(?:please |kindly |(?:could|can|would|will) you (?:please )?)/i.test(r.Quote.trim());
+    var his = !uncertain && (!fromOther || (directed || /\b(?:your|you (?:owe|need|must|should))\b/i.test(r.Quote)) && !/\b(?:my|our)\b/i.test(r.Quote));
+    out.push(nwcBriefQuestion_({ k: 'Check', id: id, t: 'Check row ' + r.row + ' of the private log (' + nwcHandoffLabel_(nwcDay_(new Date(at))) + ').', taps: ['seen'] }, at, his && nwcNeedsAnswer_(r.Quote, at, now, deadline)));
   });
   return out;
 }
@@ -7683,7 +7692,7 @@ function nwcAskAdd_(id, it, res, u) {
   var keys = (res.where && res.where.ledger && res.where.ledger.keys) || [], a = { i: id, kind: res.askKind || 'done', t: nwcClip_(String(res.ask).replace(/^"|"$/g, ''), res.askKind === 'rule' ? 240 : 120), q: nwcClip_(it.quote, res.askKind === 'rule' ? 600 : 140), at: new Date().toISOString(), m: Date.now(), k: keys.map(nwcKeyTag_) };
   if (u && +u.when) a.said = +u.when;
   if (it.deadline && it.deadline_quote && nwcSourceSpan_(it.quote, it.deadline_quote)) a.due = it.deadline;
-  if (it.is_work || nwcWorkText_(a.t + '\n' + a.q) || keys.some(function (k) { return nwcWorkText_(k.task); })) a.w = 1;
+  a.w = nwcIsWork_(u || {}, it) || nwcWorkText_(res.ask) || keys.some(function (k) { return nwcWorkText_(k.task + '\n' + k.action); }) ? 1 : 0;
   nwcAsksSave_(nwcAsks_().filter(function (x) { return x.i !== id && !(a.k.length && x.k.join() === a.k.join()); }).concat([a]));
 }
 function nwcAsksTidy_(L) {
@@ -7705,11 +7714,36 @@ function nwcAsksTidy_(L) {
   return keep;
 }
 function nwcTaskQuestions_(L, now) {
-  var by = {};
-  L.rows.forEach(function (r) { if (!nwcIsDone_(r)) by[nwcKeyTag_(nwcRowKey_(L, r))] = r; });
-  return nwcAsksTidy_(L).map(function (a) {
+  var list = nwcAsksTidy_(L), by = {}, work = {}, changed = false;
+  if (!list.length) return [];
+  // Even a finished step can make the whole question about work. Check every key, independently of the deadline.
+  L.rows.forEach(function (r) {
+    var tag = nwcKeyTag_(nwcRowKey_(L, r));
+    if (nwcWorkRow_(r)) work[tag] = true;
+    if (!nwcIsDone_(r)) by[tag] = r;
+  });
+  // Older questions did not check the source's work flag. Recover it once from the private log.
+  var old = list.filter(function (a) { return a.w === undefined; }).map(function (a) { return NWC.ids[a.i]; });
+  for (var i = 0; i < old.length; i += NWC_PLANS_AT_ONCE) nwcPlansLoad_(old.slice(i, i + NWC_PLANS_AT_ONCE));
+  list.forEach(function (a) {
+    if (!a.w && a.k.some(function (k) { return work[k]; })) { a.w = 1; changed = true; }
+    if (a.w !== undefined) return;
+    var plan = nwcParsePlan_(NWC.ids[a.i]);
+    if (!plan || !plan.u || !plan.it) return;
+    a.w = nwcIsWork_(plan.u, plan.it) ? 1 : 0;
+    changed = true;
+  });
+  if (changed) nwcAsksSave_(list);
+  return list.map(function (a) {
+    if (a.w === undefined) return null; // wait for the source before publishing its words
     var t = nwcHandoffClean_(a.t), q = nwcHandoffClean_(a.q);
     if (a.kind === 'rule') {
+      if (a.w) {
+        // He should see the rule in the private log before deciding. Don't offer a blind yes.
+        var id = 'check:' + nwcHash_(a.i, 12), row = nwcCheckRows_().filter(function (r) { return r.Item_Id === a.i; })[0];
+        if (!row || !row.row || nwaLive_((nwcFsGet_('brief:answers') || {}).entries).some(function (e) { return e.item === id && e.answer === 'seen'; })) return null;
+        return nwcBriefQuestion_({ k: 'Check', id: id, work: 1, t: 'Check the proposed rule in row ' + row.row + ' of the private log.', taps: ['seen'] }, a.m, false);
+      }
       var rule = { k: 'Answer', id: a.i, t: 'New rule for your AIs? "' + nwcClip_(t, 110) + '"', tip: 'yes', taps: ['yes', 'no'] };
       if (t.length > 110 || nwcNorm_(q).length > nwcNorm_(t).length + 20) rule.more = 'Your words: “' + q + '”';
       return nwcBriefQuestion_(rule, a.m, false); // a preference can wait, even one about how to write about money
@@ -7724,7 +7758,7 @@ function nwcTaskQuestions_(L, now) {
     var line = { k: 'Probably done?', id: a.i, t: a.w ? 'a work task' : t, taps: ['yes', 'no'] };
     if (a.w) { line.work = 1; line.tag = a.k[0] || ''; } else line.q = q;
     return nwcBriefQuestion_(line, a.m, need);
-  });
+  }).filter(Boolean);
 }
 function nwcAnswers_() {
   if (!nwcIsLive_()) return;
