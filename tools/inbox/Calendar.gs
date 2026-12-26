@@ -214,12 +214,17 @@ function nwgDo_(list, o) {
     var res = (by[i + 1] || []).slice(0, 3).map(function (x) {
       try {
         var like = x.like >= 1 && x.like <= i ? out[x.like - 1].all.filter(function (r) { return r.entry; })[0] : null, named = x.same >= 1 && cal[x.same - 1] || like && like.entry || null;
-        // It says only which entry this is: the day is that one's (Dec 26, 2026: a visit that stood in his calendar came back as "no day could be read").
-        if (named && x.what !== 'none' && !nwgDayOk_(x.day)) { x.day = named.day; if (!x.time && !named.whole) x.time = nwiFmt_(new Date(named.at), 'HH:mm'); }
-        // A change of rooms need not repeat the time or length of the visit.
-        if (named && !named.whole && x.change === 'moved' && x.place && x.day === named.day) {
-          if (!x.time) x.time = nwiFmt_(new Date(named.at), 'HH:mm');
-          if (!x.minutes && !x.end) x.minutes = (named.end - named.at) / 60000;
+        if (named && x.what !== 'none') {
+          var missing = !nwgDayOk_(x.day), room = x.change === 'moved' && x.place && !named.whole;
+          if (missing) x.day = named.day;
+          // A room change can name the appointment in its own zone, even when it is tomorrow at home.
+          if ((missing || room) && !named.whole && !x.time) {
+            var start = new Date(named.at);
+            x.zone = named.zone || nwiTz_(start);
+            if (x.day === named.day) x.day = Utilities.formatDate(start, x.zone, 'yyyy-MM-dd');
+            x.time = Utilities.formatDate(start, x.zone, 'HH:mm');
+          }
+          if (room && !x.minutes && !x.end) x.minutes = (named.end - named.at) / 60000;
         }
         return nwgPlace_(c, nwgCheck_(c, x, now, o), cal, now, o, named);
       }
@@ -253,7 +258,7 @@ function nwgEntry_(e) {
   var whole = !e.start.dateTime, ms = function (x, d) { return x && x.dateTime ? Date.parse(x.dateTime) : nwgInstant_((x || {}).date || d, '', ''); }, at = ms(e.start, ''), end = ms(e.end, e.start.date);
   if (!isFinite(at) || !at) return null;
   var name = nwgBare_(e.summary), p = (e.extendedProperties || {})['private'] || {};
-  return { id: e.id, series: e.recurringEventId || '', whole: whole, at: at, end: end, day: whole ? e.start.date : nwcDay_(new Date(at)), last: whole && e.end && e.end.date > e.start.date ? nwgNext_(e.end.date, -1) : whole ? e.start.date : nwcDay_(new Date(end)),
+  return { id: e.id, series: e.recurringEventId || '', whole: whole, at: at, end: end, zone: e.start.timeZone, day: whole ? e.start.date : nwcDay_(new Date(at)), last: whole && e.end && e.end.date > e.start.date ? nwgNext_(e.end.date, -1) : whole ? e.start.date : nwcDay_(new Date(end)),
     from: whole ? e.start.date : nwcStamp_(new Date(at)), to: whole ? '' : nwiFmt_(new Date(end), 'HH:mm'), name: nwcWorkText_(name) ? 'Work event, busy' : nwcPrivateLine_(name) || nwiCantSay_(name) || nwiCare_(name) ? 'Busy' : nwcClip_(name, 80), loc: String(e.location || ''),
     // Dec 26, 2026: a guest he added or a place he changed makes it his own entry too; those are never moved or taken out.
     mine: !!p.nwSig && p.nwSig === nwgSig_(e.summary, e.start, e.end) && Math.abs(String(e.description || '').length - Number(p.nwLen || 0)) <= 4 && !(e.attendees || []).length && (p.nwLoc === undefined || p.nwLoc === nwgLoc_(e.location)) };
@@ -299,7 +304,9 @@ var NWG_EXPLICIT = new RegExp('\\b(?:\\d{4}-\\d\\d-\\d\\d|(?:' + NWG_MONTH + ' '
 function nwgWrittenDay_(quote, written) {
   var words = String(quote || '').toLowerCase().replace(/\s+/g, ' '), dates = words.match(NWG_EXPLICIT);
   if (!dates || dates.length !== 1 || /\b(?:within|before|after|days? from|tomorrow|yesterday|next week|moved from|rescheduled from)\b/.test(words)) return '';
-  var rest = words.slice(words.indexOf(dates[0]) + dates[0].length);
+  var pos = words.indexOf(dates[0]), before = words.slice(0, pos), rest = words.slice(pos + dates[0].length);
+  if (/\b\d{1,2}(?:st|nd|rd|th)?\s*(?:[-–—,]|and|or|to|through)\s*$/.test(before)) return '';
+  if (/\b(?:instead of|rather than)\s*$/.test(before) || /\b(?:moved|rescheduled|changed|postponed|pushed)\s+(?:to|until|for)\b/.test(rest)) return '';
   if (/^\s*(?:[-–—,]|and|or|to|through)\s*(?:the )?\d{1,2}(?:st|nd|rd|th)?\b(?![:.]\d\d|\s*[ap]\.?m)/.test(rest)) return '';
   return nwcAgendaDay_(dates[0].replace(' of ', ' '), written);
 }
@@ -381,7 +388,7 @@ function nwgPlace_(c, e, cal, now, o, named) {
     if (there) { if (!o.preview) { nwgSend_('delete', near.id); nwgTook_(near.id); } near.gone = true; return { status: 'filed', went: 'Calendar: taken out, it moved and the new time is in there already (' + nwgWhenOf_(there) + ')', ids: [], entry: there }; }
     if (!o.preview) nwgSend_('patch', near.id, nwgMoveBody_(near, c, e));
     if (e.place) near.loc = e.place;
-    near.at = e.at; near.end = e.stop; near.day = e.day; near.last = e.last; near.whole = !e.time; near.name = e.title; near.from = nwgShow_(e)[0]; near.to = nwgShow_(e)[1];
+    near.at = e.at; near.end = e.stop; near.zone = e.zone; near.day = e.day; near.last = e.last; near.whole = !e.time; near.name = e.title; near.from = nwgShow_(e)[0]; near.to = nwgShow_(e)[1];
     return { status: 'filed', went: 'Calendar: moved to ' + label, ids: [near.id], entry: near, e: e };
   }
   var twin = moved ? cal.filter(function (x) { return x !== near && !x.gone && nwgTwin_(e, x); })[0] : near && nwgSameDay_(e, near, 1) ? near : cal.filter(function (x) { return !x.gone && nwgTwin_(e, x); })[0];
@@ -391,7 +398,7 @@ function nwgPlace_(c, e, cal, now, o, named) {
   if (twin) return { status: 'ignored', went: 'already in his calendar: ' + nwgWhenOf_(twin), entry: twin };
   if (!o.asked && nwgWasOut_(e)) return { status: 'ignored', went: 'he took this out of the calendar before' };
   if (!o.preview && !o.asked && (NWC.calMade = (NWC.calMade || 0) + 1) > NWG_RUN_MAX) return { status: 'check', went: 'check: more than ' + NWG_RUN_MAX + ' calendar entries in one run; Correct_To "event" puts it in' };
-  var entry = { id: body.id, loc: e.place || '', series: '', whole: !e.time, at: e.at, end: e.stop, day: e.day, last: e.last, from: nwgShow_(e)[0], to: nwgShow_(e)[1], name: e.title, mine: true };
+  var entry = { id: body.id, loc: e.place || '', series: '', whole: !e.time, at: e.at, end: e.stop, zone: e.zone, day: e.day, last: e.last, from: nwgShow_(e)[0], to: nwgShow_(e)[1], name: e.title, mine: true };
   if (!o.preview) {
     try { nwgSend_('post', '', body); }
     catch (err) {
@@ -548,7 +555,15 @@ function nwgLeave_() {
       nwgSend_('patch', id, body);
     } else {
       if (old) off(old);
-      try { nwgSend_('post', '', body); } catch (err) { if (err.code !== 409) throw err; }
+      // When a visit goes online and then back, Calendar still owns the deleted id.
+      // Only replace reminders the script itself took out. A retry uses the same id.
+      var took = nwiBigJson_('NWG_TOOK', []);
+      while (took.indexOf(id) >= 0) id = 'ng' + nwcHash_('leave again|' + id, 32);
+      body.id = id;
+      try { nwgSend_('post', '', body); } catch (err) {
+        if (err.code !== 409) throw err;
+        if (!nwgStill_({ id: id })) { made[e.id] = { at: at, loc: loc }; return; }
+      }
     }
     made[e.id] = { at: at, loc: loc, id: id, by: by, min: min };
   });

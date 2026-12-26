@@ -222,6 +222,19 @@ test('something at an address gets an entry for when to be out of the door, with
   env.cal.get('own').start.dateTime = '2026-11-30T03:00:00Z'; env.cal.get('own').end.dateTime = '2026-11-30T04:00:00Z'; later(env); assert.deepEqual(leave(env).map(x => x.summary.slice(0, 16)), ['Leave by 5:20 PM']);
   env.cal.get('own').status = 'cancelled'; later(env); assert.equal(leave(env).length, 0);
 });
+test('back from an online appointment to an address restores only a departure the script cancelled', () => {
+  for (const removed of [false, true]) {
+    const env = trips(); env.put('own', '2026-11-30T03:00:00Z'); go(env);
+    const [first] = leave(env);
+    if (removed) first.status = 'cancelled';
+    env.cal.get('own').location = 'Online meeting'; later(env);
+    assert.equal(leave(env).length, 0);
+    env.cal.get('own').location = 'New studio'; later(env); later(env);
+    assert.equal(leave(env).length, removed ? 0 : 1);
+    assert.equal(env.fsVal('brief_today').lines.some(x => x.k === 'Leave by'), !removed);
+    if (!removed) assert.match(leave(env)[0].description, /New studio/);
+  }
+});
 test('a changed address at the same time updates the departure once, unless he edited it', () => {
   const options = { far: 20 }, env = trips(options);
   env.put('own', '2026-11-30T03:00:00Z'); go(env);
