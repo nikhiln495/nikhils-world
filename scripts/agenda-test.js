@@ -274,7 +274,7 @@ test('a late correction stops insertion, permission errors wait for review, temp
 const tomorrow = 'tomorrow at 4 PM', head = { h: 'Sunday, Nov 29, 2026' };
 const meet = 'I booked a guitar lesson ' + tomorrow;
 const planEvent = () => item({ kind:'event', quote:meet, title:'guitar lesson', when:tomorrow });
-const setupCalendar = (dry = false, props = {}) => mockAgenda(cEnv({ dry, props:{ CONSOLIDATE_CALENDAR:'true', ...props } }).setup());
+const setupCalendar = (dry = false, props = {}) => mockAgenda(cEnv({ dry, props:{ CONSOLIDATE_CALENDAR:'true', CONSOLIDATE_CALENDAR_ALL:'false', ...props } }).setup()); // the older, stricter rules; the new step is in dec26-calendar-test.js
 
 test('a meeting, a win, a task and an explicit reminder from one capture survive preview and retry', () => {
   const env = setupCalendar(true);

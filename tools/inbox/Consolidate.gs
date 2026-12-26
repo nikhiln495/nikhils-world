@@ -30,11 +30,13 @@
 // CONSOLIDATE_USED, CONSOLIDATE_CALLS, CONSOLIDATE_CORRECTIONS_LIST (in pieces), CONSOLIDATE_RAN and CONSOLIDATE_WAITS, CONSOLIDATE_DRIVE_POS,
 // CONSOLIDATE_RECAP_SLOT and CONSOLIDATE_RECAP_FAILS (Dec 24, 2026; Drive.gs). CONSOLIDATE_DRIVE_SINCE: from when on Drive is read.
 // CONSOLIDATE_KEEP_LISTS (Dec 26, 2026; "true"): the part of the messages that is the same for a run is sent once (nwcKept_).
+// CONSOLIDATE_CALENDAR_ALL (Dec 26, 2026; "true") and CALENDAR_MODEL: what has a day goes into his calendar by itself (Calendar.gs).
 // Run by hand in the editor: checkConsolidator(), setupConsolidator(), consolidateNow(). The hourly trigger runs runConsolidator().
 
 var NWC_DEFAULTS = {
   CONSOLIDATE_ENABLED: 'true', CONSOLIDATE_CALENDAR: 'false', CONSOLIDATE_SUGGESTIONS: 'false', CONSOLIDATE_DRAFTS: 'false', CONSOLIDATE_DRY_RUN: 'true', CONSOLIDATE_FROM: '2026-11-16', CONSOLIDATE_DAILY_MAX: '300',
-  CONSOLIDATE_BUDGET_MINUTES: '45', CONSOLIDATE_WORK_DOMAINS: 'alaska.edu', CONSOLIDATE_SCREENS: 'false', CONSOLIDATE_SCREENS_DAILY: '20', CONSOLIDATE_KEEP_LISTS: 'true'
+  CONSOLIDATE_BUDGET_MINUTES: '45', CONSOLIDATE_WORK_DOMAINS: 'alaska.edu', CONSOLIDATE_SCREENS: 'false', CONSOLIDATE_SCREENS_DAILY: '20', CONSOLIDATE_KEEP_LISTS: 'true',
+  CONSOLIDATE_CALENDAR_ALL: 'true', CALENDAR_MODEL: 'gemini-3.8-flash' // Calendar.gs (Dec 26, 2026)
 };
 // Verify the original Ledger without including its link in public code.
 var NWC_LEDGER_HASH = 'e6ec0176113b37ff9409ec10cdc79f9a1e5ba88ea6bc09411bf1eda8db14ddcf';
@@ -1481,6 +1483,7 @@ function nwcDecide_(u, it, mode) {
     return { status: 'check', went: '', note: 'the source changed or is no longer available' };
   if (mode === 'corrected') live = nwcIsLive_();
   if (NWC.cur) NWC.cur.kind = kind;
+  if (typeof nwgOn_ === 'function' && NWG_KIND.test(kind) && nwgOn_()) { var dated = nwgTake_(u, it, mode, live); if (dated) return dated; } // Calendar.gs (Dec 26, 2026)
   if (mode !== 'corrected') {
     if (mode === 'replay' && u.srcKey === 'app' && !nwcAppReplayCurrent_(u, kind))
       return { status: 'check', went: '', note: 'the app entry changed or is no longer available' };
@@ -2563,7 +2566,8 @@ function nwcFollowupSpec_(u,it) {
     messageId: email ? u.srcId.slice(6) : '', threadId: email ? u.threadId || '' : '' };
 }
 function nwcFollowupAlarm_(it) {
-  return {kind:'reminder', title:nwcClip_(it.quote,120), quote:it.quote, suggested:true};
+  var ours = typeof nwgOn_ === 'function' && nwgOn_() ? ' (from consolidator, ' + Math.round(Math.min(0.9, Math.max(0.5, it.confidence || 0.7)) * 100) + '% sure)' : ''; // Dec 26, 2026: like every other entry of this script
+  return {kind:'reminder', title:nwcClip_(it.quote,ours ? 90 : 120) + ours, quote:it.quote, suggested:true};
 }
 function nwcFollowupPlan_(u,it,live,mode) {
   if (mode === 'corrected' || mode === 'replay' && !nwcAgendaCurrent_(u,it))
@@ -3670,7 +3674,7 @@ function nwcFillPrediction_(day, id, history, live) {
     // Use a new outcome line, never the original paragraph or chat. A prior delivery
     // whose second write failed can be retried using the same ID, even after a restart.
     var when = new Date(e.outcomeAt || ''), cid = nwcFsItemId_('d_', id + ':outcome:bd');
-    if (said && isFinite(when.getTime()) && !nwiPredCleared_(e, 'outcomeBd') && !nwiPredCleared_(e, 'outcome')) {
+    if (said && isFinite(when.getTime()) && !nwiPredCleared_(e, 'outcomeBd') && !nwiPredCleared_(e, 'outcome') && !(/^bd:/.test(e.outcomeSourceId || '') && !e.outcomeBd)) { // read from the Brain Dump: its words are there
       if (!e.outcomeBd) nwiPredFill_(e, at)('outcomeBd', cid, false);
       // A later change of date must never clone the original link into a second month.
       var changedDate = (e.edits || []).some(function (x) { return x && x.field === 'outcomeAt' && x.from && !x.undone; });
@@ -4049,7 +4053,7 @@ function nwcApp_(u, it, live) {
     var outcomeId = nwcItemId_(u, it), preview;
     var line = cap('predict outcome:', '', w.id + ':outcome');
     var raw = { text: u.text, quote: it.quote, outcome: it.outcome || it.quote, result: it.result, after: it.after,
-      external: !u.own || it.external, wentBetter: it.wentBetter, outcomeAt: atIso, outcomeBd: line.id, at: new Date(now).toISOString(), outcomeSourceId: outcomeId };
+      external: !u.own || it.external, wentBetter: it.wentBetter, outcomeAt: atIso, outcomeBd: u.srcKey === 'braindump' ? undefined : line.id /* its words stand in the Brain Dump already (Dec 26, 2026) */, at: new Date(now).toISOString(), outcomeSourceId: outcomeId };
     var history = nwcPredictionHistory_(when);
     var complete = function (v) {
       changed = false;
@@ -4219,6 +4223,7 @@ function nwcSettleOne_(v, it, id, mode) {
       plan.u.agendaMail = v.agendaMail;
     }
   }
+  if (typeof nwgOn_ === 'function' && NWG_KIND.test(it.kind) && nwgOn_()) { plan.u.around = nwgAround_(v, it.quote); plan.u.subject = nwcClip_(v.subject, 160) || undefined; } // for the calendar step
   // Dec 14, 2026: a Ledger write for this item that is not settled (its journal entry could not be resolved) blocks it: it waits as a check row.
   if (NWC.blocked[id]) {
     plan.uncertain = true;
@@ -4418,6 +4423,7 @@ function nwcHandleUnit_(u) {
     .replace('No offers, cancellations, optional invitations, guesses or messages addressed to someone else.', 'Include uncertain plans and invitations, including someone else’s words to him. Exclude cancellations.')
     .replace('his explicit request to remind him at a concrete time', 'a likely reminder or request, even in someone else’s message')
     + '\nInclude plausible items in reported speech as separate suggestions with speaker_role and about. Keep literal evidence. Distinguish relevance to him from authorship.';
+  var dated = typeof nwgOn_ === 'function' && nwgOn_(); if (dated && !u.predictionsOnly) rules = nwgWiden_(rules); // Calendar.gs
   var stopped = function (e) {
     if (e.cap) { NWC.stop = true; NWC.notes.push('stopped: daily model cap reached'); return true; }
     if (e.step) return true; // only this step stops (nwcAsk_)
@@ -4506,14 +4512,14 @@ function nwcHandleUnit_(u) {
     // Dec 24, 2026: in the app an exchange is read with both sides. Only his side gives items; the rest is said once in the log (nwaSaidRow_).
     if (v.notHis) return;
     // Dec 22, 2026 (his rule, Rules tab): a request the AI already handled in that same chat isn't added.
-    if (v.chatTurn && /^(task|event|reminder|follow_up)$/.test(it.kind) && (it.replyTo ? nwcOnlyAsks_(it.replyWords || it.quote) || /\b(?:can|could|will|would) (?:you|u)\b|\bfor me\b/i.test(it.replyWords || it.quote) && nwcAskedThere_(it.replyWords || it.quote) : nwcAskedThere_(it.quote) || nwcAskedAbout_(u.text, it.quote))) {
+    if (v.chatTurn && /^(task|event|reminder|follow_up)$/.test(it.kind) && !(dated && /^(?:reminder|follow_up)$/.test(it.kind) && /\bremind(?:er)?\b/i.test(it.quote)) && (it.replyTo ? nwcOnlyAsks_(it.replyWords || it.quote) || /\b(?:can|could|will|would) (?:you|u)\b|\bfor me\b/i.test(it.replyWords || it.quote) && nwcAskedThere_(it.replyWords || it.quote) : nwcAskedThere_(it.quote) || nwcAskedAbout_(u.text, it.quote))) {
       var cid = nwcItemId_(v, it);
       if (!NWC.ids[cid]) nwcLogRow_(v, it, { status: 'ignored', went: 'asked in that chat', note: 'a question or request to the assistant, handled there' + (it.kind === 'task' ? '; Correct_To "task" files it' : ''), id: cid, plan: { it: it, u: nwcUnitPlan_(v), where: null } });
       return;
     }
     // Dec 22, 2026: the check the replay makes (nwcAddressedToHim_) also holds for a typed Brain Dump line read now: about 240 older
     // typed lines are answers he pasted from Claude ("your sleep is the problem…"). His own turns in a chat and his replies are his.
-    if (NWC_RUN_ADDRESSED_CHECK && (v.srcKey === 'braindump' || (v.srcKey === 'drive' && v.own && !v.recap && !v.pasted)) && !v.otherChat && !v.chatTurn && !it.replyTo && nwcAddressedToHim_(it)) {
+    if (NWC_RUN_ADDRESSED_CHECK && (v.srcKey === 'braindump' || (v.srcKey === 'drive' && v.own && !v.recap && !v.pasted)) && !v.otherChat && !v.chatTurn && !it.replyTo && !(dated && NWG_KIND.test(it.kind)) && nwcAddressedToHim_(it)) {
       var aid = nwcItemId_(v, it);
       if (!NWC.ids[aid]) nwcLogRow_(v, it, { status: 'check', went: '', note: 'these words read as someone talking to you (a pasted reply?); Correct_To "my words" files them as yours', id: aid, plan: { it: it, u: nwcUnitPlan_(v), where: null } });
       return;
@@ -7544,6 +7550,8 @@ function nwcBrief_(L, now) {
   if (typeof nwpBrief_ === 'function') nwpBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Provider.gs (Dec 25, 2026)
   if (typeof nweBrief_ === 'function') nweBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Edits.gs: what he took out of his words
   if (typeof nwkBrief_ === 'function') nwkBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Talks.gs: who was in a recorded talk
+  if (typeof nwgBrief_ === 'function') nwgBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Calendar.gs: what went into his calendar
+  if (typeof nwhBrief_ === 'function') nwhBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Watch.gs: what stopped coming in
   var marked = nwcBriefMarked_(now), tail = [];
   if (maybe.length) tail.push({ k: 'Probably done?', id: 'maybe', t: maybe.map(function (a) { return a.w ? 'a work task' : nwcClip_(nwcHandoffClean_(a.t), 60); }).slice(-5).join('; '), n: maybe.length });
   if (marked.length) tail.push({ k: 'Marked done since yesterday', id: 'marked', t: String(marked.length), n: marked.length });
@@ -8393,6 +8401,7 @@ function nwcCorrectFiled_(plan, value, row, takeBack) {
   }
   // Dec 22, 2026: a note line it wrote in the Brain Dump is removed on ignore, not mine or cancelled, while it still reads as written.
   if (w.bd && w.bd.docId && w.bd.text && !w.fs && !w.ledger && !w.agenda) return out + (ignore ? nwcDropNoteLine_(w.bd, row) : ' (Brain Dump line kept)');
+  if (w.cal) return out + (undo ? nwgDrop_(w.cal) : ' (calendar entry kept)'); // Calendar.gs (Dec 26, 2026)
   if (w.worry) return out + (undo ? nwcDropWorry_(w.worry) : ' (worry kept. Edit or remove it directly in Brain Dump.)');
   if (w.rule) return out + (undo ? nwcRulesUndo_(w.rule) : ' (rule kept)');
   // Dec 21, 2026: a later update on a prediction is taken back by marking just that update removed (the app can restore it).
@@ -8766,7 +8775,7 @@ function nwcRun_(fromTrigger, maxMs) {
       nwcJournalRecover_(); // Dec 13: a Ledger write whose log status was not saved is recorded first
     });
     // Dec 24, 2026: his taps in the app count first; then corrections; then what he unticked. The rules Doc is read before the model is asked.
-    var safely = function (name, fn) { try { timed(name, fn); } catch (e) { NWC.notes.push(name + ': ' + e.message); } };
+    var safely = function (name, fn) { var bad = null; try { timed(name, fn); } catch (e) { bad = e; NWC.notes.push(name + ': ' + e.message); } if (typeof nwhStep_ === 'function') nwhStep_(name, bad); };
     safely('answers', nwcAnswers_);
     safely('comments in the brief', nwcTalk_);
     timed('corrections', nwcApplyCorrections_);
@@ -8780,6 +8789,7 @@ function nwcRun_(fromTrigger, maxMs) {
       // Check incoming reports before deciding whether there is still a wait.
       ['Due follow-ups', nwcRunFollowups_], ['Prediction review', nwcFillPredictions_]];
     var older = [['Dry-run rows', function () { if (nwcIsLive_()) nwcReplay_(); }, 2], ['Older Brain Dump days', nwcRunBrainDumpOld_, 2], ['Older mail', nwcRunGmailOld_, 2]];
+    if (typeof nwgOld_ === 'function' && nwgOn_()) older.push(['Older dates for the calendar', nwgOld_, 2]);
     // Dec 24, 2026: each hour another of the three goes first, so a long one does not keep the others waiting for days.
     if (fromTrigger) for (var turn = hours % older.length; turn > 0; turn--) older.push(older.shift());
     // Dec 22, 2026: a step with a backlog (2,214 unseen December Brain Dump lines after go-live) ran until the run's time limit, so the
@@ -8791,8 +8801,10 @@ function nwcRun_(fromTrigger, maxMs) {
       if (shared) nwcShare_(end);
       if (end) NWC_STEP_DEADLINE = NWC_STEP_DEADLINE ? Math.min(NWC_STEP_DEADLINE, end) : end;
       var at = Date.now();
-      try { timed(s[0], s[1]); } catch (e) { if (e.retry || e.cap) NWC.notes.push(e.message); else NWC.notes.push(s[0] + ': ' + e.message); }
+      var bad = null, on = !NWC.stop;
+      try { timed(s[0], s[1]); } catch (e) { bad = e; if (e.retry || e.cap) NWC.notes.push(e.message); else NWC.notes.push(s[0] + ': ' + e.message); }
       finally {
+        if (typeof nwhStep_ === 'function') nwhStep_(s[0], bad || (on && NWC.stop ? new Error(NWC.notes.filter(function (n) { return /^stopped/.test(n); }).pop() || 'stopped') : null)); // Watch.gs (Dec 26, 2026): what stops coming in is said in the brief
         if (NWC_STEP_DEADLINE && Date.now() >= NWC_STEP_DEADLINE && !(NWC_DEADLINE && Date.now() >= NWC_DEADLINE)) stopped.push(s);
         NWC_STEP_DEADLINE = 0; NWC.callsKept = false;
       }
@@ -8806,6 +8818,7 @@ function nwcRun_(fromTrigger, maxMs) {
     var enough = fromTrigger ? NWC_OLDER_MIN_MS : 1, again = stopped, now = Date.now(), left = NWC_DEADLINE - now, room = olderRoom(); stopped = [];
     again.forEach(function (s) { runStep(s, false, true, room >= enough ? now + Math.max(left - room, Math.round(left * 2 / 3)) : 0); });
     var third = stopped; stopped = [];
+    if (typeof nwgRun_ === 'function') runStep(['Calendar', nwgRun_], false, true); // Dec 26, 2026: what has a day, from all the sources above, in one go
     // Dec 24, 2026: the handoff Doc is written here, before the older things, so a run that is stopped in them has written it.
     handoff();
     var made = NWC.made; try { nwcFlush_(); count(); } catch (e) { NWC.notes.push('log: ' + e.message); }
@@ -8830,7 +8843,7 @@ function nwcRun_(fromTrigger, maxMs) {
   finally {
     try { nwcKeptEnd_(); } catch (e) { /* it ends by itself */ }
     var secs = (Date.now() - t0) / 1000;
-    try { count(); nwcPutsFlush_(); } catch (e) { /* the log has the time */ }
+    try { if (typeof nwhSave_ === 'function') nwhSave_(); count(); nwcPutsFlush_(); } catch (e) { /* the log has the time */ }
     if (NWC && NWC.made !== undefined) nwcInboxLog_(Math.round(secs / 6) / 10, 'run: ' + (Math.round(secs * 10) / 10) + ' s; ' + NWC.made + ' log rows' + (nwcIsLive_() ? '' : ' (dry run)') + '; time: ' + nwiStepText_(times) + (NWC.use ? '; model calls: ' + nwcUseText_() : '') + (NWC.reads ? '; ' + NWC.reads + ' sheet reads' : '') + (NWC.notes.length ? '; ' + NWC.notes.join('; ') : '') + note);
     NWC_STEP_DEADLINE = 0; nwiPropsHold_(false);
     lock.releaseLock();

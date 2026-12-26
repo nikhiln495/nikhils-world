@@ -535,7 +535,7 @@ test('a recap is read as Siri\'s summary: tasks, everyday done marks from 70%, n
   assert.equal(calls(env).length, 1); assert.match(file(env, 'r2').what, /the same one as a file that was read before/);
 });
 test('a recap adds no finished thing that was no task of his, no task for what was only going on, and nothing to schedule for a day that is over (Dec 25, 2026)', () => {
-  const env = world({ props: { CONSOLIDATE_CALENDAR: 'true' } }), G = env.gd, lines = ['Built shelves upstairs to make room', 'Making paper hats out of old maps', 'Leaving for the choir at seven', 'Walk with Pat on Friday at 5 PM', 'Glue needed for the hats'];
+  const env = world({ props: { CONSOLIDATE_CALENDAR: 'true', CONSOLIDATE_CALENDAR_ALL: 'false' } }), G = env.gd, lines = ['Built shelves upstairs to make room', 'Making paper hats out of old maps', 'Leaving for the choir at seven', 'Walk with Pat on Friday at 5 PM', 'Glue needed for the hats'];
   const text = 'Hats and Shelves\n\nHats, shelves, a choir\n\n• ' + lines.join('\n• '); G.put({ id: 'r1', name: text + '.txt', mime: 'text/plain', text, created: '2026-11-28T20:00:00Z', modified: '2026-11-28T20:00:00Z' });
   env.props.CONSOLIDATE_DRIVE_SINCE = '2026-11-28T00:00:00.000Z';
   env.say(/paper hats/, [item({ kind: 'done', quote: lines[0], what: 'Build shelves upstairs', title: 'Build shelves upstairs', match_tasks: [], said: 'plain', done_by: 'me', confidence: 0.9 }), taskItem({ title: 'Make paper hats', steps: [{ action: 'Make them' }], quote: lines[1] }),
@@ -556,7 +556,7 @@ test('a recap of a talk among relatives holds everybody\'s errands: a line of it
   assert.match(env.rows().find(x => x.Quote === lines[0]).Went_To, /does not say whose this is; Correct_To "task" files it/);
 });
 test('the whole recap can be in the file name only; his own note in brackets says when nothing in it is his; big things wait for his yes; "tomorrow" has no sure date', () => {
-  const env = world({ props: { CONSOLIDATE_CALENDAR: 'true' } }), G = env.gd;
+  const env = world({ props: { CONSOLIDATE_CALENDAR: 'true', CONSOLIDATE_CALENDAR_ALL: 'false' } }), G = env.gd;
   G.put({ id: 'r1', name: '[a video I watched] Paying Bills and Dinner\n\nPaid the electric bill yesterday; dinner with Pat tomorrow at 7:00 PM\n\nMoney\n• Paid the electric bill yesterday\n• Dinner with Pat tomorrow at 7:00 PM.txt', mime: 'text/plain', text: 'Paying Bills and Dinner' });
   env.say(/electric bill/, [item({ kind: 'done', quote: 'Paid the electric bill yesterday', what: 'Pay the electric bill', title: 'Pay the electric bill', match_tasks: [], said: 'hint', done_by: 'me', confidence: 0.8 }), item({ kind: 'event', quote: 'Dinner with Pat tomorrow at 7:00 PM', title: 'Dinner with Pat', when: 'tomorrow at 7:00 PM', confidence: 0.95 })]);
   env.go();

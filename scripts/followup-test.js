@@ -287,10 +287,11 @@ test('an unaddressed follow-up copies no input, adds no recipient and never read
 
 // This clock advances two weeks. Every service is fake, including the original thread.
 const example = 'Follow up with Mary in about two weeks if I don’t hear anything';
-function followRun(mail = false, words = example) {
+// all: 'false' is the older way, where a plain "remind me" is written by the follow-up code itself (dec26-calendar-test.js has the new one).
+function followRun(mail = false, words = example, all = 'true') {
   const f = followDraftEnv(), e = mockAgenda(f.env), base = e.route;
   Object.assign(e.props,{CONSOLIDATE_SUGGESTIONS:'true',CONSOLIDATE_DRAFTS:'true',
-    CONSOLIDATE_CALENDAR:'true',CONSOLIDATE_DRY_RUN:'true'});
+    CONSOLIDATE_CALENDAR:'true',CONSOLIDATE_CALENDAR_ALL:all,CONSOLIDATE_DRY_RUN:'true'});
   const at = mail ? Number(f.original.internalDate) : Date.parse('2026-11-29T22:00:00Z');
   e.route = call => {
     const url = new URL(call.url);
@@ -413,7 +414,7 @@ test('an ambiguous or unrecognized contact never defaults to the person in the s
 });
 
 test('a later email reply cannot silence an unconditional call reminder scheduled on first live replay', () => {
-  const f = followRun(true, 'Remind me to call Mary in two weeks');
+  const f = followRun(true, 'Remind me to call Mary in two weeks', 'false');
   assert.equal(f.env.calPosts.length, 1, f.row().Went_To);
   const alarm = f.env.calPosts[0].body;
   assert.equal(alarm.start.dateTime, '2026-12-09T18:00:00.000Z');
@@ -427,7 +428,7 @@ test('a later email reply cannot silence an unconditional call reminder schedule
 });
 
 test('same-minute relative reminders have distinct titles and IDs, and explicit clocks override the default', () => {
-  const e = mockAgenda(cEnv({dry:true, props:{CONSOLIDATE_SUGGESTIONS:'true', CONSOLIDATE_CALENDAR:'true'}}).setup());
+  const e = mockAgenda(cEnv({dry:true, props:{CONSOLIDATE_SUGGESTIONS:'true', CONSOLIDATE_CALENDAR:'true', CONSOLIDATE_CALENDAR_ALL:'false'}}).setup());
   e.setBd([{h:'Sunday, Nov 29, 2026'},
     "Remind me to call Mary in two weeks (from Nikhil's World, 1:00 PM)",
     "Remind me to call Josh in two weeks (from Nikhil's World, 1:15 PM)",

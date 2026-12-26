@@ -927,7 +927,8 @@ an uncertain write stays pending for review. Never re-create a missing or edited
   already in `practice:log` for that day or the days next to it (from the app, a voice memo or an earlier run).
 - An outcome requires one matching open personal prediction that predates the evidence. Existing outcomes and
   ratings are preserved. A reply can be evidence of what happened. Its words stay attributed to the speaker.
-  The outcome can get its own linked `outcomeBd` capture even when the evidence came from the Brain Dump.
+  An outcome read from a mail, a chat file or a recording gets its own linked `outcomeBd` capture. One read from the Brain Dump gets none: its
+  words stand there already (Dec 26, 2026).
 - The voice sorter and consolidator consider the source day and preceding 13 days plus up to 24 older indexed
   prediction days for matching and score estimates. Script Property `CONSOLIDATE_PREDICTION_DATES` stores only
   dates (`first` and up to 60 `days`). The consolidator checks up to three more older dates per run back to the
@@ -1038,7 +1039,7 @@ the app only reads it. The app writes `brief:answers`; the consolidator carries 
 - `lines` (at most 12, the most urgent first): `{ k, id, t, s?, when?, first?, up?, mins?, tip?, helped?, see?, old?, url?, row?, work?, taps?, n? }`. `k` is `Do`,
   `Most in the way` (since Dec 25, 2026: the one open thing that takes the most room in his mind; `first` its smallest step, `helped` what worked before, both from
   his records), `Answer`, `Read`, `Ready to send`, `New rule`, `Probably done?` (`id` `maybe`) or `Marked done since yesterday` (`id` `marked`). `id` is
-  `row:<tag>` for a Ledger row, `drafts:…`, `way:<hash>` for what is most in the way, `provider:<day of the session>:<version>` for the draft update for the people who treat him (with `:<number>` after it when the session is not with the first person), `talk:<hash>` for a recorded talk (`k` "Who was it?" with the answers `it was` and `it was not`, or `k` "Heard" with `not`), `gone:<hash>` for words he took out (`k` "You took this out"), or the log's `Item_Id`. `when` is in words ("3:00 PM", "today", "was for Mon, Dec 21"). `s` is
+  `row:<tag>` for a Ledger row, `drafts:…`, `way:<hash>` for what is most in the way, `provider:<day of the session>:<version>` for the draft update for the people who treat him (with `:<number>` after it when the session is not with the first person), `talk:<hash>` for a recorded talk (`k` "Who was it?" with the answers `it was` and `it was not`, or `k` "Heard" with `not`), `gone:<hash>` for words he took out (`k` "You took this out"), `cal:new:<day>` (`k` "In your calendar": only how many), `cal:off:<hash>` (`k` "Is it off?": the day and the time, no name), `watch:<what>:<day>` (`k` "Not coming in"; Dec 26, 2026), or the log's `Item_Id`. `when` is in words ("3:00 PM", "today", "was for Mon, Dec 21"). `s` is
   the step itself, when the name and the first step don't say it already. `up` is the newest thing the consolidator put on the task since
   yesterday (`Gmail, Dec 24, 9:10 AM: …`). `first` is the
   first physical step, `tip` the suggested answer, `see: 1` says the link or number is only in the Ledger (row `row`), `old` is the days it has
@@ -1264,7 +1265,21 @@ the number of local calendar days since `start`, plus 1; after Day 21 the card s
 
 ## Calendar
 
-### Private Calendar actions from NW Inbox
+### What has a day goes into his calendar by itself (NW Inbox, since Dec 26, 2026)
+
+`Calendar.gs` writes private entries on his primary calendar, never with guests and never with a mail to anyone. Nothing of it is in Firestore. The brief says only how many there are.
+
+- **Entry:** `id` `ng` + 32 letters and digits (a hash of the title's words, the day and the hour, so the same thing never gets a second one), `summary` "<title> (from consolidator, 85% sure)" or
+  "… 85% sure it happened)" or "(moved? from consolidator, …)", `visibility: "private"`, `extendedProperties.private = { nwCal: "1", nwWhat, nwSig, nwLen }`. `nwWhat` is `plan`, `happened`,
+  `last_day`, `arrives`, `birthday` or `reminder`. `nwSig` (a hash of title, start and end) and `nwLen` (the length of the description) tell whether he has changed it since: then it is his.
+- **Log → Plan:** `u.around` (the words around the quote) and `u.subject`; once it is in the calendar, `where.cal = { ids: [...] }`.
+- **Log → Went_To:** "goes to this run's calendar step" (waits), "Calendar: Wed, Dec 2, 4:00 PM, 95% sure", "Calendar: moved to …", "Calendar: taken out, it is off (…)", "already in his calendar: …",
+  "not for the calendar: <why>".
+- **Script Properties:** `CALENDAR_POS` (the last log row it read), `CALENDAR_BACK` and `CALENDAR_BACK_TO` (the rows from before), `CALENDAR_LOOKED` (the day it last looked for deleted ones), `NWG_NOT`
+  (names of entries he deleted), `NWG_TOOK` (ids it took out itself), `NWG_TELL` (entries of his that a message calls off).
+- `NWC_HEALTH` (Watch.gs) = `{ "<step>": { since, last, why } }`: only the steps of a run that fail.
+
+### Private Calendar actions from NW Inbox (the older rules, `CONSOLIDATE_CALENDAR_ALL=false`)
 
 Only the Apps Script consolidator can insert a private event or reminder on the primary calendar. This feature
 defaults to off (`CONSOLIDATE_CALENDAR`). A disabled feature or unclear evidence produces a `check` row. A dry run

@@ -1,0 +1,291 @@
+// Dec 26, 2026 build (NW Inbox, Calendar.gs): what has a day goes into his calendar by itself, from every source: private, no guests, nothing twice, and with
+// how sure it is in the title. What he changes or deletes there stays as he leaves it.
+// Run: NODE_PATH=$(npm root -g) node scripts/dec26-calendar-test.js
+// Every Google service is mocked (scripts/consolidate-test.js, scripts/inbox-test.js). Invented entries only.
+const assert = require('node:assert/strict');
+const vm = require('vm');
+const { cEnv, item } = require('./consolidate-test');
+let passed = 0, failed = 0;
+const quiet = (fn) => { const log = console.log; console.log = () => {}; try { return fn(); } finally { console.log = log; } };
+function test(name, fn) {
+  try { fn(); console.log('  ✓', name); passed++; } catch (e) { console.log('  ✗', name, '→', String(e.stack || e.message).split('\n').slice(0, 12).join(' | ')); failed++; }
+}
+const inCtx = (env, src) => vm.runInContext(src, env.ctx);
+// The fake day is Sun Nov 29, 2026, 1:30 PM in Anchorage.
+const TODAY = 'Sunday, Nov 29, 2026', AT = "(from Nikhil's World, 12:05 PM)", BASE = '/calendar/v3/calendars/primary/events';
+
+// ── a fake primary calendar: list, read, insert, change, delete ──
+function installCalendar(env) {
+  const base = env.route, events = env.cal = new Map(); env.calls = []; env.calBreak = null;
+  const ms = (x) => (x.dateTime ? Date.parse(x.dateTime) : Date.parse(x.date + 'T09:00:00Z'));
+  env.route = (call) => {
+    const url = new URL(call.url);
+    if (!url.pathname.startsWith('/calendar/v3/')) return base(call);
+    env.calls.push(call);
+    if (env.calBreak) { const r = env.calBreak(call); if (r) return r; }
+    const q = url.searchParams, id = url.pathname === BASE ? '' : url.pathname.slice(BASE.length + 1), at = new Date(env.ctx.Date.now()).toISOString();
+    if (!id && call.method === 'post') {
+      if (events.has(call.body.id)) return { code: 409, body: { error: { message: 'The requested identifier already exists.' } } };
+      events.set(call.body.id, { status: 'confirmed', ...call.body, updated: at }); return { code: 200, body: call.body };
+    }
+    if (!id && call.method === 'get') {
+      let list = [...events.values()];
+      if (q.get('showDeleted') !== 'true') list = list.filter(e => e.status !== 'cancelled');
+      const f = q.get('privateExtendedProperty');
+      if (f) list = list.filter(e => ((e.extendedProperties || {}).private || {})[f.split('=')[0]] === f.split('=')[1]);
+      if (q.get('timeMin')) list = list.filter(e => ms(e.end) > Date.parse(q.get('timeMin')) && ms(e.start) < Date.parse(q.get('timeMax')));
+      return { code: 200, body: { kind: 'calendar#events', items: list.sort((a, b) => ms(a.start) - ms(b.start)).map(e => JSON.parse(JSON.stringify(e))) } };
+    }
+    const ev = events.get(id);
+    if (!ev) return { code: 404, body: { error: { message: 'Not Found' } } };
+    if (call.method === 'get') return { code: 200, body: ev };
+    if (call.method === 'patch') { Object.assign(ev, call.body, { updated: at }); return { code: 200, body: ev }; }
+    if (call.method === 'delete') { ev.status = 'cancelled'; ev.updated = at; return { code: 204, body: '' }; }
+    return { code: 405, body: {} };
+  };
+}
+function world(o = {}) {
+  const env = cEnv({ dry: o.dry, props: { CONSOLIDATE_SUGGESTIONS: 'true', CONSOLIDATE_CALENDAR: 'true', ...(o.props || {}) } });
+  installCalendar(env);
+  quiet(() => { env.setup(); if (o.brief) env.run('setupHandoff'); });
+  // The second look is a call of its own: env.look(text) answers it, its prompts are in env.looks.
+  const reply = env.gemReply; env.looks = []; env.look = () => [];
+  env.gemReply = (c) => {
+    const sys = ((c.body.systemInstruction || {}).parts || [{}])[0].text || '';
+    if (!/^You look at short pieces of text/.test(sys)) return reply(c);
+    const user = c.body.contents[0].parts[0].text, model = env.gemCalls.pop().model; env.looks.push({ user, model });
+    if (env.lookBreak) { const r = env.lookBreak(model); if (r) return r; }
+    const items = env.look(user);
+    return { code: 200, body: { candidates: [{ content: { parts: [{ text: typeof items === 'string' ? items : JSON.stringify({ items }) }] } }], usageMetadata: { promptTokenCount: 700, candidatesTokenCount: 90 } } };
+  };
+  env.setBd([{ h: TODAY }]);
+  return env;
+}
+const go = (env) => quiet(() => env.go());
+const type = (env, line, items) => { env.bd.children.splice(1, 0, { text: line + ' ' + AT, heading: 'NORMAL', attrs: {}, doc: env.bd }); if (items) env.say(new RegExp(line.slice(0, 40).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), items); };
+const event = (o) => item({ kind: 'event', confidence: 0.8, ...o });
+const list = (env) => [...env.cal.values()].filter(e => e.status !== 'cancelled');
+const rowOf = (env, re) => env.rows().find(r => /event|reminder|follow_up|calendar_correction/.test(r.Kind) && re.test(r.Quote));
+const his = (env, id, o) => env.cal.set(id, { id, status: 'confirmed', ...o });
+const nr = (user, re) => { let n = 0, hit = 0; user.split('\n').forEach(l => { const m = /^#(\d+) \|/.exec(l); if (m) n = Number(m[1]); if (!hit && /^words: /.test(l) && re.test(l)) hit = n; }); return hit; }; // the number of the text with these words
+const mail = (env, o, items) => { const m = env.addMail({ from: 'Harbour Clinic <desk@harbour.example>', ...o }); env.say(new RegExp(o.body.slice(0, 30).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), items); return m; };
+const CLINIC = 'Your visit with Dr. Rook is confirmed for Wednesday, Dec 2 at 4:00 PM, 12 Quay Road.';
+const clinic = (o) => ({ n: 1, what: 'plan', title: 'Visit with Dr. Rook', day: '2026-12-02', time: '16:00', place: '12 Quay Road', sure: 95, change: 'new', ...o });
+
+// ── In it goes ──
+test('a confirmed visit in a mail goes in: private, nobody invited, no mail to anyone, his own alerts, and how sure it is', () => {
+  const env = world({ brief: true });
+  mail(env, { body: CLINIC, subject: 'See you soon' }, [event({ quote: CLINIC, title: 'visit with Dr. Rook', when: 'Wednesday, Dec 2 at 4:00 PM' })]);
+  env.look = () => [clinic()];
+  go(env);
+  const [e] = list(env), post = env.calls.find(c => c.method === 'post');
+  assert.equal(list(env).length, 1);
+  assert.equal(e.summary, 'Visit with Dr. Rook (from consolidator, 95% sure)');
+  assert.equal(e.start.dateTime, '2026-12-03T01:00:00.000Z', '4 PM where he is');
+  assert.equal(e.start.timeZone, 'America/Anchorage'); assert.equal(e.end.dateTime, '2026-12-03T02:00:00.000Z');
+  assert.equal(e.visibility, 'private'); assert.equal(e.location, '12 Quay Road'); assert.deepEqual(e.reminders, { useDefault: true }); assert.equal(e.transparency, 'opaque');
+  assert.match(post.url, /[?&]sendUpdates=none/); assert.ok(!('attendees' in post.body) && !('conferenceData' in post.body));
+  assert.match(e.description, /“Your visit with Dr\. Rook is confirmed/); assert.match(e.description, /stays as you leave it\.$/);
+  const r = rowOf(env, /Dr\. Rook/);
+  assert.equal(r.Status, 'filed'); assert.equal(r.Went_To, 'Calendar: Wed, Dec 2, 4:00 PM, 95% sure'); assert.deepEqual(JSON.parse(r.Plan).where.cal.ids, [e.id]);
+  // The second look got the words, whose they are, when they were written, and the subject; the better model was asked, in one call.
+  assert.equal(env.looks.length, 1); assert.equal(env.looks[0].model, 'gemini-3.8-flash');
+  assert.match(env.looks[0].user, /#1 \| a mail from desk@harbour\.example \| about: See you soon \| written Sunday, Nov 29, 2026/);
+  // The brief says how many, never what: it is saved in the app.
+  const brief = env.fsVal('brief_today'), line = brief.lines.find(l => l.k === 'In your calendar');
+  assert.match(line.t, /^1 new entry since yesterday/); assert.ok(!/Rook/.test(JSON.stringify(brief.lines.filter(l => l.k === 'In your calendar'))));
+  const n = env.looks.length; go(env); assert.equal(env.looks.length, n, 'nothing new: no second call'); assert.equal(list(env).length, 1);
+});
+test('the first look is told to bring everything with a day, only while this step is on', () => {
+  const on = world(), off = world({ props: { CONSOLIDATE_CALENDAR_ALL: 'false' } });
+  [on, off].forEach(env => { type(env, 'the plum tree is in bloom'); go(env); });
+  const sys = (env) => env.gemCalls[0].body.systemInstruction.parts[0].text;
+  assert.match(sys(on), /- event: anything with a day that belongs in his calendar/); assert.match(sys(on), /- reminder: he asks to be reminded of something, at a time or on a day\. Also return a task/);
+  assert.ok(!/anything with a day that belongs/.test(sys(off))); assert.equal((sys(on).match(/\n- event: /g) || []).length, 1);
+});
+test('nothing twice: his own entry under another name, the same thing from two sources in one run, and the same thing the next day', () => {
+  const env = world();
+  his(env, 'own1', { summary: 'dr rook', start: { dateTime: '2026-12-03T01:00:00Z' }, end: { dateTime: '2026-12-03T01:30:00Z' } });
+  mail(env, { body: CLINIC }, [event({ quote: CLINIC, title: 'visit' })]);
+  env.look = () => [clinic()]; // Gemini does not see it
+  go(env);
+  assert.equal(list(env).length, 1); assert.equal(rowOf(env, /Dr\. Rook/).Went_To, 'already in his calendar: Wed, Dec 2, 4:00 PM'); assert.equal(rowOf(env, /Dr\. Rook/).Status, 'ignored');
+  const e2 = world();
+  type(e2, 'quartet with Pat on Tuesday at 7 pm', [event({ quote: 'quartet with Pat on Tuesday at 7 pm', title: 'quartet' })]);
+  type(e2, 'Pat says playing starts at seven on Tuesday', [event({ quote: 'playing starts at seven on Tuesday', title: 'playing' })]);
+  e2.say(/./, []); e2.model.length = 0;
+  e2.say(/./, [event({ quote: 'quartet with Pat on Tuesday at 7 pm', title: 'quartet' }), event({ quote: 'playing starts at seven on Tuesday', title: 'playing' })]);
+  e2.look = (u) => { const a = nr(u, /quartet with Pat/), b = nr(u, /playing starts/); const x = [{ n: a, what: 'plan', title: 'Quartet with Pat', day: '2026-12-01', time: '19:00', sure: 85 }, { n: b, what: 'plan', title: 'Playing', day: '2026-12-01', time: '19:00', sure: 80 }].sort((p, q) => p.n - q.n); x[1].like = 1; return x; };
+  go(e2);
+  assert.equal(list(e2).length, 1, JSON.stringify(list(e2).map(x => x.summary)));
+  e2.advance(3600000); type(e2, 'reminder to self: quartet, Tuesday 7 PM, bring water', null); e2.model.length = 0; e2.say(/bring water/, [event({ quote: 'quartet, Tuesday 7 PM, bring water', title: 'quartet' })]);
+  e2.look = (u) => { assert.match(u, /"Quartet with Pat"|"Playing"/); return [{ n: 1, what: 'plan', title: 'Quartet', day: '2026-12-01', time: '19:00', sure: 85, same: 1, change: 'same' }]; };
+  go(e2);
+  assert.equal(list(e2).length, 1);
+});
+test('"tomorrow" and "on Friday" are counted again from the day the words were written; an hour that is not in the words is at most 60%', () => {
+  const env = world();
+  type(env, 'pottery with Sam tomorrow at 5 pm', [event({ quote: 'pottery with Sam tomorrow at 5 pm', title: 'pottery' })]); go(env); // first run: no answer
+  const run = (line, x) => { const e = world(); type(e, line, [event({ quote: line, title: 'x' })]); e.look = () => [{ n: 1, what: 'plan', title: 'Pottery with Sam', sure: 90, ...x }]; go(e); return list(e)[0]; };
+  assert.match(run('pottery with Sam tomorrow at 5 pm', { day: '2026-11-30', time: '17:00' }).summary, /90% sure/);
+  const off = run('pottery with Sam tomorrow at 5 pm', { day: '2026-12-01', time: '17:00' });
+  assert.equal(off.start.dateTime, '2026-12-01T02:00:00.000Z', 'Monday, Nov 30, 5 PM there'); assert.match(off.summary, /60% sure/);
+  const fri = run('pottery with Sam on Friday at 5 pm', { day: '2026-12-03', time: '17:00' }); // a Thursday
+  assert.equal(fri.start.dateTime, '2026-12-05T02:00:00.000Z', 'Friday, Dec 4');
+  assert.match(run('pottery with Sam on Friday evening', { day: '2026-12-04', time: '18:00' }).summary, /60% sure/);
+  assert.match(run('I sat down and booked pottery for the 9th at 5 pm', { day: '2026-12-09', time: '17:00' }).summary, /90% sure/); // "sat" is no Saturday
+  const day = run('pottery with Sam on Friday', { day: '2026-12-04' });
+  assert.deepEqual([day.start, day.end], [{ date: '2026-12-04' }, { date: '2026-12-05' }]); assert.equal(day.transparency, 'transparent');
+});
+test('what is over goes in as something that happened, with no alert; a last day gets two, and a parcel none', () => {
+  const env = world(), had = 'yesterday at 10 am I had the first pottery class', trial = 'Your free trial of Lantern ends on December 6 and then costs $7 a month.', box = 'Your parcel with the lamp arrives on Tuesday, Dec 1.';
+  type(env, had, [event({ quote: had, title: 'pottery class' })]);
+  mail(env, { body: trial, from: 'Lantern <no-reply@lantern.example>' }, [event({ quote: trial, title: 'trial' })]); mail(env, { body: box, from: 'Post <no-reply@post.example>' }, [event({ quote: box, title: 'parcel' })]);
+  env.look = (u) => [{ n: nr(u, /pottery/), what: 'happened', title: 'First pottery class', day: '2026-11-28', time: '10:00', sure: 85 }, { n: nr(u, /Lantern/), what: 'last_day', title: 'Lantern trial turns into $7 a month', day: '2026-12-06', time: '09:00', sure: 95 },
+    { n: nr(u, /lamp/), what: 'arrives', title: 'Parcel with the lamp', day: '2026-12-01', sure: 90 }];
+  go(env);
+  const [a, c, b] = list(env).sort((x, y) => String(x.start.dateTime || x.start.date) < String(y.start.dateTime || y.start.date) ? -1 : 1);
+  assert.equal(a.summary, 'First pottery class (from consolidator, 85% sure it happened)'); assert.deepEqual(a.reminders, { useDefault: false, overrides: [] }); assert.equal(a.colorId, '8');
+  assert.deepEqual(b.start, { date: '2026-12-06' }); assert.deepEqual(b.reminders.overrides.map(x => x.minutes), [2280, 840]); assert.equal(b.transparency, 'transparent');
+  assert.deepEqual(c.start, { date: '2026-12-01' }); assert.deepEqual(c.reminders.overrides, []);
+});
+test('sign-ins, codes, adverts, work, private lines and what has no day never reach the second look', () => {
+  const env = world();
+  mail(env, { body: 'New sign-in to your account on Friday at 9:12 AM.', from: 'Accounts <no-reply@accounts.example>' }, [event({ quote: 'New sign-in to your account on Friday at 9:12 AM.' })]);
+  mail(env, { body: 'Flash sale: 30% off, offer ends Friday.', from: 'Shop <no-reply@shop.example>' }, [event({ quote: 'Flash sale: 30% off, offer ends Friday.' })]);
+  type(env, 'meeting about the mentor caseloads on Tuesday at 9', [event({ quote: 'meeting about the mentor caseloads on Tuesday at 9' })]);
+  type(env, 'private: the thing on Friday at 9', [event({ quote: 'the thing on Friday at 9' })]);
+  type(env, 'we should really paint the boat', [event({ quote: 'we should really paint the boat' })]);
+  env.look = () => { throw new Error('asked'); };
+  go(env);
+  assert.equal(env.looks.length, 0); assert.equal(env.calls.filter(c => c.method !== 'get').length, 0);
+  assert.ok(env.rows().filter(r => r.Kind === 'event').every(r => r.Status === 'ignored'), JSON.stringify(env.rows().map(r => [r.Kind, r.Status, r.Went_To])));
+});
+test('his work entries are shown to Gemini as "Work event, busy" only', () => {
+  const env = world(); his(env, 'w', { summary: 'VINE mentor call with Jo Example', start: { dateTime: '2026-12-02T19:00:00Z' }, end: { dateTime: '2026-12-02T20:00:00Z' } });
+  type(env, 'pottery with Sam on Friday', [event({ quote: 'pottery with Sam on Friday' })]); go(env);
+  assert.match(env.looks[0].user, /Work event, busy/); assert.ok(!/Jo Example|VINE/.test(env.looks[0].user));
+});
+test('a series of his is shown a few times only, and still counts in the check for doubles', () => {
+  const env = world();
+  for (let i = 0; i < 12; i++) his(env, 's' + i, { recurringEventId: 'series', summary: 'Mending circle', start: { dateTime: new Date(Date.parse('2026-12-01T17:00:00Z') + i * 7 * 86400000).toISOString() }, end: { dateTime: new Date(Date.parse('2026-12-01T18:00:00Z') + i * 7 * 86400000).toISOString() } });
+  type(env, 'mending circle on January 26 at 8 am', [event({ quote: 'mending circle on January 26 at 8 am' })]);
+  env.look = () => [{ n: 1, what: 'plan', title: 'Mending circle', day: '2027-01-26', time: '08:00', sure: 85 }]; go(env);
+  assert.equal((env.looks[0].user.match(/Mending circle/g) || []).length, 4); assert.equal(list(env).length, 12);
+});
+
+// ── Moved, off, changed, deleted ──
+const booked = () => { const env = world(); mail(env, { body: CLINIC }, [event({ quote: CLINIC, title: 'visit' })]); env.look = () => [clinic()]; go(env); env.advance(3600000); env.model.length = 0; return env; };
+test('moved: its own entry goes to the new time; one he changed stays, and the new time is put next to it with a question mark', () => {
+  const env = booked(), MOVE = 'Your visit with Dr. Rook has moved to Thursday, Dec 3 at 11:00 AM.';
+  mail(env, { body: MOVE }, [event({ quote: MOVE, title: 'visit' })]);
+  env.look = (u) => { assert.match(u, /\[1,"2026-12-02 16:00","17:00","Visit with Dr\. Rook"\]/); return [clinic({ day: '2026-12-03', time: '11:00', same: 1, change: 'moved', sure: 93 })]; };
+  go(env);
+  assert.equal(list(env).length, 1); assert.equal(list(env)[0].start.dateTime, '2026-12-03T20:00:00.000Z'); assert.equal(list(env)[0].summary, 'Visit with Dr. Rook (from consolidator, 93% sure)'); assert.equal(list(env)[0].location, '12 Quay Road');
+  assert.match(rowOf(env, /has moved/).Went_To, /^Calendar: moved to Thu, Dec 3, 11:00 AM/);
+  // Its mark goes along, so it can still be moved again or taken out.
+  env.advance(3600000); env.model.length = 0; const OFF = 'Your visit with Dr. Rook on Thursday, Dec 3 is cancelled.';
+  mail(env, { body: OFF }, [event({ quote: OFF, title: 'visit' })]); env.look = () => [clinic({ day: '2026-12-03', time: null, same: 1, change: 'cancelled' })]; go(env);
+  assert.equal(list(env).length, 0); assert.match(rowOf(env, /is cancelled/).Went_To, /^Calendar: taken out, it is off \(Thu, Dec 3, 11:00 AM\)/);
+  const mine = booked(); list(mine)[0].summary = 'Dr. Rook!! (bring the letter)';
+  mail(mine, { body: MOVE }, [event({ quote: MOVE, title: 'visit' })]); mine.look = () => [clinic({ day: '2026-12-03', time: '11:00', same: 1, change: 'moved', sure: 93 })]; go(mine);
+  assert.deepEqual(list(mine).map(e => e.summary).sort(), ['Dr. Rook!! (bring the letter)', 'Visit with Dr. Rook (moved? from consolidator, 93% sure)']);
+});
+test('off: an entry of his own stays, and the brief asks him to look, with the day and the time and no name', () => {
+  const env = world({ brief: true }); his(env, 'own1', { summary: 'Rook, teeth', start: { dateTime: '2026-12-03T01:00:00Z' }, end: { dateTime: '2026-12-03T01:30:00Z' } });
+  const OFF = 'Your visit with Dr. Rook on Wednesday, Dec 2 is cancelled.'; mail(env, { body: OFF }, [event({ quote: OFF, title: 'visit' })]);
+  env.look = () => [clinic({ same: 1, change: 'cancelled' })]; go(env);
+  assert.equal(list(env).length, 1); assert.equal(env.calls.filter(c => c.method !== 'get').length, 0);
+  const line = env.fsVal('brief_today').lines.find(l => l.k === 'Is it off?');
+  assert.match(line.t, /is off: Wed, Dec 2, 4:00 PM\. Your entry is still there/); assert.ok(!/Rook/.test(JSON.stringify(line)));
+  // Something that is off and was never in there puts nothing in.
+  const e2 = world(); mail(e2, { body: OFF }, [event({ quote: OFF, title: 'visit' })]); e2.look = () => [clinic({ change: 'cancelled' })]; go(e2);
+  assert.equal(list(e2).length, 0); assert.match(rowOf(e2, /is cancelled/).Went_To, /it is off, and it was not in there/);
+});
+test('what he deletes is not written again, and Gemini is shown its name as something he does not want there', () => {
+  const env = booked(); list(env)[0].status = 'cancelled';
+  const AGAIN = 'Reminder: your visit with Dr. Rook is on Wednesday, Dec 2 at 4:00 PM.'; mail(env, { body: AGAIN }, [event({ quote: AGAIN, title: 'visit' })]); env.look = () => [clinic()]; go(env);
+  assert.equal(list(env).length, 0); assert.equal(rowOf(env, /^Reminder: your visit/).Went_To, 'he took this out of the calendar before');
+  env.advance(26 * 3600000); env.model.length = 0; type(env, 'pottery with Sam on Friday', [event({ quote: 'pottery with Sam on Friday' })]); go(env);
+  assert.match(env.looks[env.looks.length - 1].user, /took entries like these out again, so things like them are "none": \["Visit with Dr\. Rook"\]/);
+});
+const correct = (env, re, value) => { const t = env.gs[env.logId()].tabs.Log, i = t.findIndex((r, n) => n && re.test(String(r[4]))); t[i][8] = value; };
+test('Correct_To "ignore" takes its entry out, "event" puts one in that was left out', () => {
+  const env = booked(); correct(env, /Dr\. Rook/, 'ignore'); go(env);
+  assert.equal(list(env).length, 0); assert.match(rowOf(env, /Dr\. Rook/).Went_To, /^corrected: ignore \(taken out of the calendar\)/);
+  const kept = booked(); list(kept)[0].start.dateTime = '2026-12-03T02:00:00.000Z'; correct(kept, /Dr\. Rook/, 'ignore'); go(kept);
+  assert.equal(list(kept).length, 1); assert.match(rowOf(kept, /Dr\. Rook/).Went_To, /he changed the calendar entry, so it stays/);
+  const e2 = world(); type(e2, 'the lantern walk is on Friday at 6 pm', [event({ quote: 'the lantern walk is on Friday at 6 pm' })]); e2.look = () => [{ n: 1, what: 'none', sure: 10, why: 'not clear that he goes' }]; go(e2);
+  assert.equal(list(e2).length, 0); assert.match(rowOf(e2, /lantern walk/).Went_To, /^not for the calendar: not clear that he goes/);
+  correct(e2, /lantern walk/, 'event'); e2.look = () => [{ n: 1, what: 'plan', title: 'Lantern walk', day: '2026-12-04', time: '18:00', sure: 40 }]; go(e2);
+  assert.equal(list(e2)[0].summary, 'Lantern walk (from consolidator, 90% sure)'); assert.match(rowOf(e2, /lantern walk/).Went_To, /^corrected to event/);
+});
+
+// ── From before, by hand, and when something fails ──
+test('what was held back before this step was there is looked at too, the oldest first; what he corrected is left alone', () => {
+  const env = world({ props: { CONSOLIDATE_CALENDAR_ALL: 'false' } });
+  type(env, 'maybe the kite festival with Jo on Saturday afternoon', [event({ quote: 'maybe the kite festival with Jo on Saturday afternoon', title: 'kite festival' })]); go(env); env.model.length = 0;
+  type(env, 'maybe the boat tour on Friday morning', [event({ quote: 'maybe the boat tour on Friday morning', title: 'boat tour' })]); go(env); env.model.length = 0; correct(env, /boat tour/, 'ignore'); go(env);
+  assert.equal(rowOf(env, /kite/).Status, 'check'); assert.equal(env.looks.length, 0);
+  env.props.CONSOLIDATE_CALENDAR_ALL = 'true'; env.advance(3600000);
+  env.look = (u) => { assert.ok(!/boat tour/.test(u)); return [{ n: 1, what: 'plan', title: 'Kite festival with Jo', day: '2026-12-05', sure: 55 }]; };
+  go(env);
+  assert.equal(list(env).length, 1); assert.equal(rowOf(env, /kite/).Status, 'filed'); assert.match(rowOf(env, /boat tour/).Went_To, /^corrected: ignore/);
+  const n = env.looks.length; go(env); assert.equal(env.looks.length, n, 'they are looked at once');
+});
+test('a run that has no time or no calls left leaves them for the next one, and an answer that cannot be read is said once', () => {
+  const env = world(); type(env, 'the kite festival is on Saturday at 2 pm', [event({ quote: 'the kite festival is on Saturday at 2 pm' })]);
+  env.lookBreak = () => ({ code: 503, body: {} }); go(env);
+  assert.equal(list(env).length, 0); assert.match(rowOf(env, /kite/).Went_To, /goes to this run's calendar step/);
+  env.lookBreak = null; env.look = () => [{ n: 1, what: 'plan', title: 'Kite festival', day: '2026-12-05', time: '14:00', sure: 85 }]; env.advance(3600000); go(env);
+  assert.equal(list(env).length, 1); assert.equal(rowOf(env, /kite/).Status, 'filed');
+  const e2 = world(); type(e2, 'the kite festival is on Saturday at 2 pm', [event({ quote: 'the kite festival is on Saturday at 2 pm' })]); e2.look = () => 'not json {'; go(e2);
+  assert.match(rowOf(e2, /kite/).Went_To, /could not read the answer/); const n = e2.looks.length; e2.advance(3600000); go(e2); assert.equal(e2.looks.length, n);
+  // The better model is not there: the usual one is asked.
+  const e3 = world(); type(e3, 'the kite festival is on Saturday at 2 pm', [event({ quote: 'the kite festival is on Saturday at 2 pm' })]);
+  e3.lookBreak = (model) => (model === 'gemini-3.8-flash' ? { code: 404, body: { error: { message: 'no such model' } } } : null); e3.look = env.look; go(e3);
+  assert.deepEqual(e3.looks.map(x => x.model), ['gemini-3.8-flash', 'gemini-3.5-flash-lite']); assert.equal(list(e3).length, 1);
+});
+test('a Calendar that answers with an error once: the row waits, and the next run does not put it in twice', () => {
+  const env = world(); type(env, 'the kite festival is on Saturday at 2 pm', [event({ quote: 'the kite festival is on Saturday at 2 pm' })]);
+  env.look = () => [{ n: 1, what: 'plan', title: 'Kite festival', day: '2026-12-05', time: '14:00', sure: 85 }];
+  env.calBreak = (c) => (c.method === 'post' ? { code: 503, body: {} } : null); go(env); assert.equal(list(env).length, 0); assert.equal(rowOf(env, /kite/).Status, 'check');
+  env.calBreak = null; env.advance(3600000); go(env); assert.equal(list(env).length, 1); go(env); assert.equal(list(env).length, 1);
+});
+test('the preview writes to its own tab and nowhere else', () => {
+  const env = world({ props: { CONSOLIDATE_CALENDAR_ALL: 'false' } });
+  type(env, 'maybe the kite festival at 2 on Saturday', [event({ quote: 'maybe the kite festival at 2 on Saturday' })]); go(env); env.props.CONSOLIDATE_CALENDAR_ALL = 'true';
+  assert.equal(list(env).length, 0, 'the older rules hold it back');
+  env.look = () => [{ n: 1, what: 'plan', title: 'Kite festival', day: '2026-12-05', time: '14:00', sure: 85 }];
+  const before = JSON.stringify(env.gs[env.logId()].tabs.Log); quiet(() => env.run('calendarPreview'));
+  assert.equal(list(env).length, 0); assert.equal(JSON.stringify(env.gs[env.logId()].tabs.Log), before);
+  const tab = env.gs[env.logId()].tabs.Calendar_Preview; assert.equal(tab[1][4], 'Kite festival'); assert.equal(tab[1][5], 'Sat, Dec 5, 2:00 PM');
+  quiet(() => env.run('calendarNow')); assert.equal(list(env).length, 1);
+});
+test('switched off, or in the dry run, the calendar is not touched', () => {
+  const off = world({ props: { CONSOLIDATE_CALENDAR: 'false' } }); type(off, 'the kite festival is on Saturday at 2 pm', [event({ quote: 'the kite festival is on Saturday at 2 pm' })]); go(off);
+  assert.equal(off.looks.length, 0); assert.ok(!off.calls.some(c => c.method !== 'get'));
+  const dry = world({ dry: true }); type(dry, 'the kite festival is on Saturday at 2 pm', [event({ quote: 'the kite festival is on Saturday at 2 pm' })]); go(dry);
+  assert.equal(rowOf(dry, /kite/).Status, 'dry-run'); assert.ok(!dry.calls.some(c => c.method !== 'get'));
+  dry.props.CONSOLIDATE_DRY_RUN = 'false'; dry.look = () => [{ n: 1, what: 'plan', title: 'Kite festival', day: '2026-12-05', time: '14:00', sure: 85 }]; go(dry);
+  assert.equal(list(dry).length, 1); assert.equal(rowOf(dry, /kite/).Status, 'filed');
+});
+test('a reminder he asks an assistant for goes in at its time; "check in 10 minutes" with no day and no hour does not', () => {
+  const env = world(); type(env, 'remind me to water the ferns tomorrow at 9 am', [item({ kind: 'reminder', confidence: 0.9, quote: 'remind me to water the ferns tomorrow at 9 am', title: 'water the ferns' })]);
+  env.look = () => [{ n: 1, what: 'reminder', title: 'Water the ferns', day: '2026-11-30', time: '09:00', sure: 95 }]; go(env);
+  const [e] = list(env); assert.equal(e.summary, 'Water the ferns (from consolidator, 95% sure)'); assert.deepEqual(e.reminders.overrides, [{ method: 'popup', minutes: 0 }]); assert.equal(e.transparency, 'transparent');
+});
+test('the clock check knows how he writes a time', () => {
+  const env = world(), there = (t, hm) => inCtx(env, 'nwgClockThere_(' + JSON.stringify(t) + ', ' + JSON.stringify(hm) + ')');
+  [['at 7:30', '19:30'], ['6.30pm', '18:30'], ['seven thirty', '19:30'], ['half past seven', '19:30'], ['4-5 pm', '16:00'], ['around 11', '11:00'], ['the tour, set for today at [11:00]', '11:00'], ['noon', '12:00'], ['11 o\'clock', '11:00'], ['The puppets start at seven', '19:00'], ['8:00 PM(UTC+2)', '20:00'], ['19.30', '19:30']].forEach(([t, hm]) => assert.ok(there(t, hm), t));
+  [['at 7:30', '18:30'], ['on the 7th', '19:00'], ['Dec 11', '11:00'], ['in the evening', '18:00'], ['at 7:30', '19:00']].forEach(([t, hm]) => assert.ok(!there(t, hm), t + ' is not ' + hm));
+});
+test('at most so many entries in one run; the rest waits for him', () => {
+  const env = world(), lines = Array.from({ length: 3 }, (_, i) => 'market stall ' + 'abcdefgh'[i] + 'x is on Dec ' + (i + 5)); inCtx(env, 'NWG_RUN_MAX = 2');
+  lines.forEach(l => type(env, l)); env.say(/./, lines.map(l => event({ quote: l, title: l })));
+  env.look = (u) => lines.map((l, i) => ({ n: nr(u, new RegExp(l)), what: 'plan', title: l.split(' is on')[0], day: '2026-12-0' + (i + 5), sure: 85 })); go(env);
+  assert.equal(list(env).length, 2); assert.equal(env.rows().filter(r => /more than 2 calendar entries/.test(r.Went_To)).length, 1);
+});
+
+console.log('\n' + passed + ' passed, ' + failed + ' failed');
+process.exitCode = failed ? 1 : 0;
