@@ -4519,7 +4519,11 @@ function nwcReadItems_(u, rules) {
       next[id] = true;
     });
     prior = next;
-    return complete;
+    // A stray suggestion is no reason to read again when the supported quotes
+    // already cover every source line (e.g. a file with just one line of his).
+    return complete || !!(u.paras && u.paras.length && u.paras.every(function (p) {
+      return p.text && kept.some(function (it) { return it.kind !== 'no_action' && it.quote.indexOf(p.text) >= 0; });
+    }));
   };
   try { nwcCall_([{ text: nwcPrompt_(u) }], rules, NWC_SCHEMA, false, accept); }
   catch (e) {

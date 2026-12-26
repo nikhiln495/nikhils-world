@@ -1026,9 +1026,10 @@ replies are his. A pasted chat headed `<Weekday>, <Mon> <d>, <yyyy>, Claude chat
 - An answer from Gemini that is cut off is asked for once more. If that one cannot be read either, that part is one row in the check list
   and the run goes on (one such answer used to stop the whole run).
 
-The same retry applies when an extraction response omits its list or quotes words missing from the source.
-Only supported items go on to the filing checks. A real empty list needs no retry. If time or model calls
-run out before the second look, the source waits for another run.
+The same retry applies when the answer omits its list or quotes words missing from the source.
+Only items supported by the source go on to the filing checks. There is no second call for an empty list
+or when the supported quotes already cover every eligible line. If time or model calls run out before the
+second look, the source waits for another run.
 
 **One recording, filed once (Dec 22, 2026).** Each memo is transcribed and sorted once, by its file. These copies are left out too:
 - the same file saved by hand and through Recly (same checksum; `VOICE_PRINTS`): the second is marked "already transcribed";
