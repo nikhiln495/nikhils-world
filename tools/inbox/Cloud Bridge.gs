@@ -288,6 +288,12 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
     nwiLog_(f.name, '', '', '', 'check: marked written but transcript not verified. Check the original and transcript documents.');
     return 'pending';
   }
+  // Dec 26, 2026: the recorder's own text of this part, when that is who he wants to write it down (Recorder.gs). null: the worker does it.
+  if ((!state || state.phase === 'recorder') && typeof nwtWrite_ === 'function') {
+    var own = nwtWrite_(f, folders, docRef, prop, state);
+    if (own !== null) return own;
+    state = null;
+  }
   if (state && (state.phase === 'held' || state.phase === 'cleared')) return 'problem';
   if (state && state.phase === 'source-waiting') return 'pending';
   if (state && state.retryAt && Date.now() < state.retryAt) return 'pending'; // Dec 12: a failed section, tried again later // Dec 12: its file could not be read; nwiCloudPendingFiles_ checks it
@@ -358,7 +364,12 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
   state.duration_seconds = result.duration_seconds;
   nwiSet_(prop, JSON.stringify(state));
   // Under 3 seconds, or no intelligible speech: nothing is written; the log sheet says so (Nov 15).
-  if (nwiIsEmptyMemo_(result.text, result.duration_seconds)) return nwiCloudFinalize_(f, folders, state, prop, true);
+  // Dec 26, 2026: in a recording with several parts it is written down as a part without speech. Until then its recording waited for it for good ("2 of 3 parts queued").
+  if (nwiIsEmptyMemo_(result.text, result.duration_seconds)) {
+    var alone = nwiPartOf_(f.name);
+    if (typeof nwtSilent_ !== 'function' || !alone || !nwiRecKey_(alone.base) || !(alone.n > 1 || NWI_PART_TOTALS[alone.base] > 1)) return nwiCloudFinalize_(f, folders, state, prop, true);
+    result.text = NWT_SILENT;
+  }
   if (!result.text) return nwiCloudHold_(f, folders, prop, state, 'Worker result has no text.');
   var failedText = nwiFailedSections_(result.text);
   if (failedText) return nwiCloudPartial_(f, folders, prop, state, failedText, result, docRef);

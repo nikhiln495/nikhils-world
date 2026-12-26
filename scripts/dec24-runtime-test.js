@@ -29,7 +29,7 @@ const handoffText = (env) => env.docs[env.props.HANDOFF_DOC_ID].children.map(c =
 
 // What each call took (ms), timed in the live script on Dec 24 at 7:20 AM.
 function priced(env) {
-  const A = env.ctx.DriveApp, tick = (ms) => env.advance(ms), wrap = (o, name, ms) => { const f = o[name]; if (f) o[name] = function () { tick(typeof ms === 'function' ? 0 : ms); return f.apply(o, arguments); }; };
+  const A = env.ctx.DriveApp, tick = (ms) => env.advance(ms * (env.slow || 1)), wrap = (o, name, ms) => { const f = o[name]; if (f) o[name] = function () { tick(typeof ms === 'function' ? 0 : ms); return f.apply(o, arguments); }; };
   const iter = (it, dress, each) => ({ hasNext: () => it.hasNext(), next: () => { tick(each || 0); return dress(it.next()); } });
   const file = (f) => { const p = f.getParents; f.getParents = () => { tick(90); return iter(p(), folder); }; return f; };
   const folder = (f) => {
@@ -217,7 +217,20 @@ test("Drive costs an hour with nothing new two short calls: no run lists every f
   require('./drive-fake.js').installDrive(env); env.gd.setUp(); env.driveQueries.length = 0;
   quiet(() => env.go()); env.gd.calls.length = 0; quiet(() => env.go());
   assert.equal(env.driveQueries.filter(q => /google-apps.document/.test(q)).length, 0);
-  assert.ok(env.gd.calls.length <= 2 && env.gd.calls.every(c => /^get (?:changes|files\/root)/.test(c)), env.gd.calls.join(' | '));
+  // Since Dec 26, 2026 one of the two is the list of the recordings of the last three days (Recorder.gs), never an older one once everything is read.
+  const recent = (c) => { const m = /^get files\?q=trashed = false and mimeType contains 'audio\/' and createdTime > '([^']+)'/.exec(decodeURIComponent(c)); return !!m && env.ctx.Date.now() - Date.parse(m[1]) < 3.2 * 86400000; };
+  assert.ok(env.gd.calls.length <= 2 && env.gd.calls.every(c => /^get (?:changes|files\/root)/.test(c) || recent(c)), env.gd.calls.join(' | '));
+});
+
+test('when Google is much slower than usual, a run stops early enough to write the handoff and its line in the log (Dec 26, 3:20 PM: Google stopped it at 6 minutes)', () => {
+  for (const slow of [1, 4, 10]) {
+    const env = world({ old: 0, gemMs: 20000 }), went = env.ctx.__went; quiet(() => env.go()); env.advance(H); env.slow = slow; const n = runs(env).length;
+    env.ctx.__went = (id) => { went(id); env.advance(8000 * slow); }; // writing the Doc itself, which this clock does not count otherwise
+    for (let i = 0; i < 160; i++) env.write(`TEST line ${i} about the ${['garden', 'kitchen', 'roof', 'cellar'][i % 4]}: ` + 'what I did there today and what is left of it. '.repeat(20) + ` (from Nikhil's World, 8:${10 + i % 50} AM)`);
+    const at = clock(env); quiet(() => env.run('runConsolidator')); const took = (clock(env) - at) / 1000;
+    if (process.env.SHOW) process.stdout.write(slow + ' times: ' + Math.round(took) + ' s ' + runLines(env).pop()[5].slice(0, 300) + '\n');
+    assert.ok(took < 345, `${slow} times: ${Math.round(took)} s`); assert.ok(runs(env).length > n, slow + ' times: the handoff was written'); assert.match(runLines(env).pop()[5], /^run: /);
+  }
 });
 
 test('the run log has the seconds of every step, for the consolidator and once an hour for the voice runs', () => {

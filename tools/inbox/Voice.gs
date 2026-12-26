@@ -165,6 +165,7 @@ function nwiVoiceRun_(runStart, step) {
     else fresh.push(f);
   });
   poll = poll.concat(resume);
+  if (typeof nwtFirst_ === 'function') { fresh = nwtFirst_(fresh, folders); slots = nwiVoiceSlots_(); } // Dec 26, 2026: what the recorder wrote down itself (Recorder.gs)
   // The first free slot alternates between a recent or waiting group and the oldest available file.
   // All parts in a group share the same priority and the earliest part goes first.
   var oldest = nwiProp_('NWI_OLDEST_NEXT') === '1';
@@ -648,7 +649,7 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds, orphan, verifiedFirst) {
   var durs = (first && first.durs) || {}, offset = 0, known = true;
   if (part) for (var k = 1; k < part.n; k++) { if (Number(durs[k]) > 0) offset += Number(durs[k]); else known = false; }
   if (split) body = nwiShiftSections_(body, known ? offset : 0, known);
-  body = nwiCarrySpeakers_(part ? part.base : f.id, part ? part.n : 1, body);   // one speaker numbering across sections and parts
+  if (typeof NWT_HEAD_RE === 'undefined' || !NWT_HEAD_RE.test(body.join('\n'))) body = nwiCarrySpeakers_(part ? part.base : f.id, part ? part.n : 1, body);   // one speaker numbering across sections and parts
   var labels = later ? (first.labels || null) : (!orphan && nwiSpokenTag_(body) ? nwiNikhilMap_(body) : null);
   body = nwiApplyLabels_(body, labels);
   var clock = known ? nwiFmt_(new Date(f.recorded.getTime() + offset * 1000), 'h:mm a') : '';
@@ -692,7 +693,7 @@ function nwiWriteMemo_(f, text, docRef, notes, seconds, orphan, verifiedFirst) {
 function nwiMemoDestinations_(f, part, body, later, route, docId) {
   var failed = [];
   var incomplete = nwiJson_('VOICE_PARTIAL', {})[part ? part.base : f.id] || nwiFailedSections_(body.join('\n'));
-  if (!route.work && !incomplete) {
+  if (!route.work && !incomplete && !(typeof nwtSilent_ === 'function' && nwtSilent_({ text: body.join('\n') }))) {
     var rec = part ? nwiBigJson_('VOICE_PARTS', {})[part.base] : null, prevIds = [];
     if (rec && rec.ids) for (var k = 1; k < part.n; k++) if (rec.ids[k]) prevIds.push(rec.ids[k]);
     try { nwiToBrainDump_(f, route.tag || '', body, later, docId, prevIds); } catch (e) { failed.push('Brain Dump: ' + e.message); }

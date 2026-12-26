@@ -1,0 +1,201 @@
+// Dec 26, 2026 build (NW Inbox, tools/inbox/Recorder.gs): who writes his recordings down can be switched, and every recording is read, also one that got stuck on the way.
+// Run: NODE_PATH=$(npm root -g) node scripts/dec26-recorder-test.js
+// Every Google service is mocked (scripts/consolidate-test.js, scripts/inbox-test.js, scripts/drive-fake.js). Invented people and recordings only.
+const assert = require('node:assert/strict');
+const { cEnv, item, taskItem } = require('./consolidate-test');
+const D = require('./dec24-drive-test'), { inCtx } = D;
+let passed = 0, failed = 0;
+const quiet = (fn) => { const log = console.log; console.log = () => {}; try { return fn(); } finally { console.log = log; } };
+function test(name, fn) { if (process.argv[2] && !name.includes(process.argv[2])) return; try { quiet(fn); console.log('  ✓', name); passed++; } catch (e) { console.log('  ✗', name, '→', String(e.stack || e.message).split('\n').slice(0, 9).join(' | ')); failed++; } }
+const MIN = 60000, HOUR = 60 * MIN, T0 = Date.parse('2026-11-29T22:30:00Z');
+const stamp = (ms) => new Date(ms).toISOString().slice(0, 19).replace(/[-:]/g, '') + 'Z';
+
+console.log('\n[Who writes them down]');
+// A recording in the recorder's own folder, for the voice run (DriveApp). parts: seconds of each. text: the recorder's transcript, null: none.
+function voice(o = {}) {
+  const e = cEnv({ props: { NWI_REQUIRE_MANIFEST: 'true', RECLY_ROOT_FOLDER_ID: 'foRec', VOICE_IMPORT_AFTER: '2026-11-01T00:00:00Z', ...(o.props || {}) } }).setup();
+  Object.assign(e.drive.folders, { foRec: { id: 'foRec', name: 'Recorder', parent: 'root' }, foMonth: { id: 'foMonth', name: '2026-11', parent: 'foRec' } });
+  e.record = (parts, text, more = {}) => {
+    const start = more.start || e.ctx.Date.now() - parts.reduce((a, b) => a + b, 0) * 1000 - 5 * MIN, ended = new Date(start + parts.reduce((a, b) => a + b, 0) * 1000 + MIN), id8 = more.id || 'AB12CD34', key = stamp(start) + '_watch_' + id8, dir = 'fo' + id8;
+    e.drive.folders[dir] = { id: dir, name: key, parent: 'foMonth' };
+    const files = parts.map((sec, i) => { const f = e.addFile({ name: key + '_p00' + (i + 1) + '_mono.m4a', mime: 'audio/x-m4a', size: 4000, parent: dir, created: ended, updated: ended }); e.worker[f.id] = { text: (more.worker || [])[i] === undefined ? 'Speaker 1: the worker heard part ' + (i + 1) : more.worker[i], seconds: sec }; return f; });
+    const put = (name, body, mime) => e.addFile({ name: key + name, mime, text: body, size: Buffer.byteLength(body), parent: dir, created: ended, updated: ended });
+    if (more.meta !== null) put('.meta.json', JSON.stringify({ schema: 1, status: 'finalized', tracks: ['mono'], source: 'watch', recordingId: id8 + '012345678901234567', startedAt: new Date(Math.floor(start / 1000) * 1000).toISOString(), drive: { folderId: dir }, parts: files.map((f, i) => ({ part: i + 1, file: f.name, track: 'mono', bytes: 4000, durationSec: parts[i] })) }), 'application/json');
+    if (text !== null) put('.transcript.txt', text, 'text/plain');
+    return { key, files, put };
+  };
+  const runs = e.jobs.length; e.used = () => e.jobs.length - runs;
+  e.doc = () => Object.values(e.docs).map(d => (d.children || []).map(x => x.text).join('\n')).join('\n');
+  e.block = (f) => { const all = Object.values(e.docs).flatMap(d => (d.children || []).map(x => x.text)); return all.find(t => t.includes('Source audio: https://drive.google.com/file/d/' + f.id + '/view')); };
+  e.sort = () => JSON.parse(e.props.SORT_QUEUE || '{}');
+  return e;
+}
+const TWO = '[00:00:02] S1: The kettle is on the blue shelf.\n[00:04:40] S1: I will paint the gate on Friday. The brush is in the shed and the paint is by the door. It has to dry for a day before the rain comes.\n[00:05:30] S1: Then I will sit down with a book.';
+test('the recorder\'s own text is written down in one run, in the worker\'s format, without a cloud job; every part has the words of its time', () => {
+  const e = voice(), r = e.record([300, 120], TWO); e.run('runVoiceInbox');
+  assert.equal(e.used(), 0, 'no cloud job'); assert.equal(JSON.parse(e.props.VOICE_USED || '{"minutes":0}').minutes || 0, 0);
+  const [a, b] = r.files.map(e.block);
+  assert.match(a, /^\(voice memo, 1:1\d PM, 5 min 0 s, part 1 of 2, automatic draft, speakers as heard\)\nAutomatic draft — written down by the recorder \(ElevenLabs\)/); assert.match(a, /\[Section 1\/1 · 00:00:00–00:05:00\]\nSpeaker 1: The kettle is on the blue shelf\.\nSpeaker 1: I will paint the gate on Friday\./);
+  assert.match(b, /^\(continued, part 2 of 2, /); assert.match(b, /\[Section 1\/1 · 00:05:00–00:07:00\]/); assert.match(b, /Speaker 1: Then I will sit down with a book\./); assert.ok(!/kettle/.test(b));
+  assert.equal((a + b).replace(/Speaker 1: /g, '').match(/It has to dry for a day before the rain comes\./g).length, 1, 'nothing twice and nothing lost');
+  r.files.forEach(f => assert.match(e.drive.files[f.id].desc, /^NW Inbox processed: /));
+  assert.deepEqual(Object.keys(e.sort()), [], 'and it is sorted'); assert.match(e.doc(), /\(sorted into Nikhil's World: nothing to file\)/);
+});
+test('while that text can still come it waits; 45 minutes after the end the worker does it, also for an empty text and one in another script', () => {
+  const e = voice(), r = e.record([60], null); e.run('runVoiceInbox'); assert.equal(e.used(), 0); assert.equal(e.block(r.files[0]), undefined);
+  e.advance(50 * MIN); e.twoRuns(); assert.equal(e.used(), 1); assert.match(e.block(r.files[0]), /the worker heard part 1/);
+  for (const text of ['', '[00:00:01] S1: ಅಲ್ಲಿ ಹೋಗೋಣ ಬನ್ನಿ ಒಂದು ನಿಮಿಷ ನೋಡೋಣ ಎಷ್ಟು ಅಂತ ಹೋಗೋಕೆ ಮುಂಚೆ ನನಗೆ ಬೇಕು total ಅಂತ']) {
+    const x = voice(), q = x.record([60], text); x.advance(50 * MIN); x.twoRuns(); assert.equal(x.used(), 1, JSON.stringify(text)); assert.match(x.block(q.files[0]), /the worker heard part 1/);
+  }
+  // A recording that is still going on: its parts wait, and the text comes at the end.
+  const g = voice(), p = g.record([300], null, { meta: null }); g.run('runVoiceInbox'); assert.equal(g.used(), 0); assert.equal(g.block(p.files[0]), undefined);
+});
+test('the switch in the app: on Gemini the worker writes everything down as before; when the app\'s data cannot be read the last choice holds', () => {
+  const e = voice(); e.fsPut('settings_recordings', { by: 'gemini', at: '2026-11-29T20:00:00Z' }); const r = e.record([60], '[00:00:01] S1: The kettle is on the blue shelf.'); e.twoRuns();
+  assert.equal(e.used(), 1); assert.match(e.block(r.files[0]), /the worker heard part 1/); assert.equal(e.props.VOICE_TEXT_BY, 'gemini');
+  const route = e.route; e.route = (c) => (/appdata\/settings_recordings/.test(c.url) ? { code: 503, body: {} } : route(c)); const s = e.record([60], '[00:00:01] S1: The lamp is new.', { id: 'EF56GH78' }); e.twoRuns(); assert.equal(e.used(), 2); assert.match(e.block(s.files[0]), /the worker heard/);
+  e.route = route; e.fsPut('settings_recordings', { by: 'elevenlabs', at: '2026-11-29T21:00:00Z' }); const t = e.record([60], '[00:00:01] S1: The rug is red.', { id: 'IJ90KL12' }); e.run('runVoiceInbox'); assert.equal(e.used(), 2); assert.match(e.block(t.files[0]), /Speaker 1: The rug is red\./);
+});
+test('two cloud jobs under way do not hold it up', () => {
+  const e = voice(); for (const id of ['AAAA1111', 'BBBB2222']) { const o = e.record([60], null, { id, start: e.ctx.Date.now() - 3 * HOUR }); delete e.worker[o.files[0].id]; } e.run('runVoiceInbox'); assert.equal(e.used(), 2);
+  const r = e.record([60], '[00:00:01] S1: The kettle is on the blue shelf.'); e.run('runVoiceInbox'); assert.equal(e.used(), 2); assert.match(e.block(r.files[0]), /Speaker 1: The kettle/);
+});
+test('the voices keep their names: his own is Nikhil, one the recorder knows keeps its name, the others a number', () => {
+  const names = (labels) => JSON.parse(JSON.stringify(inCtx(cEnv().setup(), `nwtNames_(${JSON.stringify(labels.map(l => ({ l })))})`)));
+  assert.deepEqual(names(['S2', 'Nick', 'S1', 'grandpa', 'work']), { S1: 'Speaker 1', S2: 'Speaker 2', Nick: 'Nikhil', grandpa: 'Grandpa', work: 'Speaker 3' }); assert.deepEqual(names(['S4']), { S4: 'Speaker 1' });
+  const e = voice(), r = e.record([60], '[00:00:01] Nick: I fixed the lamp.\n[00:00:09] S2: And what about the door?\n[00:00:12] Nick: Tomorrow.'); e.run('runVoiceInbox');
+  assert.match(e.block(r.files[0]), /Nikhil: I fixed the lamp\.\nSpeaker 2: And what about the door\?\nNikhil: Tomorrow\./);
+  assert.match(e.doc(), /\(not sorted into Nikhil's World here: a talk, read in the hourly run\)/); assert.deepEqual(Object.keys(e.sort()), [], 'the hourly run reads it (Talks.gs)');
+});
+test('a part without speech no longer keeps a recording waiting for good, from the recorder or from the worker', () => {
+  const e = voice(), r = e.record([300, 60], '[00:00:02] S1: The kettle is on the blue shelf.'); e.run('runVoiceInbox');
+  assert.match(e.block(r.files[1]), /^\(continued, part 2 of 2, .+\n[\s\S]*\[No intelligible speech\]\n/); assert.deepEqual(Object.keys(e.sort()), []); assert.match(e.doc(), /\(sorted into Nikhil's World: nothing to file\)/);
+  const g = voice(); g.fsPut('settings_recordings', { by: 'gemini' }); const s = g.record([300, 60], null, { worker: ['Speaker 1: The kettle is on the blue shelf.', ''] }); g.twoRuns(); g.run('sortVoiceNow');
+  assert.match(g.block(s.files[1]), /\[No intelligible speech\]/); assert.deepEqual(Object.keys(g.sort()), []); assert.match(g.doc(), /\(sorted into Nikhil's World: nothing to file\)/);
+  const one = voice(); one.fsPut('settings_recordings', { by: 'gemini' }); const o = one.record([60], null, { worker: [''] }); one.twoRuns(); assert.equal(one.block(o.files[0]), undefined, 'a recording with nothing in it at all is still left out'); assert.match(one.drive.files[o.files[0].id].desc, /Skipped/);
+});
+
+console.log('\n[Every recording is read]');
+const WHO = { me: 'S1', me_sure: 0.95, me_proof: 'I carried the big shelf up the stairs', people: [], how: 'together', how_sure: 0.9 };
+const json = (v) => ({ code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify(v) }] } }], usageMetadata: {} } });
+const state = (env, key) => (env.gs[env.logId()].tabs.State.find(r => r[0] === key) || [])[4] || '';
+const joys = (env, m = '2026_11') => ((env.fsVal('practice_joy_' + m) || {}).entries || []).filter(e => !e.deleted && e.consolidator);
+const tell = (env, ...items) => { env.model.length = 0; env.model.push({ re: /[\s\S]/, items: (p) => { const c = String(p).split('<<<CONTENT')[1] || ''; return items.filter(it => c.includes(it.quote)); } }); };
+const win = (quote) => item({ kind: 'win', quote, what: 'x' });
+// The recorder's files as the hourly run sees them (Drive's API). at: when it began. text: its transcript, null: none. blocks: what this project's transcript Doc has of each part.
+function world(o = {}) {
+  const env = D.world({ ...o, props: { RECLY_ROOT_FOLDER_ID: 'foRec', RECORDINGS_FROM: '2026-11-01', ...(o.props || {}) } }), G = env.gd, before = env.gemReply;
+  G.folder('foRec', 'Recorder'); G.folder('foMonth', '2026-11', 'foRec'); env.who_ = () => WHO; env.mine = () => ({ mine: '', sure: 0, proof: '', played: false }); env.asksWho = []; env.asksMine = [];
+  env.gemReply = (c) => {
+    const sys = JSON.stringify(c.body.systemInstruction || {}), text = c.body.contents[0].parts[0].text;
+    if (/told the voices apart \(S1/.test(sys)) { env.asksWho.push(text); env.gemCalls.pop(); return json(env.who_(text)); }
+    if (/Say which lines are Nikhil/.test(sys)) { env.asksMine.push(text); env.gemCalls.pop(); return json(env.mine(text)); }
+    return before(c);
+  };
+  env.rec = (at, text, more = {}) => {
+    const b = stamp(at) + '_watch_' + (more.id || 'AB12CD34'), dir = 'fo_' + b, end = at + 10 * MIN, ids = (more.parts || [1]).map(n => 'a' + n + '_' + b); G.folder(dir, b, 'foMonth');
+    ids.forEach((id, i) => G.put({ id, name: b + '_p00' + (more.parts || [1])[i] + '_mono.m4a', mime: 'audio/mp4', parent: dir, bytes: Buffer.from('x'), modified: end, created: end, desc: (more.desc || [])[i] || 'NW Inbox processed: Automatic draft saved by cloud worker.' }));
+    if (text !== null) G.put({ id: 't_' + b, name: b + '.transcript.txt', mime: 'text/plain', parent: dir, text, modified: end, created: end });
+    (more.blocks || []).forEach((t, i) => { const id = inCtx(env, 'nwiTranscriptIds_()')[0], doc = env.docs[id]; doc.children.push({ text: '(' + (i ? 'continued, part ' + (i + 1) : 'voice memo, 9:00 AM, 5 min 0 s, part 1') + ' of ' + more.blocks.length + ', automatic draft, speakers as heard)\nAutomatic draft — every decoded audio interval processed; spoken-word accuracy and speaker labels unverified.\n' + t + '\nSource audio: https://drive.google.com/file/d/' + ids[i] + '/view', attrs: {}, doc, heading: 'NORMAL' }); });
+    return { b, ids, mark: () => state(env, inCtx(env, `nwtMark_('${ids[0]}')`)) };
+  };
+  env.ctx.setupHandoff();
+  // Only the step of this file: the recordings are there before the first run, so Drive does not say that they are new.
+  env.settled = () => { env.gd.changes.length = 0; };
+  return env;
+}
+const MEMO = '[00:00:01] S1: I repaired the garden gate this morning, all by myself. The hinge was the hard part.';
+test('a memo that nothing had read is read once, on its own day; one that is still fresh is left to the usual way', () => {
+  const env = world(), old = env.rec(T0 - 30 * HOUR, MEMO), young = env.rec(T0 - 3 * HOUR, '[00:00:01] S1: Three letters to the tax office are written and posted, finally.', { id: 'EF56GH78' }); env.settled();
+  tell(env, win('I repaired the garden gate this morning, all by myself.'), win('Three letters to the tax office are written and posted, finally.')); env.go();
+  assert.deepEqual(joys(env).map(e => [e.what, e.at.slice(0, 16)]), [['I repaired the garden gate this morning, all by myself.', new Date(T0 - 30 * HOUR).toISOString().slice(0, 16)]]);
+  assert.match(old.mark(), /^here,done,/); assert.equal(young.mark(), ''); assert.equal(env.asksWho.length, 0, 'one voice: nobody to tell apart');
+  assert.equal(env.rows().find(r => r.Kind === 'win').Source, 'Voice memo');
+  const n = env.gemCalls.length; D.next(env); assert.equal(env.gemCalls.slice(n).filter(c => /garden gate/.test(JSON.stringify(c.body.contents))).length, 0, 'once');
+  env.advance(12 * HOUR); env.go(); assert.equal(joys(env).length, 2, 'the other one after half a day, when still nothing has read it');
+});
+test('what the voice sorter filed from a memo is not filed again: then only what it does not look for is read', () => {
+  const env = world(), r = env.rec(T0 - 30 * HOUR, MEMO); env.settled(); env.props.SORT_DONE = JSON.stringify([r.b]); inCtx(env, `nwiSetList_('SORT_DONE', ['${r.b}'])`);
+  tell(env, item({ kind: 'joy', quote: 'I repaired the garden gate this morning, all by myself.', what: 'x' }), item({ kind: 'challenge', quote: 'The hinge was the hard part.', what: 'x' })); env.go();
+  assert.deepEqual(joys(env).map(e => e.kind), ['challenge']); assert.match(r.mark(), /^here,done,/);
+});
+test('a talk where it was not clear which voice is his: a better model says it line by line, and only his lines count', () => {
+  const env = world(), r = env.rec(T0 - 30 * HOUR, ['[00:00:01] S1: How did it go with the shelf?', '[00:00:04] S2: I carried the big shelf up the stairs all by myself this morning.', '[00:00:10] S1: I sold my boat last week and it broke my heart.', '[00:00:15] S2: And I will bring you the ladder on Friday.'].join('\n')); env.settled();
+  env.who_ = () => ({ ...WHO, me: '', me_sure: 0.4 }); env.mine = () => ({ mine: '2,4', sure: 0.9, proof: 'I carried the big shelf up the stairs', played: false });
+  tell(env, win('I carried the big shelf up the stairs all by myself this morning.'), win('I sold my boat last week and it broke my heart.')); env.go();
+  assert.match(env.asksMine[0], /1 \| S1: How did it go with the shelf\?\n2 \| S2: I carried/); assert.deepEqual(joys(env).map(e => e.what), ['I carried the big shelf up the stairs all by myself this morning.']);
+  const c = D.calls(env).find(x => /big shelf/.test(x)); assert.match(c, /HIS WORDS: I carried the big shelf/); assert.ok(!/HIS WORDS: I sold my boat/.test(c));
+  assert.match(r.mark(), /^here,done,/); const t = JSON.parse(state(env, 'talk:log')).find(x => x.b === r.b); assert.deepEqual([t.st, t.me, t.mine], ['read', 'Nikhil', undefined]);
+});
+test('without the recorder\'s text it reads this project\'s own, where the labels start anew in every section; one label in one section is one voice', () => {
+  const env = world(), r = env.rec(T0 - 30 * HOUR, null, { parts: [1, 2], blocks: ['[Section 1/2 · 00:00:00–00:02:00]\nSpeaker 1: How did it go with the shelf at home today?\nSpeaker 2: I carried the big shelf up the stairs all by myself this morning.\n[Section 2/2 · 00:02:00–00:04:00]\nSpeaker 1: And then I painted the little door in the hall green.\nSpeaker unsure: I sold my boat last week and it broke my heart.',
+    '[Section 1/1 · 00:05:00–00:06:00]\nSpeaker 1: That is so good to hear, tell me more about the door.\nSpeaker 1: You should show it to your uncle on Sunday.\n(sorted into Nikhil\'s World: nothing to file)'] }); env.settled();
+  env.who_ = () => ({ ...WHO, me: '', me_sure: 0.3 }); env.mine = () => ({ mine: '2-3,6', sure: 0.85, proof: 'I painted the little door in the hall green', played: false }); // 6 alone is less than a third of what that voice says there
+  tell(env, win('I carried the big shelf up the stairs all by myself this morning.'), win('And then I painted the little door in the hall green.'), win('I sold my boat last week and it broke my heart.')); env.go();
+  assert.equal(env.asksMine[0].match(/^\d+ \|/gm).length, 6); assert.ok(!/sorted into|Section|Automatic/.test(env.asksMine[0]));
+  assert.deepEqual(joys(env).map(e => e.what).sort(), ['And then I painted the little door in the hall green.', 'I carried the big shelf up the stairs all by myself this morning.']); assert.match(r.mark(), /^here,done,/);
+});
+test('when that is not clear either, nobody is taken for him and the brief asks who spoke first; his answer goes along, "skip it" leaves it alone', () => {
+  const TALK = ['[00:00:01] S1: How did it go with the shelf at your place?', '[00:00:04] S2: I carried the big shelf up the stairs all by myself this morning.'].join('\n');
+  const start = () => { const env = world(), r = env.rec(T0 - 30 * HOUR, TALK); env.settled(); env.who_ = () => ({ ...WHO, me: '', me_sure: 0.4 }); env.mine = (t) => (/speaks first is somebody else/.test(t) ? { mine: '2', sure: 0.95, proof: 'I carried the big shelf up the stairs', played: false } : { mine: '2', sure: 0.5, proof: 'I carried the big shelf up the stairs', played: false }); tell(env, win('I carried the big shelf up the stairs all by myself this morning.')); env.go(); return { env, r }; };
+  const line = (env) => env.fsVal('brief_today').lines.find(l => l.k === 'Not read yet'), say = (env, answer) => { env.fsPut('brief_answers', { entries: [{ id: 'b1', at: new Date(env.ctx.Date.now()).toISOString(), item: line(env).id, answer }] }); D.next(env); };
+  const { env, r } = start(); assert.equal(joys(env).length, 0); assert.match(line(env).t, /^your recording of .+, about 10 minutes\. I can't tell which voice is yours\. Who spoke first\?$/); assert.deepEqual(line(env).taps, ['I did', 'somebody else', 'skip it']); assert.ok(!/shelf/.test(JSON.stringify(env.fsVal('brief_today'))), 'no words of it in the app');
+  say(env, 'somebody else'); assert.equal(joys(env).length, 1); assert.match(r.mark(), /^here,done,/); D.next(env); assert.equal(line(env), undefined);
+  const two = start(); say(two.env, 'skip it'); assert.equal(joys(two.env).length, 0); assert.match(two.r.mark(), /^here,done,/); D.next(two.env); assert.equal(line(two.env), undefined); assert.equal(two.env.asksMine.length, 1);
+});
+test('a recording without any text is tried three times, then the brief names it; "try again" starts over', () => {
+  const env = world(); env.rec(T0 - 30 * HOUR, null); env.settled(); env.go(); D.next(env); const line = () => (env.fsVal('brief_today').lines || []).find(l => l.k === 'Not read yet'); assert.equal(line(), undefined); D.next(env);
+  assert.match(line().t, /It didn't work 3 times: there is no text of it yet$/); assert.deepEqual(line().taps, ['try again', 'skip it']); const bad = () => Object.values(JSON.parse(state(env, 'rec:open')).bad)[0].n; assert.equal(bad(), 3); D.next(env); assert.equal(bad(), 3);
+  env.fsPut('brief_answers', { entries: [{ id: 'b1', at: new Date(env.ctx.Date.now()).toISOString(), item: line().id, answer: 'try again' }] }); D.next(env); assert.equal(bad(), 1);
+});
+test('one without speech, a copy, a memo that begins with work or private, and what was read already are settled without a question to a model', () => {
+  const env = world(); env.rec(T0 - 40 * HOUR, null, { id: 'AAAA1111', desc: ['NW Inbox processed: Skipped: under 3 seconds or no intelligible speech. Nothing was written. Source retained.'] }); env.rec(T0 - 39 * HOUR, null, { id: 'BBBB2222', desc: ['NW Inbox processed: the same recording was already transcribed and filed. Nothing was filed again. Source retained.'] });
+  const w = env.rec(T0 - 38 * HOUR, '[00:00:01] S1: Work: the hall list has to go to Kim.', { id: 'CCCC3333' }), p = env.rec(T0 - 37 * HOUR, '[00:00:01] S1: Private. The ladder is hidden in the shed.', { id: 'DDDD4444' }), had = env.rec(T0 - 36 * HOUR, MEMO, { id: 'EEEE5555' });
+  env.gs[env.logId()].tabs.State.push([inCtx(env, `nwtMark_('${had.ids[0]}')`), 'Voice memo', '', 1, 'h1,done,1']); env.settled(); tell(env, win('I repaired the garden gate this morning, all by myself.')); env.go();
+  assert.equal(joys(env).length, 0); assert.match(w.mark(), /^here,done,0/); assert.match(p.mark(), /^here,done,0/); assert.ok(!env.gemCalls.some(c => /hall list|ladder is hidden|garden gate/.test(JSON.stringify(c.body.contents)))); assert.deepEqual(JSON.parse(state(env, 'rec:open')).bad, {});
+  const said = quiet(() => env.run('recordingsShow')); assert.match(said, /recordings since 2026-11-01: 5\nread: 3\nwithout speech: 1\ncopies: 1\nnot read: 0/); assert.match(said, /^written down by: elevenlabs/);
+});
+test('one from weeks ago: its win goes on its own day, and no new task comes of it; at most three a run, the newest first, and by hand all of them', () => {
+  const env = world(), day = (d) => Date.parse('2026-11-' + d + 'T20:00:00Z'); DID = { 10: 'The soup for twelve people turned out so well.', 11: 'I swam across the whole lake without a break.', 12: 'My letter to the mayor is written and posted.', 13: 'Grandma laughed so hard at my new song tonight.' };
+  Object.keys(DID).forEach((d, i) => env.rec(day(d), '[00:00:01] S1: ' + DID[d] + ' I have to call the plumber about pipe ' + d + ' tomorrow.', { id: 'AAAA111' + i })); env.settled();
+  tell(env, ...['10', '11', '12', '13'].flatMap(d => [win(DID[d]), taskItem({ title: 'Call the plumber about pipe ' + d, quote: 'I have to call the plumber about pipe ' + d + ' tomorrow' })])); env.go();
+  assert.deepEqual(joys(env).map(e => e.at.slice(0, 10)).sort(), ['2026-11-11', '2026-11-12', '2026-11-13']); assert.ok(!D.tasks(env).some(t => /plumber/.test(t)));
+  const said = quiet(() => env.run('recordingsNow')); assert.match(said, /^read now: 1\n/); assert.equal(joys(env).length, 4);
+  // Everything up to then is settled, so the next list is short.
+  assert.ok(Date.parse(JSON.parse(state(env, 'rec:open')).from) > day('13')); assert.match(quiet(() => env.run('recordingsNow')), /^read now: 0\n/);
+});
+test('a class he only listens to is nobody\'s memory; switched off, none of it runs', () => {
+  const env = world(), r = env.rec(T0 - 30 * HOUR, ['[00:00:01] S1: Welcome to the class, today we fold paper boats together.', '[00:00:08] S2: And I will show you the first fold now, slowly.'].join('\n')); env.settled(); env.who_ = () => ({ ...WHO, me: '', me_sure: 0.2, how: 'not clear', how_sure: 0.2 }); env.mine = () => ({ mine: '', sure: 0.9, proof: '', played: true }); env.go();
+  assert.match(r.mark(), /^here,done,0/); assert.match(env.rows().find(x => /^talk:[0-9a-f]+$/.test(x.Item_Id)).Went_To, /^something he listened to/);
+  const off = world({ props: { RECORDINGS_ALL: 'false' } }), s = off.rec(T0 - 30 * HOUR, MEMO); off.settled(); tell(off, win('I repaired the garden gate this morning, all by myself.')); off.go(); assert.equal(joys(off).length, 0); assert.equal(s.mark(), ''); assert.equal(state(off, 'rec:open'), '');
+});
+test('the ranges a model writes are read as they are meant', () => {
+  const env = cEnv().setup(); assert.equal(inCtx(env, "nwtShort_(nwtRanges_('1-3, 5,7–9 12-40', 14))"), '1-3,5,7-9,12-14'); assert.equal(inCtx(env, "nwtShort_(nwtRanges_('#2, 0, x', 5))"), '2');
+});
+
+console.log('\n[Words of somebody else that he pasted]');
+const DAY = 'Sunday, Nov 29, 2026', KEY = '2026-11-29';
+function dump(env, paras, day = DAY) { // one capture of the app: each line is a paragraph, and the receipt of the app says which belong together
+  env.setBd([{ h: day }, ...paras.flat()]); const doc = env.bd; doc.title = doc.title || 'Brain Dump Nov 2026';
+  env.fsPut('dump_captures_2026_11', { entries: paras.filter(Array.isArray).map((x, i) => ({ id: 'd_cap' + i, status: 'sent', day: KEY, sentDoc: { id: env.bdId ? env.bdId() : doc.id }, sentParas: x })) });
+}
+test('under "her post:" the lines are hers, to the end of that capture; his own line above it and the next capture are his', () => {
+  const env = world(); env.settled(); const lines = ['wins: I left a friendly comment under an old friend\'s song today:', 'wins: her post:', 'wins: I have been singing in the bath since I was four.', 'wins: Please help me win this contest by voting for my song (from Nikhil\'s World, 1:00 PM)'];
+  dump(env, [lines, ['wins: The bread came out perfect this time (from Nikhil\'s World, 1:10 PM)']]);
+  tell(env, win('I have been singing in the bath since I was four.'), win('Please help me win this contest by voting for my song'), win('I left a friendly comment under an old friend\'s song today'), win('The bread came out perfect this time')); env.go();
+  assert.deepEqual(joys(env).map(e => e.what.replace(/^wins: /, '').replace(/:$/, '')).sort(), ['I left a friendly comment under an old friend\'s song today', 'The bread came out perfect this time']);
+  assert.ok(!env.gemCalls.some(c => /singing in the bath/.test(JSON.stringify(c.body.contents)))); assert.ok(!env.rows().some(r => /singing in the bath|voting for my song/.test(r.Quote)));
+});
+test('the same inside one paragraph and in text he typed into the Doc himself: up to an empty line, or to "my reply:"', () => {
+  const his = (lines, open) => JSON.parse(JSON.stringify(inCtx(cEnv().setup(), `nwcNotPasted_(${JSON.stringify(lines)}, ${!!open})`)));
+  assert.deepEqual(his(['I wrote to Jo.', 'Jo\'s last message:', 'I sold my boat.', 'my reply:', 'That is a pity.']), { his: ['I wrote to Jo.', 'my reply:', 'That is a pity.'], open: false });
+  assert.deepEqual(his(['what she wrote:', 'I am so tired.']), { his: [], open: true }); assert.deepEqual(his(['still hers', 'me: mine again'], true), { his: ['me: mine again'], open: false });
+  // Not one of these: a line with something of his after the colon, his own post, a list of his.
+  for (const l of ['her message: I have to answer it tomorrow', 'my post:', 'Things for the trip:', 'I wrote:', 'Nikhil\'s message:', 'the plan for the post:', 'What I said:', 'It said:']) assert.deepEqual(his([l, 'I baked bread.']).his, [l, 'I baked bread.'], l);
+  const env = world(); env.settled(); env.setBd([{ h: DAY }, 'note: I wrote to an old friend today', 'her answer:', 'I moved to the coast and bought a boat', '', 'I baked bread for the first time in a year']);
+  tell(env, win('I moved to the coast and bought a boat'), win('I baked bread for the first time in a year')); env.go();
+  assert.deepEqual(joys(env).map(e => e.what), ['I baked bread for the first time in a year']);
+});
+
+console.log(`\n${passed} passed, ${failed} failed`);
+process.exit(failed ? 1 : 0);

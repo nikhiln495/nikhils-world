@@ -36,7 +36,7 @@
 var NWC_DEFAULTS = {
   CONSOLIDATE_ENABLED: 'true', CONSOLIDATE_CALENDAR: 'false', CONSOLIDATE_SUGGESTIONS: 'false', CONSOLIDATE_DRAFTS: 'false', CONSOLIDATE_DRY_RUN: 'true', CONSOLIDATE_FROM: '2026-11-16', CONSOLIDATE_DAILY_MAX: '300',
   CONSOLIDATE_BUDGET_MINUTES: '45', CONSOLIDATE_WORK_DOMAINS: 'alaska.edu', CONSOLIDATE_SCREENS: 'false', CONSOLIDATE_SCREENS_DAILY: '20', CONSOLIDATE_KEEP_LISTS: 'true',
-  CONSOLIDATE_CALENDAR_ALL: 'true', CALENDAR_MODEL: 'gemini-3.8-flash', CONSOLIDATE_FACTS: 'true', CONSOLIDATE_LEARN: 'true' // Calendar.gs, Now.gs, Learn.gs (Dec 26, 2026)
+  CONSOLIDATE_CALENDAR_ALL: 'true', CALENDAR_MODEL: 'gemini-3.8-flash', CONSOLIDATE_FACTS: 'true', CONSOLIDATE_LEARN: 'true', RECORDINGS_ALL: 'true' // Calendar.gs, Now.gs, Learn.gs, Recorder.gs (Dec 26, 2026)
 };
 // Verify the original Ledger without including its link in public code.
 var NWC_LEDGER_HASH = 'e6ec0176113b37ff9409ec10cdc79f9a1e5ba88ea6bc09411bf1eda8db14ddcf';
@@ -946,7 +946,7 @@ function nwcPrompt_(u) {
   if (open.length) predictions += '\nOpen predictions with an outcome; later news, his fear now, consequences and corrections can be added (id, day, what he predicted, what happened, result, tags, people): ' +
     JSON.stringify(open.map(function (w) { return [w.id, w.day, w.text, w.outcome, w.result, w.tags, w.who]; }));
   var nonce = nwcHash_(u.idBase + ':' + Date.now() + ':' + Math.random(), 12);
-  var content = ['<<<CONTENT ' + nonce, nwcContentSafe_(String(u.text || '').slice(0, NWC_CHARS)), 'CONTENT ' + nonce + '>>>'];
+  var content = ['<<<CONTENT ' + nonce, nwcContentSafe_(String(u.text || '').slice(0, u.chars || NWC_CHARS)), 'CONTENT ' + nonce + '>>>']; // u.chars: groups of lines (nwdUnit_), which are cut to size before, so none is lost here
   if (u.predictionsOnly) return [
     'Source: ' + u.desc + '. Dated ' + nwiFmt_(u.when, 'EEEE, MMM d, yyyy, h:mm a') + '.',
     u.outcomesOnly ? 'Return ONLY outcomes for the waiting predictions.' : 'Return ONLY predictions and outcomes, including those embedded in other entries.',
@@ -1766,6 +1766,8 @@ function nwcAgendaDay_(phrase, sourceDay) {
     if (fields[3]) year = +fields[3];
     var months = 'january february march april may june july august september october november december'.split(' ');
     month = months.findIndex(function (name) { return label === name || label === name.slice(0, 3) || (name === 'september' && label === 'sept'); });
+    // "January 1", said in December, is the one that comes, and "December 20", said in January, the one that has just passed (Dec 26, 2026).
+    if (!fields[3]) { var off = (Date.UTC(year, month, date) - +base) / 86400000; if (off < -90) year++; else if (off > 275) year--; }
   }
   var result = new Date(Date.UTC(year, month, date));
   if (result.getUTCFullYear() !== year || result.getUTCMonth() !== month || result.getUTCDate() !== date ||
@@ -4417,6 +4419,7 @@ function nwcHandleUnit_(u) {
   // himself, never reach the model, the log, the Ledger or the app.
   if (!nwcKeepPrivate_(u)) return true;
   u.inject = !!u.inject || NWC_INJECT_RE.test(u.text);
+  if (typeof nwyHeard_ === 'function') nwyHeard_(u); // for the list of what is true now (Now.gs)
   if (NWC.timing) console.log('Batch at ' + (Date.now()-NWC.timing) + ' ms');
   var raw;
   var rules = NWC_RULES;
@@ -4974,8 +4977,18 @@ function nwcParaTexts_(doc, paras) {
   } catch (e) { /* each paragraph on its own, below */ }
   return paras.map(function (p) { return p.getText(); });
 }
+// "her post:" alone on a line, and what she wrote under it: not his words, up to the end of that capture, to "my reply:", or in text he typed into the Doc himself to an empty line (Dec 26, 2026).
+var NWC_TAGS_RE = /^\s*(?:(?:wins?|joys?|note|life|worry|idea|challenges?|private|task|done|work):\s*)*/i;
+var NWC_PASTE_HEAD_RE = /^(?:(?:[Hh]er|[Hh]is|[Tt]heir|(?!(?:Nikhil|It|That|What|Here|There)['’])[A-Z][\w.-]*(?: [A-Z][\w.-]*)?['’]s)\s+(?:[\w-]+\s+){0,3}(?:post|message|msg|text|mail|email|comment|reply|caption|story|letter|words|answer)s?|(?:[Ww]hat )?(?:[Ss]he|[Hh]e|[Tt]hey|(?!(?:You|Nikhil|I|We|It|That|This|What|Who)\b)[A-Z][\w'’-]+) (?:wrote|posted|texted|sent|replied|answered)(?: (?:back|me|to me))?)\s*:\s*$/;
+var NWC_PASTE_END_RE = /^(?:my (?:own )?(?:reply|answer|comment|message|words|response)|me|nikhil|i (?:wrote|said|replied|answered)(?: back)?)\s*:/i;
+// His lines among these. open: he pasted somebody's words before them. { his, open: still going on after the last one }
+function nwcNotPasted_(lines, open) {
+  var his = [];
+  lines.forEach(function (l) { var t = String(l).replace(NWC_TAGS_RE, '').trim(); if (NWC_PASTE_HEAD_RE.test(t)) open = true; else if (open && NWC_PASTE_END_RE.test(t)) open = false; if (!open) his.push(l); });
+  return { his: his, open: open };
+}
 function nwcBdScan_(doc, paras, emit) {
-  var currentDay = null, days = [], headings = [], chat = null, previous = null, texts = nwcParaTexts_(doc, paras);
+  var currentDay = null, days = [], headings = [], chat = null, previous = null, pasted = null, texts = nwcParaTexts_(doc, paras);
   var linesByIndex = paras.map(function (p, i) {
     var raw = texts[i], date = nwiHeadingDateKey_(raw.trim());
     if (date && nwiIsH1_(p)) { currentDay = date; headings[i] = true; }
@@ -4987,14 +5000,14 @@ function nwcBdScan_(doc, paras, emit) {
   if (typeof nwkPasted_ === 'function') { var lately = nwcDay_(new Date(Date.now() - 2 * 86400000)); linesByIndex.forEach(function (raw, i) { if (days[i] >= lately && raw.indexOf(']') > 0) nwkPasted_(raw, days[i]); }); }
   paras.forEach(function (p, i) {
     var raw = linesByIndex[i], t = raw.trim(), day = days[i];
-    if (!t) return;
-    if (headings[i]) { chat = null; previous = null; return; }
+    if (!t) { if (pasted && !pasted.origin) pasted = null; return; }
+    if (headings[i]) { chat = null; previous = null; pasted = null; return; }
     // An entire stamped paragraph may contain several speakers. Only the verified voice reader handles it.
     if (/\(voice, \d{1,2}:\d{2} [AP]M\)\s*$/i.test(t)) { chat = null; previous = null; return; }
     var mark = markerFor(p, raw, i);
     // A speaker's turn can span paragraphs, including the one with the final app stamp.
     // Reset at the boundary of a capture, never in the middle of the same one.
-    if (mark !== previous) chat = null;
+    if (mark !== previous) { chat = null; pasted = null; }
     previous = mark;
     if (NWC_DUET_HEAD.test(t)) {
       chat = { day: nwcChatDate_(t) || day };
@@ -5003,7 +5016,11 @@ function nwcBdScan_(doc, paras, emit) {
     if (chat && /^END OF (?:RECOVERED CONVERSATION|CONTINUATION(?: \d+)?)$/i.test(t)) { chat = null; return; }
     if (chat && (/^(?:Automatic draft —|(?:\(continued\) )?voice memo, )|\((voice|consolidator), \d{1,2}:\d{2} [AP]M[^)]*\)\s*$/i.test(t) || (!mark.origin && NWC_BD_STAMP.test(t)))) chat = null;
     var bare = chat && /^(?:MON|TUE|WED|THU|FRI|SAT|SUN)[A-Z]{0,6},? ([A-Z]{3,9}) (\d{1,2})$/.exec(t); // "TUE DEC 1": the year is the section's
-    if (bare) { chat.day = nwcChatDate_('Day, ' + bare[1] + ' ' + bare[2] + ', ' + String(chat.day || day || '').slice(0, 4)) || chat.day; chat.body = false; return; }
+    if (bare) { // a chat that goes on over New Year: the year is the one that puts the day after the last one
+      var was = String(chat.day || day || ''), next = nwcChatDate_('Day, ' + bare[1] + ' ' + bare[2] + ', ' + was.slice(0, 4));
+      if (next && was && nwcHandoffDays_(next, was) < -183) next = nwcChatDate_('Day, ' + bare[1] + ' ' + bare[2] + ', ' + (Number(was.slice(0, 4)) + 1)) || next;
+      chat.day = next || chat.day; chat.body = false; return;
+    }
     if (chat && /^[A-Z]+, [A-Z]{3,9} \d{1,2}, \d{4}/.test(t)) { chat.day = nwcChatDate_(t) || chat.day; chat.body = false; return; }
     // A heading of a logged chat opens it, and any other heading inside one ends it (asked only for lines that may be one).
     if (!mark.origin && t.length <= 220 && !NWC_BD_STAMP.test(t) && !NWC_SPEAKER.test(t) && (chat ? !/[.!?,;]$/.test(t) : NWC_CHAT_TITLE.test(t)) && nwcIsTitle_(paras, linesByIndex, i)) {
@@ -5017,10 +5034,11 @@ function nwcBdScan_(doc, paras, emit) {
     if (stamp && /^(?:edit:\s*)?predict(?: outcome)?:/i.test(t)) return; // the app already filed it
     var lines = t.replace(/^(?:(?:note|life|work|worry|wins):\s*)+/i, '').split(/[\n\r\v]+/);
     if (!chat && (pointer || !lines.some(function (l) { return NWC_SPEAKER.test(l); }))) {
+      var part = nwcNotPasted_(raw.split(/[\n\r\v]/), !!pasted); pasted = part.open ? mark : null;
       if (nwcSuggestions_() && !pointer && lines.some(nwcOtherLine_)) return;
       // A single person other than Nikhil, or a draft, isn't his own account.
       if (stamp && stamp[1] && !/^words: Nikhil$/i.test(stamp[1]) && !pointer) return;
-      emit(raw, fingerprint(), day, raw, null, mark);
+      if (part.his.join('').trim()) emit(raw, fingerprint(), day, part.his.length === raw.split(/[\n\r\v]/).length ? raw : part.his.join('\n'), null, mark);
       return;
     }
     if (!chat && (mark.origin || (!stamp && nwcChatAhead_(linesByIndex, headings, i)))) chat = { day: day };
@@ -5478,6 +5496,8 @@ function nwcCalendarMail_(msg, sender, subject, body) {
 }
 function nwcAutoMail_(msg, sender, subject, body) {
   if (nwcCalendarMail_(msg, sender, subject, body)) return 'calendar';
+  // A program's own report (a test run on GitHub, a script that failed) says nothing about his life, and Watch.gs says when something stops coming in.
+  if (/^(?:notifications@github\.com|apps-scripts-notifications@google\.com)$/i.test(sender) && /\b(?:run (?:failed|cancell?ed|succeeded|skipped)|workflow run|summary of failures)\b/i.test(subject)) return 'digest';
   var auto = NWC_AUTO_SENDER.test(sender) || !!(nwcHeader_(msg, 'Feedback-ID') || nwcHeader_(msg, 'X-Feedback-Id')) ||
     /\b(?:bulk|junk)\b/i.test(nwcHeader_(msg, 'Precedence')) || /^\s*auto-(?:generated|replied)\b/i.test(nwcHeader_(msg, 'Auto-Submitted')) ||
     /\bbounces?\b/i.test(nwcHeader_(msg, 'Return-Path'));
@@ -5932,6 +5952,7 @@ var NWA_FIELDS = {
     ['use', 'entries[]', 'id device u deleted deletedAt restoredAt edits[] ledger.row ledger.stepNum ledger.stepAction time'],
   ],
   'practice:three-start': [['skip', '', 'start at', 'the day the 21 days began: a setting']],
+  'settings:recordings': [['skip', '', 'by at', 'who writes his recordings down: a switch (Recorder.gs)']],
   'practice:today:<day>': [
     ['did', 'practices[]', 'firstStep'],
     ['read', 'practices[]', 'when'],
@@ -7336,6 +7357,7 @@ function nwcAnswer_(item, answer, value, e) {
   if (/^(?:way|provider):/.test(item)) return typeof nwpAnswer_ === 'function' ? nwpAnswer_(item, answer) : ''; // Provider.gs
   if (item.indexOf('gone:') === 0) return typeof nweAnswer_ === 'function' ? nweAnswer_(item, answer) : ''; // Edits.gs
   if (item.indexOf('talk:') === 0) return typeof nwkAnswer_ === 'function' ? nwkAnswer_(item, answer) : ''; // Talks.gs
+  if (item.indexOf('rec:') === 0) return typeof nwtAnswer_ === 'function' ? nwtAnswer_(item, answer) : ''; // Recorder.gs
   var ask = nwcAsks_().filter(function (a) { return a.i === item; })[0], mark = nwcMarks_().filter(function (m) { return m.i === item; })[0];
   var r = NWC.logRows.filter(function (x) { return x.Item_Id === item && x.Status !== 'stale'; })[0];
   if (!r) return 'not found in the log';
@@ -7555,6 +7577,7 @@ function nwcBrief_(L, now) {
   if (typeof nwpBrief_ === 'function') nwpBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Provider.gs (Dec 25, 2026)
   if (typeof nweBrief_ === 'function') nweBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Edits.gs: what he took out of his words
   if (typeof nwkBrief_ === 'function') nwkBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Talks.gs: who was in a recorded talk
+  if (typeof nwtBrief_ === 'function') nwtBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Recorder.gs: a recording that could not be read
   if (typeof nwgBrief_ === 'function') nwgBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Calendar.gs: what went into his calendar
   if (typeof nwhBrief_ === 'function') nwhBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Watch.gs: what stopped coming in
   if (typeof nwlBrief_ === 'function') nwlBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Learn.gs: how many new things were learned
@@ -8783,6 +8806,9 @@ function nwcRun_(fromTrigger, maxMs) {
       nwcLoadLog_(); nwcLoadRules_(); nwcReadLedger_();
       nwcJournalRecover_(); // Dec 13: a Ledger write whose log status was not saved is recorded first
     });
+    // Google is sometimes six times as slow as usual, and then the handoff at the end takes minutes: on Dec 26, 2026 Google stopped such a run at 6 minutes, with nothing in its log. How long
+    // the start took says how slow it is right now, so the sources stop early enough for the end.
+    var atEnd = 1000 * (10 + 8 * (times.start || 0)); NWC_DEADLINE = Math.min(NWC_DEADLINE, t0 + Math.max(110000, 330000 - 1.1 * atEnd));
     // Dec 24, 2026: his taps in the app count first; then corrections; then what he unticked. The rules Doc is read before the model is asked.
     var safely = function (name, fn) { var bad = null; try { timed(name, fn); } catch (e) { bad = e; NWC.notes.push(name + ': ' + e.message); } if (typeof nwhStep_ === 'function') nwhStep_(name, bad); };
     safely('answers', nwcAnswers_);
@@ -8820,7 +8846,10 @@ function nwcRun_(fromTrigger, maxMs) {
       if (Date.now() - at >= 1000) console.log(s[0] + (again ? ' (second pass)' : '') + ': ' + (Date.now() - at) + ' ms');
       try { nwcFlush_(); } catch (e) { NWC.notes.push('log: ' + e.message); }
     };
-    var handoff = function () { try { timed('handoff Doc', nwcHandoff_); } catch (e) { NWC.notes.push('daily handoff: ' + e.message); } };
+    var handoff = function () {
+      if (Date.now() - t0 + atEnd > 352000) { NWC.notes.push('the handoff Doc and the brief wait for the next run: Google is slow right now'); return; }
+      try { timed('handoff Doc', nwcHandoff_); } catch (e) { NWC.notes.push('daily handoff: ' + e.message); }
+    };
     steps.forEach(function (s, i) { runStep(s, !!s[2] && i < steps.length - 1, false); });
     // The second pass of the new things leaves the older ones their part, at least a third of the time, when they may run; what the older
     // ones leave goes to the new things again (third pass).

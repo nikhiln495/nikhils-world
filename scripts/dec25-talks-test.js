@@ -118,6 +118,18 @@ test('a voice that calls somebody Nikhil is not him, whatever the answer says', 
   env.record(CALL.replace("So on Friday I carried", 'Nikhil, on Friday I carried').replace('Yes, I will bring the sleep diary.', 'Yes, I will bring the sleep diary, Nikhil.')); tell(env, win); env.go();
   assert.deepEqual([log(env)[0].me, log(env)[0].st, said(env).length], ['', 'seen', 1]);
 });
+test('a voice the recorder knows has a name in place of S1: his own is him whatever the answer says, another one is that person', () => {
+  const env = world({ who: () => ({ ...WHO, me: '', me_sure: 0, me_proof: '', people: [] }) }); env.record(CALL.replace(/S1:/g, 'Nick:').replace(/S2:/g, 'Pat Quay:')); tell(env, win, hard); env.go();
+  const t = log(env)[0]; assert.deepEqual([t.me, t.st, t.ps], ['Nick', 'read', [{ l: 'Pat Quay', n: 'Pat Quay', s: 0.98, p: -1 }]]); assert.equal(joys(env).length, 2);
+  const c = D.calls(env).find(x => /File name: Phone call with Pat Quay/.test(x)); assert.match(c, /HIS WORDS: So on Friday I carried the big shelf/); assert.match(c, /Pat Quay: Could you bring the sleep diary/);
+  const care = world({ who: () => ({ ...WHO, me: 'S2', people: [] }) }); care.record(CALL.replace(/S1:/g, 'Nikhil:').replace(/S2:/g, 'Dr. Fig:')); tell(care, win); care.go(); assert.deepEqual([log(care)[0].me, log(care)[0].ps], ['Nikhil', [{ l: 'Dr. Fig', n: 'Dr. Fig', s: 0.98, p: 0 }]]);
+});
+test('a long turn is cut at the ends of sentences, each piece with about its own time, and all of it is read', () => {
+  const many = Array.from({ length: 260 }, (_, i) => 'Then I walked past house number ' + (i + 1) + ' on the way.').join(' '), env = world();
+  env.record(['[00:00:01] S1: ' + many, '[00:20:01] S2: What a walk that was.', '[00:20:05] S1: I carried the big shelf up the stairs all by myself, and I did not stop once.', '[00:20:09] S2: I am proud of you for that one.'].join('\n')); tell(env, win); env.go(); while (log(env)[0].st !== 'read') D.next(env);
+  const all = D.calls(env).filter(x => /File name: Phone call/.test(x)).join('\n'); for (let i = 1; i <= 260; i++) assert.ok(all.includes('house number ' + i + ' on the way.'), 'house ' + i + ' was read'); assert.ok(all.includes('I am proud of you'));
+  assert.match(all, /12:30 PM\] HIS WORDS: Then I walked past house number 1 /); assert.match(all, /12:4\d PM\] HIS WORDS: Then I walked past/); assert.equal(joys(env)[0].time, '12:50');
+});
 test('a session in his calendar at that time settles who it was', () => {
   const env = world({ who: () => ({ ...WHO, people: [{ label: 'S2', name: 'Dr. Fig', sure: 0.55, proof: 'How has it been since our session' }] }) }), prev = env.route;
   env.route = (c) => (/calendar\/v3\/calendars\/primary\/events\?/.test(c.url) ? { code: 200, body: { kind: 'calendar#events', items: [{ summary: 'Session with Dr. Fig', status: 'confirmed', start: { dateTime: '2026-11-29T12:30:00-09:00' }, end: { dateTime: '2026-11-29T13:20:00-09:00' } }] } } : prev(c));

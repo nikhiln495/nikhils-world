@@ -75,7 +75,7 @@ A Gmail-account Apps Script gets **90 minutes of trigger time per day, shared by
 ## Build v5 (Nov 15, 2026): what changed in the voice pipeline
 
 The repository now holds the project as it runs in Drive: `Code.gs`, `Voice.gs`, `Fireflies.gs`, `Cloud Bridge.gs` (the Cloud
-Run worker bridge) and `appsscript.json`. No keys are in these files. The worker's own source is not in this repository.
+Run worker bridge) and `appsscript.json`. No keys are in these files. The worker's own source is not in this repository. Which model it writes the recordings down with is set there too: on the bill of December 2026 it is Gemini 4 Carbon, not the `VERTEX_MODEL` of this script.
 
 - **One header line per memo:** `(voice memo, 2:39 AM, 2 min 17 s, automatic draft, speakers as heard)`, then the text, then
   the `Source audio:` line (kept: it is how a retry finds an entry already written).
@@ -244,7 +244,7 @@ Review the whole queue before going live. The next live run can apply earlier pr
    (`CONSOLIDATE_GMAIL_GAPS`) and read later, also in the order it came, without Gmail's Promotions, Social and Forums mail and without
    log rows for old newsletters. A request in mail read more than two days after it came is logged as ignored when its date has already
    passed, or when he wrote in that thread later (Correct_To "task" still files it). Newsletters and job alerts (any mail with a List-Unsubscribe header,
-   an advertising address such as `marketing@…` or `offers@…`, or a sender on the learned ignore list; a new receipt or booking sent like one is read), digests ("Daily digest", "and 10 more from …" from an automated sender), Google
+   an advertising address such as `marketing@…` or `offers@…`, or a sender on the learned ignore list; a new receipt or booking sent like one is read), digests ("Daily digest", "and 10 more from …" from an automated sender), a program's own report (a test run on GitHub, a script that failed), Google
    Calendar's own mail (his calendar already has those events) and anything about the union are set aside before the model sees
    them and are logged ("ignored: newsletter", "ignored: digest", "ignored: union rule"). Mail he sent from an address in
    `CONSOLIDATE_OWN_ADDRESSES` counts as his own, like mail from this account. Quoted replies and signatures are cut before the text goes to the model.
@@ -437,6 +437,9 @@ and attribution corrections do not create those rules on their own.
 | `CALENDAR_LEAVE` | `true` | since Dec 26, 2026: an entry that says when to be out of the door (`nwgLeave_`) |
 | `CONSOLIDATE_LEARN` | `true` | since Dec 26, 2026: learn from what he does, on his rules page (Learn.gs). Needs the handoff Doc |
 | `CONSOLIDATE_FACTS` | `true` | since Dec 26, 2026: the list of what is true now (Now.gs). Needs the handoff Doc |
+| `RECORDINGS_ALL` | `true` | since Dec 26, 2026: a recording that nothing has read 12 hours after it ended is read by the hourly run (Recorder.gs). `false` turns that off |
+| `RECORDINGS_FROM` | `2026-12-01` | the first day of recordings that is looked at for it |
+| `VOICE_TEXT_BY` | `elevenlabs` | written by the script: who wrote the recordings down last time. The switch itself is in the app (System, "Who writes my recordings down") |
 | `CONSOLIDATE_CALENDAR_SENDERS` | unset | older rules only: comma-separated exact email addresses approved for confirmed incoming bookings |
 | `CONSOLIDATE_DRAFTS` | `false` | with suggestions enabled, prepare unsent Gmail drafts for eligible due follow-ups |
 | `CONSOLIDATE_FIREFLIES_SPEAKER` | unset | exact transcript name starting with Nikhil, in the configured Fireflies folder |
@@ -1482,6 +1485,8 @@ is read in the next hourly run.
 | Step | What happens |
 |---|---|
 | who is who | one model call: which voice is his, who the others are, a call or in the same room. Each answer comes with words that have to stand in the text; without them it counts for little. His calendar at that time, the recorder's summary, the people of `provider:set` with their `role`, and the names in his joys help |
+| a voice with a name | since Dec 26, 2026 the recorder can know a voice and writes its name in place of S1 ("Nick: …"). His own is him without asking, and another one is that person |
+| a long turn | is cut at the ends of sentences (`NWK_TURN`), and all of it is read; until Dec 26 the end of a full group of lines was left out |
 | not sure | when it may have been one of the people who treat him, the brief asks once: "Who was it?" with "It was" and "It was not" |
 | his words | his lines are read as his, the others as said to him: something done although it was hard is a win, what drained him is a challenge, what he agreed to do is a task. The log says "Recorded talk"; entries in the app carry no link to the recording |
 | nothing twice | the transcription that comes later (Voice.gs) still goes into the transcript Doc, and nothing is filed from it a second time: neither by the voice sorter (it writes "not sorted into Nikhil's World: read from the recorder's own transcript") nor by the hourly run. When that one was read first, this one files nothing |
@@ -1651,10 +1656,13 @@ daily handoff under **True now**, before his rules. To correct it he says it any
 What somebody told him about their own life or about a third person is no fact about him and stays out; lines about people get a second look for that, and none is made from a recording alone. Ideas he
 mentions are kept too: on Saturday and Sunday the brief brings back one that is at least two weeks old.
 
+The notes are the words the hourly run reads anyway: they are kept from one look to the next (State row `now:heard`, up to 44,000 characters, private lines and work already taken out), so nothing is opened a
+second time. They go to the model in portions of about 26,000 characters, the oldest first. An empty answer to a first look at many notes is no answer: they are read again.
+
 ### When to leave
 
 For something at an address in the next 36 hours, whoever put it in, `nwgLeave_` adds an entry of five minutes: "Leave by 3:20 PM: Dentist, about 30 min by car (from consolidator, 70% sure)", with an alert then
-and one half an hour before. The way is counted with Google Maps from where he stays (State row `place:home` in the private log), with room for traffic by day and ten minutes to park and walk. It
+and one half an hour before. The way is counted with Google Maps from where he stays (State row `place:home` in the private log), with room for traffic by day and ten minutes to park and walk. A flight counts three hours at the airport and a train half an hour at the station, unless he is only fetching somebody; more than four hours by car makes no entry, because he is in another city by then. It
 follows the visit when that moves or goes, unless he changed it. Not for video calls, work, or anything under 12 minutes away. From 6 PM the brief says when tomorrow begins.
 
 ### When Google has not given a permission (Access.gs)
@@ -1670,3 +1678,42 @@ again at once. When something that is switched on lacks its permission, the brie
 2. For the times to leave: in the private log, sheet State, a row with Key `place:home` and in Hashes `[{"from":"2026-01-01","at":"your address"}]`.
 3. Run `learnNow`, then `factsNow`. The first asks for nothing; both show what they wrote.
 
+## Dec 26, 2026: every recording is read, and who writes them down can be switched (Recorder.gs)
+
+### Who writes them down
+
+The recorder app saves a transcript of its own next to the sound a few minutes after a recording ends (ElevenLabs), with the voices told apart over the whole recording. The cloud worker wrote the same sound down
+once more with Gemini, which was more than half of what the credits paid for. Now one switch decides, in the app under System: **Who writes my recordings down** (`settings:recordings`).
+
+| Setting | What happens |
+|---|---|
+| ElevenLabs (also when it was never touched) | the recorder's text goes into the transcript Doc, the Brain Dump and the sorter in the worker's own format, so nothing after that changes. No model, no cloud job, no minutes; two jobs under way don't hold it up |
+| the text is not there 45 minutes after the end, or it is empty | the worker writes the recording down, so nothing breaks when the allowance is used up or when he has no ElevenLabs any more |
+| most of it is in Kannada or another script | the worker does it: it tells the voices apart better there |
+| Gemini | the worker writes everything down, as before |
+
+A voice the recorder knows by name keeps the name; his own is Nikhil. A part of a recording in which nobody speaks is written down as "[No intelligible speech]", so the other parts no longer wait for it.
+
+### Every recording is read
+
+He asked that every recording is processed by default. Some never were: a last part without speech, a gap in the sound or a lost part kept the sorter waiting for good, and in a talk that only the worker
+had written down it was not known which voice is his. Once an hour `nwtAll_` lays the list of all recordings since `RECORDINGS_FROM` next to what was read. What is unread 12 hours after it ended is read
+there, the newest first, at most three a run.
+
+- **Its text** is the recorder's, or else what the transcript Doc has of it. A memo that begins with "work" or "private" stays out, as always.
+- **Which lines are his** is asked line by line when the labels don't tell. The model has to name words that show it. Not sure enough: nobody is taken for him, and the brief asks "Who spoke first?".
+- **What was filed already** from a memo by the voice sorter (joys, predictions, outcomes, what went wrong, practices) is not looked for again.
+- **Old recordings:** a joy, a win or a worry goes on its own day. No new task comes of words older than a week; one that is still open and was finished by them is ticked off.
+- After three tries without success the brief names the recording ("Not read yet"), with "try again" and "skip it". Nothing of what was said in it is shown there.
+
+`recordingsShow()` counts what was read and lists what was not. `recordingsNow()` reads what is open for as long as Google lets it run (about 5 minutes); run it again until it says 0.
+
+### Words of somebody else that he pasted
+
+"her post:" (or "Jo's last message:", "what she wrote:") alone on a line, and her words under it, in one capture: they are hers, so no win or joy of his comes of them. They end with that capture, at "my
+reply:", or in text he typed into the Doc himself at an empty line (`nwcNotPasted_`).
+
+### Install steps (about 5 minutes)
+
+1. Add the file `Recorder` with `tools/inbox/Recorder.gs`. Replace Talks.gs, Drive.gs, Sort.gs, Voice.gs, Cloud Bridge.gs, Calendar.gs, Learn.gs, Now.gs and Consolidate.gs. Save once, when all are in.
+2. Run `recordingsShow`, then `recordingsNow` until nothing is left.

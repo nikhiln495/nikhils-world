@@ -714,7 +714,7 @@ function nwdUnit_(f, o, segs) {
   };
   var title = nwcClip_(f.name.split('\n')[0].replace(/\.\w{2,5}$/, ''), 100), mine = segs.filter(function (g) { return g.by === 'me'; }), text = 'File name: ' + title + '\n\n' + segs.map(line).join('\n');
   var u = { label: o.label || 'Drive', from_label: o.label || 'Drive', srcKey: 'drive', srcId: 'drive:' + f.id, idBase: o.idBase || 'drive:' + f.id, link: f.webViewLink || '', folder: f.folder || '', folderId: f.folderId || '', from: '', domain: '', subject: title, head: '',
-    desc: o.desc, text: text, when: o.when || new Date(f.modifiedTime), undated: true, own: !!mine.length, saved: nwdHis_(f), work: false, kept: true, logEmpty: false, openLines: [], recap: !!o.recap, hisDone: mine.length > 0, kinds: o.recap ? NWD_RECAP_KINDS : mine.length ? nwdHisKinds_() : NWD_OTHER_KINDS };
+    desc: o.desc, text: text, chars: 12000, when: o.when || new Date(f.modifiedTime), undated: true, own: !!mine.length, saved: nwdHis_(f), work: false, kept: true, logEmpty: false, openLines: [], recap: !!o.recap, hisDone: mine.length > 0, kinds: o.recap ? NWD_RECAP_KINDS : mine.length ? nwdHisKinds_() : NWD_OTHER_KINDS };
   if (o.talk) u.talk = true; // a talk his watch recorded (Talks.gs)
   if (o.unsure) { u.speakerUncertain = true; u.reviewOnly = true; }
   u.noRecall = !mine.length || !!o.recap || !!o.chat; // the second look for missed dates is for his own notes
@@ -754,7 +754,7 @@ function nwdSift_(u, o, it) {
   if (it.kind === 'no_action' || v.notHis) return true;
   if (typeof nwgOn_ === 'function' && NWG_KIND.test(it.kind) && nwgOn_()) return true; // the calendar step looks at the day, whose it is and what is there already (Dec 26, 2026)
   if (!v.own && NWD_OTHER_KINDS.indexOf(it.kind) < 0) return drop("someone else's words: kept in this log only");
-  if ((v.dated || o.recap) && Date.now() - v.when.getTime() > NWD_OLD_MS && !/^(?:prediction|outcome)$/.test(it.kind)) return drop((o.recap ? 'saved ' : 'said ') + nwiFmt_(v.when, 'MMM d') + ', more than a week before it was read: kept in this log only');
+  if (!o.back && (v.dated || o.recap) && Date.now() - v.when.getTime() > NWD_OLD_MS && !/^(?:prediction|outcome)$/.test(it.kind)) return drop((o.recap ? 'saved ' : 'said ') + nwiFmt_(v.when, 'MMM d') + ', more than a week before it was read: kept in this log only');
   var twin = (o.made || []).filter(function (x) { return x.kind === it.kind && nwcNorm_(x.quote) !== nwcNorm_(it.quote) && nwcSameSaying_(x.quote, it.quote); })[0];
   if (!twin) return true;
   if (it.kind === 'task' && twin.task) { it.kind = 'task_update'; it.match_tasks = [twin.task]; it.summary = it.summary || nwcClip_(it.quote, 200); return true; }
@@ -1091,6 +1091,7 @@ function nwdRun_() {
     nwdAnswers_();
     nwdListen_();
     if (typeof nwkRun_ === 'function') nwkRun_(); // talks his watch recorded: who was in them, and his words (Talks.gs)
+    if (typeof nwtAll_ === 'function') nwtAll_(); // recordings that nothing has read (Recorder.gs)
     nwdReadWaiting_();
     nwdMoves_();
   } finally {

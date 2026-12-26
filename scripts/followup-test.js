@@ -85,7 +85,9 @@ function mockAgenda(env) {
 
   test('past, conflicting and invalid times do not roll to another date or silently become 9 AM', () => {
     const parse = clock();
-    for (const when of ['Sunday', 'today at noon', 'January 1', '2027-02-29', 'Friday or Monday',
+    // A day without a year is the nearer one: in the winter "January 1" is the one that comes, and a day of last month stays in the past.
+    assert.equal(parse('Follow up with Mary January 1').day, '2027-01-01');
+    for (const when of ['Sunday', 'today at noon', 'November 1', '2027-02-29', 'Friday or Monday',
       'in 1.5 weeks', 'in 0 days', 'in two weeks or three weeks', 'two weeks ago',
       'Friday at 3', 'Friday at 3 PM UTC', 'Friday at 4 PM or 7 PM', 'Friday at 25:60']) {
       assert.equal(parse('Follow up with Mary ' + when), null, when);

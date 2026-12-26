@@ -10,10 +10,13 @@
 //   3. A talk with one of the people who treat him is when they last spoke, and so are messages: a WhatsApp chat he exported to Drive, or one he pasted into
 //      the Brain Dump. Their update (Provider.gs) begins with what is new since then.
 // A recording with one voice is a memo and is read as before (Voice.gs, Sort.gs).
+// Which lines are his when the labels do not say it, and the recordings that nothing had read: Recorder.gs.
 // State rows: talk:queue (file id | since, minutes | tries), talk:log (JSON, the last 120 talks: nwkLog_), talk:met (JSON: the last messages with each of the
 // people who treat him). Names stay in that private log sheet; none are in this file.
 // Script Property TALKS_HERE: the recordings that are read here, for the voice sorter.
-var NWK_NAME_RE = /^(\d{8}T\d{6}Z_watch_[A-Za-z0-9]+)\.transcript\.txt$/, NWK_LINE_RE = /^\[(\d{1,2}):(\d\d):(\d\d)\]\s*(S\d+|Speaker \d+):\s*(.*)$/i;
+var NWK_NAME_RE = /^(\d{8}T\d{6}Z_watch_[A-Za-z0-9]+)\.transcript\.txt$/, NWK_LINE_RE = /^\[(\d{1,2}):(\d\d):(\d\d)\]\s*([^:\[\]]{1,40}):\s*(.*)$/;
+var NWK_NUMBER_RE = /^(?:S|Speaker )\d+$/i, NWK_OWN_RE = /^(?:nikhil|nik|nick)\b/i; // Dec 26, 2026: a voice the recorder knows has a name in place of S1
+var NWK_TURN = 3000; // characters of one turn in one piece
 var NWK_HIM = 0.85, NWK_WHO = 0.8, NWK_MAYBE = 0.35; // how sure it has to be: that a voice is his, who somebody is, that it is worth a question
 var NWK_ROOM = 7000, NWK_KEEP = 120, NWK_OLD_MS = 7 * 86400000;
 var NWK_NOISE_RE = /^(?:(?:m+|mm+-?hm+|uh-?huh|uh|um|oh|ah|a+h+|hm+|yeah|yep|yes|right|okay|ok|sure|wow|got it|exactly|of course|true|no|i see)[\s,.!…-]*)+$/i;
@@ -74,7 +77,7 @@ function nwkVoices_(turns) { // { voice: words } of everybody who says something
 }
 
 // ── Who is who ──
-var NWK_RULES = ['A recording from Nikhil\'s watch was written down by a machine that told the voices apart (S1, S2 …). Work out who is who, from the words alone.',
+var NWK_RULES = ['A recording from Nikhil\'s watch was written down by a machine that told the voices apart (S1, S2 …). Work out who is who, from the words alone. A voice with a name in place of a number is one the machine knows: "Nick" and "Nik" are Nikhil.',
   '"me": the voice that is Nikhil. He wears the watch and speaks about his own day, body, medicine, plans, family and friends. When a voice calls the other one "Nikhil", the other one is him and never the voice that says the name. The recording can begin with a call that somebody next to him makes on the speaker, so the one who speaks first or most need not be him. "me_sure" is 0 to 1, "me_proof" words of that voice, copied exactly, that show it best.',
   '"people": every other voice that says more than a few words: "label"; "name": one of the names in the lists, or a name the words themselves give to that voice, else empty; "sure" 0 to 1; "proof": words copied exactly, said by that voice or to it, that show it. Somebody they talk ABOUT is not the one who speaks: "I messaged her, she is away" is about a third person. When a voice speaks of their sessions, their plan and one of the people who treat him in the third person, it is most likely another one of them.',
   '"how": "call" (on the phone or by video: one of them calls, hangs up, or says bye to a line), "together" (in the same place), "played" (a class, a show, a video or an announcement that he only listens to), "not clear". "how_sure" is 0 to 1.',
@@ -116,11 +119,14 @@ function nwkWho_(t, turns, sum, plan) {
   if (!a) { var e = new Error('who was in a recorded talk could not be read; tried again next run'); e.retry = true; throw e; }
   var proof = nwkProof_;
   t.how = Number(a.how_sure) >= 0.6 && a.how !== 'not clear' ? a.how : '';
-  t.me = voices[a.me] && Number(a.me_sure) >= NWK_HIM && proof(nwkSaid_(turns, a.me), a.me_proof) && !nwkCallsHim_(nwkSaid_(turns, a.me)) ? a.me : '';
-  t.ps = nwaArr_(a.people).filter(function (p) { return p && voices[p.label] && p.label !== t.me; }).slice(0, 8).map(function (p) {
+  var own = Object.keys(voices).filter(function (l) { return NWK_OWN_RE.test(l); }), named = function (l) { return !NWK_NUMBER_RE.test(l); }; // the recorder knows these voices
+  t.me = own.length === 1 ? own[0] : voices[a.me] && !named(a.me) && Number(a.me_sure) >= NWK_HIM && proof(nwkSaid_(turns, a.me), a.me_proof) && !nwkCallsHim_(nwkSaid_(turns, a.me)) ? a.me : '';
+  var told = nwaArr_(a.people); Object.keys(voices).forEach(function (l) { if (named(l) && !told.some(function (p) { return p && p.label === l; })) told.push({ label: l, name: l, sure: 1, proof: '' }); });
+  t.ps = told.filter(function (p) { return p && voices[p.label] && p.label !== t.me; }).slice(0, 8).map(function (p) {
     var name = nwcClip_(String(p.name || '').trim(), 40), s = Math.max(0, Math.min(1, Number(p.sure) || 0)), care = nwkCare_(name);
     var known = care >= 0 || nwkFriends_().some(function (x) { return nwcNorm_(x) === nwcNorm_(name); }) || (nwcNorm_(name) && (' ' + nwcNorm_(all) + ' ').indexOf(' ' + nwcNorm_(name) + ' ') >= 0) || /\b(?:mother|mom|father|dad)\b/i.test(name);
-    if (!known) { name = ''; s = 0; } else if (!proof(all, p.proof)) s = Math.min(s, 0.6);
+    if (named(p.label)) { if (nwcNorm_(name).indexOf(nwcNorm_(p.label)) < 0) { name = p.label; care = nwkCare_(name); } s = 0.98; }
+    else if (!known) { name = ''; s = 0; } else if (!proof(all, p.proof)) s = Math.min(s, 0.6);
     // A talk at the time of a session in his calendar, with one other voice: that person.
     if (care >= 0 && s >= 0.5 && Object.keys(voices).length === 2 && plan.some(function (e) { return nwkCare_(e.name) === care && e.at - 20 * 60000 <= t.at && t.at <= e.end; })) s = Math.max(s, 0.95);
     return { l: p.label, n: name, s: Math.round(s * 100) / 100, p: care };
@@ -133,7 +139,7 @@ function nwkWho_(t, turns, sum, plan) {
 // one of the people who treat him was only "60% sure", so their update did not start from it).
 function nwkProof_(text, q) {
   var bare = function (x) { return (' ' + nwiSortWords_(x) + ' ').replace(/ (?:uh|um|er|like|you know|i mean)(?= )/g, '').trim(); }, all = ' ' + bare(text) + ' ';
-  return String(q || '').replace(/^\s*(?:S\d+|Speaker \d+)\s*:\s*/i, '').split(/\.{3,}|…|\s\/\s|\n/).some(function (x) { return bare(x).split(' ').filter(Boolean).length >= 3 && (all.indexOf(' ' + bare(x) + ' ') >= 0 || nwaHolds_(text, x)); });
+  return String(q || '').replace(/^\s*(?:S\d+|Speaker \d+|[\p{L}][\p{L} .'’-]{0,39})\s*:\s*/iu, '').split(/\.{3,}|…|\s\/\s|\n/).some(function (x) { return bare(x).split(' ').filter(Boolean).length >= 3 && (all.indexOf(' ' + bare(x) + ' ') >= 0 || nwaHolds_(text, x)); });
 }
 // A voice that says his name to somebody, more than once, is not him ("this is Nikhil" is no such line).
 function nwkCallsHim_(said) { return (said.replace(/\b(?:this is|it['’]?s|i['’]?m|i am|name is)\s+Nikhil\b|\bNikhil(?: here| speaking)\b/gi, '').match(/,\s*Nikhil\b(?=[,.!?]|$)|(?:^|[.!?]\s+)Nikhil,/gim) || []).length > 1; }
@@ -143,29 +149,53 @@ function nwkWith_(t) { var n = (t.ps || []).filter(nwkSure_).map(function (p) { 
 function nwkWhat_(t) { return t.how === 'call' ? 'phone call' : 'talk'; }
 
 // ── His words in it ──
+// A long turn is cut at the end of a sentence, and each piece has about the time it was said at (he told somebody his whole story in one turn of 23,000 characters).
 function nwkSegs_(t, turns) {
-  return turns.map(function (x, i) { return { t: x.t, by: x.l === t.me ? 'me' : 'other', name: x.l === t.me ? '' : nwkName_(t, x.l), at: new Date(t.at + x.s * 1000), id: nwkKey_(t) + '.' + i, h: [], old: false }; });
+  var out = [];
+  turns.forEach(function (x, i) {
+    var long = turns[i + 1] ? Math.max(0, turns[i + 1].s - x.s) : 0, gone = 0;
+    nwkCut_(x.t).forEach(function (piece, k) {
+      out.push({ t: piece, by: x.l === t.me ? 'me' : 'other', name: x.l === t.me ? '' : nwkName_(t, x.l), at: new Date(t.at + (x.s + Math.round(long * gone / x.t.length)) * 1000), id: nwkKey_(t) + '.' + i + (k ? '.' + k : ''), h: [], old: false });
+      gone += piece.length + 1;
+    });
+  });
+  return out;
 }
-// Reads them, some at a time. True when all of it was read.
-function nwkRead_(t, turns) {
+function nwkCut_(text, room) {
+  var out = [], t = String(text || ''); room = room || NWK_TURN;
+  while (t.length > room) {
+    var head = t.slice(0, room), m = /^[\s\S]*[.!?…]["”]?(?=\s)/.exec(head), cut = m && m[0].length > room / 2 ? m[0].length : head.lastIndexOf(' ');
+    if (cut < room / 2) cut = room;
+    out.push(t.slice(0, cut).trim()); t = t.slice(cut).trim();
+  }
+  return t ? out.concat([t]) : out;
+}
+// Reads them, some at a time. True when all of it was read. how (Recorder.gs): { memo: one voice, kinds: only these, step: told how far it is }.
+function nwkRead_(t, turns, how) {
+  how = how || {};
   var segs = nwkSegs_(t, turns), clean = nwdClean_(segs), heard = (t.ps || []).some(function (p) { return p.p >= 0 && nwkSure_(p); }), groups = nwdGroups_(clean.segs, NWK_ROOM);
   if (!heard) clean.now.forEach(function (g) { nwcFirstAdd_({ srcKey: 'drive', when: g.at }, g.at, g.id); }); // the one who treats him has heard it
   else if (typeof nwpCareAt_ === 'function') clean.now.forEach(function (g) { nwpCareAt_(+g.at); });
-  var f = { id: t.id, name: (t.how === 'call' ? 'Phone call with ' : 'Talk with ') + nwkWith_(t), modifiedTime: new Date(t.end).toISOString(), folder: '', folderId: '', ownedByMe: true, webViewLink: '' };
-  var o = { label: 'Recorded talk', labels: true, chat: true, talk: true, desc: 'his own ' + nwkWhat_(t) + ' with ' + nwkWith_(t) + ', recorded by his watch. A machine wrote it down, so a word here and there is wrong. HIS WORDS: what he said. Every other line was said to him by the person named in it' +
+  var f = { id: t.id, name: how.memo ? 'Voice memo' : (t.how === 'call' ? 'Phone call with ' : 'Talk with ') + nwkWith_(t), modifiedTime: new Date(t.end).toISOString(), folder: '', folderId: '', ownedByMe: true, webViewLink: '' };
+  var o = how.memo ? { label: 'Voice memo', talk: true, desc: 'his own words in a voice memo. A machine wrote it down, so a word here and there is wrong' } : { label: 'Recorded talk', labels: true, chat: true, talk: true, desc: 'his own ' + nwkWhat_(t) + ' with ' + nwkWith_(t) + ', recorded by his watch. A machine wrote it down, so a word here and there is wrong. HIS WORDS: what he said. Every other line was said to him by the person named in it' +
     '. When he tells how his day was, take it like a diary: something he got done or dared although it was hard for him, also a small one (he fetched what he needed, ate, rested, went back to the others), and something that got easier are a win, something he enjoyed is a joy, what drained him, stopped him or takes hours of his day is a challenge, what he is afraid of is a worry. What he did before the talk is done, also when he tells it as steps ("first I\'m going to water the plants, then …") up to where the talk came in between; a plan for later is a task only when he says he will do it, or agrees when the other asks him to. What the other told him about somebody else, what he tells about years ago or about the private life of somebody else, and how a talk goes ("okay", "let me ask you"), gives no item' };
+  o.back = Date.now() - t.end > NWK_OLD_MS; // from before last week: its joys, wins and worries still go on their own day (nwdSift_), and no new task comes of it (nwcOldWords_)
   for (var i = Number(t.k) || 0; i < groups.length; i++) {
-    if (NWC.stop || nwcOut_() || !nwcHandleUnit_(nwdUnit_(f, o, groups[i]))) return false;
-    t.k = i + 1; nwcFlush_(); nwkLogSave_();
+    if (NWC.stop || nwcOut_()) return false;
+    var u = nwdUnit_(f, o, groups[i]); if (how.kinds) u.kinds = u.kinds.filter(function (k) { return how.kinds.indexOf(k) >= 0; });
+    if (!nwcHandleUnit_(u)) return false;
+    t.k = i + 1; nwcFlush_(); if (how.step) how.step(t.k); else nwkLogSave_();
   }
   return true;
 }
 // What he says in a talk and still stays in the private log sheet: words about sex, abuse or a disorder (anybody can read the app's data), and what he tells
 // about years ago, which would be filed as a moment of today. Correct_To files it anyway. Asked by nwcDecide_.
-var NWK_INTIMATE_RE = /\b(?:sex(?:ual\w*|y|ting)?|dating apps?|tinder|bumble|hinge|grindr|hook(?:ed|ing)?[- ]?ups?|naked|nudes?|porn\w*|kinks?|fetish\w*|abus(?:e|ed|er|ers|ive|ing)|assault\w*|raped?|(?:eating |bipolar |personality |dysmorphic )?disorders?|\w*dysmorphi\w*|anorexi\w*|bulimi\w*|addict(?:ed|ion|s)?|hiv|stds?|stis?)\b/i;
+var NWK_INTIMATE_RE = /\b(?:sex(?:ual\w*|y|ting)?|dating apps?|hook(?:ed|ing)?[- ]?ups?|naked|nudes?|porn\w*|kinks?|fetish\w*|abus(?:e|ed|er|ers|ive|ing)|assault\w*|raped?|(?:eating |bipolar |personality |dysmorphic )?disorders?|\w*dysmorphi\w*|anorexi\w*|bulimi\w*|addict(?:ed|ion|s)?|hiv|stds?|stis?)\b/i;
+var NWK_APPS_RE = /\b(?:Tinder|Bumble|Grindr|Hinge)\b/; // by their names: "the hinge of the door" is none of them
+function nwkIntimate_(t) { return NWK_INTIMATE_RE.test(t) || NWK_APPS_RE.test(t); }
 var NWK_LONG_AGO_RE = /\b(?:years ago|back (?:then|in (?:the )?(?:19|20)?\d\ds?)|when i was (?:a (?:kid|child|teen(?:ager)?|boy)|little|young(?:er)?|in (?:school|college|(?:high|middle) school|\d))|for (?:like |about )?(?:[\w'’-]+,? ){0,4}years)\b/i;
 function nwkKeep_(it) {
-  if (NWK_INTIMATE_RE.test(it.quote)) return 'intimate words from a talk: kept in this log only';
+  if (nwkIntimate_(it.quote)) return 'intimate words from a talk: kept in this log only';
   return /^(?:joy|win|challenge|worry|prediction|went_wrong|rep)$/.test(it.kind) && NWK_LONG_AGO_RE.test(it.quote) ? 'something from years ago, told in a talk: kept in this log only' : '';
 }
 // One waiting recording. { done } or { wait }.
@@ -180,13 +210,14 @@ function nwkOne_(q) {
     if (!sum && Date.now() - Date.parse(f.createdTime) < 15 * 60000) return { wait: true }; // the summary comes a minute or two after the transcript
     t = { id: f.id, b: m[1], g: nwiSortHash_(m[1]), at: at, end: at + (turns[turns.length - 1].z || turns[turns.length - 1].s) * 1000 + 5000, st: 'who', k: 0 };
     nwkWho_(t, turns, sum, nwkPlanned_(t.at, t.end));
+    if (!t.me && t.how !== 'played' && Date.now() - t.end <= NWK_OLD_MS && typeof nwtMine_ === 'function') nwtMine_(t, turns); // a second look, line by line (Recorder.gs)
     nwkLog_().push(t); NWC.talks.sort(function (a, b) { return a.at - b.at; });
     if (nwcIsLive_()) nwkLogSave_();
-    nwkLogRow_(t, 'https://drive.google.com/file/d/' + f.id + '/view', t.me ? 'his voice is ' + t.me : 'which voice is his is not sure, so his words are read from the other transcript');
+    nwkLogRow_(t, 'https://drive.google.com/file/d/' + f.id + '/view', t.mine ? 'which lines are his was looked at one by one' : t.me ? 'his voice is ' + t.me : 'which voice is his is not sure, so it is looked at again later');
   }
   // Read here unless it is not sure which voice is his, it was only played, it is old, or the other transcript was read first.
   if (!t.me || t.how === 'played' || Date.now() - t.end > NWK_OLD_MS || nwkElsewhere_(t, f)) t.st = 'seen';
-  else { if (!nwcIsLive_()) return { wait: true }; if (!nwkRead_(t, turns)) return { done: false }; t.st = 'read'; }
+  else { if (!nwcIsLive_()) return { wait: true }; if (!nwkRead_(t, t.mine ? nwtApply_(t, turns) : turns)) return { done: false }; t.st = 'read'; delete t.mine; }
   if (nwcIsLive_()) nwkLogSave_();
   return { done: true };
 }
