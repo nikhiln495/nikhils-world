@@ -1310,7 +1310,9 @@ In the private log (sheet `State`, the text in column Hashes) and in two Docs of
 - Script Properties `LEARN_NEW` = `{ day, n }` and `LEARN_WEEK` = `{ day, good, done, fears, came, partly }`, for the brief.
 - On his rules page: the sections "Learned from what I do" and "What the numbers say", above "Rules for one AI only". In the daily handoff: "True now", before his rules.
 
-- `now:heard` = `[{ a, s, t }]`: his own words the hourly run has read since the last look at that list (when, from where, the text), private lines and work already taken out. Kept for two days, because Close.gs reads them too; `now:facts` and `close:look` each keep which ones they have read (`seen`).
+- `now:heard` keeps `[{ a, s, t, turn?, by?, w?, ask?, before? }]` in the private log for two days. Each entry gives the time, source and words. A single turn may name another speaker in `by`.
+  `w` marks work, `ask` is the assistant's prompt for his direct answer, and `before` is his message before someone else's reply. Only the check for open things uses this extra material.
+  Private lines stay out. `now:facts` and `close:look` keep separate lists of what they have read (`seen`).
 
 ### My history, in my own words (NW Inbox)
 
@@ -1320,7 +1322,8 @@ A replacement set of chunks is written before publishing a manifest with a pendi
 
 ### What closed by itself (`settled`, NW Inbox, since Dec 26, 2026)
 
-`Close.gs` closes a worry, a challenge or what went wrong when his own words or deeds show that it is dealt with. His words are never changed; the entry gets a field:
+`Close.gs` checks who owns the open thing and who spoke. A note from someone else can show that his payment arrived. A worry kept in another person's words needs news about that person.
+For work or a worry in someone else's words, the app gets the day and a plain “settled” without a quote. His original entry stays in place.
 
 - On a capture (`dump:captures:<month>`) `settled` is a list, one for each line that closed: `[{ l, at, day, how, say, words, sure, by, off? }]`. `l` is the hash of that line without its tags, in small letters and
   with single spaces (FNV-1a, `nwSettledHash` in the app, `nwzHash_` in the script: change both). A line that is edited afterwards has another hash, so it is open again.
@@ -1332,7 +1335,11 @@ A replacement set of chunks is written before publishing a manifest with a pendi
 - In `brief:today`: a closed thing is in `marked` as `{ id: "close:<hash>", t, s, q, at, n, closed: 1 }` (answer `undo`). `asks` is the list of questions that wait, `[{ k, id, t, more?, taps }]`:
   `settled:<hash>` (`Is this settled?`, `more` the words it is about, shown on tap; answers `yes`, `not yet`), `went:<prediction id>` (`How did it go?`; answers `it didn't happen`, `partly`, `it did`,
   `don't know yet`) and `mine:<hash of an Item_Id>` (`Is this yours?`; answers `yes`, `no`). The app shows one at a time, two a day, the rest behind "Catch up".
-- In the private log, State row `close:look` = `{ at, to, seen, no: { "<open thing>": ms }, ask, made, days: { "p:<id>": "yyyy-MM-dd" | "" }, went: { "p:<id>": how often "don't know yet" }, undone: [{ k, at }] }`.
+- In the private log, State row `close:look` = `{ at, to, seen, no: { "<open thing>": ms }, ask, made, hints, refused, pending?, days: { "p:<id>": "yyyy-MM-dd" | "" }, went: { "p:<id>": how often "don't know yet" }, undone: [{ k, at }] }`.
+  `hints` holds the supporting note for each open thing, with its words, time, source, speaker, context and confidence. A separate source can corroborate it. The same message and a task ticked from it count once.
+  `made` holds the undo information, including proof hashes. After an undo, `refused` keeps those hashes against that open thing.
+  Before an app write, `pending` holds the intended mark and log row with its reason, evidence and prior state. On restart the script verifies the exact mark or outcome id before finishing the log.
+  The cursor and proof are saved together. If the JSON outgrows cell E, E holds `{ parts, size }` and the pieces start at F in the same row.
 
 ### His recordings (NW Inbox, since Dec 26, 2026)
 

@@ -1671,7 +1671,7 @@ daily handoff under **True now**, before his rules. To correct it he says it any
 What somebody told him about their own life or about a third person is no fact about him and stays out; lines about people get a second look for that, and none is made from a recording alone. Ideas he
 mentions are kept too: on Saturday and Sunday the brief brings back one that is at least two weeks old.
 
-The notes are the words the hourly run reads anyway: they are kept from one look to the next (State row `now:heard`, up to 44,000 characters, private lines and work already taken out), so nothing is opened a
+The notes are the words the hourly run reads anyway: they are kept from one look to the next (State row `now:heard`, up to 44,000 characters, private lines left out and work excluded from this list), so nothing is opened a
 second time. They go to the model in portions of about 26,000 characters, the oldest first. An empty answer to a first look at many notes is no answer: they are read again.
 
 ### When to leave
@@ -1750,19 +1750,19 @@ already did (`nwcDone_`). Now a few times a day, and only when there is somethin
 | an item for the next session (`practice:shobha-queue`) | he brought it up there | `status: "covered"`, `coveredOn` |
 
 **The checks.** A better model proposes each closing with the note that shows it. The code checks that the words stand in that note, that the note is younger than the open thing, and that it is not the worry
-said again. The usual model looks once more: a plan, a wish, a draft, a calendar entry, somebody's guess, another day or event and an assistant's suggestion prove nothing. A mail alone is only a reason to ask.
+said again. The usual model looks once more: a plan, a wish, a draft, a calendar entry, somebody's guess, another day or event and an assistant's suggestion prove nothing. Mail from an office can prove that his payment arrived.
 A worry about who he is or about losing somebody is not closed by one thing he did. A question or a new fear is never an outcome (`nwiPredHypothetical_`).
 
 **Sure (80% or more):** it closes. The proof and the day stay next to it. In the brief there is one line, "Marked done or closed since yesterday", with the list and "Undo" behind it; under the entry itself
 "Addressed, Dec 26: … Open again". The words of an old worry never stand on the first screen, because seeing them again can bring it back.
 
-**Half sure:** the brief asks "Is this settled?". The same list has "How did it go?" for a prediction whose day is over ("don't know yet" counts as an answer: it comes back after four days, three times at most)
+**Half sure.** A hint waits privately for a second source. Only a stronger result held back after an undo can raise "Is this settled?". The brief also has "How did it go?" for a prediction whose day is over ("don't know yet" counts as an answer: it comes back after four days, three times at most)
 and "Is this yours?" for a typed line that waited in the log because it can be a pasted answer (his tap is the same as `Correct_To`). The script sends all of them (`asks` in `brief:today`). The app shows one at a
 time, the next one right after his tap, two a day; all the others wait behind "Catch up", so none is lost and none nags. Nothing closes because time went by.
 
 **Undo lasts.** The same proof never closes it again; something newer can. After one undo that kind needs 92% for two weeks, after two it only asks (`nwzBar_`).
 
-**What stays out:** private lines, what he says he can't talk about, words about dying or hurting himself, work and the union are neither shown to the model nor closed.
+**What stays out.** Private lines, what he says he can't talk about, words about dying or hurting himself and the union stay out. Work can be proof. Its details stay out of the app mark.
 
 **Small corrections made at the same time:** a guessed result no longer counts in "What the numbers say", a message that was copied or opened in the app is no longer called sent, a line about how he likes things
 needs two separate acts of his (`nwlSaw_`, `act`), and an old idea counts as shown only once it was in the app (`nwyShown_`). A long talk where it is not clear which voice is his is asked about in several
@@ -1852,3 +1852,15 @@ When an older log entry has only a short preview, the script can recover the sen
 Add History.gs and replace Talks.gs, Now.gs, Provider.gs and Consolidate.gs together. Keep the existing BdSend.gs and its Docs API access. There is no new trigger or setting to fill in. The first eligible line makes one Doc in the root of My Drive and records HISTORY_DOC_ID. Keep the Doc there, unshared. If the script cannot verify access it logs that and waits. If the id is lost, restore it from the original Doc.
 
 To stop it, restore the four previous scripts and remove History.gs. Keep the private Doc, its id and the history rows in State together for a later restart. No previous draft or log entry is removed.
+
+## Job 10 B. Better proof for what is done
+
+A receipt, a message from a friend or an answer in a recorded talk can show that a particular task is finished. The words have to fit his task and the second check has to agree.
+An office confirming his appointment counts. A plan, a question or somebody paying their own bill proves nothing about him. For a worry in someone else's words it takes news about that person.
+
+The assistant's question stays beside a short answer for context. An immediate “done” can count for the step he was given. A “yes” must answer a question about completion.
+Only the check for open things sees the added context, the other side of a talk and finished work tasks. These stay out of “True now”.
+A hint stays in the private log with its source, words and day. If a second source agrees and both checks pass, the item can settle. Waiting longer has no effect.
+
+Replace `Drive.gs`, `Consolidate.gs`, `Now.gs` and `Close.gs` together and save once. No new Script Properties or triggers. `closeTry()` previews the check.
+Use “Undo” in the brief or “Open again” on the entry. The same proof cannot undo that choice. To roll back the code, let any pending write finish, then restore all four files together.

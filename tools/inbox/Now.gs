@@ -44,64 +44,125 @@ function nwySave_(k) {
   nwcStateText_(NWY_STATE, text());
 }
 
-// His own words wait here from the moment the hourly run reads them (nwcHandleUnit_), private ones and work already taken out: State row now:heard, the newest 44,000 characters.
-// Dec 26, 2026: until then this step opened the Brain Dump, the recordings and the app once more, which took over three minutes of a run.
+// Take the words once, before the source cursor moves. Close.gs also reads work, the other side of a
+// conversation and the question he answered. None of those is a new fact. Each gets its own time.
 var NWY_HEARD = 'now:heard';
-function nwyHeard_(u) {
-  if (!u.own || u.work || u.inject || u.given || u.automated || u.predictionsOnly || u.outcomesOnly || u.reviewOnly || !nwcIsLive_() || nwcCfg_('CONSOLIDATE_FACTS') === 'false') return;
-  // The paragraphs apart where they are known, and only those that are still in the text after the private ones were taken out.
-  var whole = String(u.text || '').replace(/^File name: [^\n]*\n+/, '').trim(), left = ' ' + nwcNorm_(whole) + ' ', paras = u.srcKey === 'braindump' ? (u.paras || []).map(function (p) { return String(p.text || '').trim(); }).filter(function (p) { return p && left.indexOf(' ' + nwcNorm_(p) + ' ') >= 0; }) : [];
-  var at = Number(u.saidAt || u.when), t = (paras.length ? paras.join('\n') : whole).slice(0, 6000);
-  if (t && Date.now() - at < NWY_FIRST_MS) (NWC.nowHeard = NWC.nowHeard || []).push({ a: at, s: u.label, t: t });
+function nwyHeard_(u, hushed) {
+  var close = typeof nwzOn_ === 'function' && nwzOn_();
+  if (!nwcIsLive_() || !close && (nwcCfg_('CONSOLIDATE_FACTS') === 'false' || !nwiProp_('HANDOFF_DOC_ID')) ||
+      u.inject || u.given || u.automated || u.predictionsOnly || u.outcomesOnly || u.speakerUncertain) return;
+  var at = Number(u.saidAt || u.when);
+  var add = function (t, time, speaker, question, before, work) {
+    t = String(t || '').trim(); time = Number(time || at);
+    if (!t || !(Date.now() - time < NWY_FIRST_MS) || !nwcEvidenceOk_(t) || speaker && !nwcEvidenceOk_(speaker) ||
+        (hushed || []).some(function (h) { return nwcNorm_(t).indexOf(h) >= 0; })) return;
+    var x = { a: time, s: u.label, t: t.slice(0, 6000) };
+    if (u.turns) x.turn = 1;
+    if (work || u.work || nwcWorkText_(t)) x.w = 1;
+    if (speaker) x.by = nwcClip_(speaker, 64);
+    if (question) x.ask = nwcQuestion_(question, t);
+    if (before && nwcEvidenceOk_(before)) x.before = nwcClip_(before, 300);
+    if (!close && (x.by || x.w || x.ask)) return;
+    (NWC.nowHeard = NWC.nowHeard || []).push(x);
+  };
+  if (u.turns) {
+    u.turns.forEach(function (g, i) {
+      if (!g.t || (g.by !== 'me' && g.by !== 'other') || g.old) return;
+      var prev = u.turns[i - 1], other = g.by === 'other';
+      if (prev && prev.at && g.at && (+g.at < +prev.at || +g.at - +prev.at > 3600000)) prev = null;
+      if (other && !u.talk && u.label !== 'WhatsApp') return;
+      add(g.t, g.at, other ? g.name || 'someone else' : '', !other && prev && prev.by === 'ai' && prev.t, other && prev && prev.by === 'me' && prev.t);
+    });
+  } else if (u.otherChat || (u.srcKey === 'voice' && u.speaker)) add(u.text, at, u.speaker || 'someone else');
+  else if (u.own && !u.reviewOnly) {
+    if (u.paras && /^(?:app|braindump)$/.test(u.srcKey)) u.paras.forEach(function (p, i) {
+      if (p.text && nwcSourceSpan_(u.text, p.text)) add(p.text, p.said || p.at || u.times && u.times[i], '', p.question, '', p.work);
+    });
+    else add(String(u.text || '').replace(/^File name: [^\n]*\n+/, ''), at);
+  }
 }
-// Each line on its own, so a fact can name the one it comes from. Of a talk only his lines: what others say about their lives is not for this list.
-function nwyLinesOf_(x) {
+// Old now:heard rows can still have a whole talk, with labelled turns. Only the actual reply may
+// be quoted. Its preceding question is separate context for the two looks in Close.gs.
+function nwyLinesOf_(x, proof) {
   var out = [];
+  if (!proof && (x.by || x.w || x.ask)) return out;
   String(x.t).split(/[\n\r\v]+/).forEach(function (l) {
-    var t = l.replace(/^\[[^\]]{6,40}\]\s*/, '').trim(), his = /^HIS (?:WORDS|COMMENT):\s*/.exec(t);
-    if (x.s === 'Recorded talk' && !his) return;
-    t = his ? t.slice(his[0].length) : t;
-    if (/^(Recorded talk|Voice memo)$/.test(x.s) && typeof nwjCurrent_ === 'function') t = nwjCurrent_(t);
-    if (t.split(/\s+/).length > 2) nwcPieces_(t, 900).forEach(function (p) { out.push(p); });
+    var t = l.replace(/^\[[^\]]{6,40}\]\s*/, '').trim(), his = /^HIS (?:WORDS|COMMENT):\s*/.exec(t), by = x.by || '';
+    if (!x.turn && /^(?:Recorded talk|WhatsApp)$/.test(x.s) && !his && !by) {
+      var label = /^([^:]{1,64}):\s*/.exec(t); if (!label || !proof) return;
+      by = label[1]; t = t.slice(label[0].length);
+    } else if (his && !by) t = t.slice(his[0].length);
+    if (by && (!proof || !nwcEvidenceOk_(by) || /^(?:an ai|ai|assistant|claude|gemini|codex|chatgpt)\b/i.test(by))) return;
+    if (!by && /^(Recorded talk|Voice memo)$/.test(x.s) && typeof nwjCurrent_ === 'function') t = nwjCurrent_(t);
+    var put = function (words, question) {
+      if (!nwcEvidenceOk_(words) || !proof && (question || nwcWorkText_(words)) ||
+          words.split(/\s+/).length < (proof ? (question ? 1 : 2) : 3)) return;
+      nwcPieces_(words, 900).forEach(function (p) {
+        if (proof) out.push({ t: p, by: by, question: question || '', before: x.before, work: x.w });
+        else out.push(p);
+      });
+    };
+    var replies = nwcReplies_(t);
+    if (replies.length) replies.forEach(function (r) { if (r.reply) put(r.reply, nwcQuestion_(r.quoted, r.reply)); });
+    else if (!/^(?:AN AI|CLAUDE,|APP |HIS WORDS, READ BEFORE|Assistant:|ChatGPT:|Gemini:|Claude:)/i.test(t)) put(t, x.ask);
   });
   return out;
 }
 function nwyHeardList_() { if (!NWC.nowKept) { try { NWC.nowKept = JSON.parse(nwcStateRead_(NWY_HEARD).list.join(',') || '[]'); } catch (e) { NWC.nowKept = []; } if (!Array.isArray(NWC.nowKept)) NWC.nowKept = []; } return NWC.nowKept; }
 function nwyHeardSave_(list) { while (list.length && JSON.stringify(list).length > 44000) list.shift(); NWC.nowKept = list; nwcStateText_(NWY_HEARD, JSON.stringify(list)); }
-function nwyHeardKeep_() { if (NWC.nowHeard && NWC.nowHeard.length && nwcIsLive_()) { var more = NWC.nowHeard; NWC.nowHeard = []; nwyHeardSave_(nwyHeardList_().concat(more)); } }
+function nwyHeardKeep_() { if (NWC.nowHeard && NWC.nowHeard.length && nwcIsLive_()) { nwyHeardSave_(nwyHeardList_().concat(NWC.nowHeard)); NWC.nowHeard = []; } }
 
 // The notes since then: his own words, what he finished, and what mails, files and messages said. The first time there are no words kept yet, so what was filed from them stands in for them.
 var NWY_KINDS = /^(?:done|task_update|note|event|reminder|outcome|win)$/, NWY_ROWS = 700;
 function nwyNotes_(k, now, first, most) { // first: how far back the first time; most: characters (Close.gs asks for more)
-  var from = k.to ? k.to - 2 * 86400000 : now.getTime() - (first || NWY_FIRST_MS), out = [], seen = {}, read = {}, all = {}, put = function (at, src, kind, text) {
-    var key = nwcNorm_(text).slice(0, 200); if (!key || seen[key] || !(at >= from) || at > now.getTime() + 60000) return; seen[key] = 1;
-    var h = nwcHash_(src + '|' + key, 8); all[h] = 1; if (!read[h]) out.push({ at: at, src: src, kind: kind, text: text, h: h });
+  var from = k.to ? k.to - 2 * 86400000 : now.getTime() - (first || NWY_FIRST_MS), out = [], seen = {}, read = {}, all = {}, proof = !!k.proof;
+  var put = function (at, src, kind, text, meta) {
+    meta = meta || {};
+    if (!nwcEvidenceOk_(text) || !proof && (meta.work || nwcWorkText_(text))) return;
+    var key = nwcNorm_(text).slice(0, 200);
+    if (meta.question || meta.by) key += '|' + (meta.by || '') + '|' + nwcNorm_(meta.question || '') + '|' + nwcNorm_(meta.before || '');
+    if (!key || seen[key] || !(at >= from) || at > now.getTime() + 60000) return; seen[key] = 1;
+    var h = nwcHash_(src + '|' + key, 8); all[h] = 1;
+    if (!read[h]) out.push({ at: at, src: src, kind: kind, text: text, h: h, origin: meta.origin, by: meta.by, question: meta.question, before: meta.before, work: !!meta.work });
   };
   k.seen.forEach(function (h) { read[h] = 1; });
-  nwyHeardList_().forEach(function (x) { nwyLinesOf_(x).forEach(function (p) { put(Number(x.a), String(x.s), 'his words', '“' + p + '”'); }); });
-  nwcLedgerNow_().rows.forEach(function (r) {
+  nwyHeardList_().forEach(function (x) {
+    nwyLinesOf_(x, proof).forEach(function (p) {
+      var t = proof ? p.t : p;
+      put(Number(x.a), String(x.s), p.by ? 'not his words, ' + p.by : 'his words', '“' + t + '”', proof ? p : null);
+    });
+  });
+  // An automatic tick and the message that made it are a single source of proof.
+  var ledger = nwcLedgerNow_(), marks = {};
+  if (proof) nwcMarks_().forEach(function (m) { if (m.src) m.k.forEach(function (key) { marks[key] = m; }); });
+  ledger.rows.forEach(function (r) {
     var due = nwcIsDone_(r) && nwcHandoffDue_(r.Completed_At), name = [r.Parent_Task, r.Step_Action].filter(Boolean).join(': ');
-    if (!due || nwcWorkRow_(r) || nwcPrivateLine_([name, r.Comments].join('\n')) || nwiCantSay_(name) || nwiCare_(name)) return;
-    put(nwcBdWhen_(due.day, due.time ? '(voice, ' + nwcHandoffClock_(due.time) + ')' : '').getTime(), 'his task list', 'finished', nwcClip_(nwcOffTag_(name), 160));
+    if (!due || !nwcEvidenceOk_(name) || nwcPrivateLine_([name, r.Comments].join('\n'))) return;
+    var mark = proof && marks[nwcKeyTag_(nwcRowKey_(ledger, r))];
+    put(nwcBdWhen_(due.day, due.time ? '(voice, ' + nwcHandoffClock_(due.time) + ')' : '').getTime(), 'his task list', 'finished', nwcClip_(nwcOffTag_(name), 160), { work: nwcWorkRow_(r), origin: mark && String(mark.at) === String(r.Completed_At) ? mark.src : '' });
   });
   var others = /^(?:email|Drive|WhatsApp|Screenshot|Siri recap)$/, his = /^(?:Brain Dump|Voice memo|Recorded talk|Nikhil's World)$/, day = nwcDay_(new Date(from - 86400000));
   var rows = NWC.logRows.filter(function (r) {
+    var own = his.test(r.Source) && (!k.to || proof && nwcWorkText_(r.Quote));
     if (typeof nwjRow_ === 'function' && nwjRow_(r)) return false;
-    var own = !k.to && his.test(r.Source);
-    return r.Quote && String(r.Time || '').slice(0, 10) >= day && NWY_KINDS.test(r.Kind) && (own || others.test(r.Source)) && !/^(?:ignore|not mine|no)$/i.test(r.Correct_To || '') && !nwcWorkText_(r.Quote) &&
+    return r.Quote && String(r.Time || '').slice(0, 10) >= day && NWY_KINDS.test(r.Kind) && (own || others.test(r.Source)) && !/^(?:ignore|not mine|no)$/i.test(r.Correct_To || '') &&
+      (proof || !nwcWorkText_(r.Quote)) && nwcEvidenceOk_(r.Quote) && !/quote not found|could not be read|tried to give instructions|check the source and privacy/i.test(r.Went_To) &&
       (own ? /your words/.test(r.Went_To) && !/^(?:taken out|dropped|asked in that chat|only )/.test(r.Went_To) : /^(?:filed|check)$/.test(r.Status));
   }).slice(-NWY_ROWS);
-  if (!k.to) for (var i = 0; i < rows.length; i += NWC_PLANS_AT_ONCE) { try { nwcPlansLoad_(rows.slice(i, i + NWC_PLANS_AT_ONCE)); } catch (e) { break; } } // when the words were said
+  var wanted = !k.to ? rows : proof ? rows.filter(function (r) { return r.Source !== 'email' || !/^gmail:[0-9a-f]{16}:/.test(r.Item_Id || ''); }) : [];
+  for (var i = 0; i < wanted.length; i += NWC_PLANS_AT_ONCE) nwcPlansLoad_(wanted.slice(i, i + NWC_PLANS_AT_ONCE));
   rows.forEach(function (r) {
-    var ms, plan = r.Plan ? nwcParsePlan_(r) : null, id = /^gmail:([0-9a-f]{11})[0-9a-f]{5}:/.exec(r.Item_Id || '');
+    var ms, plan = r.Plan ? nwcParsePlan_(r) : null, unit = plan && plan.u, id = /^gmail:([0-9a-f]{11})[0-9a-f]{5}:/.exec(r.Item_Id || '');
     try { r.read = Utilities.parseDate(r.Time, nwiTz_(String(r.Time).slice(0, 10)), 'yyyy-MM-dd HH:mm:ss').getTime(); } catch (e) { return; }
-    if (r.read < from) return;
-    ms = id ? Math.min(parseInt(id[1], 16), r.read) : plan && plan.u && Date.parse(plan.u.when) || r.read; // an old mail that was read last night is old news, and so are old words
-    put(ms, r.Source === 'email' ? 'his mail' : r.Source, (/your words/.test(r.Went_To) ? '' : 'not his words, ') + r.Kind.replace('_', ' '), '“' + nwcClip_(r.Quote, 260) + '”');
+    if (r.read < from || unit && (unit.speakerUncertain || unit.mixedChat || unit.question)) return;
+    ms = id ? Math.min(parseInt(id[1], 16), r.read) : unit && Date.parse(unit.when) || r.read;
+    var mine = unit ? unit.own : /your words/.test(r.Went_To), by = !mine && unit && unit.speaker || '';
+    if (by && !nwcEvidenceOk_(by) || !proof && !mine && r.Source === 'WhatsApp') return;
+    put(ms, r.Source === 'email' ? 'his mail' : r.Source, (mine ? '' : 'not his words, ' + (by ? by + ', ' : '')) + r.Kind.replace('_', ' '), '“' + nwcClip_(r.Quote, 260) + '”', { by: by, work: unit && unit.work });
   });
   out.sort(function (a, b) { return a.at - b.at; });
   // What doesn't fit now is not read: it is no part of next, and cut says how much waits for the next look.
-  var size = 0, whole = out.length; out = out.reverse().filter(function (x) { size += x.text.length + 40; if (size < (most || 70000)) return true; delete all[x.h]; return false; }).reverse(); k.cut = whole - out.length;
+  var size = 0, whole = out.length; out = out.reverse().filter(function (x) { size += x.text.length + (x.question || '').length + (x.before || '').length + 40; if (size < (most || 70000)) return true; delete all[x.h]; return false; }).reverse(); k.cut = whole - out.length;
   out.forEach(function (x, i) { x.n = i + 1; }); k.next = Object.keys(all);
   return out;
 }
@@ -115,7 +176,7 @@ function nwyRun_(asked) {
   var notes = nwyNotes_(k, now), n = 0, said = 0, left = [], why = null; if (nwcOut_()) return; // not everything was read: the next run
   // In portions, the oldest first (Dec 26, 2026): the first time there are a week of notes, and one answer about all of them at once came back with nothing in it.
   var parts = [], size = 0;
-  notes.forEach(function (x) { if (!parts.length || size + x.text.length > NWY_PART) { parts.push([]); size = 0; } parts[parts.length - 1].push(x); size += x.text.length + 40; });
+  notes.forEach(function (x) { if (!parts.length || size + x.text.length > NWY_PART) { parts.push([]); size = 0; } parts[parts.length - 1].push(x); size += x.text.length + (x.question || '').length + (x.before || '').length + 40; });
   parts.forEach(function (some, i) {
     if (left.length || (i && (nwcOut_() || NWC_DEADLINE && NWC_DEADLINE - Date.now() < 50000))) { left = left.concat(some); return; } // no time for these: the next run
     some.forEach(function (x, j) { x.n = j + 1; });
