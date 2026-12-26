@@ -15410,26 +15410,6 @@ const nwIsClosedLine = (line, worry) => nwIsDoneLine(line) || (!!worry && nwIsAd
 const nwSettledHash = (line) => { const s = String(line || '').replace(/^\s*(?:[a-z]+:\s*)+/i, '').toLowerCase().replace(/\s+/g, ' ').trim(); let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return ('0000000' + (h >>> 0).toString(16)).slice(-8); };
 const nwSettledOf = (c, line) => { const l = nwSettledHash(line), s = (Array.isArray(c && c.settled) ? c.settled : []).filter(x => x && x.l === l).pop(); return s && !s.off ? s : null; };
 const NW_SETTLED_SAID = { 'worked on it': 'Addressed', settled: 'Settled', 'talked about': 'Talked about' };
-// Under a worry, a challenge or what went wrong that closed by itself: what he did about it, his words that show it, and "Open again". onOff(off): saves when it was opened again (null: closed after all).
-function NwSettledLine({ s, about, tab, id, onOff, onChanged }) {
-  const [busy, wrap] = window.useBusy();
-  const [err, setErr] = useState('');
-  if (!s || s.off) return null;
-  const day = /^\d{4}-\d\d-\d\d$/.test(s.day || '') ? new Date(`${s.day}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
-  const again = wrap(async () => {
-    setErr('');
-    try {
-      const where = await onOff(new Date().toISOString());
-      window.nwShowBar({ tab, mode: 'saved', what: 'Open again', savedLabel: 'Open again', where, ref: { id, what: about || 'worry' }, undo: async () => { const w = await onOff(null); onChanged && onChanged(); return w; } });
-      onChanged && onChanged();
-    } catch (e) { setErr(e.message); }
-  });
-  return <div data-nw-settled style={{ fontSize: 13, color: '#86efac', lineHeight: 1.45, marginTop: 4, overflowWrap: 'anywhere' }}>
-    {about ? `${about}: ` : ''}{NW_SETTLED_SAID[s.how] || 'Settled'}{day ? `, ${day}` : ''}{s.say ? `: ${s.say}` : ''}{s.words ? ` (“${s.words}”)` : ''}{' '}
-    <button style={{ ...nwQuickBtn, minHeight: 32, padding: '2px 10px' }} disabled={busy} onClick={again}>Open again</button>
-    {err && <div role="alert" style={{ color: '#fca5a5' }}>{err}</div>}
-  </div>;
-}
 // What a capture becomes: { paras, paste }.
 //  • task:, worry:, done:, wins: — one paragraph per line with all tags, stamped once on the last line.
 //    A grouped task, worry or win stays in a single paragraph with soft line breaks, regardless of its length.
@@ -16159,6 +16139,26 @@ function useCaptureNow(c) {
 // and what happened to the Doc copy. A capture tagged task: and worry: keeps the task controls. A worry closed before Dec 21 with a done
 // mark stays closed and shows Addressed; its words are not changed.
 const nwCapItemIsWorry = (c, t) => (t.i < 0 || !c.cascade ? nwDumpItemTag(c.tag) === 'worry:' : nwIsWorryText(t.line));
+// Under a worry, a challenge or what went wrong that closed by itself: what he did about it, his words that show it, and "Open again". onOff(off): saves when it was opened again (null: closed after all).
+function NwSettledLine({ s, about, tab, id, onOff, onChanged }) {
+  const [busy, wrap] = window.useBusy();
+  const [err, setErr] = useState('');
+  if (!s || s.off) return null;
+  const day = /^\d{4}-\d\d-\d\d$/.test(s.day || '') ? new Date(`${s.day}T12:00:00`).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }) : '';
+  const again = wrap(async () => {
+    setErr('');
+    try {
+      const where = await onOff(new Date().toISOString());
+      window.nwShowBar({ tab, mode: 'saved', what: 'Open again', savedLabel: 'Open again', where, ref: { id, what: about || 'worry' }, undo: async () => { const w = await onOff(null); onChanged && onChanged(); return w; } });
+      onChanged && onChanged();
+    } catch (e) { setErr(e.message); }
+  });
+  return <div data-nw-settled style={{ fontSize: 13, color: '#86efac', lineHeight: 1.45, marginTop: 4, overflowWrap: 'anywhere' }}>
+    {about ? `${about}: ` : ''}{NW_SETTLED_SAID[s.how] || 'Settled'}{day ? `, ${day}` : ''}{s.say ? `: ${s.say}` : ''}{s.words ? ` (“${s.words}”)` : ''}{' '}
+    <button style={{ ...nwQuickBtn, minHeight: 32, padding: '2px 10px' }} disabled={busy} onClick={again}>Open again</button>
+    {err && <div role="alert" style={{ color: '#fca5a5' }}>{err}</div>}
+  </div>;
+}
 function NwCapExtras({ capture, tab, onChanged }) {
   const c = useCaptureNow(capture);
   const [busy, wrap] = window.useBusy();
