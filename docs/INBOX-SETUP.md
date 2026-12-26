@@ -1782,7 +1782,8 @@ week-old request as a new task.
 The better model (`CALENDAR_MODEL`: calendar, what is true now, learning, what closes) thinks before it answers, and its thinking counts as answer. At 8,192 it was cut off in the
 middle of it, after a minute, and the second try found no time left. It now gets up to 16,384, never more than the time left allows (`nwcRoom_`), and a second try thinks less.
 What closes by itself is looked for in portions of 16,000 characters: a quick look first, then a careful one at the few lines it named, with the whole note around the words. Each
-portion is saved when it is done, so "Undo" is there also when the time ends in the middle. An answer that can't be read is asked for in halves. `closeTry` shows what it found so far.
+portion is saved when it is done, so "Undo" is there also when the time ends in the middle. A challenge or something that went wrong is
+closed only when that is sure; the brief doesn't ask about it, because it is a record of that day and no open question. An answer that can't be read is asked for in halves. `closeTry` shows what it found so far.
 
 ### Install steps (about 5 minutes)
 

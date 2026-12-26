@@ -143,6 +143,10 @@ test('a challenge and what went wrong close when he says that it is solved; an i
   const q = env.fsVal('practice_shobha-queue').items[0]; assert.deepEqual([q.status, q.coveredOn], ['covered', '2026-11-29']); assert.deepEqual(closed(env).map(l => l.s).sort(), ['settled', 'settled', 'talked about']);
   tap(env, closed(env).find(l => l.s === 'talked about').id, 'undo'); later(env, 1); const r = env.fsVal('practice_shobha-queue').items[0]; assert.deepEqual([r.status, r.coveredOn], ['open', undefined]);
 });
+test('half sure about something that was hard or went wrong: it stays as it is, and he is not asked about it', () => {
+  const env = world(); env.fsPut('practice_wrong_2026_11', { month: '2026_11', entries: [{ id: 'w_1', at: iso(T0 - 2 * DAY), happenedAt: iso(T0 - 2 * DAY), what: 'I left the garage door open all night', u: 1, source: 'app' }] }); type(env, "the garage door has a new lock (from Nikhil's World, 9:10 AM)");
+  env.answer = by(/garage door open/, /new lock/, { how: 'settled', say: 'the door has a new lock', sure: 0.7 }); go(env); assert.equal(env.checks.length, 1); assert.equal(asks(env, 'Is this settled?').length, 0); assert.equal(env.fsVal('practice_wrong_2026_11').entries[0].settled, undefined);
+});
 test('opened again in the app: it leaves the list at once, and the same proof does not close it again', () => {
   const env = world(); caps(env, cap('d_1', T0 - 3 * DAY, LEAK)); type(env, CALL); env.answer = by(/pipe under/, /plumber/); go(env); assert.equal(closed(env).length, 1);
   const v = env.fsVal('dump_captures_2026_11'), c = v.entries.find(e => e.id === 'd_1'); c.settled[0].off = iso(T0 + 30 * 60000); c.u = T0 + 30 * 60000; env.fsPut('dump_captures_2026_11', v); later(env, 1); assert.equal(closed(env).length, 0);

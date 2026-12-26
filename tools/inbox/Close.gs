@@ -10,7 +10,7 @@
 //   sure: it closes by itself. The proof stays next to it, and "undo" is behind the one quiet line of the brief for what was marked done (never the old worry on the Home screen: seeing it
 //     again can bring it back), and as "Open again" under the entry itself. Undo lasts: the same proof never closes it again. One undo raises the bar for that kind for two weeks, a second
 //     one and it only asks (nwzBar_).
-//   half sure: the brief asks. One question at a time, the next one right after his tap, five a day; all the others wait behind "Catch up" (nwzAsks_), so none is lost and none nags.
+//   half sure: the brief asks (about a worry, a prediction or a point for a session). One question at a time, the next one right after his tap, five a day; all the others wait behind "Catch up" (nwzAsks_), so none is lost and none nags.
 //   Working on a worry is enough to count as addressed (his words). It says nothing about how things turned out: a prediction from the same moment waits for its own proof. Nothing closes
 //   because time went by. A prediction whose day is over gets one question, "How did it go?", and "don't know yet" counts as an answer. When a worry comes back it is a new one.
 //
@@ -182,7 +182,8 @@ function nwzSafe_(t) { t = String(t || '').trim(); return t && nwyOk_(t) && !nwc
 function nwzTake_(s, c, now) {
   var o = c.o, id = nwcHash_(o.i, 10);
   if (c.sure < nwzBar_(s, o.k)) {
-    if (s.ask.some(function (x) { return x.i === o.i; }) || s.no[o.i]) return false;
+    // A challenge or something that went wrong is a record of that day, no open question: it closes when it is sure, and he is not asked about it.
+    if (/^(?:challenge|went_wrong)$/.test(o.k) || s.ask.some(function (x) { return x.i === o.i; }) || s.no[o.i]) return false;
     var say = nwzSafe_(c.say), q = /not his words/.test(c.note.kind) ? '' : nwzSafe_(nwcClip_(c.words, 140)); if (!say && !q) return false;
     s.ask.push({ h: id, i: o.i, k: o.k, t: nwcClip_(o.t, 140), was: o.at, how: c.how, say: say, q: q, by: c.note.at, src: c.note.src, sure: c.sure, at: now.getTime(), ref: o.ref }); return true;
   }
