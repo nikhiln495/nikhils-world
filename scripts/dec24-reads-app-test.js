@@ -58,6 +58,23 @@ test('a mixed answer keeps the supported wins from both attempts, even if one is
   assert.deepEqual(joys(env).map(e => e.what).sort(), [a, b].sort());
 });
 
+test('after a mixed answer and a broken retry, the next run reads just the missed note', () => {
+  for (const empty of [false, true]) {
+    const env = world(), a = 'I fixed the torn coat.', b = 'I sanded the wooden stool.';
+    put(env, 'notes_2026_11_29', { notes: [a, b].map((text, i) => ({ id: 'n' + i, at: T('23:0' + i), text })) });
+    const win = quote => item({ kind: 'win', quote, what: quote });
+    let n = 0;
+    env.say(/torn coat/, () => ++n === 1 ? [win(a), win('I sent the parcel.')] : empty ? [] : undefined);
+    env.say(/wooden stool/, [win(b)]);
+    env.go();
+    assert.deepEqual(joys(env).map(e => e.what), [a]);
+    assert.equal(calls(env).length, 2);
+    env.advance(3600000); env.go(); env.go();
+    assert.equal(calls(env).length, empty ? 2 : 3);
+    if (!empty) { assert.match(content(env, 2), /wooden stool/); assert.doesNotMatch(content(env, 2), /torn coat/); }
+    assert.deepEqual(joys(env).map(e => e.what).sort(), empty ? [a] : [a, b].sort());
+  }
+});
 test('a real empty list is final. A broken list twice leaves the source in one check row and the next run moves on', () => {
   for (const empty of [true, false]) {
     const env = world(), text = 'The porch is quiet this morning.';

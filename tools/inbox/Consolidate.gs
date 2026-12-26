@@ -4533,6 +4533,17 @@ function nwcReadItems_(u, rules) {
       if (!NWC.ids[id]) nwcLogRow_(u, it, { status: 'ignored', went: 'dropped', note: 'quote not found in the source text; nothing filed', id: id });
     });
     if (!kept.length) throw e;
+    // The retry also broke. A supported quote from one entry says nothing
+    // about other entries in the same call. Leave those for the next run,
+    // without rereading or filing the supported ones twice.
+    if (u.appOrigin && u.paras && u.paras.length > 1) {
+      var unread = u.paras.filter(function (p) {
+        return !kept.some(function (it) { return nwaHolds_(p.text, it.quote); });
+      });
+      if (unread.length && unread.length < u.paras.length) {
+        u.unread = unread.map(function (p) { return p.h; });
+      } else if (unread.length) throw e;
+    }
   }
   return kept;
 }
@@ -7037,7 +7048,14 @@ function nwcAppEntries_() {
     calls++;
     var u = nwaUnit_(group);
     if (!nwcHandleUnit_(u)) { stopped = true; break; }
-    group.forEach(function (s) { nwaSaidRow_(s.b); s.segs.forEach(function (g) { if (g.by === 'me' || g.by === 'did') { seen[s.b.doc.id].add(g.h); dirty[s.b.doc.id] = 1; } }); s.read = true; });
+    group.forEach(function (s) {
+      nwaSaidRow_(s.b);
+      s.read = true;
+      s.his.forEach(function (g) {
+        if (u.unread && u.unread.indexOf(g.h) >= 0) { s.read = false; return; }
+        seen[s.b.doc.id].add(g.h); dirty[s.b.doc.id] = 1;
+      });
+    });
     k += group.length;
   }
   // What he took out, once the rest of the entry is read.

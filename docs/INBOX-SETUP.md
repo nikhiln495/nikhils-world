@@ -1029,7 +1029,8 @@ replies are his. A pasted chat headed `<Weekday>, <Mon> <d>, <yyyy>, Claude chat
 The same retry applies when the answer omits its list or quotes words missing from the source.
 Only items supported by the source go on to the filing checks. There is no second call for an empty list
 or when the supported quotes already cover every eligible line. If time or model calls run out before the
-second look, the source waits for another run.
+second look, the source waits for another run. When the first answer covers only part of an app batch and the second
+answer is unreadable, the supported items still file. Only the missed parts wait for the next run.
 
 **One recording, filed once (Dec 22, 2026).** Each memo is transcribed and sorted once, by its file. These copies are left out too:
 - the same file saved by hand and through Recly (same checksum; `VOICE_PRINTS`): the second is marked "already transcribed";
