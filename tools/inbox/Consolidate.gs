@@ -8808,7 +8808,7 @@ function nwcRun_(fromTrigger, maxMs) {
     });
     // Google is sometimes six times as slow as usual, and then the handoff at the end takes minutes: on Dec 26, 2026 Google stopped such a run at 6 minutes, with nothing in its log. How long
     // the start took says how slow it is right now, so the sources stop early enough for the end.
-    var closing = 1000 * (10 + 8 * (times.start || 0)); NWC_DEADLINE = Math.min(NWC_DEADLINE, t0 + Math.max(110000, 330000 - 1.1 * closing));
+    var atEnd = 1000 * (10 + 8 * (times.start || 0)); NWC_DEADLINE = Math.min(NWC_DEADLINE, t0 + Math.max(110000, 330000 - 1.1 * atEnd));
     // Dec 24, 2026: his taps in the app count first; then corrections; then what he unticked. The rules Doc is read before the model is asked.
     var safely = function (name, fn) { var bad = null; try { timed(name, fn); } catch (e) { bad = e; NWC.notes.push(name + ': ' + e.message); } if (typeof nwhStep_ === 'function') nwhStep_(name, bad); };
     safely('answers', nwcAnswers_);
@@ -8847,7 +8847,7 @@ function nwcRun_(fromTrigger, maxMs) {
       try { nwcFlush_(); } catch (e) { NWC.notes.push('log: ' + e.message); }
     };
     var handoff = function () {
-      if (Date.now() - t0 + closing > 352000) { NWC.notes.push('the handoff Doc and the brief wait for the next run: Google is slow right now'); return; }
+      if (Date.now() - t0 + atEnd > 352000) { NWC.notes.push('the handoff Doc and the brief wait for the next run: Google is slow right now'); return; }
       try { timed('handoff Doc', nwcHandoff_); } catch (e) { NWC.notes.push('daily handoff: ' + e.message); }
     };
     steps.forEach(function (s, i) { runStep(s, !!s[2] && i < steps.length - 1, false); });
