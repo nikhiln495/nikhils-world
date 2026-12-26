@@ -14,8 +14,8 @@
 var NWY_STATE = 'now:facts', NWY_MAX = 80, NWY_GAP_MS = 10 * 3600000, NWY_FIRST_MS = 7 * 86400000, NWY_PART = 26000;
 var NWY_TOPICS = ['Where he is', 'Decided', 'People', 'Home and things', 'Money and subscriptions', 'Health', 'Courses', 'Work', 'Apps and AIs', 'Other'];
 var NWY_SCHEMA = { type: 'OBJECT', properties: {
-  changes: { type: 'ARRAY', items: { type: 'OBJECT', properties: { what: { type: 'STRING', enum: ['add', 'change', 'end'] }, id: { type: 'STRING', nullable: true }, topic: { type: 'STRING', enum: NWY_TOPICS, nullable: true }, fact: { type: 'STRING', nullable: true },
-    since: { type: 'STRING', nullable: true }, why: { type: 'STRING', nullable: true }, notes: { type: 'ARRAY', items: { type: 'INTEGER' } } }, required: ['what', 'notes'] } },
+  changes: { type: 'ARRAY', items: { type: 'OBJECT', properties: { what: { type: 'STRING', enum: ['add', 'change', 'end'] }, id: { type: 'STRING', nullable: true }, topic: { type: 'STRING', enum: NWY_TOPICS, nullable: true }, fact: { type: 'STRING' },
+    since: { type: 'STRING', nullable: true }, why: { type: 'STRING', nullable: true }, notes: { type: 'ARRAY', items: { type: 'INTEGER' } } }, required: ['what', 'fact', 'notes'] } },
   ideas: { type: 'ARRAY', items: { type: 'OBJECT', properties: { t: { type: 'STRING' }, note: { type: 'INTEGER' } }, required: ['t', 'note'] } } }, required: ['changes'] };
 var NWY_RULES = [
   'You keep a short list of what is true now about Nikhil, for the assistants that work with him. They see this list, not his notes, and they have worked with old news too often. You get the list as it is, what ended lately, and numbered notes from the time since the list was last brought up to date. Answer with JSON that matches the schema: only what has to change.',
@@ -24,7 +24,7 @@ var NWY_RULES = [
   'No fact: a feeling, a mood, a worry, a hope, an opinion, a joke; something he only thinks about or asks; an open task (they are in his Ledger) or an appointment (they are in his calendar); something small that was over the same day and changes nothing (a meal, a walk, a call); what an assistant or another person suggested and he did not take.',
   'About other people only what is between them and him. Never what somebody told him about their own life or about a third person, and nobody\'s health, money, relationships or quarrels. Never a name of a teacher, a student or a school. What he does not want to go into stays out, and also that there is something.',
   'The newest note wins. "change": a note says otherwise than a fact, or makes it more exact; give its id and the whole new text. "end": a fact is over, or was wrong; give its id and why in at most 8 words. "add": it is new. When nothing changed for a fact, say nothing about it. Never two facts about the same thing, and never one that ended lately unless a newer note brings it back.',
-  'fact: one line of at most 24 plain words that can be understood by itself in a month: "Gave Jo the chess set on Dec 3, so no second one", never "gave it". Names as he says them. since: the day from which it holds (YYYY-MM-DD). notes: the numbers of the notes it comes from. Without one it is not taken.',
+  'fact: one line of at most 24 plain words that can be understood by itself in a month: "Gave Jo the chess set on Dec 3, so no second one", never "gave it". Names as he says them. since: the day from which it holds (YYYY-MM-DD). notes: the numbers of the notes it comes from. Without one it is not taken. With "end" fact is empty.',
   'The time on a note is when he said it. In recordings the speakers are not told apart (S1, S2, S?) unless a name stands before the words, and the words come from a machine: use only what is clearly his.',
   'ideas: something he could make one day (a song, an invention, a dance, an app, a story), only when he says it as an idea of his and not as a task: his own words, at most 25 of them, and the number of the note.'
 ].join('\n');
