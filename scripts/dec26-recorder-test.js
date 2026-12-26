@@ -153,6 +153,19 @@ test('when that is not clear either, nobody is taken for him and the brief asks 
   say(env, 'somebody else'); assert.equal(joys(env).length, 1); assert.match(r.mark(), /^here,done,/); D.next(env); assert.equal(line(env), undefined);
   const two = start(); say(two.env, 'skip it'); assert.equal(joys(two.env).length, 0); assert.match(two.r.mark(), /^here,done,/); D.next(two.env); assert.equal(line(two.env), undefined); assert.equal(two.env.asksMine.length, 1);
 });
+test('the radio answers the voice question for just that recording, while a remark about a radio stays a comment', () => {
+  const env = world(), r = env.rec(T0 - 30 * HOUR, '[00:00:01] S1: Are you there to see the boats in the harbour?\n[00:00:04] S2: I am just here to see the tide come in today.');
+  env.settled(); env.who_ = () => ({ ...WHO, me: '', me_sure: 0.4 }); env.go();
+  const l = env.fsVal('brief_today').asks.find(q=>/^rec:/.test(q.id));
+  const c = { id: 'radio', item: l.id, who: 'me', t: l.t, text: 'That was the radio.', at: new Date(env.ctx.Date.now()).toISOString() };
+  const key = 'brief_talk_' + c.at.slice(0,7).replace('-','_');
+  assert.equal(env.ctx.nwcBriefReply_({...c,text:'I put the radio on later'}), '');
+  assert.equal(env.ctx.nwcBriefReply_({...c,item:'row:radio'}), '');
+  env.fsPut(key, {entries:[c]}); D.next(env); D.next(env);
+  assert.match(r.mark(), /^here,done,/); assert.equal(env.fsVal(key).entries[0].led,'answered');
+  assert.ok(!env.rows().some(x=>/radio/i.test(x.Quote) && x.Kind==='challenge'));
+  assert.ok(!(env.fsVal('brief_today').asks || []).some(q=>q.id===l.id));
+});
 test('a voice named later unlocks an older recording once, even behind the cursor; the same labels take no more model calls', () => {
   const env = world(), words = 'I painted the little door in the hall green all by myself.';
   const text = '[00:00:01] S1: What did you manage to get done yesterday in the hall?\n[00:00:08] S2: ' + words;

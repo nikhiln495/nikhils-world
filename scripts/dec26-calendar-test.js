@@ -137,6 +137,57 @@ test('"tomorrow" and "on Friday" are counted again from the day the words were w
   const day = run('pottery with Sam on Friday', { day: '2026-12-04' });
   assert.deepEqual([day.start, day.end], [{ date: '2026-12-04' }, { date: '2026-12-05' }]); assert.equal(day.transparency, 'transparent');
 });
+const session = (lines, format, remove = false) => {
+  const env = world({ props: { CONSOLIDATE_DRIVE_SINCE: '2026-11-29T18:00:00Z' } });
+  go(env); // an existing installation already knows which received messages it read
+  if (format === 'paste') {
+    env.newDoc('Brain Dump Pastes Nov 2026', [{ text: TODAY, heading: 'HEADING1' }, "paste (from Nikhil's World, 12:05 PM)", ...lines]);
+    type(env, "note: paste: 3 lines, 96 characters, starts 'When can you do the next one?'");
+  } else if (format === 'export') {
+    require('./drive-fake').installDrive(env, {});
+    env.gd.setUp(['ownDoc1']); env.gd.folder('foChats', 'Chats');
+    env.gd.put({ id: 'wa', name: 'WhatsApp Chat - Pat.txt', mime: 'text/plain', parent: 'foChats', text: lines.join('\n') });
+  } else env.setBd([{ h: TODAY }, ...(format === 'paragraphs' ? lines : [lines.join('\n')])]);
+  // Even an optimistic reader cannot build the quote from unrelated turns.
+  env.say(/Tomorrow|2pm/, format === 'paste' ? [event({ quote: 'Tomorrow' }), event({ quote: '2pm' })] : [event({ quote: 'Tomorrow, 2pm' })]);
+  env.look = () => {
+    if (remove) env.bd.children.pop();
+    return [{ n: 1, what: 'plan', title: 'Session with Pat', day: '2026-11-30', time: '14:00', sure: 90 }];
+  };
+  go(env); env.advance(3600000); go(env);
+  return env;
+};
+const chatLines = ['[9:10 AM] Nikhil: When can you do the next one?', '[9:11 AM] Pat: Tomorrow', '[9:12 AM] Pat: 2pm'];
+test('one appointment from two neighboring replies with the preceding question as context, including WhatsApp exports', () => {
+  for (const format of ['inline', 'paragraphs', 'paste', 'export']) {
+    const dated = format === 'export' || format === 'paste';
+    const env = session(dated ? chatLines.map(t => t.replace('[', '[11/29/26, ')) : chatLines, format);
+    assert.equal(list(env).length, 1, format + ' ' + JSON.stringify(env.rows().map(r => r.Went_To)));
+    const [e] = list(env);
+    assert.match(e.summary, /^Session with Pat/); assert.equal(e.start.dateTime, '2026-11-30T23:00:00.000Z');
+    assert.equal(env.looks.length, 1); assert.match(env.looks[0].user, /When can you do the next one\?/);
+    const source = env.gemCalls.map(c => c.body.contents[0].parts[0].text).find(t => /Tomorrow\s+2pm/.test(t));
+    assert.match(source, /When can you do the next one\?/);
+    const row = rowOf(env, /Tomorrow/);
+    assert.equal(row.Status, 'filed'); assert.equal(JSON.parse(row.Plan).u.speaker, 'Pat');
+    assert.match(row.Quote, /^Tomorrow\s+2pm$/);
+    correct(env, /Tomorrow/, 'ignore'); go(env); go(env); assert.equal(list(env).length, 0);
+  }
+});
+test('an appointment quote cannot cross people, an interruption, a long gap or a day, or survive a deleted message', () => {
+  for (const lines of [
+    [...chatLines.slice(0, 2), '[9:12 AM] Jo: 2pm'],
+    [...chatLines.slice(0, 2), '[9:11 AM] Jo: wait', chatLines[2]],
+    [...chatLines.slice(0, 2), '[9:37 AM] Pat: 2pm'],
+    ['[11/28/26, 9:11 AM] Pat: Tomorrow', '[11/29/26, 9:12 AM] Pat: 2pm']
+  ]) {
+    const env = session(lines, 'inline');
+    assert.equal(list(env).length, 0); assert.equal(env.looks.length, 0);
+  }
+  const removed = session(chatLines, 'paragraphs', true);
+  assert.equal(removed.looks.length, 1); assert.equal(list(removed).length, 0);
+  assert.match(rowOf(removed, /Tomorrow/).Went_To, /no longer there/);
+});
 // A second calendar reading can disagree with the original sentence. Use a clock
 // independent of the mail fixtures and the Google date parser's idea of a day.
 function planAt(now, quote, answer, props = {}) {
@@ -446,7 +497,7 @@ test('what he deletes is not written again, and Gemini is shown its name as some
   env.advance(26 * 3600000); env.model.length = 0; type(env, 'pottery with Sam on Friday', [event({ quote: 'pottery with Sam on Friday' })]); go(env);
   assert.match(env.looks[env.looks.length - 1].user, /took entries like these out again, so things like them are "none": \["Visit with Dr\. Rook"\]/);
 });
-const correct = (env, re, value) => { const t = env.gs[env.logId()].tabs.Log, i = t.findIndex((r, n) => n && re.test(String(r[4]))); t[i][8] = value; };
+function correct(env, re, value) { const t = env.gs[env.logId()].tabs.Log, i = t.findIndex((r, n) => n && re.test(String(r[4]))); t[i][8] = value; }
 test('Correct_To "ignore" takes its entry out, "event" puts one in that was left out', () => {
   const env = booked(); correct(env, /Dr\. Rook/, 'ignore'); go(env);
   assert.equal(list(env).length, 0); assert.match(rowOf(env, /Dr\. Rook/).Went_To, /^corrected: ignore \(taken out of the calendar\)/);

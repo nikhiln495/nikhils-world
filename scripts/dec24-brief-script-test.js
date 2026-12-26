@@ -163,6 +163,77 @@ test('his comments are read like his other words: once they are quiet for half a
   assert.equal((L(env)[0].Comments.match(/he has it now/g) || []).length, 1, 'his words are on the task once'); assert.notEqual(L(env)[0].Done, true, 'the tap does the marking, not the reading');
   later(env, 3600000); assert.equal(calls().length, 1, 'read once');
 });
+test('a brief reply completes its exact step once, with evidence, and an undo sticks', () => {
+  const env = world({ rows: [row({ Parent_Task: 'Choose a slot', Step_Action: 'Ask Pat for a time', Deadline: '2026-11-29' }),
+    row({ Parent_Task: 'Send Pat the photos', Step_Action: 'Send Pat the photos', Deadline: '2026-11-29' })] });
+  const c = me(env, 'Choose a slot', 'Thank you, sent it right away!');
+  env.say(/sent it right away/, [item({ kind: 'done', quote: c.text, match_tasks: ['Send Pat the photos'], confidence: 1 })]);
+  say(env, [c]); later(env, 3600000); later(env, 3600000);
+  assert.deepEqual(L(env).map(x => x.Done), [true, false]);
+  assert.equal((L(env)[0].Comments.match(/sent it right away/g) || []).length, 1);
+  const proof = () => env.rows().filter(x => x.Kind === 'done' && x.Quote === c.text);
+  assert.equal(proof().length, 1); assert.equal(proof()[0].Status, 'filed');
+  put(env, 'brief_answers', { entries: [{ id: 'undo', at: new Date(env.ctx.Date.now()).toISOString(), item: proof()[0].Item_Id, answer: 'undo' }] });
+  later(env); const saved = talk(env)[0].u; later(env); assert.equal(talk(env)[0].u,saved);
+  assert.deepEqual(L(env).map(x => x.Done), [false, false]);
+  say(env, [{ ...c, id: 'again' }]); later(env);
+  assert.equal(L(env)[0].Done, false);
+});
+test('a connected app already wrote the comment, and two identical replies can complete two distinct steps', () => {
+  const env = world({rows:['Pat','Sol'].map((p,i)=>row({Parent_Task:'Pick a time',Step_Num:'Step '+(i+1), Step_Action:'Ask '+p+' for a time', Deadline:'2026-11-29'}))});
+  for(const i of [0,1]) {
+    const c = me(env,'Pick a time','Thank you, sent it right away!',{led:'app'});
+    env.ledger()[i+1][HEAD.indexOf('Comments')] = 'Nov 29, 1:40 PM: '+c.text;
+    say(env,[c]); later(env);
+    assert.equal(L(env)[i].Done, true);
+    assert.equal((L(env)[i].Comments.match(/sent it right away/g)||[]).length,1);
+    const u = talk(env)[i].u; later(env); assert.equal(talk(env)[i].u,u);
+  }
+});
+test('reading a message, waiting for an answer and a negative instruction are not acts of sending', () => {
+  for (const step of ["Wait for Pat's reply","Read Pat's email","Do not send Pat the photos","Send a mail and wait for the code"]) {
+    const env = world({rows:[row({Parent_Task:'Sort the trip',Step_Action:step,Deadline:'2026-11-29'})]});
+    say(env,[me(env,'Sort the trip','Thank you, sent it right away!')]); later(env);
+    assert.equal(L(env)[0].Done,false,step);
+  }
+});
+test('the second look on a longer comment sees only the linked step and must agree', () => {
+  for(const choice of ['yes','no','unsure']) {
+    const env = world(), c = me(env, 'After the bike class', 'I sent Pat the list of parts this morning.');
+    const before = env.gemReply, checks = [];
+    env.gemReply = x => {
+      if(!/^A step on a man/.test(x.body.systemInstruction?.parts[0]?.text)) return before(x);
+      checks.push(x.body.contents[0].parts[0].text);
+      return {code:200, body:{candidates:[{content:{parts:[{text:JSON.stringify({finished:choice})}]}}]}};
+    };
+    env.say(/sent Pat the list/, [item({kind:'done',quote:c.text,match_tasks:['Fix the lamp'],said:'plain',what:'Buy a bulb',done_by:'me',confidence:0.99})]);
+    say(env,[c]); later(env,3600000);
+    assert.equal(checks.length,1,JSON.stringify([env.ctx.NWC.notes,env.rows().slice(-2)]));
+    assert.match(checks[0],/Send Pat the list/); assert.doesNotMatch(checks[0],/lamp/);
+    assert.deepEqual(L(env).map(x=>x.Done),[choice==='yes',false,false,false], JSON.stringify(env.rows().map(r=>[r.Kind,r.Went_To,r.Status,r.Note])));
+  }
+});
+test('a plan, wrong row, stale tag or wrong action cannot serve as a short reply', () => {
+  const env = world(), bike = lineOf(env, 'After the bike class');
+  say(env, [me(env, bike, 'I will send it right away'), me(env, bike, 'Sent it?', { row: bike.row }),
+    me(env, bike, 'sent it', { row: bike.row + 1 }), me(env, bike, 'sent it', { item: 'row:older' }), me(env, 'Fix the lamp', 'sent it')]);
+  later(env, 3600000); assert.ok(!L(env).some(r => r.Done === true));
+});
+test('a closed decision and a question already answered there add nothing, an independent new request remains', () => {
+  const env = world(), l = lineOf(env, 'Fix the lamp'), d = me(env, l, 'Decided, one class at a time');
+  const q = me(env, l, 'Claude, what bulb should I buy?'), ask = me(env, 'After the bike class', 'I need to book the repair class tomorrow.');
+  const a = claude(q, 'Choose the small one.', []);
+  const make = (e,t) => taskItem({ title:t, quote:e.text, steps:[{action:t}] });
+  env.say(/repair class|what bulb|Decided/, [make(q,'Choose bulb'), make(d,'Decide classes'), make(ask,'Book repair class')]);
+  env.ledger()[l.row-1][0] = true;
+  say(env,[q,a,d,ask]); later(env,3600000);
+  assert.deepEqual(L(env).slice(4).map(x=>x.Parent_Task), ['Book repair class']);
+  const called = JSON.stringify(env.gemCalls.map(c=>c.body.contents));
+  assert.doesNotMatch(called,/Claude, what bulb should I buy|Decided, one class/);
+  const unlinked = claude(ask, 'Sure.', []);
+  assert.equal(env.ctx.nwcAnsweredHere_(q, [q,unlinked], 0), false);
+  assert.equal(env.ctx.nwcAnsweredHere_(q, [q,{...a,deleted:true}], 0), false);
+});
 // ── From a review of the whole code (Codex, Dec 26, 2026): each of these had gone wrong with made-up entries ──
 test("review 32.1: a comment made on December 31 that arrives on January 8 is read", () => {
   const e=world()

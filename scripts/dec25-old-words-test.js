@@ -163,6 +163,47 @@ test('mail he sent: a formal line is no fear, a real one is; the codes in mail t
   assert.equal(log(env, /won’t float & the paddles/).Status, 'filed', log(env, /won’t float/).Went_To);
   assert.equal(inCtx(env, "nwdEntities_('a &lt;b&gt; &#x27;c&#39; &nope; &quot;d&quot; 5 &euro;')"), 'a <b> \'c\' &nope; "d" 5 €');
 });
+test('Job 12: a numbered request spans chat paragraphs. A later personal list still counts', () => {
+  const env = world();
+  const bad = "The test filed Pat's words as my win";
+  const instructions = Array.from({ length: 12 }, (_, i) => (i + 1) + '. Test the broken gate ' + i);
+  env.setBd([{ h: TODAY }, 'Chat with Claude, garden', 'Nikhil: Test both sides.', '', ...instructions,
+    bad, 'I need to design a test on ten recordings', 'Claude: I checked the gate.',
+    'Nikhil: My plans are 1. I need to buy my lamp oil 2. I need to wash my coat', 'Claude: OK']);
+  tell(env, [...instructions.map(quote => item({ kind: 'rule', quote, what: quote, confidence: 0.82 })),
+    item({ kind: 'win', quote: bad, what: bad }), taskItem({ quote: 'I need to design a test on ten recordings', title: 'Design a test' }),
+    taskItem({ quote: 'I need to buy my lamp oil', title: 'Buy lamp oil', steps: [{ action: 'Buy lamp oil' }] })]);
+  env.go(); env.go();
+  assert(names(env).includes('Buy lamp oil')); assert(!names(env).includes('Design a test'));
+  assert(!log(env, /broken gate|Pat's words|ten recordings/i));
+  assert(!env.gemCalls.some(c => /broken gate|Pat's words|ten recordings/i.test(JSON.stringify(c.body.contents))));
+});
+test('Job 12: the full paste gives only one lasting instruction in his own words, even across pieces', () => {
+  const env = world();
+  const pointer = "paste: 30 lines, 12,000 characters, starts 'Test both sides' " + st('1:18 PM');
+  const first = 'From now on, give me the short answer first.', second = 'Always ask me before sharing a document.';
+  env.setBd([{ h: TODAY }, pointer]);
+  env.newDoc('Brain Dump Pastes Nov 2026', [{ text: TODAY, heading: 'HEADING1' }, 'paste ' + st('1:18 PM'),
+    'Test both sides', '1. Fix the scanner.', '2. Never use this file again.', 'Example only. '.repeat(1700), first, second, '3. I need to design a test on ten recordings']);
+  tell(env, [item({ kind: 'rule', confidence: 0.82, quote: first, what: 'invented rule' }),
+    item({ kind: 'rule', confidence: 0.82, quote: second, what: 'different invented rule' }),
+    item({ kind: 'rule', confidence: 0.82, quote: 'Never use this file again.', what: 'another invented rule' }),
+    taskItem({ quote: 'I need to design a test on ten recordings', title: 'Design a test' }), item({ kind: 'win', quote: first, what: first })]);
+  env.go(); env.go();
+  const got = env.rows().filter(r => r.Kind === 'rule');
+  assert.equal(got.length, 1, JSON.stringify(env.rows().map(r => [r.Kind, r.Quote, r.Went_To])));
+  assert.equal(got[0].Quote, first + ' ' + second);
+  assert.match(got[0].Went_To, /New rule\?/); assert.doesNotMatch(got[0].Went_To, /invented/);
+  assert(!names(env).includes('Design a test')); assert(!env.rows().some(r => r.Kind === 'win'));
+});
+test('Job 12: an app chat keeps the next message, not examples or temporary instructions', () => {
+  const env = world(), c = env.ctx;
+  const b = c.nwaReady_({ chat: true, parts: [
+    { by: 'me', text: 'Please review this list.\n1. Test the fixture.\n2. Check the scanner.\nI never finish anything.' },
+    { by: 'ai', text: 'I checked.' }, { by: 'me', text: 'I finished my long walk today.' }] });
+  assert.equal(c.nwaHisText_(b), 'I finished my long walk today.');
+  for (const s of ['I paid for ChatGPT', '1. Buy soap 2. Pick up milk', 'I tested both sides of the door today.']) assert(!c.nwcAiJob_(s, true), s);
+});
 test('in a chat with an assistant: more ways to ask it something, a question about a line he quoted, and what he only asks about', () => {
   const env = world(), there = env.ctx.nwcAskedThere_, only = env.ctx.nwcOnlyAsks_, about = env.ctx.nwcAskedAbout_;
   for (const q of ['just gimme the whole list in one go', 'need you to look into the garden project and its notes', 'do you want to go on with it or is it best that the other chat does? decide what\'s best, overall', 'can you search the other chats and log what is missing? pretty important']) assert.equal(there(q), true, q);

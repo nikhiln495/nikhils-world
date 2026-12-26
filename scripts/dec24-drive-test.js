@@ -44,6 +44,79 @@ module.exports = { world, calls, content, files, file, next, tasks, F, SINCE, in
 if (require.main !== module) return;
 
 console.log('\n[Reading Drive]');
+test('Job 12: an AI folder and its subfolders hold no personal items, and a pending answer survives a restart', () => {
+  const env = world({ props: { AI_FOLDER_IDS: 'foo, foAi ' } }), G = env.gd;
+  G.folder('foAi', 'Drafts'); G.folder('sub', 'Later', 'foAi'); G.folder('other', 'Drafts');
+  const lines = ['I have to design a test on ten recordings.', 'I paid my rent.', 'For Claude', 'The garden check passed.', 'private: not a model input'];
+  G.put({ id: 'aiDoc', parent: 'sub', name: 'Garden', mime: F.DOC, tabs: [{ lines }],
+    comments: [{ id: 'c1', at: '2026-11-29T21:10:00Z', text: 'I need to bake my bread' }] });
+  G.put({ id: 'aiTxt', parent: 'foAi', name: 'list.txt', mime: 'text/plain', text: NOTE });
+  G.put({ id: 'aiPdf', parent: 'foo', name: 'book.pdf', mime: 'application/pdf', text: NOTE });
+  G.put({ id: 'myTxt', parent: 'other', name: 'note.txt', mime: 'text/plain', text: NOTE });
+  env.ctx.nwdAiAnswer_ = undefined; // an upgrade before installing the answer reader
+  env.say(/porch light/, [taskItem({ title: 'Call the electrician', quote: 'I have to call the electrician about the porch light' })]);
+  next(env);
+  assert.equal(calls(env).length, 1); assert.ok(tasks(env).includes('Call the electrician'));
+  assert(!G.calls.some(c => /(?:files|documents)\/(?:aiDoc|aiTxt|aiPdf)\b/.test(c)));
+  for (const id of ['aiDoc', 'aiTxt', 'aiPdf']) assert.match(file(env, id).what, /AI folder/);
+  const waiting = () => JSON.parse(env.tab('State').find(r => r.Key === 'drive:ai').Hashes);
+  assert.deepEqual(waiting(), ['aiDoc']); assert(!env.tab('State').some(r => r.Key === 'drive:f:aiDoc'));
+  let count = 0;
+  env.ctx.nwdAiAnswer_ = (f, safe) => {
+    assert.equal(f.id, 'aiDoc'); assert.deepEqual(Array.from(safe), lines.slice(0, -1));
+    return ++count > 1;
+  };
+  next(env); assert.deepEqual(waiting(), ['aiDoc']);
+  next(env); assert.deepEqual(waiting(), []);
+  next(env); assert.equal(count, 2);
+  assert.equal(calls(env).length, 1);
+});
+test('Job 12: an AI job in the heading or title stays out, but his own notes can mention a tool', () => {
+  const env = world(), G = env.gd;
+  const bad = ['I need to test our new bridge.', 'I am worried about tomorrow.', 'My meeting is at 2 PM tomorrow.'];
+  const put = (id, name, lines) => G.put({ id, name, mime: F.DOC, tabs: [{ lines }] });
+  put('a1', 'Draft', ['# Job 12, for Codex, highest level.', ...bad]);
+  put('a2', 'Notes', ['Garden', '', '**For ChatGPT**', ...bad]);
+  put('a3', 'For Tomo', bad); put('a4', 'Claude', bad);
+  put('a5', 'Planning', ['Written by Gemini', ...bad]);
+  put('mine', 'My notes', ['I paid for ChatGPT', 'I asked Codex about my list', ...NOTE.split('\n')]);
+  env.say(/porch light/, [taskItem({ title: 'Call the electrician', quote: 'I have to call the electrician about the porch light' })]);
+  next(env);
+  assert.equal(calls(env).length, 1); assert.equal(env.whoCalls.length, 0);
+  assert.ok(tasks(env).includes('Call the electrician'));
+  for (const id of ['a1', 'a2', 'a3', 'a4', 'a5']) assert.match(file(env, id).what, /document for or by an AI/);
+  G.put({ id: 'a1', modified: '2026-11-29T23:50:00Z', tabs: [{ lines: NOTE.split('\n') }] });
+  next(env); assert.equal(calls(env).length, 2, 'a real change can make a Doc usable again');
+});
+test('Job 12: a pending plan rechecks whether its source has become an AI job before filing or using Calendar', () => {
+  const env = world({ props: { AI_FOLDER_IDS: 'ais' } }), G = env.gd, c = env.ctx;
+  G.folder('ais', 'Tools'); G.folder('sub', 'Answers', 'ais');
+  G.put({ id: 'oldPlan', name: 'My garden', mime: F.DOC, tabs: [{ lines: NOTE.split('\n') }] });
+  const u = { srcId: 'drive:oldPlan', srcKey: 'drive', label: 'Drive' };
+  const current = (expected) => {
+    inCtx(env, 'NWC = nwcFresh_(); nwdStart_()');
+    assert.equal(c.nwcSupplementCurrent_(u, {}), expected);
+    assert.equal(c.nwgCurrent_({ u }, {}, false, true), expected);
+  };
+  current(true);
+  G.rename('oldPlan', { parents: ['sub'] }); current(false);
+  G.rename('oldPlan', { parents: ['ROOT'] }); current(true);
+  G.put({ id: 'oldPlan', tabs: [{ lines: ['For ChatGPT', NOTE] }] }); current(false);
+  c.nwdGet_ = () => { throw c.nwdFail_(503, 'busy'); };
+  assert(c.nwgSkipNote_({ u, row: { row: 3 } }, {}, false, true).wait);
+  assert(!c.nwdAiSource_({ srcId: 'drive:talk', talk: true }, {}));
+});
+test('Job 12: in a saved assistant chat only the instructions disappear, not a later note from him', () => {
+  const env = world(), G = env.gd;
+  G.put({ id: 'chatAI', name: 'saved conversation.txt', mime: 'text/plain', text: [
+    'Assistant: Which changes?', 'Nikhil: Test both sides.', '1. Fix the scanner.', '2. Read the list.',
+    'The test recorded another person as my win.', 'Assistant: All set.',
+    'Nikhil: I need to buy my new bicycle tomorrow.', 'Assistant: Good idea.'].join('\n') });
+  env.say(/new bicycle/, [taskItem({ quote: 'I need to buy my new bicycle tomorrow', title: 'Buy a bicycle' })]);
+  next(env);
+  assert.ok(tasks(env).includes('Buy a bicycle'));
+  assert(!calls(env).some(t => /another person as my win|Test both sides|Fix the scanner/i.test(t)));
+});
 test('without its set-up nothing is read; then the first run lists what changed since the start, and later runs only read what Drive says is new', () => {
   const bare = world({ bare: true }); bare.gd.put({ id: 'n0', name: 'list.txt', mime: 'text/plain', text: NOTE }); bare.go();
   assert.equal(bare.gd.calls.length, 0);

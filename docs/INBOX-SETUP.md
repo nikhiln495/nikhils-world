@@ -1913,3 +1913,15 @@ A hint stays in the private log with its source, words and day. If a second sour
 
 Replace `Drive.gs`, `Consolidate.gs`, `Now.gs` and `Close.gs` together and save once. No new Script Properties or triggers. `closeTry()` previews the check.
 Use “Undo” in the brief or “Open again” on the entry. The same proof cannot undo that choice. To roll back the code, let any pending write finish, then restore all four files together.
+
+## Job 12 A. Reading a reply in context
+
+- The check that separates older stories from today’s events also dates finished tasks and outcomes. The story goes to the history page. A recent result can still update the Ledger or a prediction.
+- A speaker’s adjacent messages a few minutes apart can supply one quote. A preceding question helps interpret the reply. The speaker, date and order must still agree when the source is checked again.
+- A comment in the brief can finish just the linked step. A short “sent it” needs a step about contacting someone. A longer reply gets a second check against that step. Undo on the mark reopens it. A decision on a finished step stays a comment. A question already answered in the thread adds no task. An answer identifying the radio belongs to the specific recording.
+- A list of instructions for the current job gives no personal entries. An explicit standing instruction can supply one short rule in his words.
+- In Script Properties, set `AI_FOLDER_IDS` to the folder ids separated by commas. This also covers their subfolders. Choose folders outside the system folders and the exclusions in `drive:own`. Their contents are excluded from personal filing. The script keeps pending Doc ids for the answer reader. A job addressed to an AI in the opening lines of a separate Doc is left out too. Mentioning an assistant in personal notes is fine.
+- Photo services’ “memories” digests count as newsletters. His own sent answer can finish the task to reply, with the sent mail as evidence. Drafts, promises to answer and messages to a different person leave it open.
+- Before a treatment draft is written, a second check covers the draft, unused notes, earlier history and the comparison kept for next time. It removes comments about the people treating him, their clinic or the effort of reaching them. It keeps his symptoms, agreements, questions, contact dates and treatment results. If the check fails the draft waits. Only a count goes in the private log. The last `may` entry about these comments in `provider:set` is no longer needed.
+
+Replace `Talks.gs`, `Calendar.gs`, `Drive.gs`, `Provider.gs` and `Consolidate.gs` together. No trigger change. Set the folder ids before resuming the affected sources. Review the existing draft separately if it predates the new check. The script respects hand edits. Use Undo on a mark or set `Correct_To` to `ignore` for an unwanted filing. To roll the code back, pause the affected sources again and restore the previous scripts together.

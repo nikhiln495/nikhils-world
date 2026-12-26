@@ -218,6 +218,44 @@ test('what is the same for every text of a run stands first in each call, word f
   for (const t of all) assert.match(t.slice(start(t).length), /^Source: [^\n]+\nNow: [^\n]+\nOpen steps[^\n]+\nOpen task lines[^\n]+\nWaiting predictions[\s\S]*<<<CONTENT/);
 });
 
+test('a finished job and an outcome from school are history, while yesterday and today still count', () => {
+  const school = 'Back then I built the school stage', earlier = 'The hall flooded in my first year of school';
+  const recent = 'Yesterday I painted the garden gate', now = 'This morning the bus arrived on time';
+  const env = world({ who: () => ({ ...WHO, me_proof: recent }) }), before = env.gemReply, requests = [];
+  require('./bd-send-test').withDocsApi(env);
+  env.fsPut('practice_log_2026_11_26', { date:'2026-11-26',entries:[{
+    id:'p_bus', at:'2026-11-26T18:00:00Z', practiceId:'prediction-log', source:'manual', prediction:'The bus will arrive late', before:6
+  }] });
+  env.gemReply = c => {
+    const sys = c.body.systemInstruction?.parts[0].text || '';
+    if (!/^(?:A program took sentences|Sort these history)/.test(sys)) return before(c);
+    const text = c.body.contents[0].parts[0].text, sort = /^Sort/.test(sys);
+    if (!sort) requests.push(text);
+    const items = sort ? JSON.parse(text).fresh.map(x=>({n:x.n,part:1,same:0})) :
+      text.split('\n').filter(l=>/^\d+ \| /.test(l)).map(l => ({n:Number(l.split(' | ')[0]), is:/school/.test(l.split(' | ')[2])?'past':'now'}));
+    return {code:200,body:{candidates:[{content:{parts:[{text:JSON.stringify({items})}]}}],usageMetadata:{}}};
+  };
+  env.record(['[00:00:01] S2: How have things been going?', ...[school,earlier,recent,now].map((q,i)=>'[00:00:' + (12+6*i) + '] S1: '+q+'.'), '[00:00:45] S2: Okay, thank you.'].join('\n'));
+  const done = (quote, what) => item({kind:'done',confidence:0.98, said:'plain', done_by:'me', match_tasks:[], quote,what});
+  const outcome = (quote) => item({kind:'outcome',confidence:0.98,quote,prediction_ids:['p_bus'],outcome:quote,result:"didn't",after:2});
+  tell(env,done(school,'Build the school stage'),outcome(earlier),done(recent,'Paint the garden gate'),outcome(now));
+  env.go();
+  assert.equal(requests.length,1);
+  for(const q of [school,earlier,recent,now]) assert.ok(requests[0].split('\n').some(l=>l.split(' | ')[2]===q),requests[0]);
+  const rows = said(env), which = q => rows.find(r=>r.Quote===q);
+  for (const q of [school,earlier]) assert.match(which(q).Went_To,/kept for the history page/);
+  const page = env.docs[env.props.HISTORY_DOC_ID].children.map(p=>p.text).join('\n');
+  assert.match(page,/school stage/); assert.match(page,/hall flooded/);
+  assert.doesNotMatch(JSON.stringify(env.ledgerObjs()),/school stage/);
+  assert.equal(which(recent).Status,'filed',JSON.stringify(which(recent)));
+  assert.ok(env.ledgerObjs().some(r=>r.Done === true && /garden gate/i.test(r.Parent_Task) && /^2026-11-28/.test(r.Completed_At)));
+  assert.equal(which(now).Status,'filed',JSON.stringify(which(now)));
+  assert.match(JSON.stringify(env.fsVal('practice_log_2026_11_26')),/arrived on time/);
+  assert.doesNotMatch(JSON.stringify(env.fs),/hall flooded/);
+  assert.match(env.ctx.nwkKeep_({kind:'done',quote:school}),/kept for the history page/);
+  assert.equal(env.ctx.nwkKeep_({kind:'done',quote:'Today I finished the book I started years ago'}),'');
+});
+
 test('a first talk with somebody new: how he has been lately is filed on that day; his past and what he is like in general wait for the history page; a question at the table is no task', () => {
   const env = world({ who: () => ({ ...WHO, me_proof: 'lately I wake up at four every night', people: [{ label: 'S2', name: '', sure: 0.2, proof: 'x' }], how: 'call' }) }), asks = [], before = env.gemReply;
   require('./bd-send-test').withDocsApi(env);
