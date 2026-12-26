@@ -555,6 +555,10 @@ test('a long rule is asked for in short words, and "make that a rule" is asked, 
   go(env);
   assert.equal(env.rulesDoc.children.map(c => c.text).join('\n'), before);
   assert.deepEqual(appOf(env, 'brief_today').lines.filter(l => /New rule/.test(l.t)).map(l => l.t), ['New rule for your AIs? "Sort shopping lists by the way round the shop"', 'New rule for your AIs? "Send the seed list on Fridays"']);
+  // Dec 26, 2026: the whole words behind it, one tap away; and a question goes when its line in the log was corrected.
+  const asked = () => appOf(env, 'brief_today').lines.filter(l => /New rule/.test(l.t)), first = asked()[0]; assert.equal(first.more, 'Your words: “' + long + '”'); assert.ok(!('more' in asked()[1]), JSON.stringify(asked()[1]));
+  const tab = env.gs[env.logId()].tabs.Log, h = tab[0], at = tab.findIndex(r => r[h.indexOf('Item_Id')] === first.id); tab[at][h.indexOf('Status')] = 'corrected'; env.advance(3600000); go(env);
+  assert.deepEqual(asked().map(l => l.t), ['New rule for your AIs? "Send the seed list on Fridays"']);
 });
 test('less sure, it asks; a mail or a sentence about himself never makes a rule', () => {
   const env = withDoc(); day(env); go(env);

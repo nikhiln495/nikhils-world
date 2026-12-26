@@ -18,7 +18,7 @@ const code = (file) => fs.readFileSync(path.join(__dirname, '..', file), 'utf8')
 
 const LINES = [
   { k: 'Do', id: 'row:aa1', row: 5, when: '3:00 PM', t: 'Return the drill', first: 'Put the drill by the door', mins: '5 mins' },
-  { k: 'Answer', id: 'it_rule', t: 'New rule for your AIs? "Keep the lists short"', tip: 'yes', taps: ['yes', 'no'] },
+  { k: 'Answer', id: 'it_rule', t: 'New rule for your AIs? "Keep the lists short"', tip: 'yes', taps: ['yes', 'no'], more: 'Your words: “from now on keep the lists short, nobody reads a long one”' },
   { k: 'Ready to send', id: 'drafts:x1', t: '1 draft in Gmail: "The ladder"', url: 'https://mail.google.com/mail/u/0/#drafts' },
   { k: 'Read', id: 'row:bb2', row: 9, when: 'today', t: 'The club letter: Read the club letter', see: 1 },
   { k: 'Do', id: 'row:cc3', row: 12, when: 'was for Mon, Dec 21', t: 'Fix the bike', first: 'Pump the tyres', old: 3 },
@@ -49,6 +49,8 @@ const parts = {
     const all = await page.locator('[data-nw-brief-line]').allInnerTexts();
     ok(all.length === 6 && /^Do · 3:00 PM · 5 mins\nReturn the drill\nFirst: Put the drill by the door/.test(all[0]), 'a line has the kind, the clock time, the minutes and the first step → ' + JSON.stringify(all[0]));
     ok(/My guess: yes/.test(all[1]) && await btn(line(page, 'New rule for your AIs'), 'Yes').count() === 1, 'a question has the suggested answer and its two taps');
+    { const q = line(page, 'New rule for your AIs'); ok(!/nobody reads a long one/.test(await q.innerText()), 'the whole words are not on the first screen'); await btn(q, 'The whole line').click(); await wait(page, 300);
+      ok(/nobody reads a long one/.test(await q.innerText()) && await btn(q, 'The whole line').count() === 0, '"The whole line" shows them'); }
     ok(await line(page, 'draft in Gmail').getByRole('link', { name: 'Open drafts' }).getAttribute('href') === LINES[2].url, 'drafts have a link');
     ok(/The link or number is in the Ledger, row 9/.test(all[3]), 'what was left out points to its Ledger row');
     ok(/Here for 3 days\. Do only the first step, pick a new time, or drop it\./.test(all[4]) && await btn(line(page, 'Fix the bike'), 'Drop it').count() === 1 && await btn(line(page, 'Return the drill'), 'Drop it').count() === 0, 'after 3 days it offers something else, and Drop it');

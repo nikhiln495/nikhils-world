@@ -7364,14 +7364,14 @@ function nwcAsks_() { if (!NWC.asks) NWC.asks = nwiBigJson_('NWC_ASKS', []); ret
 function nwcAsksSave_(list) { NWC.asks = list; nwiSetBigJson_('NWC_ASKS', list.slice(-40)); }
 function nwcAskAdd_(id, it, res) {
   if (!nwcIsLive_()) return;
-  var keys = (res.where && res.where.ledger && res.where.ledger.keys) || [], a = { i: id, kind: res.askKind || 'done', t: nwcClip_(String(res.ask).replace(/^"|"$/g, ''), 120), q: nwcClip_(it.quote, 140), at: new Date().toISOString(), m: Date.now(), k: keys.slice(0, 40).map(nwcKeyTag_) };
+  var keys = (res.where && res.where.ledger && res.where.ledger.keys) || [], a = { i: id, kind: res.askKind || 'done', t: nwcClip_(String(res.ask).replace(/^"|"$/g, ''), res.askKind === 'rule' ? 240 : 120), q: nwcClip_(it.quote, res.askKind === 'rule' ? 600 : 140), at: new Date().toISOString(), m: Date.now(), k: keys.slice(0, 40).map(nwcKeyTag_) };
   if (it.is_work || nwcWorkText_(a.t + '\n' + a.q) || keys.some(function (k) { return nwcWorkText_(k.task); })) a.w = 1;
   nwcAsksSave_(nwcAsks_().filter(function (x) { return x.i !== id && !(a.k.length && x.k.join() === a.k.join()); }).concat([a]));
 }
 function nwcAsksTidy_(L) {
   var done = {}, open = {};
   L.rows.forEach(function (r) { (nwcIsDone_(r) ? done : open)[nwcKeyTag_(nwcRowKey_(L, r))] = 1; });
-  var list = nwcAsks_(), keep = list.filter(function (a) { return Date.now() - a.m < NWC_ASK_DAYS * 86400000 && !(a.k.length && !a.k.some(function (k) { return open[k]; })) && !(NWC.logRows.some(function (r) { return r.Item_Id === a.i && r.Correct_To; })); });
+  var list = nwcAsks_(), keep = list.filter(function (a) { return Date.now() - a.m < NWC_ASK_DAYS * 86400000 && !(a.k.length && !a.k.some(function (k) { return open[k]; })) && !(NWC.logRows.some(function (r) { return r.Item_Id === a.i && (r.Correct_To || /^(?:corrected|ignored)$/i.test(String(r.Status || ''))); })); });
   if (keep.length !== list.length) nwcAsksSave_(keep);
   return keep;
 }
@@ -7620,7 +7620,8 @@ function nwcBrief_(L, now) {
   if (drafts.length) put(3, '0', { k: 'Ready to send', id: 'drafts:' + nwcHash_(drafts.join('|'), 8), t: (drafts.length === 1 ? '1 draft in Gmail: ' : drafts.length + ' drafts in Gmail: ') + drafts.slice(0, 3).join('; ') + (drafts.length > 3 ? '; …' : ''), url: 'https://mail.google.com/mail/u/0/#drafts' });
   // What waits for his yes.
   var asks = nwcAsksTidy_(L), rules = asks.filter(function (a) { return a.kind === 'rule'; }), maybe = asks.filter(function (a) { return a.kind !== 'rule'; });
-  rules.slice(-2).forEach(function (a, i) { put(1, String(i), { k: 'Answer', id: a.i, t: 'New rule for your AIs? "' + nwcClip_(nwcHandoffClean_(a.t), 110) + '"', tip: 'yes', taps: ['yes', 'no'] }); });
+  rules.slice(-2).forEach(function (a, i) { var t = nwcHandoffClean_(a.t), q = nwcHandoffClean_(a.q);
+    put(1, String(i), Object.assign({ k: 'Answer', id: a.i, t: 'New rule for your AIs? "' + nwcClip_(t, 110) + '"', tip: 'yes', taps: ['yes', 'no'] }, t.length > 110 || nwcNorm_(q).length > nwcNorm_(t).length + 20 ? { more: 'Your words: “' + q + '”' } : {})); });
   nwcBriefRules_(now).slice(-2).forEach(function (x) { put(8, '0', { k: 'New rule', id: x.i, t: 'added to your rules: "' + nwcClip_(nwcHandoffClean_(x.line), 120) + '"', taps: ['undo'] }); });
   var moves = typeof nwdBriefLine_ === 'function' ? nwdBriefLine_() : null; if (moves) put(8, '1', moves);
   if (typeof nwpBrief_ === 'function') nwpBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Provider.gs (Dec 25, 2026)

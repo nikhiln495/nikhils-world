@@ -1773,9 +1773,11 @@ week-old request as a new task.
 | in a chat with an assistant: a struggle or a mistake with no word that says it was hard (`NWC_HARD_WORD`) | stays in the log; `Correct_To` files it. A line he typed himself is filed as before |
 | in a chat with an assistant: a worry with no word of fear or doubt (`NWC_CHAT_WORRY`) | the same: it stays in the log |
 | "you better never …", "you should …" as a prediction | no prediction: it says what one should do, not what he expects |
+| "New rule for your AIs?" with a long text | the brief keeps the short form; "The whole line" shows all his words (`more` on the line), and Claude gets them too when he comments on it. A question goes away when its row in the log says corrected or ignored |
+| a line the script itself puts into the Brain Dump (`nwiBdsLine_`) | the stamp goes before the done mark, whatever the mark looks like, so "paint the shed (done)" is read as done |
 | in a chat with an assistant: a request older than two days (`NWC_OLD_CHAT_DAYS`) | no new task: it was dealt with there. What he typed himself still becomes one for a week, a request in a mail for three weeks |
 
 ### Install steps (about 3 minutes)
 
-1. Replace Consolidate.gs. Save.
+1. Replace Consolidate.gs and BdSend.gs. Save.
 2. Nothing to run by hand: the next hourly run uses it.
