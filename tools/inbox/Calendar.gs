@@ -205,26 +205,30 @@ function nwgBetter_(text, rules, schema, quick, late) {
 // Time for one more answer: a call that starts at the end of a run goes past it, and Google stops a run at 6 minutes.
 function nwgRoom_(ms) { return !nwcOut_() && (!NWC_DEADLINE || NWC_DEADLINE - Date.now() >= ms); }
 // The plan is a snapshot. A note may have been removed during a dry run, while Calendar was off,
-// or while the model was thinking. Refresh an app document once per batch, even if this run read it before.
-function nwgCurrent_(c, read, asked) {
+// or while the model was thinking. Refresh each source once per batch after the answer, even for
+// paragraphs logged this run. The earlier check keeps stale plans out of the prompt.
+function nwgCurrent_(c, read, asked, after) {
   var u = c.u, origin = u.appOrigin || {};
   if (u.srcKey === 'app') {
     if (!read[origin.key]) { nwcFsDrop_(origin.key); read[origin.key] = true; }
     return nwcAppReplayCurrent_(nwcUnitFromPlan_(u), asked ? '' : c.it.kind);
   }
-  if (u.srcKey !== 'braindump' || u.otherChat) return true;
-  // Deleting a capture leaves its paragraph in the Doc.
-  if (origin.captureId && typeof nweCapture_ === 'function') {
-    var hit = nweCapture_(origin.captureId);
-    if (hit) {
-      if (!read[hit.key]) { nwcFsDrop_(hit.key); read[hit.key] = true; }
-      if (!nwaLive_((nwcFsGet_(hit.key) || {}).entries).some(function (x) { return x.id === origin.captureId; })) return false;
-    }
+  if (u.srcKey !== 'braindump') return true;
+  var checkDoc = after || !c.row || (NWC.ids[c.row.Item_Id] || {}).row; // check new paragraphs only after planning
+  if (after && !read.docs) { read.docs = Object.create(null); NWC.pasteCache = null; }
+  var source = nwcUnitFromPlan_(u);
+  if (u.otherChat && checkDoc && !nwcOtherChatCurrent_(source, c.it)) return false;
+  // Deleting a capture can leave its paragraph in the Doc. The editor's index covers only
+  // two months, so for older plans look in the original month too. Require a live match.
+  var id = origin.captureId || (u.otherChat || {}).captureId || (source.otherChat || {}).captureId;
+  if (id) {
+    var hit = typeof nweCapture_ === 'function' && nweCapture_(id);
+    var key = hit ? hit.key : 'dump:captures:' + nwiFmt_(c.when, 'yyyy_MM');
+    if (!read[key]) { nwcFsDrop_(key); read[key] = true; }
+    var matches = nwaArr_((nwcFsGet_(key) || {}).entries).filter(function (x) { return x && x.id === id; });
+    if (matches.length !== 1 || matches[0].deleted || matches[0].status === 'removed') return false;
   }
-  // A row already in the log at the start of the run may rest on a paragraph he has since removed.
-  // Reuse the replay check, which reads each Doc once. A new row came from this run's scan.
-  if (asked || (c.row && !(NWC.ids[c.row.Item_Id] || {}).row)) return true;
-  return nwcOldEvidence_(nwcUnitFromPlan_(u), c.it);
+  return !checkDoc || !!u.otherChat || nwcOldEvidence_(source, c.it, read.docs);
 }
 var NWG_GONE = 'not for the calendar: the note changed or is no longer there';
 // o.asked: he set Correct_To, so it goes in; o.preview: nothing is written. → [{ c, status, went, cal }], one for each candidate.
@@ -242,7 +246,7 @@ function nwgDo_(list, o) {
   var ans = nwgBetter_(nwgPrompt_(list, cal, now), NWG_RULES, NWG_SCHEMA, o.quick), by = {}, out = []; ((ans && ans.items) || []).forEach(function (x) { if (x && x.n >= 1 && x.n <= list.length) (by[x.n] = by[x.n] || []).push(x); });
   read = Object.create(null);
   list.forEach(function (c, i) {
-    if ((c.u.srcKey === 'app' || (c.u.appOrigin || {}).captureId) && by[i + 1] && !nwgCurrent_(c, read, o.asked)) {
+    if (by[i + 1] && !nwgCurrent_(c, read, o.asked, true)) {
       out.push({ c: c, status: 'ignored', went: NWG_GONE, all: [{ went: NWG_GONE }] });
       return;
     }

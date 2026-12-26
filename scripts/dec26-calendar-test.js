@@ -656,19 +656,43 @@ test('review 19.2: a dry-run, waiting or older plan cannot schedule an app note 
     if (remove) assert.match(rowOf(env, /kite/).Went_To, /no longer there/);
   }
 });
-test('review 19.2: a deleted capture leaves a marked Doc line but no calendar entry', () => {
-  for (const deleted of [true, false]) {
+test('review 19.2: when he removes a typed paragraph during planning, only the other one goes in', () => {
+  for (const waiting of [false, true]) {
+    const env = world(), kite = 'The kite festival is on Saturday at 2 pm', dance = 'The dance class is on Friday at 6 pm';
+    env.setBd([{ h: TODAY }, kite, dance]);
+    env.say(/kite festival/, [event({ quote: kite }), event({ quote: dance })]);
+    if (waiting) {
+      env.lookBreak = () => ({ code: 503, body: {} }); go(env);
+      assert.match(rowOf(env, /kite/).Went_To, /goes to this run's calendar step/);
+      env.lookBreak = null; env.advance(3600000);
+    }
+    env.look = user => {
+      env.bd.children.splice(1, 1);
+      return [{ n: nr(user, /kite/), what: 'plan', title: 'Kite festival', day: '2026-12-05', time: '14:00', sure: 85 },
+        { n: nr(user, /dance/), what: 'plan', title: 'Dance class', day: '2026-12-04', time: '18:00', sure: 85 }];
+    };
+    go(env); go(env);
+    assert.match(rowOf(env, /kite/).Went_To, /no longer there/);
+    assert.equal(rowOf(env, /dance/).Status, 'filed');
+    assert.deepEqual(list(env).map(e => e.summary), ['Dance class (from consolidator, 85% sure)']);
+  }
+});
+test('review 19.2: a deleted or missing capture leaves a marked Doc line but no calendar entry', () => {
+  for (const change of ['deleted', 'removed', 'missing', 'lost', 'unchanged']) {
     const env = world(), quote = 'The kite festival is on Saturday at 2 pm';
     type(env, quote, [event({ quote })]);
     env.bd.named = [{ name: 'nw-app:cap1', r: env.bd.children[1] }];
-    const save = off => env.fsPut('dump_captures_2026_11', { entries: [{ id: 'cap1', text: quote, status: 'sent', at: '2026-11-29T21:05:00.000Z', deleted: off }] });
-    save(false);
+    const save = state => env.fsPut('dump_captures_2026_11', { entries: state === 'lost' ? [] :
+      [{ id: 'cap1', text: quote, status: state === 'removed' ? 'removed' : 'sent', at: '2026-11-29T21:05:00.000Z', deleted: state === 'deleted' }] });
+    if (change !== 'missing') save();
     env.look = () => {
-      save(deleted);
+      if (change !== 'missing') save(change);
       return [{ n: 1, what: 'plan', title: 'Kite festival', day: '2026-12-05', time: '14:00', sure: 85 }];
     };
     go(env);
-    assert.equal(list(env).length, deleted ? 0 : 1);
+    assert.equal(list(env).length, change === 'unchanged' ? 1 : 0, change);
+    if (change === 'missing') assert.equal(env.looks.length, 0);
+    if (change !== 'unchanged') assert.match(rowOf(env, /kite/).Went_To, /no longer there/);
     assert.match(env.bd.children[1].text, /kite festival/);
   }
 });
@@ -682,6 +706,46 @@ test('review 19.2: a paragraph removed from the Brain Dump between the dry run a
   go(env); go(env);
   assert.equal(env.looks.length, 0);
   assert.equal(list(env).length, 0);
+});
+test('review 19.2: a paste pointer alone is not proof after the full text is removed', () => {
+  for (const deleted of [true, false]) {
+    const env = world(), quote = 'The kite festival is on Saturday at 2 pm';
+    const paste = env.newDoc('Brain Dump Pastes Nov 2026', [{ text: TODAY, heading: 'HEADING1' },
+      "paste (from Nikhil's World, 12:05 PM)", quote]);
+    type(env, "note: paste: 1 line, 39 characters, starts 'The kite festival'");
+    env.say(/kite festival/, [event({ quote })]);
+    env.look = () => {
+      if (deleted) paste.children.splice(2, 1);
+      return [{ n: 1, what: 'plan', title: 'Kite festival', day: '2026-12-05', time: '14:00', sure: 85 }];
+    };
+    go(env);
+    assert.equal(list(env).length, deleted ? 0 : 1);
+    assert.match(rowOf(env, /kite/).Went_To, deleted ? /no longer there/ : /^Calendar:/);
+  }
+});
+test('review 19.2: a captured message from somebody else needs its capture even outside the editor index', () => {
+  for (const deleted of [true, false]) {
+    const env = world(), quote = 'Your dance class is on Friday at 6 pm';
+    go(env);
+    env.setBd([{ h: TODAY }, "note: " + quote + " (from Nikhil's World, 10:45 AM, words: Sam)"]);
+    env.bd.named = [{ name: 'nw-app:cap2', r: env.bd.children[1] }];
+    const save = off => env.fsPut('dump_captures_2026_11', { entries: [{ id: 'cap2', text: quote, status: 'sent', at: '2026-11-29T19:45:00.000Z', deleted: off }] });
+    env.ctx.nweCapture_ = () => null;
+    save(false); env.say(/dance class/, [event({ quote })]);
+    env.lookBreak = () => ({ code: 503, body: {} }); go(env);
+    env.lookBreak = null; env.advance(3600000);
+    const row = env.gs[env.logId()].tabs.Log.find(r => r[3] === 'event' && /dance/.test(r[4]));
+    const plan = JSON.parse(row[11]);
+    assert.equal(plan.u.otherChat.captureId, 'cap2');
+    delete plan.u.otherChat.captureId; row[11] = JSON.stringify(plan); // the plan the old reader saved
+    env.look = () => {
+      save(deleted);
+      return [{ n: 1, what: 'plan', title: 'Dance class', day: '2026-12-04', time: '18:00', sure: 85 }];
+    };
+    go(env);
+    assert.equal(list(env).length, deleted ? 0 : 1);
+    assert.match(rowOf(env, /dance/).Went_To, deleted ? /no longer there/ : /^Calendar:/);
+  }
 });
 
 test("review 20.1: a visit he deleted does not come back under a slightly other name", () => {

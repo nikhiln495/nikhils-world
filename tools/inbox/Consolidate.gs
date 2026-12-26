@@ -5091,7 +5091,7 @@ function nwcOtherChatUnits_(doc, paras, emit) {
       var source = nwcHash_(JSON.stringify([id, day, sourceDay, origin, turn.name, turn.time, turn.ap, body]), 24);
       nwcPieces_(body, NWC_PIECE).forEach(function (piece, k) {
         emit({ srcKey: 'braindump', srcId: 'bd:' + id, idBase: 'bd:received:' + source + ':' + k,
-          otherChat: { revision: revision }, reviewOnly: true, own: false, speaker: turn.name, work: false,
+          otherChat: { revision: revision, captureId: mark.origin && mark.origin.captureId }, reviewOnly: true, own: false, speaker: turn.name, work: false,
           label: 'Brain Dump', from_label: 'Brain Dump', link: 'https://docs.google.com/document/d/' + id + '/edit',
           desc: 'a message from ' + turn.name + ' in his Brain Dump. Keep the speaker distinct from the recipient',
           when: when, undated: !!(pointer || turn.dated || (!stamp && !timed)), pasted: !!pointer,
@@ -5129,6 +5129,7 @@ function nwcOtherChatCurrent_(u, it) {
   });
   if (count !== 1) return false;
   u.currentAgendaText = found.currentAgendaText;
+  u.otherChat = found.otherChat; // restore the capture id for plans saved before it was kept
   u.text = found.text;
   return true;
 }
@@ -5437,19 +5438,20 @@ function nwcEvidenceLoad_(id) {
   } catch (e) { return false; }
 }
 // Check older plans against their source before automatic replay. Explicit user corrections are separate.
-function nwcOldEvidence_(u, it) {
+// A calendar batch supplies a fresh map after planning. A cached replay scan may predate a deletion.
+function nwcOldEvidence_(u, it, fresh) {
   var id = (u.srcId || '').slice(3), h = (u.idBase || '').split(':')[1];
   if (!id || !h) return false;
-  var cache = NWC.bdEvidence || (NWC.bdEvidence = Object.create(null)), key = h.split('#')[0];
+  var cache = fresh || NWC.bdEvidence || (NWC.bdEvidence = Object.create(null)), key = h.split('#')[0];
   if (cache[id] && cache[id].partial && !cache[id].partial[key]) cache[id] = null; // the kept copy does not cover this line
-  if (!cache[id]) nwcEvidenceLoad_(id);
+  if (!fresh && !cache[id]) nwcEvidenceLoad_(id);
   if (!cache[id]) {
     var evidence = Object.create(null), doc = DocumentApp.openById(id);
     nwcBdScan_(doc, doc.getBody().getParagraphs(), function (raw, key, day, text, at, mark) {
       if (!mark.ours && !mark.blocked && !nwcPrivateLine_(text)) evidence[key] = { text: text, day: day, origin: mark.origin, work: mark.work, duetAt: at, stamp: mark.stamp, h: key };
     });
     cache[id] = { ev: evidence };
-    nwcEvidenceKeep_(id, evidence);
+    if (!fresh) nwcEvidenceKeep_(id, evidence);
   }
   var match = cache[id].ev[key];
   if (!match) return false;

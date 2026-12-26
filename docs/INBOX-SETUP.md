@@ -1873,8 +1873,8 @@ itself, and nothing new asks him. So every check here has a test for both sides 
 - The full text of long pastes gets its own monthly parts. NW Inbox starts `Brain Dump Pastes <Mon YYYY> part 2`, then `part 3`,
   at the same `BD_PART_CHARS` limit as the Brain Dump, even if no new paste is waiting. The app and NW Inbox send new pastes to the
   highest part. Retries, edits and links stay with the original Doc. The consolidator checks all parts.
-- Before a calendar plan from an app note can run, Inbox checks that the note still exists and has the same words.
-  On replay it checks the original Brain Dump paragraph too. A deleted note makes no calendar entry.
+- After planning and before writing to Calendar, Inbox checks the app note or Brain Dump paragraph again, including
+  paragraphs first read this run. A capture must still exist in the app even if its paragraph remains in the Doc.
 
 With the updated app, replace `Voice.gs` first, then `BdSend.gs`, `Drive.gs`, `Consolidate.gs` and `Calendar.gs`. Save all five together.
 No setup or new permissions. The script maintains `BD_PASTE_SIZE_SEEN` and the Drive position pieces itself.
