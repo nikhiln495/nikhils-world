@@ -15408,6 +15408,7 @@ const nwIsClosedLine = (line, worry) => nwIsDoneLine(line) || (!!worry && nwIsAd
 // Closed by itself (Dec 26, 2026; tools/inbox/Close.gs): settled: [{ l, at, day, how, say, words, sure, by, off? }] on the capture, one for each line that is a worry; his words are not
 // changed. `l` is nwSettledHash of the line without its tags, the same function as nwzHash_ there; `off` is when he opened it again.
 const nwSettledHash = (line) => { const s = String(line || '').replace(/^\s*(?:[a-z]+:\s*)+/i, '').toLowerCase().replace(/\s+/g, ' ').trim(); let h = 2166136261; for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 16777619); } return ('0000000' + (h >>> 0).toString(16)).slice(-8); };
+function nwSettledSet(s, off) { const n = Object.assign({}, s); delete n.off; if (off) n.off = off; return n; } // (no object rest here: two scripts of the page may not both have it)
 const nwSettledOf = (c, line) => { const l = nwSettledHash(line), s = (Array.isArray(c && c.settled) ? c.settled : []).filter(x => x && x.l === l).pop(); return s && !s.off ? s : null; };
 const NW_SETTLED_SAID = { 'worked on it': 'Addressed', settled: 'Settled', 'talked about': 'Talked about' };
 // What a capture becomes: { paras, paste }.
@@ -16198,7 +16199,7 @@ function NwCapExtras({ capture, tab, onChanged }) {
       {addressed.map(t => <div key={t.i}>{items.length > 1 ? `Addressed: ${t.line.replace(D_ITEM_PREFIX, '').replace(/\s*[-–—]\s*(?:ADDRESSED|DONE)\s*[.!]?$/i, '').slice(0, 40)}` : 'Addressed'}</div>)}
     </div>}
     {settled.map(({ t, s }) => <NwSettledLine key={`${t.i}-${s.at}`} s={s} tab={tab} id={c.id} about={items.length > 1 ? t.line.replace(D_ITEM_PREFIX, '').slice(0, 40) : ''} onChanged={onChanged}
-      onOff={(off) => nwCapMark(c, { settled: (c.settled || []).map(x => { if (x !== s && !(x.l === s.l && x.at === s.at)) return x; const { off: was, ...rest } = x; return off ? { ...rest, off } : rest; }) })} />)}
+      onOff={(off) => nwCapMark(c, { settled: (c.settled || []).map(x => { if (x !== s && !(x.l === s.l && x.at === s.at)) return x; return nwSettledSet(x, off); }) })} />)}
     {line && <div data-nw-doc-edit style={{ fontSize: 12, color: c.docEdit.status === 'sent' ? '#86efac' : '#fbbf24', marginTop: 4 }}>{line}</div>}
     {err && <div role="alert" style={{ fontSize: 12, color: '#fca5a5' }}>{err}</div>}
   </div>;
@@ -19097,7 +19098,7 @@ function WrongRow({ e, tab, onChanged, startOpen = false }) {
     <div data-nw-wrong-row style={{ fontSize: 13, padding: '6px 0', borderBottom: '1px solid #262626', overflowWrap: 'anywhere' }}>
       <div><span style={{ color: '#9ca3af' }}>{e.iso.slice(5)} {pAMPM(e.time)}{e.onlyHere ? ' · on this device only' : ''}</span> · {e.what}</div>
       {(e.did || (e.who || []).length || e.part) && <div style={{ color: '#ccc' }}>{[e.did ? `Did next: ${e.did}` : '', (e.who || []).length ? `With: ${e.who.join(', ')}` : '', e.part ? `Part: ${e.part}` : ''].filter(Boolean).join(' · ')}</div>}
-      <NwSettledLine s={e.settled} tab={tab} id={e.id} onChanged={onChanged} onOff={(off) => pWrongWrite(e, (l) => l.map(x => { if (x.id !== e.id || !x.settled) return x; const { off: was, ...rest } = x.settled; return { ...x, settled: off ? { ...rest, off } : rest, u: Date.now() }; }))} />
+      <NwSettledLine s={e.settled} tab={tab} id={e.id} onChanged={onChanged} onOff={(off) => pWrongWrite(e, (l) => l.map(x => { if (x.id !== e.id || !x.settled) return x; return { ...x, settled: nwSettledSet(x.settled, off), u: Date.now() }; }))} />
       {e.compare && (e.compare.mine || e.compare.works) && <div style={{ color: '#9ca3af' }}>Compared: {e.compare.mine ? e.compare.mine.matches : e.compare.works}</div>}
       {!open ? (
         <div style={{ display: 'flex', gap: 6, marginTop: 4 }}>
@@ -19635,7 +19636,7 @@ function WinRow({ j, onChanged, onClose }) {
       <div style={{ fontSize: 15, color: PC.text, lineHeight: 1.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{j.what}</div>
       <NwChangeLines e={j} />
       <NwSettledLine s={j.settled} tab={tab} id={j.id} onChanged={onChanged} onOff={async (off) => {
-        const d = await pUpdate(P_KEYS.joy(mk), null, (x) => { const it = (x.entries || []).find(e => e.id === j.id); if (!it || !it.settled) throw new Error('That entry changed.'); const { off: was, ...rest } = it.settled; it.settled = off ? { ...rest, off } : rest; it.u = Date.now(); return x; });
+        const d = await pUpdate(P_KEYS.joy(mk), null, (x) => { const it = (x.entries || []).find(e => e.id === j.id); if (!it || !it.settled) throw new Error('That entry changed.'); it.settled = nwSettledSet(it.settled, off); it.u = Date.now(); return x; });
         return pWhere.get(d) || 'cloud';
       }} />
       {j.myNote && <div style={{ fontSize: 13, color: PC.muted, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>Note: {j.myNote}</div>}
@@ -20815,10 +20816,11 @@ function NwBriefItem({ x, L, day, onAnswer, last, state }) {
 }
 
 const NWB_HIDDEN = '__nw_brief_hidden'; // the day he hid it for, on this device
+const NWB_ASKS_A_DAY = 5, NWB_ASK_ID = /^(?:settled|went|mine):/; // the questions of the brief (brief:today.asks): this many come by themselves in a day, the others wait behind "Catch up"
 function NwBrief({ active }) {
   const S = useBrief(), L = useLedger();
   const [hidden, setHidden] = React.useState(() => nwDev.get(NWB_HIDDEN, ''));
-  const [marks, setMarks] = React.useState(false), [days, setDays] = React.useState(false), [day, setDay] = React.useState('');
+  const [marks, setMarks] = React.useState(false), [catching, setCatching] = React.useState(false), [days, setDays] = React.useState(false), [day, setDay] = React.useState('');
   const [busy, wrap] = window.useBusy();
   const [, tick] = React.useState(0);
   React.useEffect(() => { if (active) { window.nwSetContext('home', { screen: 'Brief' }); if (NWB.loaded) nwbLoad(); } }, [active]);
@@ -20826,8 +20828,10 @@ function NwBrief({ active }) {
   const b = S.brief, box = { margin: '12px 16px 0', padding: '12px 14px', background: '#1a1d27', border: '1px solid #2a2e3d', borderRadius: 12, color: '#e4e4e7', fontFamily: "'DM Sans', system-ui, sans-serif" };
   if (!b) return S.loaded ? <section data-nw-brief-none aria-label="Brief" style={box}><span style={{ fontSize: 17, fontWeight: 700 }}>Brief</span><div style={{ fontSize: 15, padding: '8px 0 2px' }}>No brief yet. It is written once an hour.</div></section> : null;
   const answered = nwbOpenAnswers(b), left = (id) => !answered.has(id);
+  const asks = (b.asks || []).filter(x => x && x.id && left(x.id)), told = S.answers.filter(e => !e.deleted && NWB_ASK_ID.test(e.item) && nwISODate(new Date(e.at)) === nwISODate()).length; // one question at a time, the next one right after his tap
+  const one = told < NWB_ASKS_A_DAY ? asks[0] : null, others = one ? asks.slice(1) : asks;
   const lines = b.lines.filter(x => !nwbTail(x) && left(x.id)), maybe = (b.maybe || []).filter(x => left(x.id)), marked = (b.marked || []).filter(x => left(x.id));
-  const known = (id) => b.lines.concat(b.maybe || [], b.marked || []).find(v => v.id === id);
+  const known = (id) => b.lines.concat(b.maybe || [], b.marked || [], b.asks || []).find(v => v.id === id);
   const lastOf = (id) => { const e = S.answers.filter(v => v.item === id && !v.deleted && v.applied && Date.now() - Date.parse(v.applied) < 86400000 && v.result && !/^(marked done|undone|left open|added|moved|dropped|left out|taken off|kept)/.test(v.result)).slice(-1)[0]; return e ? e.result : ''; };
   const answer = (x, a, v) => window.nwLog({
     tab: 'home', what: `${nwbName(x, L)}: ${NWB_SAID[a] || a}`, scope: 'brief', sig: `${x.id}|${a}|${v || ''}`,
@@ -20863,6 +20867,13 @@ function NwBrief({ active }) {
             <div data-nw-brief-maybe style={{ padding: '10px 0', borderTop: '1px solid #2a2e3d' }}>
               <div style={{ fontSize: 12, color: '#a78bfa', fontWeight: 700 }}>Probably done?</div>
               {maybe.map(x => <NwBriefMaybe key={x.id} x={x} L={L} day={b.day} onAnswer={answer} />)}
+            </div>
+          )}
+          {one && <NwBriefItem key={one.id} x={one} L={L} day={b.day} onAnswer={answer} />}
+          {others.length > 0 && (
+            <div data-nw-brief-catch style={{ padding: '10px 0', borderTop: '1px solid #2a2e3d' }}>
+              <button aria-expanded={catching} onClick={() => setCatching(v => !v)} style={{ ...nwbBtn, width: '100%', textAlign: 'left' }}>Catch up: {others.length} {one ? 'more ' : ''}{others.length === 1 ? 'question' : 'questions'} {catching ? '▾' : '▸'}</button>
+              {catching && others.map(x => <NwBriefItem key={x.id} x={x} L={L} day={b.day} onAnswer={answer} />)}
             </div>
           )}
           {marked.length > 0 && (

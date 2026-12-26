@@ -1738,19 +1738,22 @@ A worry about who he is or about losing somebody is not closed by one thing he d
 **Sure (80% or more):** it closes. The proof and the day stay next to it. In the brief there is one line, "Marked done or closed since yesterday", with the list and "Undo" behind it; under the entry itself
 "Addressed, Dec 26: … Open again". The words of an old worry never stand on the first screen, because seeing them again can bring it back.
 
-**Half sure:** the brief asks "Is this settled?". There is one question at a time and at most two a day, together with "How did it go?" for a prediction whose day is over ("don't know yet" is an answer). Each
-is asked once, and one that found no room in the brief has not been asked. Nothing closes because time went by, and nothing piles up when he doesn't answer.
+**Half sure:** the brief asks "Is this settled?". The same list has "How did it go?" for a prediction whose day is over ("don't know yet" counts as an answer: it comes back after four days, three times at most)
+and "Is this yours?" for a typed line that waited in the log because it can be a pasted answer (his tap is the same as `Correct_To`). The script sends all of them (`asks` in `brief:today`). The app shows one at a
+time, the next one right after his tap, five a day; all the others wait behind "Catch up", so none is lost and none nags. Nothing closes because time went by.
 
 **Undo lasts.** The same proof never closes it again; something newer can. After one undo that kind needs 92% for two weeks, after two it only asks (`nwzBar_`).
 
 **What stays out:** private lines, what he says he can't talk about, words about dying or hurting himself, work and the union are neither shown to the model nor closed.
 
 **Small corrections made at the same time:** a guessed result no longer counts in "What the numbers say", a message that was copied or opened in the app is no longer called sent, a line about how he likes things
-needs two separate acts of his (`nwlSaw_`, `act`), and an old idea counts as shown only once it was in the app (`nwyShown_`).
+needs two separate acts of his (`nwlSaw_`, `act`), and an old idea counts as shown only once it was in the app (`nwyShown_`). A long talk where it is not clear which voice is his is asked about in several
+runs (`nwtMine_`, `part` on its entry in `talk:log`); before, such a talk could take a run past Google's 6 minutes. In a chat with an assistant, a request ("make me a prompt", "please finish it for me") is no task and
+nothing he finished, and praise for an answer is no win of his (`nwcAskedThere_`, `nwcPraise_`).
 
 `closeShow()` counts what is open, `closeTry()` shows what a look would close and changes nothing, `closeNow()` looks now. `CONSOLIDATE_CLOSE` = `false` turns it off.
 
 ### Install steps (about 5 minutes)
 
-1. Add the file `Close` with `tools/inbox/Close.gs`. Replace Now.gs, Learn.gs, Provider.gs, Sort.gs and Consolidate.gs. Save once, when all are in.
+1. Add the file `Close` with `tools/inbox/Close.gs`. Replace Now.gs, Learn.gs, Provider.gs, Sort.gs, Recorder.gs and Consolidate.gs. Save once, when all are in.
 2. Run `closeTry` and read what it would close, then `closeNow`.

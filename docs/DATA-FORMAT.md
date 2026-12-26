@@ -1308,9 +1308,10 @@ In the private log (sheet `State`, the text in column Hashes) and in two Docs of
   somebody else's), `sure` 0 to 1, `by` `consolidator`. `off` is when he opened it again ("Open again" in the app, "undo" in the brief): the entry counts as open from then on, and older proof never closes it again.
 - An outcome of a prediction that was found this way is a normal outcome (`outcome`, `result`, `outcomeAt`).
 - The mark he sets himself (` - ADDRESSED`) stays what it was and wins.
-- In `brief:today`: a closed thing is in `marked` as `{ id: "close:<hash>", t, s, q, at, n, closed: 1 }` (answer `undo`); `k` `Is this settled?` (`id` `settled:<hash>`, `more` the words it is about, shown on tap;
-  answers `yes`, `not yet`) and `How did it go?` (`id` `went:<prediction id>`; answers `it didn't happen`, `partly`, `it did`, `don't know yet`).
-- In the private log, State row `close:look` = `{ at, to, seen, no: { "<open thing>": ms }, ask, made, days: { "p:<id>": "yyyy-MM-dd" | "" }, went, q: { d, ids, off }, undone: [{ k, at }] }`.
+- In `brief:today`: a closed thing is in `marked` as `{ id: "close:<hash>", t, s, q, at, n, closed: 1 }` (answer `undo`). `asks` is the list of questions that wait, `[{ k, id, t, more?, taps }]`:
+  `settled:<hash>` (`Is this settled?`, `more` the words it is about, shown on tap; answers `yes`, `not yet`), `went:<prediction id>` (`How did it go?`; answers `it didn't happen`, `partly`, `it did`,
+  `don't know yet`) and `mine:<hash of an Item_Id>` (`Is this yours?`; answers `yes`, `no`). The app shows one at a time, five a day, the rest behind "Catch up".
+- In the private log, State row `close:look` = `{ at, to, seen, no: { "<open thing>": ms }, ask, made, days: { "p:<id>": "yyyy-MM-dd" | "" }, went: { "p:<id>": how often "don't know yet" }, undone: [{ k, at }] }`.
 
 ### His recordings (NW Inbox, since Dec 26, 2026)
 

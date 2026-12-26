@@ -127,6 +127,16 @@ test('a talk where it was not clear which voice is his: a better model says it l
   const c = D.calls(env).find(x => /big shelf/.test(x)); assert.match(c, /HIS WORDS: I carried the big shelf/); assert.ok(!/HIS WORDS: I sold my boat/.test(c));
   assert.match(r.mark(), /^here,done,/); const t = JSON.parse(state(env, 'talk:log')).find(x => x.b === r.b); assert.deepEqual([t.st, t.me, t.mine], ['read', 'Nikhil', undefined]);
 });
+test('a long talk like that takes many questions: when the time of a run is up it stops there and the next run goes on, nothing asked twice', () => {
+  const env = world(), long = Array.from({ length: 420 }, (_, i) => { const t = 5 * i, two = (n) => String(n).padStart(2, '0'); return `[${two(Math.floor(t / 3600))}:${two(Math.floor(t / 60) % 60)}:${two(t % 60)}] S${i % 2 + 1}: line number ${i + 1} is about the boat, the ladder, the shed, the long rope and the paint for the garden gate, and again about the boat, the ladder and the shed.`; });
+  long[401] = '[00:33:25] S2: I carried the big shelf up the stairs all by myself this morning.'; const r = env.rec(T0 - 30 * HOUR, long.join('\n')); env.settled();
+  env.who_ = () => ({ ...WHO, me: '', me_sure: 0.4 }); env.mine = (t) => { env.advance(100000); const ns = [...t.matchAll(/^(\d+) \| S2:/gm)].map(m => m[1]); return { mine: ns.join(','), sure: 0.9, proof: /big shelf/.test(t) ? 'I carried the big shelf up the stairs' : 'is about the boat, the ladder', played: false }; };
+  tell(env, win('I carried the big shelf up the stairs all by myself this morning.')); env.go(); const one = env.asksMine.length, part = () => (JSON.parse(state(env, 'talk:log')).find(x => x.b === r.b) || {}).part;
+  assert.ok(one >= 1 && one < 6, one + ' questions in the first run'); assert.ok(part().i > 0 && part().i < 420, JSON.stringify(part()).slice(0, 200)); assert.equal(r.mark(), '', 'not read yet'); assert.equal(joys(env).length, 0);
+  for (let i = 0; i < 6 && !r.mark(); i++) { env.advance(HOUR); env.go(); }
+  assert.match(r.mark(), /^here,done,/); assert.equal(part(), undefined); assert.deepEqual(joys(env).map(e => e.what), ['I carried the big shelf up the stairs all by myself this morning.']);
+  const firsts = env.asksMine.map(t => Number(/Lines:\n(?:<+[^\n]*\n)?(\d+) \|/.exec(t)[1])); assert.deepEqual(firsts, [...new Set(firsts)].sort((a, b) => a - b), 'no part is asked about twice'); assert.ok(!Object.keys(JSON.parse(state(env, 'rec:open')).bad).includes(r.b), 'and it does not count as a failure');
+});
 test('without the recorder\'s text it reads this project\'s own, where the labels start anew in every section; one label in one section is one voice', () => {
   const env = world(), r = env.rec(T0 - 30 * HOUR, null, { parts: [1, 2], blocks: ['[Section 1/2 · 00:00:00–00:02:00]\nSpeaker 1: How did it go with the shelf at home today?\nSpeaker 2: I carried the big shelf up the stairs all by myself this morning.\n[Section 2/2 · 00:02:00–00:04:00]\nSpeaker 1: And then I painted the little door in the hall green.\nSpeaker unsure: I sold my boat last week and it broke my heart.',
     '[Section 1/1 · 00:05:00–00:06:00]\nSpeaker 1: That is so good to hear, tell me more about the door.\nSpeaker 1: You should show it to your uncle on Sunday.\n(sorted into Nikhil\'s World: nothing to file)'] }); env.settled();

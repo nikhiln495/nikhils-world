@@ -92,7 +92,7 @@
 // 56. dec26-switch-app-test.js — Dec 26 build (app): the switch for who writes his recordings down.
 // 57. new-year-test.js — Dec 26 build (NW Inbox): the hourly run from Dec 31 into January, in India time.
 // 58. dec26-close-test.js — Dec 26 build (NW Inbox): worries, predictions, challenges and items for the session close when it is clear that he worked on them or how it turned out; with the
-//     proof, undone for good in one tap; one question at a time, two a day at most.
+//     proof, undone for good in one tap; the questions that wait ("Is this settled?", "How did it go?", "Is this yours?").
 // 59. dec26-close-app-test.js — Dec 26 build (app): what closed by itself under its entry ("Open again"), behind one quiet line in the brief, and the questions.
 // 37. dec24-coverage-test.js — runs last: every key and field the browser tests saved (scripts/p1-check.js writes them down) is in the
 //     consolidator's list, and every field that is read reaches the text the model gets.
