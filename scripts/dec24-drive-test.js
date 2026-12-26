@@ -105,6 +105,45 @@ test('review 42: shared drives can fill several properties; an interrupted save 
   const state = env.gs[env.logId()].tabs.State.find(r => r[0] === 'prop:' + key);
   assert.equal(JSON.parse(state[4]).drives.work42[0], drives[42].name);
 });
+test('review 42: a dry position larger than a State cell survives a failed replacement and the first live run', () => {
+  const env = world({ dry: true }), key = 'CONSOLIDATE_DRIVE_POS';
+  const pos = (n, next) => {
+    const drives = {};
+    for (let i = 0; i < n; i++) drives['drive' + i] = ['Lab ' + i + ' 🧰'.repeat(48), 'work'];
+    return JSON.stringify({ since: SINCE, drives, at: { '': { next } } });
+  };
+  const read = () => { inCtx(env, 'NWC = nwcFresh_()'); return env.ctx.nwcGet_(key); };
+  const save = text => { env.ctx.nwcPut_(key, text); env.ctx.nwcPutsFlush_(); };
+  const row = () => env.gs[env.logId()].tabs.State.find(r => r[0] === 'prop:' + key);
+  const first = pos(620, 'one'), second = pos(400, 'two'), small = pos(2, 'three');
+  assert.equal(read(), null); save(first);
+  assert.ok(first.length > 90000 && row().slice(4).every(x => x.length <= 50000 && !/[\uD800-\uDBFF]$/.test(x)));
+  assert.equal(read(), first);
+  env.sheetBreak = c => c.method === 'post' && /values:batchUpdate/.test(c.url);
+  assert.throws(() => save(second), /500|broken on purpose/);
+  env.sheetBreak = null;
+  assert.equal(read(), first);
+  const base = env.route;
+  env.route = c => {
+    const result = base(c);
+    if (c.method === 'post' && /values:batchUpdate/.test(c.url)) return { code: 500, body: { error: { message: 'lost reply' } } };
+    return result;
+  };
+  assert.throws(() => save(second), /lost reply/);
+  env.route = base;
+  assert.equal(read(), second, 'after a lost reply, all of the new position and no pieces of the old one');
+  const piece = row()[6]; row()[6] = '';
+  assert.throws(read, /Incomplete Drive position/, 'a missing piece must not restart the cursor');
+  row()[6] = piece;
+  assert.equal(env.props[key], undefined);
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  assert.equal(read(), second, 'a first live run resumes the dry checkpoint'); save(second);
+  assert.deepEqual(JSON.parse(env.props[key]), { __big: 1 });
+  env.props.CONSOLIDATE_DRY_RUN = 'true'; read(); save(small);
+  assert.equal(row()[4], small); assert.equal(read(), small);
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  assert.equal(read(), second, 'a later dry run cannot change the live position');
+});
 test('a long list is read page by page, the place is saved after each, and a run that is cut short goes on where it was', () => {
   const env = world(), G = env.gd; G.page = 3;
   for (let i = 0; i < 9; i++) G.put({ id: 'p' + i, name: `note ${i}.txt`, mime: 'text/plain', text: `I have to water plant number ${i} and my fern too`, modified: Date.parse('2026-11-29T19:00:00Z') + i * 60000 });

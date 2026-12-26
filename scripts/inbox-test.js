@@ -89,6 +89,11 @@ function makeEnv(opts = {}) {
     getFoldersByName: (nm) => mkIter(Object.values(drive.folders).filter(f => f.name === nm && f.id !== 'root').map(folderObj)),
     createFolder: (nm) => { const r = { id: 'fo' + n++, name: nm, parent: 'root' }; drive.folders[r.id] = r; return folderObj(r); },
     getFilesByName: (nm) => mkIter(Object.values(drive.files).filter(f => f.name === nm).map(fileObj)),
+    searchFiles: q => {
+      const title = /title contains '(Brain Dump Pastes [^']+)'/.exec(q);
+      if (!title) throw new Error('Unsupported file query in the fake: ' + q);
+      return mkIter(Object.values(drive.files).filter(f => !f.trashed && f.name.startsWith(title[1])).map(fileObj));
+    },
     getFileById: (id) => fileObj(drive.files[id]),
   };
 

@@ -238,6 +238,50 @@ async function main() {
     assert.equal(t.capture(c.id).pasteLink, undefined);
     assert(oldPaste.paras.some(p => p.text === 'TEST former paste 0'));
   });
+  await test('review 46: only new pastes roll over at 400,000 characters, before a claim pins the destination', async () => {
+    const title = 'Brain Dump Pastes Dec 2026', text = 'TEST lavender '.repeat(120);
+    for (const size of [399999, 400000]) {
+      const t = setup({ extraDocs: [{ id: 'p1', title, paras: [{ text: 'x'.repeat(size) }] }] });
+      const c = t.call("nwCapAdd(input, 'note:')", { input: text }); await c.saved;
+      const expected = size === 400000 ? title + ' part 2' : title;
+      let sizes = 0;
+      t.hookGoogle(url => {
+        if (url.endsWith('/p1?fields=body/content(endIndex)')) sizes++;
+        if (url.includes('/' + t.fake.DOC_ID + ':batchUpdate')) throw new Error('TEST interrupted');
+      });
+      assert.match((await t.send()).error, /interrupted/);
+      assert.equal(sizes, 1);
+      const doc = t.fake.docByTitle(expected);
+      assert(doc.namedRanges['nw-app-paste:' + c.id]);
+      assert.equal(t.capture(c.id).delivery.pasteDoc.id, doc.id);
+      const made = t.fake.writes.filter(w => w.api === 'drive');
+      assert.equal(made.length, size === 400000 ? 1 : 0);
+      if (made.length) assert.deepEqual(made[0].parents, ['FAKE_BRAIN_DUMP_FOLDER']);
+      // Even the part just under the threshold is now full. A retry must finish there.
+      t.hookGoogle(url => assert(!url.includes('body/content(endIndex)')));
+      assert.equal((await t.send()).error, '');
+      assert.equal(t.capture(c.id).delivery.pasteDoc.id, doc.id);
+      assert.equal(doc.paras.filter(p => p.text.startsWith('TEST lavender')).length, 1);
+      assert.equal(t.fake.writes.filter(w => w.api === 'drive').length, made.length);
+    }
+  });
+  await test('review 46: failed size lookup leaves a paste unclaimed, then reuses a part the Inbox just made', async () => {
+    const title = 'Brain Dump Pastes Dec 2026';
+    const t = setup({ extraDocs: [{ id: 'p2', title: title + ' part 2', paras: [{ text: 'x'.repeat(400000) }] }] });
+    const c = t.call("nwCapAdd(input, 'note:')", { input: 'TEST hydrangea '.repeat(120) }); await c.saved;
+    t.hookGoogle(url => { if (url.includes('body/content(endIndex)')) throw new Error('TEST lookup failed'); });
+    assert.match((await t.send()).error, /lookup failed/);
+    assert(!t.capture(c.id).delivery);
+    assert.equal(t.fake.writes.length, 0);
+    t.hookGoogle(url => {
+      if (!url.endsWith('/p2?fields=body/content(endIndex)')) return;
+      t.fake.extra.set('p3', { id: 'p3', title: title + ' part 3', revision: 1, paras: [], namedRanges: {} });
+      t.fake.driveFiles.push({ id: 'p3', name: title + ' part 3' });
+    });
+    assert.equal((await t.send()).error, '');
+    assert.equal(t.capture(c.id).delivery.pasteDoc.id, 'p3');
+    assert.equal(t.fake.writes.filter(w => w.api === 'drive').length, 0);
+  });
   await test('review 46: a paste starts in the highest part; its interrupted delivery, recovery and edits stay there', async () => {
     const title = 'Brain Dump Pastes Dec 2026';
     const t = setup({ extraDocs: [{ id: 'p1', title, paras: [], modifiedTime: '2026-12-19T11:00:00Z' },

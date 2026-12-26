@@ -288,6 +288,12 @@ function partApp() {
     env.advance(15 * 60000); send(env);
     ok(caps(env)[0].delivery.pasteDoc.id === two.id && caps(env)[0].status === 'sent' && two.children.filter(p => p.text === lines[12]).length === 1, 'without the receipt its marker still identifies the right part');
     ok(full.children[0].text === 'x'.repeat(300) && !doc(name + ' part 4') && three.children.length === 1, 'the original stays intact and an empty part does not roll again');
+    env.drive.files[two.id].trashed = true;
+    env.newDoc(name + ' part 5 copy', ['TEST copy']);
+    const foreign = env.newDoc(name + ' part 6', ['TEST foreign']);
+    env.drive.files[foreign.id].owner = 'another@example.org';
+    const remaining = env.ctx.nwiBrainDumpParts_(new Date(NOW), null, true);
+    ok(remaining.map(p => p.part).join(',') === '1,3', 'a gap leaves later parts available, while a copy and another owner’s Doc stay out');
   }
   {
     const c = appCap({ text: 'TEST claim', tag: '' }), title = 'Brain Dump Pastes Nov 2026';

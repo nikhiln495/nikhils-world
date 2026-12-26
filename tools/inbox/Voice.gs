@@ -894,11 +894,25 @@ function nwiBrainDumpDoc_(when, tz) {
 }
 function nwiBdBase_(when, tz, paste) { return (paste ? 'Brain Dump Pastes ' : 'Brain Dump ') + Utilities.formatDate(when, tz || nwiTz_(when), 'MMM yyyy'); }
 // The month's Brain Dump files, part 1 first: [{ file, part, name }]. Only Google Docs he owns, not in the trash. Part 1 has no
-// "part" in its name; the list stops at the first part number that is missing.
+// "part" in its name. Only the ordinary Brain Dump stops at the first missing part.
 var NWI_BD_PARTS_MAX = 60;
 // paste: look for the separate monthly series holding the full text of pastes.
 function nwiBrainDumpParts_(when, tz, paste) {
   var base = nwiBdBase_(when, tz, paste), me = Session.getEffectiveUser().getEmail(), out = [];
+  if (paste) {
+    // A deleted part must never hide the marker of a later delivery. Two devices can
+    // also start a part at once, so keep every owned Doc with an exact part name.
+    var all = DriveApp.searchFiles("trashed = false and title contains '" + base + "'");
+    while (all.hasNext()) {
+      var file = all.next(), title = file.getName(), suffix = title.slice(base.length);
+      if (title.indexOf(base) !== 0 || suffix && !/^ part (?:[2-9]|[1-9]\d+)$/.test(suffix)) continue;
+      if (file.getMimeType() !== 'application/vnd.google-apps.document') continue;
+      var who = file.getOwner();
+      if (!who || who.getEmail() !== me) continue;
+      out.push({ file: file, part: suffix ? Number(suffix.slice(6)) : 1, name: title });
+    }
+    return out.sort(function (a, b) { return a.part - b.part; });
+  }
   var find = function (name, part) {
     var it = DriveApp.getFilesByName(name), found = false;
     while (it.hasNext()) {
@@ -906,11 +920,10 @@ function nwiBrainDumpParts_(when, tz, paste) {
       if (f.getMimeType() !== 'application/vnd.google-apps.document') continue;
       try { if (f.isTrashed()) continue; } catch (e) { /* unknown: kept */ }
       var owner = f.getOwner();
-      if (owner ? owner.getEmail() !== me : paste) continue;
+      if (owner && owner.getEmail() !== me) continue;
       out.push({ file: f, part: part, name: name });
       found = true;
-      // Two devices could have made the first Pastes Doc at once. Look for delivery markers in both.
-      if (!paste) break;
+      break;
     }
     return found;
   };

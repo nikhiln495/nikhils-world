@@ -15594,13 +15594,27 @@ async function nwDumpMonthParts(title) {
 }
 // This month's Pastes doc, made on first use in the Brain Dump's folder. The Confidential doc is for him alone (Dec 26, 2026): it is made at the top of his Drive, because the Brain Dump's folder can be
 // opened with a link and a new Doc gets the sharing of its folder; and while the one that is there can be opened by anyone else, the line stays on this device and the screen says why.
-async function nwDumpPasteDoc(now = new Date(), title = nwDumpPasteTitle(now), conf = false) {
+async function nwDumpPasteDoc(now = new Date(), title = nwDumpPasteTitle(now), conf = false, current = null) {
   const q = `mimeType='application/vnd.google-apps.document' and name='${title.replace(/'/g, "\\'")}'${NW_MINE} and trashed=false`;
   const res = conf ? await nwGFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&orderBy=modifiedTime%20desc&pageSize=5&fields=files(id,name,modifiedTime,parents,ownedByMe,shared)`) : null;
-  const own = conf ? (res.files || []).filter(x => x.ownedByMe !== false) : await nwDumpMonthParts(title);
+  const own = conf ? (res.files || []).filter(x => x.ownedByMe !== false) : current && nwDumpPartOf(current.name, title) ? [current] : await nwDumpMonthParts(title);
   const f = conf ? own.find(x => !x.shared) : own[0];
-  if (f) return f;
+  if (f && conf) return f;
   if (conf && own.length) throw Object.assign(new Error(`"${title}" can be opened by someone else too, so this line stays on this device. In Google Drive, set its sharing to "Restricted" and send again.`), { code: 'conf-open' });
+  if (f) {
+    // Check before pinning a new delivery. Read only the offsets. The first character is at 1
+    // and the last paragraph ends in a newline that DocumentApp.getBody().getText() omits.
+    const { body } = await nwGFetch(`https://docs.googleapis.com/v1/documents/${f.id}?fields=body/content(endIndex)`);
+    const end = body?.content?.[body.content.length - 1]?.endIndex;
+    if (!Number.isInteger(end)) throw new Error('Could not check the size of the Pastes Doc. This capture will be tried again.');
+    if (end - 2 < 400000) return f; // NWI_BD_PART_CHARS in BdSend.gs
+    const part = nwDumpPartOf(f.name, title);
+    if (part >= 60) throw new Error(`Too many parts of ${title}`); // NWI_BD_PARTS_MAX in Voice.gs
+    // The Inbox may have started the next part while we were looking for older markers.
+    const latest = (await nwDumpMonthParts(title))[0];
+    if (latest && nwDumpPartOf(latest.name, title) > part) return nwDumpPasteDoc(now, title, false, latest);
+    title += ` part ${part + 1}`;
+  }
   const main = conf ? {} : await nwDumpFindDoc(now);
   const made = await nwGFetch('https://www.googleapis.com/drive/v3/files?fields=id,name,parents', { method: 'POST', body: JSON.stringify({ name: title, mimeType: 'application/vnd.google-apps.document', ...(main.parents && main.parents.length ? { parents: main.parents } : {}) }) });
   return { id: made.id, name: made.name || title, made: true };
@@ -15847,7 +15861,7 @@ async function nwCapDeliveryStart(c) {
     let recoveredPaste = null;
     if (shape.paste && !pasteDoc) {
       recoveredPaste = await nwDumpFindCapture(c, true);
-      const p = recoveredPaste.doc || recoveredPaste.current || await nwDumpPasteDoc(now);
+      const p = recoveredPaste.doc || await nwDumpPasteDoc(now, nwDumpPasteTitle(now), false, recoveredPaste.current);
       pasteDoc = { id: p.id, title: p.title || p.name || '' };
     }
     let tz = c.send && c.send.tz;

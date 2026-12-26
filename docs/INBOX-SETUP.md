@@ -1870,15 +1870,18 @@ itself, and nothing new asks him. So every check here has a test for both sides 
 - In a dry run the handoff Doc and the app brief stay as they were. The next live run can still update them.
 - The Drive reader follows the whole list of shared drives. It saves both queues before advancing `CONSOLIDATE_DRIVE_POS`.
   When the position grows past 8,000 bytes it keeps the pieces of the old version until the new one is complete.
+  A dry run saves large positions in one State row across several cells, all in one write.
 - The full text of long pastes gets its own monthly parts. NW Inbox starts `Brain Dump Pastes <Mon YYYY> part 2`, then `part 3`,
   at the same `BD_PART_CHARS` limit as the Brain Dump, even if no new paste is waiting. The app and NW Inbox send new pastes to the
-  highest part. Retries, edits and links stay with the original Doc. The consolidator checks all parts.
+  highest part. The browser can also start a part before the hourly check. It uses the defaults of 400,000 characters and 60 parts
+  because it cannot read Script Properties. Retries, edits and links stay with the original Doc. The consolidator checks all parts,
+  even if an intermediate part was removed. A marker can identify a paste and its pointer across months.
 - After planning and before writing to Calendar, Inbox checks the app note or Brain Dump paragraph again, including
   paragraphs first read this run. A capture must still exist in the app even if its paragraph remains in the Doc.
 
 With the updated app, replace `Voice.gs` first, then `BdSend.gs`, `Drive.gs`, `Consolidate.gs` and `Calendar.gs`. Save all five together.
 No setup or new permissions. The script maintains `BD_PASTE_SIZE_SEEN` and the Drive position pieces itself.
-To pause new parts, set `BD_NEW_DOCS=false` (this also pauses creating Brain Dump Docs). Keep existing Docs and receipts in place.
+To pause the script creating new parts, set `BD_NEW_DOCS=false` (this also pauses creating Brain Dump Docs in NW Inbox). Keep existing Docs and receipts in place.
 To undo an event, set `Correct_To` to `ignore` in its log row. To roll back the code, retain the readers for the Drive pieces
 and Pastes parts if they are already in use. Older copies alone cannot read them.
 

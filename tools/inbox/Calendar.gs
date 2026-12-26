@@ -105,11 +105,14 @@ function nwgRun_() {
   nwcFlush_();
   var rows = nwcValues_(nwcLogId_(), 'Log!A' + (pos + 1) + ':L').map(function (r, i) { var o = { row: pos + 1 + i }; NWC_LOG_HEAD.forEach(function (h, j) { o[h] = r[j] === undefined ? '' : String(r[j]); }); return o; });
   var mine = rows.filter(function (r) { return NWG_KIND.test(r.Kind) && !r.Correct_To && r.Status === 'check' && r.Went_To.indexOf(NWG_WAITS) >= 0; });
-  for (var i = 0; i < mine.length; i += NWG_MAX) {
+  // Hold the cursor before the first waiting row, but keep filing unrelated batches.
+  for (var i = 0, wait = 0; i < mine.length; i += NWG_MAX) {
     if (!nwgRoom_(40000)) return;
-    var wait = nwgWait_(nwgSettle_(mine.slice(i, i + NWG_MAX)));
-    nwcPut_('CALENDAR_POS', wait ? wait - 1 : mine[i + NWG_MAX] ? mine[i + NWG_MAX].row - 1 : pos + rows.length);
-    if (wait) return;
+    var got = nwgSettle_(mine.slice(i, i + NWG_MAX));
+    if (!wait) {
+      wait = nwgWait_(got);
+      nwcPut_('CALENDAR_POS', wait ? wait - 1 : mine[i + NWG_MAX] ? mine[i + NWG_MAX].row - 1 : pos + rows.length);
+    }
   }
   if (rows.length && !mine.length) nwcPut_('CALENDAR_POS', pos + rows.length);
   if (!nwcOut_()) try { nwgLeave_(); } catch (e) { NWC.notes.push('calendar, when to leave: ' + nwcClip_(e.message, 120)); }
@@ -123,13 +126,16 @@ function nwgOld_() {
   if (from && nwcGet_('CALENDAR_BACK_V') !== '2') { from = 2; to = Math.max(to, Number(nwcGet_('CALENDAR_POS') || 0)); nwcPut_('CALENDAR_BACK', 2); nwcPut_('CALENDAR_BACK_TO', to); nwcPut_('CALENDAR_BACK_V', '2'); }
   if (!from || from > to) return 0;
   var all = NWC.logRows.filter(function (r) { return r.row >= from && r.row <= to && NWG_KIND.test(r.Kind) && !r.Correct_To && /^(?:check|ignored)$/.test(r.Status) && !NWG_LEFT.test(String(r.Went_To).replace(/^check: /, '')) && (r.Kind !== 'follow_up' || NWG_DAY_WORDS.test(r.Quote)) && !NWG_NOISE.test(r.Quote); });
-  for (var i = 0; i < all.length; i += NWG_MAX) {
+  for (var i = 0, wait = 0; i < all.length; i += NWG_MAX) {
     if (!nwgRoom_(30000)) return n;
-    var list = all.slice(i, i + NWG_MAX); nwcPlansLoad_(list); var wait = nwgWait_(nwgSettle_(list, true));
-    n += list.length; nwcPut_('CALENDAR_BACK', wait || list[list.length - 1].row + 1);
-    if (wait) return n;
+    var list = all.slice(i, i + NWG_MAX); nwcPlansLoad_(list);
+    var got = nwgSettle_(list, true); n += list.length;
+    if (!wait) {
+      wait = nwgWait_(got);
+      nwcPut_('CALENDAR_BACK', wait || list[list.length - 1].row + 1);
+    }
   }
-  nwcPut_('CALENDAR_BACK', to + 1);
+  if (!wait) nwcPut_('CALENDAR_BACK', to + 1);
   return n;
 }
 
@@ -140,8 +146,7 @@ function nwgSettle_(rows, quick) {
   // An older row is held against today's rules first: nothing of work, nothing private (Dec 26, 2026).
   list = list.filter(function (c) { var why = quick && (c.u.work || c.it.is_work || nwcWorkText_(c.quote) ? 'about work: his work calendar has it' : nwcPrivateLine_(c.quote) || nwiCantSay_(c.quote + '\n' + c.subject) || nwiCare_(c.quote) ? 'a private line' : ''); if (why) out.push({ c: c, status: 'ignored', went: why }); return !why; });
   if (!list.length && !out.length) return [];
-  try { got = list.length ? nwgDo_(list, { quick: quick }) : []; }
-  catch (e) { if (!e.garbled) throw e; got = list.map(function (c) { return { c: c, status: 'check', went: 'check: the calendar step could not read the answer (twice); Correct_To "event" tries it again' }; }); }
+  got = list.length ? nwgDo_(list, { quick: quick, batch: true }) : [];
   got = got.concat(out);
   var cells = [], put = function (row, k, v) { cells.push({ range: 'Log!' + nwcColLetter_(NWC_LOG_HEAD.indexOf(k)) + row, value: v }); };
   got.forEach(function (g) {
@@ -235,25 +240,42 @@ function nwgCurrent_(c, read, asked, after) {
   return !checkDoc || !!u.otherChat || nwcOldEvidence_(source, c.it, read.docs);
 }
 var NWG_GONE = 'not for the calendar: the note changed or is no longer there';
+function nwgSkipNote_(c, read, asked, after) {
+  try {
+    if (nwgCurrent_(c, read, asked, after)) return null;
+    return { c: c, status: 'ignored', went: NWG_GONE, all: [{ went: NWG_GONE }] };
+  } catch (e) {
+    if (!c.row || c.u.srcKey !== 'braindump') throw e; // direct replay has its own retry
+    var why = 'could not read the original note, retry next run';
+    NWC.notes.push('calendar: row ' + c.row.row + ' ' + why);
+    return { c: c, wait: true, went: why, all: [{ went: why }] };
+  }
+}
 // o.asked: he set Correct_To, so it goes in; o.preview: nothing is written. → [{ c, status, went, cal }], one for each candidate.
 function nwgDo_(list, o) {
   var skipped = [], read = Object.create(null);
   list = list.filter(function (c) {
-    if (nwgCurrent_(c, read, o.asked)) return true;
-    skipped.push({ c: c, status: 'ignored', went: NWG_GONE, all: [{ went: NWG_GONE }] });
+    var skip = nwgSkipNote_(c, read, o.asked);
+    if (!skip) return true;
+    skipped.push(skip);
     return false;
   });
   if (!list.length) return skipped;
   list = list.slice().sort(function (a, b) { return a.when - b.when; }); // as written: a plan stands before the words that move it
   var now = new Date(), early = Math.min.apply(null, list.map(function (c) { return isFinite(+c.when) ? +c.when : +now; }));
   var cal = o.cal || nwgCalendar_(new Date(Math.min(Math.max(early - 3 * 86400000, now.getTime() - 120 * 86400000), now.getTime() - 7 * 86400000)), new Date(now.getTime() + 120 * 86400000));
-  var ans = nwgBetter_(nwgPrompt_(list, cal, now), NWG_RULES, NWG_SCHEMA, o.quick), by = {}, out = []; ((ans && ans.items) || []).forEach(function (x) { if (x && x.n >= 1 && x.n <= list.length) (by[x.n] = by[x.n] || []).push(x); });
+  var ans, by = {}, out = [];
+  try { ans = nwgBetter_(nwgPrompt_(list, cal, now), NWG_RULES, NWG_SCHEMA, o.quick); }
+  catch (e) {
+    if (!o.batch || !e.garbled) throw e;
+    // Only the rows in the prompt got a bad answer. Keep unreadable notes pending.
+    return skipped.concat(list.map(function (c) { return { c: c, status: 'check', went: 'check: the calendar step could not read the answer (twice); Correct_To "event" tries it again' }; }));
+  }
+  ((ans && ans.items) || []).forEach(function (x) { if (x && x.n >= 1 && x.n <= list.length) (by[x.n] = by[x.n] || []).push(x); });
   read = Object.create(null);
   list.forEach(function (c, i) {
-    if (by[i + 1] && !nwgCurrent_(c, read, o.asked, true)) {
-      out.push({ c: c, status: 'ignored', went: NWG_GONE, all: [{ went: NWG_GONE }] });
-      return;
-    }
+    var skip = by[i + 1] && nwgSkipNote_(c, read, o.asked, true);
+    if (skip) { out.push(skip); return; }
     var res = (by[i + 1] || []).slice(0, 3).map(function (x) {
       try {
         var like = x.like >= 1 && x.like <= i ? out[x.like - 1].all.filter(function (r) { return r.entry; })[0] : null, named = x.same >= 1 && cal[x.same - 1] || like && like.entry || null;

@@ -205,8 +205,10 @@ function cEnv(opts = {}) {
   };
   // Drive search (DriveApp.searchFiles, the v2 query language): only the parts the script uses are read.
   env.driveQueries = [];
+  const searchNamed = env.ctx.DriveApp.searchFiles;
   env.ctx.DriveApp.searchFiles = (q) => {
     env.driveQueries.push(q);
+    if (q.includes("title contains 'Brain Dump Pastes ")) return searchNamed(q);
     const since = Date.parse((/modifiedDate > '([^']+)'/.exec(q) || [0, '1970-01-01'])[1]), until = Date.parse((/modifiedDate <= '([^']+)'/.exec(q) || [0, '2100-01-01'])[1]);
     const mimes = (q.match(/mimeType = '([^']+)'/g) || []).map(x => /'([^']+)'/.exec(x)[1]);
     const list = Object.values(env.drive.files).filter(r => r.updated && r.updated.getTime() > since && r.updated.getTime() <= until && mimes.includes(r.mime) && !r.trashed && (r.owner === undefined || r.owner === 'me@x.com' || r.shared)).sort((a, b) => a.updated - b.updated);
@@ -926,6 +928,11 @@ t('review 46: the paste reader looks in each part, and requires a marker when ti
   eq(read('1:18 PM', 'first'), 'TEST red flowers', 'the original marked block');
   eq(read('1:18 PM', 'second'), 'TEST blue flowers', 'the second marked block, without the next paste');
   eq(read('1:18 PM', 'second', '2026-12-01'), 'TEST blue flowers', 'a pointer completed next month still finds its own full text');
+  eq(read('1:18 PM', 'second', '2026-10-31'), 'TEST blue flowers', 'an edit on the next day turned an older short note into a paste');
+  env.ctx.NWC.edCaps = { second: { c: { delivery: { pasteDoc: { title: two.name } } } } };
+  eq(read('1:18 PM', 'second', '2026-09-02'), 'TEST blue flowers', 'an older edit follows the marked receipt across months');
+  env.ctx.NWC.edCaps.other = env.ctx.NWC.edCaps.second;
+  eq(read('1:18 PM', 'other', '2026-09-02'), '', 'the receipt alone cannot claim a different marker');
 });
 
 t('B5b. " - DONE" is never added to a line that already ends in DONE, or one that changed since it was read', () => {

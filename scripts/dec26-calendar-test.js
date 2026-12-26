@@ -716,6 +716,69 @@ test('review 19.2: a paragraph removed from the Brain Dump between the dry run a
   assert.equal(env.looks.length, 0);
   assert.equal(list(env).length, 0);
 });
+test('review 19.2: a missing Doc retires only its note, a failed read waits without blocking later batches', () => {
+  for (const older of [false, true]) for (const failure of ['missing', 'trashed', 'temporary']) {
+    const env = world({ props: { CONSOLIDATE_CALENDAR_ALL: older ? 'false' : 'true' } });
+    const quote = 'maybe the kite festival with Jo on Saturday afternoon';
+    type(env, quote, [event({ quote })]);
+    mail(env, { body: CLINIC }, [event({ quote: CLINIC, title: 'visit' })]);
+    env.lookBreak = () => ({ code: 503, body: {} }); go(env);
+    assert.equal(list(env).length, 0);
+    assert.ok(rowOf(env, /kite/)._row < rowOf(env, /Rook/)._row);
+    env.lookBreak = null; env.props.CONSOLIDATE_CALENDAR_ALL = 'true'; env.looks.length = 0;
+    env.look = user => [clinic({ n: nr(user, /Rook/) }),
+      { n: nr(user, /kite/), what: 'plan', title: 'Kite festival', day: '2026-12-05', sure: 55 }].filter(x => x.n);
+    if (failure === 'temporary') inCtx(env, 'NWG_MAX = 1');
+    const docs = env.ctx.DocumentApp, files = env.ctx.DriveApp, open = docs.openById, file = files.getFileById;
+    files.getFileById = id => id === env.bd.id && failure === 'trashed' ? { ...file(id), isTrashed: () => true } : file(id);
+    docs.openById = id => {
+      if (id !== env.bd.id || failure === 'trashed') return open(id);
+      throw new Error(failure === 'missing' ? 'Document is missing (perhaps it was deleted)' : 'Service unavailable');
+    };
+    const run = () => { env.advance(3600000); quiet(() => env.run('calendarNow')); };
+    run();
+    assert.equal(rowOf(env, /Rook/).Status, 'filed');
+    assert.equal(list(env).length, 1); assert.equal(env.looks.length, 1);
+    assert.doesNotMatch(env.looks[0].user, /kite/);
+    const held = rowOf(env, /kite/);
+    if (failure === 'temporary') {
+      assert.equal(held.Status, 'check');
+      assert.equal(Number(env.props[older ? 'CALENDAR_BACK' : 'CALENDAR_POS']), held._row - (older ? 0 : 1));
+    } else assert.match(held.Went_To, /no longer there/);
+    files.getFileById = file; docs.openById = open; run(); run();
+    const count = failure === 'temporary' ? 2 : 1;
+    assert.equal(list(env).length, count); assert.equal(env.calls.filter(c => c.method === 'post').length, count);
+  }
+});
+test('review 19.2: a temporary Pastes read failure after planning retries only while the source is still there', () => {
+  for (const received of [false, true]) for (const remove of [true, false]) {
+    const env = world(), quote = 'The kite festival is on Saturday at 2 pm';
+    if (received) go(env); // establish the baseline for pasted messages from other people
+    const paste = env.newDoc('Brain Dump Pastes Nov 2026', [{ text: TODAY, heading: 'HEADING1' },
+      "paste (from Nikhil's World, 12:05 PM)", quote]);
+    const pointer = "note: paste: 1 line, 39 characters, starts 'The kite festival'";
+    if (received) env.setBd([{ h: TODAY }, pointer + " (from Nikhil's World, 12:05 PM, words: Sam)"]);
+    else type(env, pointer);
+    env.say(/kite festival/, [event({ quote })]);
+    const docs = env.ctx.DocumentApp, open = docs.openById;
+    env.look = () => {
+      if (env.looks.length === 1) docs.openById = id => {
+        if (id === paste.id) throw new Error('Service unavailable');
+        return open(id);
+      };
+      return [{ n: 1, what: 'plan', title: 'Kite festival', day: '2026-12-05', time: '14:00', sure: 85 }];
+    };
+    go(env);
+    assert.equal(list(env).length, 0); assert.match(rowOf(env, /kite/).Went_To, /goes to this run's calendar step/);
+    assert.equal(!!JSON.parse(rowOf(env, /kite/).Plan).u.otherChat, received);
+    docs.openById = open;
+    if (remove) paste.children.splice(2, 1);
+    env.advance(3600000); go(env); go(env);
+    assert.equal(list(env).length, remove ? 0 : 1);
+    assert.equal(env.looks.length, remove ? 1 : 2);
+    assert.match(rowOf(env, /kite/).Went_To, remove ? /no longer there/ : /^Calendar:/);
+  }
+});
 test('review 19.2: a paste pointer alone is not proof after the full text is removed', () => {
   for (const deleted of [true, false]) {
     const env = world(), quote = 'The kite festival is on Saturday at 2 pm';
