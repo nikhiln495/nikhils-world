@@ -13,7 +13,7 @@
 // talk that only the worker wrote down it was not known which voice is his. So once an hour the list of all his recordings is laid next to what was read
 // (nwtAll_). What is still unread 12 hours after it ended is read here, the newest first, from the recorder's text or else from the transcript Doc. If that does
 // not work either, the brief names it, and he can say who spoke first, try again or skip it. A memo he began with "work" or "private" stays out, as always.
-// Read means: a State row voice:<hash of its first part>, or a talk in talk:log (Talks.gs) that was read. State row rec:open holds how far back everything is
+// Read means: a completed State row voice:<hash of its first part>, or a talk in talk:log (Talks.gs) that was read. State row rec:open holds how far back everything is
 // settled, and what did not work. By hand in the editor: recordingsShow() counts, recordingsNow() reads what is open for as long as Google lets it.
 // Settings: RECORDINGS_ALL "false" turns the second half off.
 var NWT_KEY = 'settings:recordings', NWT_STATE = 'rec:open', NWT_FROM = '2026-12-01';
@@ -139,40 +139,63 @@ function nwtState_() {
 }
 function nwtSave_() { var s = nwtState_(), text = JSON.stringify(s); if (text !== NWC.recWas) { nwcStateText_(NWT_STATE, text); NWC.recWas = text; } }
 // Every recording since then, the newest first: [{ b: its name, at, end: when its last part came in, dir, ids: { <part>: file id }, said: { <part>: what its file says } }]
-function nwtList_(since) {
-  var by = {}, token = '';
+function nwtList_(since, alerts) {
+  var by = {}, token = '', from = since;
+  // Include older recordings while an alert can still show, without re-reading other recordings before the cursor.
+  if (alerts) Object.keys(alerts).forEach(function (b) { if (Date.now() - alerts[b].at <= 14 * 86400000) from = Math.min(from, alerts[b].at); });
   do {
-    var r = nwdGet_('files?q=' + encodeURIComponent("trashed = false and mimeType contains 'audio/' and createdTime > '" + new Date(since).toISOString() + "'") + '&pageSize=1000&fields=' + encodeURIComponent('nextPageToken,files(id,name,parents,createdTime,description)') + (token ? '&pageToken=' + encodeURIComponent(token) : ''));
+    var r = nwdGet_('files?q=' + encodeURIComponent("trashed = false and mimeType contains 'audio/' and createdTime > '" + new Date(from).toISOString() + "'") + '&pageSize=1000&fields=' + encodeURIComponent('nextPageToken,files(id,name,parents,createdTime,description)') + (token ? '&pageToken=' + encodeURIComponent(token) : ''));
     (r.files || []).forEach(function (f) {
       var m = NWT_NAME_RE.exec(f.name || ''), at = m && nwiRecBegan_(m[1]);
-      if (!at) return;
+      if (!at || (at < since && !(alerts && alerts[m[1]]))) return;
       var x = by[m[1]] = by[m[1]] || { b: m[1], at: at, end: 0, dir: (f.parents || [])[0] || '', ids: {}, said: {} };
       x.ids[Number(m[2])] = f.id; x.said[Number(m[2])] = f.description || ''; x.end = Math.max(x.end, Date.parse(f.createdTime) || 0);
     });
     token = r.nextPageToken || '';
   } while (token);
-  return Object.keys(by).sort().reverse().map(function (k) { return by[k]; }).filter(function (x) { return x.at >= since; });
+  var list = Object.keys(by).sort().reverse().map(function (k) { return by[k]; });
+  // A long memo gets a State row after its very first piece. Check the receipts together, not one Sheets request per memo.
+  var marks = list.map(function (x) { return nwtMark_(nwtFirstId_(x)); }), receipts = nwcStateReadMany_(marks);
+  list.forEach(function (x, i) { x.receipt = receipts[marks[i]].list; });
+  return list;
 }
 function nwtNums_(r) { return Object.keys(r.ids).map(Number).sort(function (a, b) { return a - b; }); }
 function nwtFirstId_(r) { return r.ids[nwtNums_(r)[0]]; }
 // 'read', 'silent', 'same' (a copy), or '' while nothing has read it.
 function nwtSettled_(r) {
   var t = nwkLog_().filter(function (x) { return x.b === r.b; })[0], says = function (re) { return nwtNums_(r).every(function (n) { return re.test(r.said[n]); }); };
-  if (nwcStateIndex_()[nwtMark_(nwtFirstId_(r))] || (t && (t.st === 'read' || t.how === 'played'))) return 'read';
+  if (r.receipt[1] === 'done' || (t && (t.st === 'read' || t.how === 'played'))) return 'read';
   return says(/Skipped: under 3 seconds or no intelligible speech/) ? 'silent' : says(/the same recording was already transcribed/) ? 'same' : '';
 }
-function nwtDone_(r, n) { nwcStateWrite_(nwtMark_(nwtFirstId_(r)), 'Voice memo', ['here', 'done', String(n || 0)]); var s = nwtState_(); delete s.bad[r.b]; delete s.k[r.b]; }
+function nwtClear_(s, b) { delete s.bad[b]; delete s.k[b]; }
+function nwtDone_(r, n) {
+  var receipt = ['here', 'done', String(n || 0)];
+  nwcStateWrite_(nwtMark_(nwtFirstId_(r)), 'Voice memo', receipt);
+  r.receipt = receipt; nwtClear_(nwtState_(), r.b);
+}
 function nwtOn_() { return nwcIsLive_() && nwcCfg_('RECORDINGS_ALL') !== 'false' && !!nwiProp_('RECLY_ROOT_FOLDER_ID'); }
 // The step of a run (nwdRun_, after the talks). all: by hand, as many as there is time for.
 function nwtAll_(all) {
   if (!nwtOn_() || NWC.recs) return;
   NWC.recs = true;
-  var s = nwtState_(), now = Date.now(), list = nwtList_(Date.parse(s.from)), open = list.filter(function (r) { return !nwtSettled_(r); }), n = 0;
+  var s = nwtState_(), now = Date.now(), n = 0, jobs;
   NWC.recWas = JSON.stringify(s);
+  var open = nwtList_(Date.parse(s.from), s.bad).filter(function (r) {
+    if (nwtSettled_(r)) { nwtClear_(s, r.b); return false; }
+    if (r.receipt.length) {
+      jobs = jobs || nwiBigJson_('VOICE_FACETS', []);
+      r.queued = jobs.some(function (o) { return o.hash === r.receipt[0]; }); // resume at the saved piece in Sort.gs
+    }
+    return true;
+  });
+  // The day's allowance can run out mid-recording. Even after three misses, look for the missing text of one memo per run, oldest check first.
+  var retry = open.filter(function (r) {
+    var x = s.bad[r.b]; return !r.queued && x && x.n >= NWT_TRIES && (x.waiting || x.why === 'there is no text of it yet');
+  }).sort(function (a, b) { return (s.bad[a.b].waiting || 0) - (s.bad[b.b].waiting || 0); })[0];
   try {
     for (var i = 0; i < open.length; i++) {
       var r = open[i], bad = s.bad[r.b] || { n: 0 };
-      if (now - r.end < NWT_LATE_MS || bad.n >= (/which voice/.test(bad.why) ? 1 : NWT_TRIES)) continue; // whose voice it is, only he can say: the brief asks, and nothing is asked twice
+      if (r.queued || now - r.end < NWT_LATE_MS || (r !== retry && bad.n >= (/which voice/.test(bad.why) ? 1 : NWT_TRIES))) continue;
       if (NWC.stop || nwcOut_() || (!all && n >= NWT_RUN_MAX)) break;
       var res = null;
       try { res = nwtRead_(r); }
@@ -182,7 +205,7 @@ function nwtAll_(all) {
       }
       if (res.done) { n++; NWC.recRead = (NWC.recRead || 0) + 1; }
       else if (res.later) break; // the time is up: it goes on from there
-      else s.bad[r.b] = { n: bad.n + 1, why: res.why, at: r.at, end: r.end };
+      else s.bad[r.b] = { n: Math.min(NWT_TRIES, bad.n + 1), why: res.why, at: r.at, end: r.end, waiting: res.waiting ? now : undefined };
       nwcFlush_(); nwtSave_();
     }
     // Up to here everything is settled, so the next list is short. What could not be read in three tries is in the brief, and no longer holds this up.
@@ -195,7 +218,7 @@ function nwtAll_(all) {
 // One recording. { done }, { later } (no time left) or { why }.
 function nwtRead_(r) {
   var s = nwtState_(), got = nwtText_(r);
-  if (!got) return { why: 'there is no text of it yet' };
+  if (!got || got.incomplete) return { why: got ? 'some parts are still missing or incomplete' : 'there is no text of it yet', waiting: true };
   var turns = got.turns, words = turns.map(function (t) { return t.t; }), link = 'https://drive.google.com/file/d/' + nwtFirstId_(r) + '/view';
   if (!/[\p{L}\p{N}]/u.test(words.join(''))) { nwtDone_(r, 0); return { done: true }; }
   if (nwiIsWorkMemo_(words) || nwiSpokenTag_(words) === 'private') { nwtDone_(r, 0); return { done: true }; }
@@ -229,14 +252,23 @@ function nwtRead_(r) {
   t.st = 'read'; delete t.mine; nwkLogSave_(); nwtDone_(r, turns.length);
   return { done: true };
 }
-// Its text: { turns, own: from the recorder, id: the file the text is in }, or null while there is none.
+// Its text: { turns, own: from the recorder, id: the file the text is in }, { incomplete } for a partial draft, or null while there is none.
 function nwtText_(r) {
   var file = (nwdGet_('files?q=' + encodeURIComponent("'" + r.dir + "' in parents and trashed = false and name = '" + r.b + ".transcript.txt'") + '&pageSize=2&fields=files(id,name,size)').files || [])[0];
   if (file && Number(file.size) > 40) { var said = nwkTurns_(nwdText_(nwdMedia_(file.id))); if (said.length) return { turns: said, own: true, id: file.id }; }
-  var ns = nwtNums_(r), ids = ns.map(function (n) { return r.ids[n]; }), found = nwiFindMemoBlocks_(ids, true), turns = [], secs = 0, any = false;
+  var ns = nwtNums_(r), ids = ns.map(function (n) { return r.ids[n]; }), found = nwiFindMemoBlocks_(ids, true), turns = [], secs = 0;
+  if (!Object.keys(found).length) return null;
+  // A receipt for even one part would stop Sort.gs from reading the rest when the worker catches up. Require every linked part and section.
+  if (ids.some(function (id, i) {
+    var block = found[id], text = String((block || {}).text || '').replace(/\u000b/g, '\n');
+    if (ns[i] !== i + 1 || !text || nwiFailedSections_(text) || !(nwiRecWords_(block) || nwtSilent_(block))) return true;
+    var part = /\bpart (\d+)(?: of (\d+))?/.exec(text.split(/[\r\n]/)[0]);
+    if (part && (Number(part[1]) !== ns[i] || Number(part[2]) > ids.length)) return true;
+    var sections = text.match(/^\[Section \d+\/\d+/gm) || [];
+    return sections.some(function (h, j) { return h !== '[Section ' + (j + 1) + '/' + sections.length; });
+  })) return { incomplete: true };
   ids.forEach(function (id, i) {
     var text = String((found[id] || {}).text || '').replace(/\u000b/g, '\n'), long = /(?:(\d+) h )?(?:(\d+) min )?(\d+) s\b/.exec(text.split(/[\r\n]/)[0]) || [], sec = 0, at = secs, skip = false;
-    if (text) any = true;
     text.split(/[\r\n]+/).slice(1).forEach(function (l) {
       l = l.trim(); var m = /^\[Section (\d+)\/\d+(?: · (\d\d):(\d\d):(\d\d))?/.exec(l);
       if (m) { sec = Number(m[1]); if (m[2]) at = Number(m[2]) * 3600 + Number(m[3]) * 60 + Number(m[4]); return; }
@@ -247,7 +279,7 @@ function nwtText_(r) {
     });
     secs += (Number(long[1]) || 0) * 3600 + (Number(long[2]) || 0) * 60 + (Number(long[3]) || 0);
   });
-  return any ? { turns: turns.filter(function (t) { return t.t; }), own: false, id: ids[0] } : null;
+  return { turns: turns.filter(function (t) { return t.t; }), own: false, id: ids[0] };
 }
 
 // ── Which lines are his, when the labels do not say it ──
