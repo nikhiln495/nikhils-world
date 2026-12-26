@@ -434,6 +434,9 @@ and attribution corrections do not create those rules on their own.
 | `CONSOLIDATE_CALENDAR` | `false` | enable primary Calendar events and reminders. Together with suggestions, allow tentative entries, due reminders and verified corrections |
 | `CONSOLIDATE_CALENDAR_ALL` | `true` | since Dec 26, 2026: with `CONSOLIDATE_CALENDAR`, what has a day goes into his calendar by itself, from every source (Calendar.gs). `false` goes back to the older rules |
 | `CALENDAR_MODEL` | `gemini-3.8-flash` | the model for the second look at what was found. When Google doesn't have it, the usual one is asked |
+| `CALENDAR_LEAVE` | `true` | since Dec 26, 2026: an entry that says when to be out of the door (`nwgLeave_`) |
+| `CONSOLIDATE_LEARN` | `true` | since Dec 26, 2026: learn from what he does, on his rules page (Learn.gs). Needs the handoff Doc |
+| `CONSOLIDATE_FACTS` | `true` | since Dec 26, 2026: the list of what is true now (Now.gs). Needs the handoff Doc |
 | `CONSOLIDATE_CALENDAR_SENDERS` | unset | older rules only: comma-separated exact email addresses approved for confirmed incoming bookings |
 | `CONSOLIDATE_DRAFTS` | `false` | with suggestions enabled, prepare unsent Gmail drafts for eligible due follow-ups |
 | `CONSOLIDATE_FIREFLIES_SPEAKER` | unset | exact transcript name starting with Nikhil, in the configured Fireflies folder |
@@ -1615,3 +1618,55 @@ The line never holds a file name, a sender or the text of an error, because the 
 
 1. Add the files `Calendar` and `Watch` with `tools/inbox/Calendar.gs` and `tools/inbox/Watch.gs`. Replace Consolidate.gs and Drive.gs. Save once, when all are in.
 2. Run `calendarPreview` and read the tab "Calendar_Preview" of the private log. Then run `calendarNow`.
+
+## Dec 26, 2026: his AIs learn from what he does (Learn.gs), one list says what is true now (Now.gs), and when to leave
+
+### Learned from what he does
+
+He asked that his AIs learn from everything they read, and from his drafts to people too. Once a run `nwlRun_` looks at what he did with what was made for him:
+
+- a draft in his Gmail and what he sent: the first version is kept until the draft is gone, then the two are laid next to each other;
+- a message Claude wrote for him in the app ("Write it" on a line of the brief) and the text as he had changed it when he opened it in WhatsApp, Messages or Mail;
+- what he told an assistant about its answer, in the chats that are in his Brain Dump ("too long, only the steps");
+- what he put into `Correct_To`, tapped in the brief, deleted from his calendar, or said no to as a rule.
+
+Once a day, when five such things have come together, a better model says what can be learned from them. A line needs two different things that show it. It is written into his rules page (the page every
+AI of his reads, `RULES_DOC_ID`) under **Learned from what I do**, with how often it was seen, and goes into the daily handoff with the rest of that page. When the consolidator reads something, the
+lines that fit go along. Up to eight lines on messages and answers also go to the app (`brief:today` `how`), so its Claude writes the way he likes it.
+
+**He has the last word.** A line he deletes there never comes back, also not in other words. A line he changes stays as he wrote it. When both sections are gone, nothing is written there any more until
+`learnNow()` is run. When the page cannot be opened, nothing counts as deleted.
+
+**Never learned or kept:** anything about other people, his health, his feelings or his character; names; work mail; private lines; what he says he can't talk about; words about dying or hurting himself.
+
+Under **What the numbers say** stand a few lines that are counted from his own entries, again every Sunday: what became of the things he feared, which practices brought the feeling down, when he ticks the
+most off, when he got up, how many drafts he sends as they are. On Sunday from 5 PM the brief has his week in one line, until Monday noon.
+
+### What is true now
+
+So that no assistant goes by old news. From 5 AM and about ten hours later, `nwyRun_` takes the notes since the last time (the app, the Brain Dump with his side of chats, memos and talks, finished tasks, what was
+filed from mail and files) and asks a better model only for what changes on one short list of facts: new, changed, over. The newest note wins, and every change has to name its notes. The list stands in the
+daily handoff under **True now**, before his rules. To correct it he says it anywhere ("I gave Jo the chess set"): the next look takes it over.
+
+What somebody told him about their own life or about a third person is no fact about him and stays out; lines about people get a second look for that, and none is made from a recording alone. Ideas he
+mentions are kept too: on Saturday and Sunday the brief brings back one that is at least two weeks old.
+
+### When to leave
+
+For something at an address in the next 36 hours, whoever put it in, `nwgLeave_` adds an entry of five minutes: "Leave by 3:20 PM: Dentist, about 30 min by car (from consolidator, 70% sure)", with an alert then
+and one half an hour before. The way is counted with Google Maps from where he stays (State row `place:home` in the private log), with room for traffic by day and ten minutes to park and walk. It
+follows the visit when that moves or goes, unless he changed it. Not for video calls, work, or anything under 12 minutes away. From 6 PM the brief says when tomorrow begins.
+
+### When Google has not given a permission (Access.gs)
+
+Google's permission page has a box for each permission, and one that is left empty stops nothing until it is needed. From Dec 21 to 26, 2026 the calendar entries and the mail drafts were switched on
+without their permission, and nothing said so. `accessShow()` lists what is missing. `accessNow()` opens Google's page for it (tick every box), then tries the calendar with an entry it takes out
+again at once. When something that is switched on lacks its permission, the brief says it: "Needs your yes". A calendar entry that Google refuses waits and goes in later.
+
+### Install steps (about 5 minutes)
+
+0. Add the file `Access` with `tools/inbox/Access.gs`, replace Code.gs and Watch.gs, and run `accessShow`. When it says that something is missing, run `accessNow` and tick every box.
+1. Add the files `Learn` and `Now` with `tools/inbox/Learn.gs` and `tools/inbox/Now.gs`. Replace Calendar.gs and Consolidate.gs. Save once, when all are in.
+2. For the times to leave: in the private log, sheet State, a row with Key `place:home` and in Hashes `[{"from":"2026-01-01","at":"your address"}]`.
+3. Run `learnNow`, then `factsNow`. The first asks for nothing; both show what they wrote.
+

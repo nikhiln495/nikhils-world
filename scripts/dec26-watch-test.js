@@ -46,6 +46,12 @@ test('the day\'s model calls used up: said after three hours, and it is no error
   const env = world({ CONSOLIDATE_DAILY_MAX: '0' }); env.addMail({ id: 'a1', body: 'Can you water the ferns?' }); go(env); env.advance(4 * HOUR); go(env);
   assert.match(lines(env)[0].t, /today's model calls are used up; it goes on after midnight/);
 });
+test('a permission that is missing is said at once, by what it is for, and only for what is switched on', () => {
+  const said = (props, have) => { const env = world(props); env.ctx.ScriptApp.AuthMode = { FULL: 'FULL' }; env.ctx.ScriptApp.getAuthorizationInfo = () => ({ getAuthorizedScopes: () => have }); go(env); return (env.fsVal('brief_today') || { lines: [] }).lines.filter(l => l.k === 'Needs your yes').map(l => l.t); };
+  const S = (l) => l.map(s => 'https://www.googleapis.com/auth/' + s), most = S(['cloud-platform', 'devstorage.read_write', 'documents', 'gmail.readonly', 'drive', 'script.external_request', 'script.scriptapp', 'spreadsheets', 'userinfo.email']);
+  assert.deepEqual(said({ CONSOLIDATE_CALENDAR: 'true', CONSOLIDATE_DRAFTS: 'true' }, most), ['writing mail drafts and putting entries into your calendar: Google has no permission from you for it. At the Mac open the NW Inbox script, run accessNow and tick every box']);
+  assert.deepEqual(said({}, most), [], 'both are switched off'); assert.deepEqual(said({ CONSOLIDATE_CALENDAR: 'true' }, null), [], 'Google does not say'); assert.deepEqual(said({ CONSOLIDATE_CALENDAR: 'true' }, most.concat(S(['calendar.events.owned']))), []);
+});
 test('the end of a step\'s share of the time is no failure', () => {
   const env = world(), run = (src) => vm.runInContext(src, env.ctx);
   run("NWC = nwcFresh_(); var e = new Error('this step\\'s share of the time is over; carried on later'); e.step = true; nwhStep_('Gmail', e);");

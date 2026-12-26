@@ -1034,12 +1034,13 @@ often Open was tapped is counted on the device only (`__nw_return_opens`) and sh
 Since Dec 24, 2026. The consolidator writes `brief:today` (one small doc, made again from the Ledger on every run, so no backup is kept of it);
 the app only reads it. The app writes `brief:answers`; the consolidator carries the answers out on its next run.
 
-`brief:today` = `{ day, tz, at, u, device, lines, marked, maybe, first? }`
+`brief:today` = `{ day, tz, at, u, device, lines, marked, maybe, first?, how? }`
 
+- `how` (since Dec 26, 2026): at most 8 lines on how he likes messages and answers, learned by `Learn.gs`, no names; `pHow()` adds them to every Claude call.
 - `lines` (at most 12, the most urgent first): `{ k, id, t, s?, when?, first?, up?, mins?, tip?, helped?, see?, old?, url?, row?, work?, taps?, n? }`. `k` is `Do`,
   `Most in the way` (since Dec 25, 2026: the one open thing that takes the most room in his mind; `first` its smallest step, `helped` what worked before, both from
   his records), `Answer`, `Read`, `Ready to send`, `New rule`, `Probably done?` (`id` `maybe`) or `Marked done since yesterday` (`id` `marked`). `id` is
-  `row:<tag>` for a Ledger row, `drafts:…`, `way:<hash>` for what is most in the way, `provider:<day of the session>:<version>` for the draft update for the people who treat him (with `:<number>` after it when the session is not with the first person), `talk:<hash>` for a recorded talk (`k` "Who was it?" with the answers `it was` and `it was not`, or `k` "Heard" with `not`), `gone:<hash>` for words he took out (`k` "You took this out"), `cal:new:<day>` (`k` "In your calendar": only how many), `cal:off:<hash>` (`k` "Is it off?": the day and the time, no name), `watch:<what>:<day>` (`k` "Not coming in"; Dec 26, 2026), or the log's `Item_Id`. `when` is in words ("3:00 PM", "today", "was for Mon, Dec 21"). `s` is
+  `row:<tag>` for a Ledger row, `drafts:…`, `way:<hash>` for what is most in the way, `provider:<day of the session>:<version>` for the draft update for the people who treat him (with `:<number>` after it when the session is not with the first person), `talk:<hash>` for a recorded talk (`k` "Who was it?" with the answers `it was` and `it was not`, or `k` "Heard" with `not`), `gone:<hash>` for words he took out (`k` "You took this out"), `cal:new:<day>` (`k` "In your calendar": only how many), `cal:off:<hash>` (`k` "Is it off?": the day and the time, no name), `watch:<what>:<day>` (`k` "Not coming in"; Dec 26, 2026), `cal:leave:<hash>` (`k` "Leave by": only the times), `cal:next:<day>` (`k` "Tomorrow", from 6 PM: when it begins), `learned:<day>` (`k` "Learned": only how many), `week:<day>` (`k` "Your week": counts), `idea:<hash>` (`k` "An idea of yours", at the weekend, in his words), or the log's `Item_Id`. `when` is in words ("3:00 PM", "today", "was for Mon, Dec 21"). `s` is
   the step itself, when the name and the first step don't say it already. `up` is the newest thing the consolidator put on the task since
   yesterday (`Gmail, Dec 24, 9:10 AM: …`). `first` is the
   first physical step, `tip` the suggested answer, `see: 1` says the link or number is only in the Ledger (row `row`), `old` is the days it has
@@ -1065,7 +1066,9 @@ moved or dropped, on today's brief or an earlier one), and Claude's answers.
 - His: `{ id, at, happenedAt, day, item, row?, t, who: "me", text, edits?, quiet?, led?, u, device, deleted?, deletedAt?, restoredAt? }`. `day` is the day of
   the brief he wrote on, `item` the line's `id` (for something marked done from a tap: the line it was), `t` the task's name then. An edit keeps the old
   words in `edits: [{ at, text, happenedAt }]`. `quiet: true`: he wrote that he can't say or talk about it, so it is not sent to Claude and not copied.
-- Claude's: `{ id, at, day, item, who: "claude", to, text, changes?, u, device }`. `changes: [{ do, value, asked, ans?, go?, done? }]`: `do` is `done`, `not_done`,
+- Claude's: `{ id, at, day, item, who: "claude", to, text, changes?, msg?, u, device }`. `msg` (since Dec 26, 2026) = `{ to, subject, text, sent?, via?, at? }`: a message it wrote for him to
+  send ("Write it"); `sent` is the text as he had changed it when he tapped `via` (`WhatsApp`, `Messages`, `Mail` or `Copy`). The app sends nothing: it opens there and he sends it. `Learn.gs`
+  learns from the difference. `to` is empty when he had only tapped "Write it". `changes: [{ do, value, asked, ans?, go?, done? }]`: `do` is `done`, `not_done`,
   `time`, `drop`, `step`, `reword`, `first` or `task`. `asked: true` was what he told it, and is carried out at once; the rest waits for "Do it". `ans` is the
   id of the tap it became in `brief:answers` (`done`, `not_done`, `time`, `drop`); `go` (a time) says the consolidator should make it.
 - His comment stands in the row's `Comments` once (`Dec 24, 9:40 PM: <his words>`), and that line follows an edit or a delete. Since Dec 25, 2026 the app writes it
@@ -1275,9 +1278,22 @@ the number of local calendar days since `start`, plus 1; after Day 21 the card s
 - **Log → Plan:** `u.around` (the words around the quote) and `u.subject`; once it is in the calendar, `where.cal = { ids: [...] }`.
 - **Log → Went_To:** "goes to this run's calendar step" (waits), "Calendar: Wed, Dec 2, 4:00 PM, 95% sure", "Calendar: moved to …", "Calendar: taken out, it is off (…)", "already in his calendar: …",
   "not for the calendar: <why>".
-- **Script Properties:** `CALENDAR_POS` (the last log row it read), `CALENDAR_BACK` and `CALENDAR_BACK_TO` (the rows from before), `CALENDAR_LOOKED` (the day it last looked for deleted ones), `NWG_NOT`
+- **Script Properties:** `CALENDAR_POS` (the last log row it read), `CALENDAR_BACK` and `CALENDAR_BACK_TO` (the rows from before; `CALENDAR_BACK_V` `2`: gone through a second time), `CALENDAR_LOOKED` (the day it last looked for deleted ones), `NWG_NOT`
   (names of entries he deleted), `NWG_TOOK` (ids it took out itself), `NWG_TELL` (entries of his that a message calls off).
 - `NWC_HEALTH` (Watch.gs) = `{ "<step>": { since, last, why } }`: only the steps of a run that fail.
+- **When to leave:** an entry of five minutes, `nwWhat` `leave`. `NWG_LEAVE` = `{ "<entry id>": { at, id, by, min } }`; `CALENDAR_NEXT` = `{ day, at, n }`, the first thing with a time tomorrow. Where he
+  stays is in the private log only: State row `place:home` = `[{ from: "yyyy-MM-dd", at: "address" }]`, the newest `from` that has begun counts.
+
+### What is learned from him, and what is true now (NW Inbox, since Dec 26, 2026)
+
+In the private log (sheet `State`, the text in column Hashes) and in two Docs of his; nothing of it is in Firestore except the counts in the brief.
+
+- `learn` = `{ at, num, n, lines: [{ i, t, a, n, first, last, st, w }], struck: [{ t, at }], obs: [{ k, at, x }], seen, nums: { fears, helps, hours, up, sent }, sent, week, made, off }`. `st` is `on`, `his` (he changed
+  the line on the page) or `off`; `w` is the line as it stands on the page; `struck` are the ones he deleted; `obs` waits for the next look; `nums.<id>` = `{ t, w, st }`.
+- `learn:drafts` = `{ "<draft id>": { th, at, s, t, who } | { skip, at } }`: the first version of his unsent drafts, until they are sent or gone.
+- `now:facts` = `{ at, to, n, list: [{ i, k, t, since, by }], ended: [{ t, at, why }], ideas: [{ t, at, on }], seen }`.
+- Script Properties `LEARN_NEW` = `{ day, n }` and `LEARN_WEEK` = `{ day, good, done, fears, came, partly }`, for the brief.
+- On his rules page: the sections "Learned from what I do" and "What the numbers say", above "Rules for one AI only". In the daily handoff: "True now", before his rules.
 
 ### Private Calendar actions from NW Inbox (the older rules, `CONSOLIDATE_CALENDAR_ALL=false`)
 

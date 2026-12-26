@@ -348,14 +348,15 @@ function nwiVoiceRoom_(now) {
 }
 // Dec 24, 2026: the consolidator's hourly run that found a voice run going leaves a note (NWI_CONS_WAITS). The voice run calls this when it
 // is through and has let the lock go: that run gets its turn now, in the time this execution has left of Google's 6 minutes. When that is
-// under NWI_TURN_MIN_MS, the next voice run does it.
-var NWI_CONS_WAITS = 'CONSOLIDATE_WAITS', NWI_TURN_MIN_MS = 90000, NWI_EXEC_MS = 330000;
+// under NWI_TURN_MIN_MS, the next voice run does it. Dec 26, 2026: 60 seconds are kept for what comes after its last step (until then 40: at 12:19 PM the handoff
+// page and one long answer of the model took more, Google stopped it at 6 minutes, and that hour had no brief).
+var NWI_CONS_WAITS = 'CONSOLIDATE_WAITS', NWI_TURN_MIN_MS = 120000, NWI_EXEC_MS = 330000;
 function nwiConsolidatorTurn_(runStart) {
   if (!Number(PropertiesService.getScriptProperties().getProperty(NWI_CONS_WAITS))) return false;
   var left = NWI_EXEC_MS - (Date.now() - runStart);
   if (left < NWI_TURN_MIN_MS) return false;
   NWI_DEADLINE = 0;
-  nwcRun_(true, left - 40000); // a step can go a little past its end
+  nwcRun_(true, left - 60000); // a step can go a little past its end
   return true;
 }
 // Dec 24, 2026 (asked for on Dec 7: run it whenever he wants). "Check everything now" in the app adds an entry { item: 'run' } to

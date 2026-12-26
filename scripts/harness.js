@@ -83,6 +83,10 @@
 // 51. dec26-calendar-test.js — Dec 26 build (NW Inbox): what has a day goes into his calendar by itself, from every source: private, no guests, nothing twice, how sure it is in the
 //     title; moved or called off only while he has not touched it; what he deletes stays out; what was held back before.
 // 52. dec26-watch-test.js — Dec 26 build (NW Inbox): the brief says it when a source stopped coming in, and only then.
+// 53. dec26-learn-test.js — Dec 26 build (NW Inbox): his AIs learn from what he changes, corrects, taps and says about an answer, on the page they all read; a line he deletes
+//     never comes back; one list says what is true now; an entry says when to be out of the door.
+// 54. dec26-write-test.js — Dec 26 build (app): "Write it" on a line about a message, one tap to WhatsApp, Messages or Mail, what he changed kept next to it; "Call" and
+//     "Open the link"; every Claude call knows how he likes it.
 // 37. dec24-coverage-test.js — runs last: every key and field the browser tests saved (scripts/p1-check.js writes them down) is in the
 //     consolidator's list, and every field that is read reaches the text the model gets.
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
@@ -181,6 +185,8 @@ const steps = [
   ['Dec 26 build: his lists are sent once a run (NW Inbox)', ['dec26-lists-test.js']],
   ['Dec 26 build: what has a day goes into his calendar by itself (NW Inbox)', ['dec26-calendar-test.js']],
   ['Dec 26 build: what stopped coming in is said in the brief (NW Inbox)', ['dec26-watch-test.js']],
+  ['Dec 26 build: what he does is learned from, what is true now, when to leave (NW Inbox)', ['dec26-learn-test.js']],
+  ['Dec 26 build: messages written and opened in one tap, and how he likes it (app)', ['dec26-write-test.js']],
 ];
 // After all the others: it looks at what the pages saved while they ran.
 const LAST = ['Dec 24 build: every key and field the app saves is in the consolidator\'s list', ['dec24-coverage-test.js']];

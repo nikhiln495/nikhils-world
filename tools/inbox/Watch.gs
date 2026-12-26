@@ -1,8 +1,9 @@
 // Watch.gs (Dec 26, 2026): says in the brief when something stopped coming in. On Dec 25, 2026 nothing from Drive was read from 3:21 to 10:06 PM and nothing said so.
-// Three things are watched, and a line stands in the brief only while one of them is wrong:
+// Four things are watched, and a line stands in the brief only while one of them is wrong:
 //   - a source (Gmail, Drive, the Brain Dump, the app, voice memos …) that gave an error in every run for NWH_QUIET_MS or longer;
 //   - a source that brings something nearly every day and brought nothing that was read for more than a day (a rule can leave everything out without any error);
-//   - a recording of the last three days whose transcript is stuck.
+//   - a recording of the last three days whose transcript is stuck;
+//   - a permission Google does not give the script (Access.gs), at once: until Dec 26, 2026 two things were switched on for five days that it was never allowed to do.
 // The brief is saved in the app, so a line never holds a file name, a sender or the text of an error.
 // Kept by the script: NWC_HEALTH = { "<step>": { since, last, why } }, only while a step fails.
 var NWH_QUIET_MS = 3 * 3600000, NWH_DAY = 86400000;
@@ -57,13 +58,21 @@ function nwhStuck_(now) {
   });
   return n ? { n: n, first: first } : null;
 }
+// What needs a permission that is not there, by what it is for.
+var NWH_ACCESS = { 'calendar.events.owned': 'putting entries into your calendar', 'gmail.compose': 'writing mail drafts', 'gmail.readonly': 'reading your mail', 'drive': 'reading your Drive', 'documents': 'writing your Docs', 'spreadsheets': 'your Ledger' };
+function nwhAccess_() {
+  var gone = []; try { gone = nwxMissing_(); } catch (e) { return ''; }
+  if (nwcCfg_('CONSOLIDATE_CALENDAR') !== 'true') gone = gone.filter(function (s) { return s !== 'calendar.events.owned'; });
+  if (nwcCfg_('CONSOLIDATE_DRAFTS') !== 'true') gone = gone.filter(function (s) { return s !== 'gmail.compose'; });
+  return gone.map(function (s) { return NWH_ACCESS[s]; }).filter(Boolean).join(' and ');
+}
 function nwhBrief_(now) {
-  var out = [], add = function (id, t) { out.push({ rank: 0.5, key: String(out.length), line: { k: 'Not coming in', id: 'watch:' + id + ':' + nwcDay_(now), t: t } }); }, h = NWC.health || nwcGetJson_('NWC_HEALTH', {}), bad = {};
+  var no = nwhAccess_(), out = no ? [{ rank: 0.4, key: '0', line: { k: 'Needs your yes', id: 'watch:access:' + nwcDay_(now), t: no + ': Google has no permission from you for it. At the Mac open the NW Inbox script, run accessNow and tick every box' } }] : [], add = function (id, t) { out.push({ rank: 0.5, key: String(out.length), line: { k: 'Not coming in', id: 'watch:' + id + ':' + nwcDay_(now), t: t } }); }, h = NWC.health || nwcGetJson_('NWC_HEALTH', {}), bad = {};
   Object.keys(h).forEach(function (k) {
     var x = h[k]; if (!NWH_STEPS[k] || now.getTime() - x.since < NWH_QUIET_MS || now.getTime() - x.last > 12 * 3600000) return;
     bad[k] = 1; add(nwcHash_(k, 8), NWH_STEPS[k] + ', since ' + nwhAt_(x.since) + ' (' + x.why + '). Nothing is lost: it is read as soon as it works');
   });
   try { nwhQuiet_(now).forEach(function (q) { var step = q.k === 'email' ? 'Gmail' : q.k === 'Voice memo' ? 'Voice memos' : q.k; if (!bad[step]) add(nwcHash_(q.k, 8), NWH_SOURCES[q.k] + ': nothing new was read since ' + nwcHandoffLabel_(q.last.slice(0, 10)) + ', ' + nwcHandoffClock_(q.last.slice(11, 16)) + ', and usually something comes every day'); }); } catch (e) { /* the log's times could not be read */ }
   try { var s = nwhStuck_(now); if (s) add('voice', (s.n === 1 ? 'the transcript of one recording is' : 'the transcripts of ' + s.n + ' recordings are') + ' stuck, the first from ' + nwhAt_(s.first) + '. The recordings are safe in Drive'); } catch (e) { /* looked at again next time */ }
-  return out.slice(0, 2);
+  return out.slice(0, 3);
 }
