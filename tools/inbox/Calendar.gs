@@ -210,6 +210,10 @@ function nwgRoom_(ms) { return !nwcOut_() && (!NWC_DEADLINE || NWC_DEADLINE - Da
 function nwgCurrent_(c, read, asked, after) {
   var u = c.u, origin = u.appOrigin || {};
   if (u.srcKey === 'app') {
+    // Directly supplied text has no saved note. A queued plan or a known
+    // source must always point back to a live entry, even on manual replay.
+    if (!u.appOrigin && !c.row && !u.idBase && !u.srcId) return true;
+    if (!origin.key) return false;
     if (!read[origin.key]) { nwcFsDrop_(origin.key); read[origin.key] = true; }
     return nwcAppReplayCurrent_(nwcUnitFromPlan_(u), asked ? '' : c.it.kind);
   }

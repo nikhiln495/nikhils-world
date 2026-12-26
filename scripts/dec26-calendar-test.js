@@ -656,6 +656,15 @@ test('review 19.2: a dry-run, waiting or older plan cannot schedule an app note 
     if (remove) assert.match(rowOf(env, /kite/).Went_To, /no longer there/);
   }
 });
+test('direct calendar text can be used, a stored note with a missing origin cannot', () => {
+  const env = world(), quote = 'The kite festival is on Saturday at 2 pm';
+  const plan = { it: { kind: 'event', quote }, u: { srcKey: 'app', when: env.ctx.Date.now(), text: quote } };
+  const check = row => env.ctx.nwgCurrent_(env.ctx.nwgCandidate_(plan, null, row), {}, false, true);
+  assert.equal(check(null), true);
+  assert.equal(check({ row: 12 }), false);
+  plan.u.idBase = 'notes:abc'; assert.equal(check(null), false);
+  plan.u.appOrigin = {}; assert.equal(check(null), false);
+});
 test('review 19.2: when he removes a typed paragraph during planning, only the other one goes in', () => {
   for (const waiting of [false, true]) {
     const env = world(), kite = 'The kite festival is on Saturday at 2 pm', dance = 'The dance class is on Friday at 6 pm';
