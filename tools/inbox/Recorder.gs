@@ -252,21 +252,46 @@ function nwtRead_(r) {
   t.st = 'read'; delete t.mine; nwkLogSave_(); nwtDone_(r, turns.length);
   return { done: true };
 }
+// A section needs words or an explicit silence marker. Older drafts with no section headings are one piece.
+function nwtDraftComplete_(text) {
+  if (!text || nwiFailedSections_(text)) return false;
+  var body = text.split(/^(?:Acoustic observations|Source audio:|\((?:(?:not )?sorted into Nikhil['’]s World|left where it is|not sorted again))/m)[0];
+  var sections = body.split(/(?=^\[Section \d+\/\d+)/m);
+  if (sections.length > 1) sections.shift(); // the memo heading and worker notices
+  return sections.every(function (part, i) {
+    var h = /^\[Section (\d+)\/(\d+)/.exec(part);
+    if (h && (Number(h[1]) !== i + 1 || Number(h[2]) !== sections.length)) return false;
+    return !!nwiRecWords_({ text: part }) || /^(?:Speaker (?:\d+|unsure|unknown): *)?\[(?:no intelligible speech|no speech|inaudible|silence)\]$/im.test(part);
+  });
+}
 // Its text: { turns, own: from the recorder, id: the file the text is in }, { incomplete } for a partial draft, or null while there is none.
 function nwtText_(r) {
-  var file = (nwdGet_('files?q=' + encodeURIComponent("'" + r.dir + "' in parents and trashed = false and name = '" + r.b + ".transcript.txt'") + '&pageSize=2&fields=files(id,name,size)').files || [])[0];
+  // Find the text and its manifest in the same folder lookup. Audio names start with the base followed by an underscore.
+  var q = 'files?q=' + encodeURIComponent("'" + r.dir + "' in parents and trashed = false and name contains '" + r.b + ".'") + '&fields=nextPageToken,files(id,name,size)';
+  var page, file, meta;
+  do {
+    page = nwdGet_(q + (page ? '&pageToken=' + encodeURIComponent(page.nextPageToken) : ''));
+    (page.files || []).forEach(function (f) {
+      if (f.name === r.b + '.transcript.txt') file = f;
+      if (f.name === r.b + '.meta.json') meta = f;
+    });
+  } while (page.nextPageToken && !(file && meta));
   if (file && Number(file.size) > 40) { var said = nwkTurns_(nwdText_(nwdMedia_(file.id))); if (said.length) return { turns: said, own: true, id: file.id }; }
   var ns = nwtNums_(r), ids = ns.map(function (n) { return r.ids[n]; }), found = nwiFindMemoBlocks_(ids, true), turns = [], secs = 0;
   if (!Object.keys(found).length) return null;
   // A receipt for even one part would stop Sort.gs from reading the rest when the worker catches up. Require every linked part and section.
   if (ids.some(function (id, i) {
     var block = found[id], text = String((block || {}).text || '').replace(/\u000b/g, '\n');
-    if (ns[i] !== i + 1 || !text || nwiFailedSections_(text) || !(nwiRecWords_(block) || nwtSilent_(block))) return true;
+    if (ns[i] !== i + 1 || !nwtDraftComplete_(text)) return true;
     var part = /\bpart (\d+)(?: of (\d+))?/.exec(text.split(/[\r\n]/)[0]);
-    if (part && (Number(part[1]) !== ns[i] || Number(part[2]) > ids.length)) return true;
-    var sections = text.match(/^\[Section \d+\/\d+/gm) || [];
-    return sections.some(function (h, j) { return h !== '[Section ' + (j + 1) + '/' + sections.length; });
+    return part && (Number(part[1]) !== ns[i] || Number(part[2]) > ids.length);
   })) return { incomplete: true };
+  // The first draft's header only counts files seen then. Check the final count once all visible drafts are ready.
+  if (meta && Number(meta.size) > 0 && Number(meta.size) <= 1048576) {
+    var raw = nwdText_(nwdMedia_(meta.id)), m;
+    try { m = JSON.parse(raw); } catch (e) { return { incomplete: true }; }
+    if (m && m.status === 'finalized' && Array.isArray(m.parts) && m.parts.length > ids.length) return { incomplete: true };
+  }
   ids.forEach(function (id, i) {
     var text = String((found[id] || {}).text || '').replace(/\u000b/g, '\n'), long = /(?:(\d+) h )?(?:(\d+) min )?(\d+) s\b/.exec(text.split(/[\r\n]/)[0]) || [], sec = 0, at = secs, skip = false;
     text.split(/[\r\n]+/).slice(1).forEach(function (l) {

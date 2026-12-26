@@ -184,6 +184,32 @@ test('an incomplete section waits, a fully recorded silent part counts, and a fu
   env.settled(); tell(env, win(q)); env.go();
   assert.match(r.mark(), /^here,done,/); assert.deepEqual(joys(env).map(e => e.what), [q]);
 });
+test('a section heading alone is not a transcript, even with a source link and a sort note after it', () => {
+  const q = 'I made the final wooden lantern for the festival.';
+  for (const body of ['[No intelligible speech]', 'Speaker 1: The lantern is hanging on the wall.']) {
+    const env = world(), draft = '[Section 1/2]\nSpeaker 1: ' + q + '\n[Section 2/2]';
+    const r = env.rec(T0 - 30 * HOUR, null, { blocks: [draft + "\n(sorted into Nikhil's World: nothing to file)"] });
+    env.settled(); tell(env, win(q)); env.go();
+    assert.equal(r.mark(), ''); assert.equal(joys(env).length, 0);
+    const p = env.docs[inCtx(env, 'nwiTranscriptIds_()')[0]].children.at(-1);
+    p.text = p.text.replace(draft, draft + '\n' + body);
+    D.next(env); D.next(env);
+    assert.match(r.mark(), /^here,done,/); assert.deepEqual(joys(env).map(e => e.what), [q]);
+  }
+});
+test('a finalized manifest can know about the next part before Drive shows its sound or the first draft names it', () => {
+  const env = world(), q = 'I painted the new wooden door for the porch.';
+  const r = env.rec(T0 - 30 * HOUR, null, { parts: [1, 2], blocks: ['Speaker 1: I took the old hinges off the porch door.', 'Speaker 1: ' + q] });
+  const doc = env.docs[inCtx(env, 'nwiTranscriptIds_()')[0]], second = doc.children.pop();
+  doc.children.at(-1).text = doc.children.at(-1).text.replace(', part 1 of 2', '');
+  env.gd.files[r.ids[1]].trashed = true;
+  env.gd.put({ id: 'meta', parent: 'fo_' + r.b, name: r.b + '.meta.json', mime: 'application/json', text: JSON.stringify({ status: 'finalized', parts: [{ part: 1 }, { part: 2 }] }) });
+  env.settled(); tell(env, win(q)); env.go();
+  assert.equal(r.mark(), ''); assert.ok(!D.calls(env).some(t => t.includes('old hinges')));
+  env.gd.files[r.ids[1]].trashed = false; doc.children.push(second);
+  D.next(env); D.next(env);
+  assert.match(r.mark(), /^here,done,2$/); assert.deepEqual(joys(env).map(e => e.what), [q]);
+});
 test('the ordinary voice reader clears an old alert after the last piece, never after a progress receipt', () => {
   const env = world(), r = env.rec(T0 - 5 * 24 * HOUR, null), id = env.ctx.nwtMark_(r.ids[0]);
   const unread = () => env.fsVal('brief_today').lines.some(l => l.k === 'Not read yet');
