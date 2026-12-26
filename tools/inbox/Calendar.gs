@@ -192,11 +192,11 @@ function nwgPrompt_(list, cal, now) {
 
 // ── Gemini's second look, the checks, and the write ──
 // One question to the better model (CALENDAR_MODEL); the usual one when Google doesn't have it. Now.gs and Learn.gs ask this way too.
-// quick: it thinks less, so the answer comes in a third of the time (the older rows).
-function nwgBetter_(text, rules, schema, quick) {
-  var was = NWC.model, name = nwcCfg_('CALENDAR_MODEL');
-  try { NWC.model = name; NWC.think = quick ? 'LOW' : ''; try { return nwcCall_([{ text: text }], rules, schema); } catch (x) { if (!quick || !/^Gemini 400/.test(x.message)) throw x; NWC.think = ''; return nwcCall_([{ text: text }], rules, schema); } }
-  catch (e) { if (!name || !/^Gemini 40[034]/.test(e.message)) throw e; NWC.notes.push(name + ' is not available, the usual model was asked'); NWC.model = ''; return nwcCall_([{ text: text }], rules, schema); }
+// quick: it thinks less, so the answer comes in a third of the time (the older rows, a first look at many notes). late: it may start a little past the time limit (nwcAsk_).
+function nwgBetter_(text, rules, schema, quick, late) {
+  var was = NWC.model, name = nwcCfg_('CALENDAR_MODEL'), ask = function () { return nwcCall_([{ text: text }], rules, schema, late); };
+  try { NWC.model = name; NWC.think = quick ? 'LOW' : ''; try { return ask(); } catch (x) { if (!quick || !/^Gemini 400/.test(x.message)) throw x; NWC.think = ''; return ask(); } }
+  catch (e) { if (!name || !/^Gemini 40[034]/.test(e.message)) throw e; NWC.notes.push(name + ' is not available, the usual model was asked'); NWC.model = ''; return ask(); }
   finally { NWC.model = was; NWC.think = ''; }
 }
 // Time for one more answer: a call that starts at the end of a run goes past it, and Google stops a run at 6 minutes.

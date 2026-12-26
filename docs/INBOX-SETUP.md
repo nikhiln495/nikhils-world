@@ -1777,7 +1777,12 @@ week-old request as a new task.
 | a line the script itself puts into the Brain Dump (`nwiBdsLine_`) | the stamp goes before the done mark, whatever the mark looks like, so "paint the shed (done)" is read as done |
 | in a chat with an assistant: a request older than two days (`NWC_OLD_CHAT_DAYS`) | no new task: it was dealt with there. What he typed himself still becomes one for a week, a request in a mail for three weeks |
 
-### Install steps (about 3 minutes)
+The better model (`CALENDAR_MODEL`: calendar, what is true now, learning, what closes) thinks before it answers, and its thinking counts as answer. At 8,192 it was cut off in the
+middle of it, after a minute, and the second try found no time left. It now gets up to 16,384, never more than the time left allows (`nwcRoom_`), and a second try thinks less.
+What closes by itself is looked for in portions of 16,000 characters: a quick look first, then a careful one at the few lines it named, with the whole note around the words. Each
+portion is saved when it is done, so "Undo" is there also when the time ends in the middle. An answer that can't be read is asked for in halves. `closeTry` shows what it found so far.
 
-1. Replace Consolidate.gs and BdSend.gs. Save.
-2. Nothing to run by hand: the next hourly run uses it.
+### Install steps (about 5 minutes)
+
+1. Replace Consolidate.gs, BdSend.gs, Calendar.gs, Now.gs and Close.gs. Save once, when all are in.
+2. Run `closeTry` and read what it would close, then `closeNow`, until it says that no notes wait.

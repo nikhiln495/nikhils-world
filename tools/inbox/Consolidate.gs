@@ -873,11 +873,15 @@ function nwcGeminiUrl_() {
 // Dec 22, 2026: an answer that is cut off or not JSON is asked for once more, with room for a longer answer. If that one cannot be read
 // either it throws { garbled }: only that piece is left for him to look at, and the run goes on (one such answer had stopped whole runs).
 // late (Dec 24, 2026): the second look at what was just read may still start a little past the time limit, so that reading is not lost.
+// Dec 26, 2026: the better model (NWC.model, nwgBetter_) thinks before it answers, and its thinking counts as answer. At 8,192 it was cut off in the middle of it, after a minute, twice that day, and
+// the second try found no time left. It gets twice the room, but no more than the time that is left allows (about 120 of them come in a second), and its second try thinks less: a third of the time.
 var NWC_LATE_MS = 35000;
+function nwcRoom_() { return !NWC.model ? 8192 : Math.max(4096, Math.min(16384, NWC_DEADLINE ? Math.round((NWC_DEADLINE - Date.now() + 15000) * 0.12) : 16384)); }
 function nwcCall_(parts, system, schema, late) {
-  var first = nwcAsk_(parts, system, schema, 8192, 0, late);
+  var first = nwcAsk_(parts, system, schema, nwcRoom_(), 0, late), think = NWC.think, again;
   if (first.ok) return first.value;
-  var again = nwcAsk_(parts, system, schema, 32768, 0.3, late);
+  if (!NWC.model) again = nwcAsk_(parts, system, schema, 32768, 0.3, late);
+  else try { NWC.think = 'LOW'; try { again = nwcAsk_(parts, system, schema, 32768, 0.3, true); } catch (e) { if (!/^Gemini 400/.test(e.message)) throw e; NWC.think = ''; again = nwcAsk_(parts, system, schema, 32768, 0.3, true); } } finally { NWC.think = think; }
   if (again.ok) return again.value;
   var g = new Error('Gemini\'s answer could not be read (twice)'); g.garbled = true; throw g;
 }
