@@ -53,7 +53,7 @@ function world(o = {}) {
   env.gemReply = (c) => {
     const sys = ((c.body.systemInstruction || {}).parts || [{}])[0].text || '';
     if (!/^You look at short pieces of text/.test(sys)) return reply(c);
-    const user = c.body.contents[0].parts[0].text, model = env.gemCalls.pop().model; env.looks.push({ user, model });
+    const user = c.body.contents[0].parts[0].text, model = env.gemCalls.pop().model; env.looks.push({ user, model, think: (c.body.generationConfig.thinkingConfig || {}).thinkingLevel || '' });
     if (env.lookBreak) { const r = env.lookBreak(model); if (r) return r; }
     const items = env.look(user);
     return { code: 200, body: { candidates: [{ content: { parts: [{ text: typeof items === 'string' ? items : JSON.stringify({ items }) }] } }], usageMetadata: { promptTokenCount: 700, candidatesTokenCount: 90 } } };
@@ -231,6 +231,7 @@ test('what was held back before this step was there is looked at too, the oldest
   env.look = (u) => { assert.ok(!/boat tour/.test(u)); return [{ n: 1, what: 'plan', title: 'Kite festival with Jo', day: '2026-12-05', sure: 55 }]; };
   go(env);
   assert.equal(list(env).length, 1); assert.equal(rowOf(env, /kite/).Status, 'filed'); assert.match(rowOf(env, /boat tour/).Went_To, /^corrected: ignore/);
+  assert.equal(env.looks[0].think, 'LOW', 'the older rows are read quickly');
   const n = env.looks.length; go(env); assert.equal(env.looks.length, n, 'they are looked at once');
   // Rows of its first hour that got no answer, with no reason, are gone through once more; the others are left as they are.
   const r = env.gs[env.logId()].tabs.Log.find(x => /boat tour/.test(x[4])), H = ['Time', 'Source', 'Source_Link', 'Kind', 'Quote', 'Went_To', 'Confidence', 'Status', 'Correct_To'];
@@ -275,6 +276,14 @@ test('a text that got no answer is asked about once more, by itself, and sees wh
   env.look = (u) => (env.looks.length === 1 ? [{ n: nr(u, /kite/), what: 'plan', title: 'Kite festival', day: '2026-12-05', time: '14:00', sure: 85 }] : [{ n: nr(u, /pottery/), what: 'plan', title: 'Pottery with Sam', day: '2026-11-30', time: '17:00', sure: 85 }]); go(env);
   assert.equal(env.looks.length, 2, 'once more, and no third time'); assert.ok(!/words: the kite festival/.test(env.looks[1].user)); assert.match(env.looks[1].user, /"2026-12-05 14:00[^"]*","15:00","Kite festival"\]/);
   assert.deepEqual(list(env).map(e => e.summary).sort(), ['Kite festival (from consolidator, 85% sure)', 'Pottery with Sam (from consolidator, 85% sure)']); assert.equal(rowOf(env, /ferns/).Went_To, 'nothing for the calendar');
+});
+test('without the time to ask once more, a text with no answer waits for the next run and is not passed over', () => {
+  const env = world(); type(env, 'the kite festival is on Saturday at 2 pm', null); type(env, 'pottery with Sam on Monday at 5 pm', null);
+  env.say(/./, [event({ quote: 'the kite festival is on Saturday at 2 pm' }), event({ quote: 'pottery with Sam on Monday at 5 pm' })]);
+  const kite = (u) => ({ n: nr(u, /kite/), what: 'plan', title: 'Kite festival', day: '2026-12-05', time: '14:00', sure: 85 }), pot = (u) => ({ n: nr(u, /pottery/), what: 'plan', title: 'Pottery with Sam', day: '2026-11-30', time: '17:00', sure: 85 });
+  env.look = (u) => { env.advance(255000); return [kite(u)]; }; go(env); // the answer took so long that the run is nearly over
+  assert.equal(env.looks.length, 1); assert.equal(env.looks[0].think, '', 'what is new is thought about as usual'); assert.equal(list(env).length, 1); assert.match(rowOf(env, /pottery/).Went_To, /goes to this run's calendar step/);
+  env.look = (u) => { assert.ok(!/words: the kite/.test(u)); return [pot(u)]; }; env.advance(3600000); go(env); assert.equal(list(env).length, 2); const n = env.looks.length; go(env); assert.equal(env.looks.length, n);
 });
 test('an answer that only names the entry it is about takes the day from there', () => {
   const env = world(); his(env, 'own1', { summary: 'dr rook', start: { dateTime: '2026-12-03T01:00:00Z' }, end: { dateTime: '2026-12-03T01:30:00Z' } });

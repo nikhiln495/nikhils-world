@@ -915,6 +915,7 @@ function nwcAsk_(parts, system, schema, room, temperature, late) {
   var send = function (name) {
     var body = { contents: [{ role: 'user', parts: cut < 0 ? parts : [{ text: (name ? '' : whole.slice(0, cut) + '\n') + whole.slice(cut + 1) }] }],
       generationConfig: { temperature: temperature, responseMimeType: 'application/json', responseSchema: schema, maxOutputTokens: room } };
+    if (NWC.think && NWC.model) body.generationConfig.thinkingConfig = { thinkingLevel: NWC.think }; // nwgBetter_ (Calendar.gs)
     if (name) body.cachedContent = name; else body.systemInstruction = { parts: [{ text: system }] };
     return UrlFetchApp.fetch(nwcGeminiUrl_(), { method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() }, payload: JSON.stringify(body) });
   };

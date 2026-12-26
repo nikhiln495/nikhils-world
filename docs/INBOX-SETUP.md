@@ -1665,7 +1665,7 @@ again at once. When something that is switched on lacks its permission, the brie
 
 ### Install steps (about 5 minutes)
 
-0. Add the file `Access` with `tools/inbox/Access.gs`, replace Watch.gs, and run `accessShow`. When it says that something is missing, run `accessNow` and tick every box.
+0. Add the file `Access` with `tools/inbox/Access.gs`, replace Code.gs and Watch.gs, and run `accessShow`. When it says that something is missing, run `accessNow` and tick every box.
 1. Add the files `Learn` and `Now` with `tools/inbox/Learn.gs` and `tools/inbox/Now.gs`. Replace Calendar.gs and Consolidate.gs. Save once, when all are in.
 2. For the times to leave: in the private log, sheet State, a row with Key `place:home` and in Hashes `[{"from":"2026-01-01","at":"your address"}]`.
 3. Run `learnNow`, then `factsNow`. The first asks for nothing; both show what they wrote.

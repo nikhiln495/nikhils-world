@@ -81,6 +81,7 @@ function nwgTake_(u, it, mode, live) {
   if (mode !== 'run') { // a row he corrected (his word is the bar), or one of the dry run: looked at by itself, at once
     if (!live || mode === 'replay' && it.kind === 'follow_up' && ((NWC.replayPlan || {}).where || {}).followup) return null;
     var got = nwgDo_([nwgCandidate_({ it: it, u: nwcUnitPlan_(u) }, u, null)], { asked: mode === 'corrected' })[0];
+    if (got.wait) { var later = new Error('no time left for the calendar; the next run'); later.retry = true; throw later; }
     if (got.status === 'filed') return { status: 'filed', went: got.went, where: { cal: got.cal } };
     return mode === 'replay' ? { status: got.status, went: got.went } : { status: 'check', went: '', note: /already in/.test(got.went) ? got.went : 'no day could be read from the words; put it in the calendar by hand' };
   }
@@ -105,9 +106,10 @@ function nwgRun_() {
   var rows = nwcValues_(nwcLogId_(), 'Log!A' + (pos + 1) + ':L').map(function (r, i) { var o = { row: pos + 1 + i }; NWC_LOG_HEAD.forEach(function (h, j) { o[h] = r[j] === undefined ? '' : String(r[j]); }); return o; });
   var mine = rows.filter(function (r) { return NWG_KIND.test(r.Kind) && !r.Correct_To && r.Status === 'check' && r.Went_To.indexOf(NWG_WAITS) >= 0; });
   for (var i = 0; i < mine.length; i += NWG_MAX) {
-    if (nwcOut_()) return;
-    nwgSettle_(mine.slice(i, i + NWG_MAX));
-    nwcPut_('CALENDAR_POS', mine[i + NWG_MAX] ? mine[i + NWG_MAX].row - 1 : pos + rows.length);
+    if (!nwgRoom_(40000)) return;
+    var wait = nwgWait_(nwgSettle_(mine.slice(i, i + NWG_MAX)));
+    nwcPut_('CALENDAR_POS', wait ? wait - 1 : mine[i + NWG_MAX] ? mine[i + NWG_MAX].row - 1 : pos + rows.length);
+    if (wait) return;
   }
   if (rows.length && !mine.length) nwcPut_('CALENDAR_POS', pos + rows.length);
   if (!nwcOut_()) try { nwgLeave_(); } catch (e) { NWC.notes.push('calendar, when to leave: ' + nwcClip_(e.message, 120)); }
@@ -122,24 +124,26 @@ function nwgOld_() {
   if (!from || from > to) return 0;
   var all = NWC.logRows.filter(function (r) { return r.row >= from && r.row <= to && NWG_KIND.test(r.Kind) && !r.Correct_To && /^(?:check|ignored)$/.test(r.Status) && !NWG_LEFT.test(String(r.Went_To).replace(/^check: /, '')) && (r.Kind !== 'follow_up' || NWG_DAY_WORDS.test(r.Quote)) && !NWG_NOISE.test(r.Quote); });
   for (var i = 0; i < all.length; i += NWG_MAX) {
-    if (nwcOut_()) return n;
-    var list = all.slice(i, i + NWG_MAX); nwcPlansLoad_(list); nwgSettle_(list);
-    n += list.length; nwcPut_('CALENDAR_BACK', list[list.length - 1].row + 1);
+    if (!nwgRoom_(30000)) return n;
+    var list = all.slice(i, i + NWG_MAX); nwcPlansLoad_(list); var wait = nwgWait_(nwgSettle_(list, true));
+    n += list.length; nwcPut_('CALENDAR_BACK', wait || list[list.length - 1].row + 1);
+    if (wait) return n;
   }
   nwcPut_('CALENDAR_BACK', to + 1);
   return n;
 }
 
+function nwgWait_(got) { return (got || []).filter(function (g) { return g.wait && g.c.row; }).map(function (g) { return g.c.row.row; }).sort(function (a, b) { return a - b; })[0] || 0; } // the first row that waits for the next run
 // Rows of the log → the calendar, and what became of each back into its row.
-function nwgSettle_(rows) {
+function nwgSettle_(rows, quick) {
   var list = rows.map(function (r) { var p = nwcParsePlan_(r); return p && p.it && p.u && p.u.when ? nwgCandidate_(p, null, r) : null; }).filter(Boolean), got;
   if (!list.length) return [];
-  try { got = nwgDo_(list, {}); }
+  try { got = nwgDo_(list, { quick: quick }); }
   catch (e) { if (!e.garbled) throw e; got = list.map(function (c) { return { c: c, status: 'check', went: 'check: the calendar step could not read the answer (twice); Correct_To "event" tries it again' }; }); }
   var cells = [], put = function (row, k, v) { cells.push({ range: 'Log!' + nwcColLetter_(NWC_LOG_HEAD.indexOf(k)) + row, value: v }); };
   got.forEach(function (g) {
     var r = g.c.row, plan = g.c.plan;
-    if (!r) return;
+    if (!r || g.wait) return;
     put(r.row, 'Went_To', g.went); put(r.row, 'Status', g.status);
     if (g.cal) { plan.where = { cal: g.cal }; put(r.row, 'Plan', nwcPlanCell_(r.Item_Id, plan)); }
     var held = (NWC.logRows || []).filter(function (x) { return x.row === r.row; })[0];
@@ -188,18 +192,21 @@ function nwgPrompt_(list, cal, now) {
 
 // ── Gemini's second look, the checks, and the write ──
 // One question to the better model (CALENDAR_MODEL); the usual one when Google doesn't have it. Now.gs and Learn.gs ask this way too.
-function nwgBetter_(text, rules, schema) {
+// quick: it thinks less, so the answer comes in a third of the time (the older rows).
+function nwgBetter_(text, rules, schema, quick) {
   var was = NWC.model, name = nwcCfg_('CALENDAR_MODEL');
-  try { NWC.model = name; return nwcCall_([{ text: text }], rules, schema); }
+  try { NWC.model = name; NWC.think = quick ? 'LOW' : ''; try { return nwcCall_([{ text: text }], rules, schema); } catch (x) { if (!quick || !/^Gemini 400/.test(x.message)) throw x; NWC.think = ''; return nwcCall_([{ text: text }], rules, schema); } }
   catch (e) { if (!name || !/^Gemini 40[034]/.test(e.message)) throw e; NWC.notes.push(name + ' is not available, the usual model was asked'); NWC.model = ''; return nwcCall_([{ text: text }], rules, schema); }
-  finally { NWC.model = was; }
+  finally { NWC.model = was; NWC.think = ''; }
 }
+// Time for one more answer: a call that starts at the end of a run goes past it, and Google stops a run at 6 minutes.
+function nwgRoom_(ms) { return !nwcOut_() && (!NWC_DEADLINE || NWC_DEADLINE - Date.now() >= ms); }
 // o.asked: he set Correct_To, so it goes in; o.preview: nothing is written. → [{ c, status, went, cal }], one for each candidate.
 function nwgDo_(list, o) {
   list = list.slice().sort(function (a, b) { return a.when - b.when; }); // as written: a plan stands before the words that move it
   var now = new Date(), early = Math.min.apply(null, list.map(function (c) { return isFinite(+c.when) ? +c.when : +now; }));
   var cal = o.cal || nwgCalendar_(new Date(Math.min(Math.max(early - 3 * 86400000, now.getTime() - 120 * 86400000), now.getTime() - 7 * 86400000)), new Date(now.getTime() + 120 * 86400000));
-  var ans = nwgBetter_(nwgPrompt_(list, cal, now), NWG_RULES, NWG_SCHEMA), by = {}, out = []; ((ans && ans.items) || []).forEach(function (x) { if (x && x.n >= 1 && x.n <= list.length) (by[x.n] = by[x.n] || []).push(x); });
+  var ans = nwgBetter_(nwgPrompt_(list, cal, now), NWG_RULES, NWG_SCHEMA, o.quick), by = {}, out = []; ((ans && ans.items) || []).forEach(function (x) { if (x && x.n >= 1 && x.n <= list.length) (by[x.n] = by[x.n] || []).push(x); });
   list.forEach(function (c, i) {
     var res = (by[i + 1] || []).slice(0, 3).map(function (x) {
       try {
@@ -216,9 +223,10 @@ function nwgDo_(list, o) {
     filed.forEach(function (r) { ids = ids.concat(r.ids || []); });
     out.push({ c: c, status: top.status, went: (filed.length ? filed : [top]).map(function (r) { return r.went; }).join('; '), cal: filed.length ? { ids: ids } : null, all: res });
   });
-  // The ones it left out of its answer are asked once more, by themselves, with what was just put in.
-  var left = o.again || nwcOut_() ? [] : list.filter(function (c, i) { return !by[i + 1]; });
-  if (left.length) nwgDo_(left, Object.assign({}, o, { cal: cal, again: true })).forEach(function (g) { out.forEach(function (x, i) { if (x.c === g.c) out[i] = g; }); });
+  // The ones it left out of its answer are asked once more, by themselves, with what was just put in; without the time for it they wait for the next run (wait).
+  var left = o.again ? [] : list.filter(function (c, i) { return !by[i + 1]; });
+  if (left.length && !nwgRoom_(25000)) out.forEach(function (g) { if (left.indexOf(g.c) >= 0) g.wait = true; });
+  else if (left.length) nwgDo_(left, Object.assign({}, o, { cal: cal, again: true })).forEach(function (g) { out.forEach(function (x, i) { if (x.c === g.c) out[i] = g; }); });
   return out;
 }
 // Every entry of his in these days. mine: this script wrote it and he has not changed it.
