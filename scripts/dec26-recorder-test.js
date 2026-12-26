@@ -148,10 +148,49 @@ test('without the recorder\'s text it reads this project\'s own, where the label
 test('when that is not clear either, nobody is taken for him and the brief asks who spoke first; his answer goes along, "skip it" leaves it alone', () => {
   const TALK = ['[00:00:01] S1: How did it go with the shelf at your place?', '[00:00:04] S2: I carried the big shelf up the stairs all by myself this morning.'].join('\n');
   const start = () => { const env = world(), r = env.rec(T0 - 30 * HOUR, TALK); env.settled(); env.who_ = () => ({ ...WHO, me: '', me_sure: 0.4 }); env.mine = (t) => (/speaks first is somebody else/.test(t) ? { mine: '2', sure: 0.95, proof: 'I carried the big shelf up the stairs', played: false } : { mine: '2', sure: 0.5, proof: 'I carried the big shelf up the stairs', played: false }); tell(env, win('I carried the big shelf up the stairs all by myself this morning.')); env.go(); return { env, r }; };
-  const line = (env) => env.fsVal('brief_today').lines.find(l => l.k === 'Not read yet'), say = (env, answer) => { env.fsPut('brief_answers', { entries: [{ id: 'b1', at: new Date(env.ctx.Date.now()).toISOString(), item: line(env).id, answer }] }); D.next(env); };
+  const line = (env) => (env.fsVal('brief_today').asks || []).find(l => l.k === 'Not read yet'), say = (env, answer) => { env.fsPut('brief_answers', { entries: [{ id: 'b1', at: new Date(env.ctx.Date.now()).toISOString(), item: line(env).id, answer }] }); D.next(env); };
   const { env, r } = start(); assert.equal(joys(env).length, 0); assert.match(line(env).t, /^your recording of .+, about 10 minutes\. I can't tell which voice is yours\. Who spoke first\?$/); assert.deepEqual(line(env).taps, ['I did', 'somebody else', 'skip it']); assert.ok(!/shelf/.test(JSON.stringify(env.fsVal('brief_today'))), 'no words of it in the app');
   say(env, 'somebody else'); assert.equal(joys(env).length, 1); assert.match(r.mark(), /^here,done,/); D.next(env); assert.equal(line(env), undefined);
   const two = start(); say(two.env, 'skip it'); assert.equal(joys(two.env).length, 0); assert.match(two.r.mark(), /^here,done,/); D.next(two.env); assert.equal(line(two.env), undefined); assert.equal(two.env.asksMine.length, 1);
+});
+test('a voice named later unlocks an older recording once, even behind the cursor; the same labels take no more model calls', () => {
+  const env = world(), words = 'I painted the little door in the hall green all by myself.';
+  const text = '[00:00:01] S1: What did you manage to get done yesterday in the hall?\n[00:00:08] S2: ' + words;
+  const r = env.rec(T0 - 8 * 24 * HOUR, text);
+  env.settled(); env.who_ = () => ({ ...WHO, me: '', me_sure: 0.4 }); tell(env, win(words)); env.go();
+  D.next(env); assert.equal(env.asksMine.length, 1); assert.equal(r.mark(), ''); assert.equal(joys(env).length, 0);
+  env.gd.put({ id: 't_' + r.b, text: text.replace('S2:', 'Nick:') }); D.next(env);
+  assert.match(r.mark(), /^here,done,/); assert.equal(env.asksMine.length, 1, 'his name sufficed');
+  D.next(env); assert.deepEqual(joys(env).map(e => e.what), [words]);
+  assert.equal((env.fsVal('brief_today').asks || []).filter(q => /^rec:/.test(q.id)).length, 0);
+});
+test('an answer about the same voices permits another look, never a guess from a voice number, an unrelated name or a different order', () => {
+  const env = world(), one = 'I painted the garden gate all by myself today.', two = 'I planted twelve tulips by the fence all by myself today.';
+  const question = 'What did you manage to get done yesterday in the garden?';
+  const a = env.rec(T0 - 20 * HOUR, '[00:00:01] Pat: ' + question + '\n[00:00:06] S2: ' + one);
+  const b = env.rec(T0 - 24 * HOUR, '[00:00:01] S1: ' + two + '\n[00:00:10] Pat: ' + question);
+  const c = env.rec(T0 - 25 * HOUR, '[00:00:01] Lee: ' + question + '\n[00:00:06] S2: ' + one);
+  env.settled(); env.who_ = () => ({ ...WHO, me: '', me_sure: 0.4 }); tell(env, win(one), win(two));
+  env.mine = t => /speaks first is somebody else/.test(t) ? { mine: '2', sure: 0.94, proof: one, played: false } :
+    /another recording with these voices/.test(t) ? { mine: '1', sure: 0.92, proof: two, played: false } : { mine: '', sure: 0, proof: '', played: false };
+  env.go(); assert.equal(env.asksMine.length, 3); assert.equal(joys(env).length, 0);
+  const q = () => (env.fsVal('brief_today').asks || []).filter(x => /^rec:/.test(x.id));
+  assert.equal(q().length, 3); assert.ok(q().every(x => !x.need && !/Pat|Lee|garden/.test(JSON.stringify(x))));
+  env.fsPut('brief_answers', { entries: [{ id: 'tap1', at: new Date(env.ctx.Date.now()).toISOString(), item: q()[0].id, answer: 'somebody else' }] });
+  D.next(env); D.next(env);
+  assert.match(a.mark(), /^here,done,/); assert.match(b.mark(), /^here,done,/); assert.equal(c.mark(), '');
+  assert.deepEqual(joys(env).map(e => e.what).sort(), [one, two].sort()); assert.equal(q().length, 1);
+  assert.equal(env.asksMine.length, 5); assert.equal(env.asksMine.filter(x => /another recording with these voices/.test(x)).length, 1);
+  assert.equal(inCtx(env, "nwtGroup_([{l:'S1',t:'one two three four five six seven eight'}, {l:'S2',t:'one two three four five six seven eight'}])"), '', 'voice numbers alone identify nobody');
+});
+test('another person named later is never taken for him even if the model insists; no more attempts until there is a change', () => {
+  const env = world(), words = 'I painted the little door in the hall green all by myself.';
+  const text = '[00:00:01] S1: What did you manage to get done yesterday in the hall?\n[00:00:08] S2: ' + words;
+  const r = env.rec(T0 - 24 * HOUR, text);
+  env.settled(); env.who_ = () => ({ ...WHO, me: '', me_sure: 0.4 }); tell(env, win(words)); env.go();
+  env.gd.put({ id: 't_' + r.b, text: text.replace('S2:', 'Pat:') });
+  env.mine = () => ({ mine: '2', sure: 0.99, proof: words, played: false }); D.next(env); D.next(env);
+  assert.equal(env.asksMine.length, 2); assert.equal(r.mark(), ''); assert.equal(joys(env).length, 0);
 });
 test('a worker stops at 16 of 36 parts, then delivers the last sentence after the usual three tries', () => {
   const env = world(), quote = 'I finished binding the last book for the fair.', parts = Array.from({ length: 36 }, (_, i) => i + 1);
@@ -161,7 +200,7 @@ test('a worker stops at 16 of 36 parts, then delivers the last sentence after th
   env.settled(); tell(env, win(quote)); env.go(); D.next(env); D.next(env);
   assert.equal(r.mark(), '', 'no receipt for a prefix');
   assert.ok(!D.calls(env).some(t => t.includes('box of old books')));
-  const unread = () => env.fsVal('brief_today').lines.some(l => l.k === 'Not read yet');
+  const unread = () => (env.fsVal('brief_today').asks || []).some(l => l.k === 'Not read yet' && !l.need);
   assert.ok(unread());
   doc.children.push(...later);
   D.next(env); D.next(env);
@@ -212,7 +251,7 @@ test('a finalized manifest can know about the next part before Drive shows its s
 });
 test('the ordinary voice reader clears an old alert after the last piece, never after a progress receipt', () => {
   const env = world(), r = env.rec(T0 - 5 * 24 * HOUR, null), id = env.ctx.nwtMark_(r.ids[0]);
-  const unread = () => env.fsVal('brief_today').lines.some(l => l.k === 'Not read yet');
+  const unread = () => (env.fsVal('brief_today').asks || []).some(l => l.k === 'Not read yet' && !l.need);
   env.settled(); env.go(); D.next(env); D.next(env);
   const saved = () => JSON.parse(state(env, 'rec:open'));
   assert.ok(unread()); assert.ok(Date.parse(saved().from) > saved().bad[r.b].at);
@@ -224,7 +263,7 @@ test('the ordinary voice reader clears an old alert after the last piece, never 
   assert.match(quiet(() => env.run('recordingsShow')), /not read: 0/);
 });
 test('a recording without any text is tried three times, then the brief names it; "try again" starts over', () => {
-  const env = world(); env.rec(T0 - 30 * HOUR, null); env.settled(); env.go(); D.next(env); const line = () => (env.fsVal('brief_today').lines || []).find(l => l.k === 'Not read yet'); assert.equal(line(), undefined); D.next(env);
+  const env = world(); env.rec(T0 - 30 * HOUR, null); env.settled(); env.go(); D.next(env); const line = () => (env.fsVal('brief_today').asks || []).find(l => l.k === 'Not read yet'); assert.equal(line(), undefined); D.next(env);
   assert.match(line().t, /It didn't work 3 times: there is no text of it yet$/); assert.deepEqual(line().taps, ['try again', 'skip it']); const bad = () => Object.values(JSON.parse(state(env, 'rec:open')).bad)[0].n; assert.equal(bad(), 3); D.next(env); assert.equal(bad(), 3);
   env.fsPut('brief_answers', { entries: [{ id: 'b1', at: new Date(env.ctx.Date.now()).toISOString(), item: line().id, answer: 'try again' }] }); D.next(env); assert.equal(bad(), 1);
 });
@@ -282,9 +321,10 @@ test('one voice with a name on it: with somebody else\'s nothing in it is his; w
   const pat = run('Pat'); assert.deepEqual(joys(pat.env), []); assert.match(pat.r.mark(), /^here,done,/, 'settled: nobody is asked about it'); assert.match(pat.env.rows().find(x => x.Source === 'Recorded talk').Went_To, /only Pat speaks in it: nothing of his/);
   for (const his of ['S1', 'Speaker 1', 'Nick', 'Nikhil']) assert.equal(joys(run(his).env).length, 1, his);
 });
-test('who spoke first is asked only about a fresh recording that is long enough, one at a time; the others stay open quietly', () => {
-  const env = world(); inCtx(env, "nwcIsLive_()"); const ask = (list) => { env.ctx.__bad = JSON.stringify(Object.fromEntries(list.map(([ago, min], i) => { const at = T0 - ago * 24 * HOUR; return [stamp(at) + '_watch_AB12CD3' + i, { n: 1, why: 'which voice is yours is not clear', at, end: at + min * MIN }]; }))); return JSON.parse(JSON.stringify(inCtx(env, "(function () { NWC = NWC || {}; NWC.recState = { from: '2026-11-01', bad: JSON.parse(__bad), k: {} }; return nwtBrief_(new Date(" + T0 + ")).map(function (x) { return x.line.t; }); })()"))); };
-  assert.equal(ask([[1, 10], [2, 12]]).length, 1); assert.equal(ask([[1, 1], [6, 30]]).length, 0);
+test('Catch up has all the long enough recordings under two weeks old, without any transcript or interruption', () => {
+  const env = world(); inCtx(env, "nwcIsLive_()"); const ask = (list) => { env.ctx.__bad = JSON.stringify(Object.fromEntries(list.map(([ago, min], i) => { const at = T0 - ago * 24 * HOUR; return [stamp(at) + '_watch_AB12CD3' + i, { n: 1, why: 'which voice is yours is not clear', at, end: at + min * MIN }]; }))); return JSON.parse(JSON.stringify(inCtx(env, "(function () { NWC = NWC || {}; NWC.recState = { from: '2026-11-01', bad: JSON.parse(__bad), k: {} }; return nwtBrief_(new Date(" + T0 + ")).map(function (x) { return x.line; }); })()"))); };
+  const list = ask([[1, 10], [2, 12], [6, 30], [13, 8]]);
+  assert.equal(list.length, 4); assert.ok(list.every(x => !x.need && x.until > T0)); assert.equal(ask([[1, 1], [14, 30]]).length, 0);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

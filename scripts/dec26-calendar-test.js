@@ -389,11 +389,37 @@ test('off: an entry of his own stays, and the brief asks him to look, with the d
   const OFF = 'Your visit with Dr. Rook on Wednesday, Dec 2 is cancelled.'; mail(env, { body: OFF }, [event({ quote: OFF, title: 'visit' })]);
   env.look = () => [clinic({ same: 1, change: 'cancelled' })]; go(env);
   assert.equal(list(env).length, 1); assert.equal(env.calls.filter(c => c.method !== 'get').length, 0);
-  const line = env.fsVal('brief_today').lines.find(l => l.k === 'Is it off?');
+  const line = env.fsVal('brief_today').asks.find(l => l.k === 'Is it off?');
+  assert.equal(line.need, 1, 'three local days away');
   assert.match(line.t, /is off: Wed, Dec 2, 4:00 PM\. Your entry is still there/); assert.ok(!/Rook/.test(JSON.stringify(line)));
   // Something that is off and was never in there puts nothing in.
   const e2 = world(); mail(e2, { body: OFF }, [event({ quote: OFF, title: 'visit' })]); e2.look = () => [clinic({ change: 'cancelled' })]; go(e2);
   assert.equal(list(e2).length, 0); assert.match(rowOf(e2, /is cancelled/).Went_To, /it is off, and it was not in there/);
+});
+test('a distant cancellation waits, comes into the brief three local days out, and disappears if he moved or removed the entry', () => {
+  for (const changed of ['move', 'remove']) {
+    const env = world({ brief: true }); his(env, 'own2', { summary: 'Boat show with Pat', start: { dateTime: '2026-12-05T01:00:00Z' }, end: { dateTime: '2026-12-05T02:00:00Z' } });
+    const OFF = 'Your boat show on Friday, Dec 4 is cancelled.'; mail(env, { body: OFF }, [event({ quote: OFF, title: 'Boat show' })]);
+    env.look = () => [clinic({ title: 'Boat show', day: '2026-12-04', same: 1, change: 'cancelled' })];
+    const alert = () => (env.fsVal('brief_today').asks || []).find(x => /^cal:off:/.test(x.id));
+    go(env); assert.equal(!!alert().need, false); assert.doesNotMatch(JSON.stringify(alert()), /Pat|Boat|own2/);
+    env.advance(48 * 3600000); go(env); assert.equal(alert().need, 1);
+    if (changed === 'move') env.cal.get('own2').start.dateTime = '2026-12-05T01:30:00Z'; else env.cal.delete('own2');
+    env.advance(3600000); go(env); assert.equal(alert(), undefined); assert.equal(env.calls.filter(c => c.method !== 'get').length, 0);
+  }
+});
+test('fresh confirmation of that same event retires the cancellation, a question cannot', () => {
+  const env = world({ brief: true }); his(env, 'own3', { summary: 'Visit with Dr. Rook', start: { dateTime: '2026-12-03T01:00:00Z' }, end: { dateTime: '2026-12-03T02:00:00Z' } });
+  const send = (body, change) => {
+    env.advance(3600000); env.model.length = 0; mail(env, { body, internalDate: env.ctx.Date.now() - 60000 }, [event({ quote: body, title: 'visit' })]);
+    env.look = () => [clinic({ same: 1, change })]; go(env);
+    return (env.fsVal('brief_today').asks || []).filter(x => /^cal:off:/.test(x.id)).length;
+  };
+  assert.equal(send('Your visit with Dr. Rook on Wednesday, Dec 2 is cancelled.', 'cancelled'), 1);
+  assert.equal(send('Is your visit with Dr. Rook on Wednesday, Dec 2 still on?', 'same'), 1);
+  assert.equal(send('If your visit with Dr. Rook on Wednesday, Dec 2 is confirmed, arrive early.', 'same'), 1);
+  assert.equal(send('Your visit with Dr. Rook on Wednesday, Dec 2 is confirmed for 4:00 PM.', 'same'), 0);
+  assert.equal(list(env).length, 1); assert.equal(env.calls.filter(c => c.method !== 'get').length, 0);
 });
 test('what he deletes is not written again, and Gemini is shown its name as something he does not want there', () => {
   const env = booked(); list(env)[0].status = 'cancelled';

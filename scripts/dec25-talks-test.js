@@ -104,7 +104,7 @@ test('answers that are not in the words count for nothing: a made-up proof, a na
 test('when it may have been somebody who treats him, the brief asks once; yes and no are both kept', () => {
   for (const yes of [true, false]) {
     const env = world({ who: () => ({ ...WHO, people: [{ label: 'S2', name: 'Dr. Fig', sure: 0.6, proof: 'How has it been since our session' }] }) }); env.ctx.setupHandoff(); env.record(CALL); tell(env); env.go();
-    const b = () => env.fsVal('brief_today').lines.filter(l => /^talk:/.test(l.id)); assert.deepEqual(b().map(l => [l.k, l.t, l.taps]), [['Who was it?', 'Your recorded phone call of Sun, Nov 29, 12:30 PM, 1 minutes: was that Dr. Fig?', ['it was', 'it was not']]]);
+    const b = () => env.fsVal('brief_today').lines.concat(env.fsVal('brief_today').asks || []).filter(l => /^talk:/.test(l.id)); assert.deepEqual(b().map(l => [l.k, l.t, l.taps]), [['Who was it?', 'Your recorded phone call of Sun, Nov 29, 12:30 PM, 1 minutes: was that Dr. Fig?', ['it was', 'it was not']]]);
     assert.equal(inCtx(env, 'NWC = nwcFresh_(); JSON.stringify(nwkLast_(0, 0))'), 'null');
     env.fsPut('brief_answers', { entries: [{ id: 'x1', at: new Date(env.ctx.Date.now()).toISOString(), item: b()[0].id, answer: yes ? 'it was' : 'it was not' }] }); D.next(env);
     assert.match(env.fsVal('brief_answers').entries[0].result, yes ? /^added: that was Dr\. Fig$/ : /^left out/); assert.deepEqual(b().map(l => l.k), yes ? ['Heard'] : []);

@@ -1146,7 +1146,7 @@ named that step. Now:
 - The whole thing ("cleaned the shed") closes every open step; a named part closes only that part. Steps dated on a later day stay open unless he
   says all of it. Two rows for the same job close together when a second look by the model says they are the same job.
 - Everyday things count from 70% sure. Money, health, work, school, travel and legal things need his plain words, proof (a receipt or a booking
-  from a sender Gmail vouches for, a mail he sent), or his yes: they wait in the brief as "Probably done?".
+  from a sender Gmail vouches for, a mail he sent), or his yes: "Probably done?" follows the rules below.
 - A plan, "started", "almost" and "I should" are not done. Neither is a habit ("I only do it when …"), what he was in the middle of, or a step of
   his waking routine (the app has that already). A chat with someone proves a message was sent, never a visit.
 - `Completed_At` is when he did it. "Yesterday" with no time is that day at noon, marked as a guess. His words and how sure it is go to `Comments`.
@@ -1159,11 +1159,11 @@ named that step. Now:
 **Taking it back.** Untick it in the Ledger, tap Undo in the app, say it isn't done, or put `ignore` in `Correct_To`: it opens again in its old
 bucket, and the same words never mark it again. A row that was added because of it is emptied.
 
-**One Doc, two sections.** "NW Daily handoff" starts with the brief: at most 12 lines, only what needs him, the most urgent first, with the clock time,
+**One Doc, two sections.** "NW Daily handoff" starts with the brief: up to 12 updates and tasks plus every question that needs him, the most urgent first, with the clock time,
 the first physical step and the minutes. A line with no change for 3 days offers the first step only, a new time, or dropping it. Below it is the
 handoff for the AIs, with his rules copied in on every run from the Doc "NW rules and frameworks (for any AI)" (`RULES_DOC_ID`, or found by name). If
 that Doc cannot be read, the last copy is used and the log says so. A rule he states plainly ("from now on …") is added there with the date, an
-old line it replaces moves to "Old rules", and the brief lets him undo it; when it isn't clear, the brief asks. Words from a file, a mail or another
+old line it replaces moves to "Old rules", and the brief lets him undo it; when it isn't clear, the question waits in Catch up. Words from a file, a mail or another
 AI never make a rule. The app shows the same brief (`docs/DATA-FORMAT.md`, "The brief").
 
 **Private things.** Before anything else reads his words: what he says he can't say or talk about stays where it is, with no guess, no question and
@@ -1204,6 +1204,38 @@ and at least half of the words can be read as him when the model is at least 90%
 
 1. Replace Code.gs, Voice.gs, Sort.gs and Consolidate.gs with the files from `tools/inbox/` at the merged commit. Save once, when all four are in.
 2. Run `consolidateNow` once and read the last line of "NW Inbox log".
+
+### When the brief asks
+
+On each run the Inbox looks for an answer first. A completed task, a correction, a matching entry or later proof can settle a question without a tap.
+If it still needs him, the app and the daily handoff ask only when **waiting would cost him something**. That can be a health or money decision, someone
+waiting for him, or an appointment or deadline today or in the next three local days. Dates like "tomorrow" start on the day he said it. A passing
+mention of money or an old appointment is not a reason to interrupt him. There is no daily limit. Questions have their own space beyond the 12 task and update lines.
+
+Everything else waits in **Catch up** on Home. A question can move into the brief as its date approaches. When answered or settled it goes away.
+After two weeks at most the question disappears even from an old copy of the brief. The original entry stays as it was, with no answer assumed.
+
+| Question | Before | Now |
+|---|---|---|
+| Probably done? | An uncertain finish appeared in the brief until he answered. | Check the log and the open Ledger steps again. A finished, dropped or corrected item leaves. Only a costly delay brings the question into the brief. |
+| Is this yours? | Recent uncertain lines took turns in the brief. | Check his entries first. A worry or prediction with something at stake can come forward. Uncertain hard moments leave after three days. Wins and joys wait quietly for up to two weeks. |
+| New rule for your AIs? | Uncertain preferences appeared in the brief. | A clear rule still goes in with Undo. Check the current rules for a match. An uncertain rule waits in Catch up. |
+| Is this settled? | Half proof alone could trigger a question. | Save the hint for the next look. If an earlier question or repeated Undo still calls for his word, check that the same thing is open. Ask up front only for a costly delay. |
+| How did it go? | Predictions took turns in the brief after their day passed. | Look for an outcome first. A past date alone is no reason to interrupt. “Don't know yet” gives it another four days, up to three deferrals within the original two weeks. |
+| Not read yet | The brief offered a recent unclear recording or a failed read. | Retry when new evidence arrives. For an unclear voice in a recording of at least two minutes, or a failed read after three tries, offer help in Catch up. |
+| Check a log row | A row marked `check` could wait only in the private log. | Skip corrected rows, duplicates, matters with a question of their own and rows later filed with the same words. Where review is safe, show only the row number and day. A costly delay brings it forward. Seen leaves the log alone. |
+| Is it off? | A cancellation of his own calendar entry appeared immediately, for up to three days. | Check the entry again. When it moves, disappears, ends or is confirmed again the question leaves. Bring it forward within three days of its start. Show only day and time. Leave his entry untouched. |
+| Who was it? | The brief asked when it might have been someone who treats him. | Check the known voices again. An uncertain identity alone waits in Catch up. |
+| You took this out | The brief asked whether to take the result off too. | Check that what came of the words still stands. Bring it forward only when leaving it there risks a cost. |
+| Is it still like that? | Home asked about changes on its own. | Offer the check under Catch up after 3, 10 and 30 days. Stop for a settled change, “Gone” or “Don't ask about this one”. |
+
+**Recordings.** Each hourly run takes another look at one recording with an unclear voice, including recordings past the reading cursor.
+A new name in the recorder's text, or his answer about another recording with the same named voices and one unnamed voice, prompts another try.
+“S1” in different recordings tells nothing about who spoke. The order can change. The second recording needs its own proof. An unchanged recording uses no
+new model call. A short recording can still be read automatically. A recording can still be tried again after its question has left Catch up.
+
+**Install or undo.** Update `Consolidate.gs`, `Calendar.gs`, `Close.gs`, `Edits.gs`, `Recorder.gs` and `Talks.gs` together, and use the matching
+`index.html`. The existing hourly run writes the new brief. No new Script Property or trigger is needed. Restore the previous versions together to roll back.
 
 ## Dec 24, 2026: everything saved in Nikhil's World
 
@@ -1459,7 +1491,7 @@ edit counts as said when he makes it, wherever he makes it.
 | adds words to an old entry, note or line | only the sentences he changed or added are read as new, with the time of the edit; the rest of the entry is context, so nothing is made of it twice |
 | changes words that had become something | a win, joy, challenge, Went wrong entry or prediction gets the new words; a task it added gets the new name, step, first movement, minutes and date, with a line in Comments that says what it was; the log row follows |
 | puts "- DONE" on a line | the task it had become is closed, also when the consolidator had added that task itself from the same words |
-| takes words out | what they became stays. The brief asks once: "“…” isn't in your note of Tue, Dec 22 any more. Take the task off your list too?" with "Take it off" and "Keep it". No answer in 7 days keeps it. Taking it off teaches the learned rules nothing: it was right when it was filed |
+| takes words out | what they became stays. The question is "“…” isn't in your note of Tue, Dec 22 any more. Take the task off your list too?" with "Take it off" and "Keep it". After two weeks the question goes away and the task stays. Taking it off teaches the learned rules nothing: it was right when it was filed |
 | changes the time or the day of a note | nothing is read again |
 
 **What stays as he left it.** A task he renamed, finished or dropped, and an entry whose words he changed in the app himself, are not touched. When a cell of a task was changed
@@ -1498,7 +1530,7 @@ is read in the next hourly run.
 | who is who | one model call: which voice is his, who the others are, a call or in the same room. Each answer comes with words that have to stand in the text; without them it counts for little. His calendar at that time, the recorder's summary, the people of `provider:set` with their `role`, and the names in his joys help |
 | a voice with a name | since Dec 26, 2026 the recorder can know a voice and writes its name in place of S1 ("Nick: …"). His own is him without asking, and another one is that person |
 | a long turn | is cut at the ends of sentences (`NWK_TURN`), and all of it is read; until Dec 26 the end of a full group of lines was left out |
-| not sure | when it may have been one of the people who treat him, the brief asks once: "Who was it?" with "It was" and "It was not" |
+| not sure | when it may have been one of the people who treat him, Catch up offers "Who was it?" with "It was" and "It was not" |
 | his words | his lines are read as his, the others as said to him: something done although it was hard is a win, what drained him is a challenge, what he agreed to do is a task. The log says "Recorded talk"; entries in the app carry no link to the recording |
 | nothing twice | the transcription that comes later (Voice.gs) still goes into the transcript Doc, and nothing is filed from it a second time: neither by the voice sorter (it writes "not sorted into Nikhil's World: read from the recorder's own transcript") nor by the hourly run. When that one was read first, this one files nothing |
 | what stays in the log | intimate words (sex, abuse, a disorder) and stories from years ago. Anybody can read the app's data, and an old story would be filed as a moment of today. `Correct_To` files it anyway |
@@ -1616,7 +1648,7 @@ follow the change. A move that only changes the time keeps the old location.
 alone, whoever put it there. Work stays out, and Gemini sees his work entries as "Work event, busy". Sign-ins, codes, adverts and statements never get to the second look.
 
 **His word wins.** An entry he changed or deleted is left as it is: it is not written again, moved or taken out. What he deletes is shown to the model as an example of what he doesn't want
-there. When a later message moves or cancels something, only an entry this script made, and he has not touched, follows it. For one of his own a line in the brief asks him to look, with the
+there. When a later message moves or cancels something, only an entry this script made, and he has not touched, follows it. For one of his own a line in Catch up moves to the brief within three days of the event. It shows the
 day and the time and no name. In the private log, `Correct_To` `ignore`, `not mine` or `cancelled` takes the entry out again, and `event` puts one in that was left out.
 
 **What was held back before** (rows with "check" or "old words") is looked at once, the oldest first, in the time kept for older things. By hand in the editor: `calendarPreview()` writes what
@@ -1717,10 +1749,10 @@ there, the newest first, at most three a run.
 
 - **Its text** is the recorder's, or else what the transcript Doc has of it. A memo that begins with "work" or "private" stays out, as always.
 - Progress on a long recording leaves it open. A worker transcript needs every known part and section before the recording can be marked read. A completed silent part counts.
-- **Which lines are his** is asked line by line when the labels don't tell. The model has to name words that show it. Not sure enough: nobody is taken for him, and the brief asks "Who spoke first?".
+- **Which lines are his** is asked line by line when the labels don't tell. The model has to name words that show it. When unsure, it leaves the talk open. "Who spoke first?" waits in Catch up.
 - **What was filed already** from a memo by the voice sorter (joys, predictions, outcomes, what went wrong, practices) is not looked for again.
 - **Old recordings:** a joy, a win or a worry goes on its own day. No new task comes of words older than a week; one that is still open and was finished by them is ticked off.
-- After three tries without success the brief names the recording ("Not read yet"), with "try again" and "skip it". Nothing of what was said in it is shown there.
+- After three tries without success Catch up names the recording ("Not read yet"), with "try again" and "skip it". Nothing of what was said in it is shown there.
 
 If the text was missing or incomplete, the hourly reader checks one of those waiting recordings again per run, starting with the one
 that has waited longest since its last check. It continues while the alert can appear (14 days). When any reader finishes, the alert clears.
@@ -1756,9 +1788,8 @@ A worry about who he is or about losing somebody is not closed by one thing he d
 **Sure (80% or more):** it closes. The proof and the day stay next to it. In the brief there is one line, "Marked done or closed since yesterday", with the list and "Undo" behind it; under the entry itself
 "Addressed, Dec 26: … Open again". The words of an old worry never stand on the first screen, because seeing them again can bring it back.
 
-**Half sure.** A hint waits privately for a second source. Only a stronger result held back after an undo can raise "Is this settled?". The brief also has "How did it go?" for a prediction whose day is over ("don't know yet" counts as an answer: it comes back after four days, three times at most)
-and "Is this yours?" for a typed line that waited in the log because it can be a pasted answer (his tap is the same as `Correct_To`). The script sends all of them (`asks` in `brief:today`). The app shows one at a
-time, the next one right after his tap, two a day; all the others wait behind "Catch up", so none is lost and none nags. Nothing closes because time went by.
+**Half sure.** A hint waits privately for a second source. Only a stronger result held back after an undo can raise "Is this settled?". The table under "When the brief asks" covers questions about a settlement, a prediction
+whose day passed, and a typed line that could be a pasted answer. Nothing closes because time went by.
 
 **Undo lasts.** The same proof never closes it again; something newer can. After one undo that kind needs 92% for two weeks, after two it only asks (`nwzBar_`).
 
@@ -1784,7 +1815,7 @@ week-old request as a new task.
 
 | What it reads | What happens now |
 |---|---|
-| words that would mark an open task done | the model is asked once more, about this step and these words only (`NWC_DONE_LOOK`). When it says that they are about something else, only an earlier part, a request or a plan, the task stays open and the brief asks "Probably done?". Nothing more is asked for a line he marked himself, a tap in the app, or his correction |
+| words that would mark an open task done | the model is asked once more, about this step and these words only (`NWC_DONE_LOOK`). When it says that they are about something else, only an earlier part, a request or a plan, the task stays open and "Probably done?" follows the table under "When the brief asks". Nothing more is asked for a line he marked himself, a tap in the app, or his correction |
 | "were not sealed", "did not", "would you tell Sam …" | not finished. What he asks somebody else to do is open to the end of that sentence |
 | "- finished", "(completed)", "- complete" at the end of a line | done, like "- DONE" (docs/DATA-FORMAT.md, "Done marks"); the app shows no "Mark DONE" button for it either |
 | thanks to an assistant, with or without a remark behind it | no win. What he did himself in the same words stays one |
@@ -1821,8 +1852,8 @@ itself, and nothing new asks him. So every check here has a test for both sides 
 | Google stopped a run between "done" and the next date of a repeating task: the old date stayed | the next date is set first (`NWC_ROUND`), the next run finishes the rest |
 | a recording with one voice named Pat was filed as his | nothing in it is his; "Speaker 1" alone, or his own name, is his memo as before |
 | what he tells somebody new about his past was filed as things of that day | a second look (`nwkWhen_`): that day or lately is filed; his past and what he is like in general stay in the log, marked "kept for the history page"; small talk is no task |
-| "who spoke first?" for every unclear recording | only for one of the last three days that is longer than two minutes, one at a time. The others stay open quietly (`recordingsShow` counts them) |
-| five questions a day in the brief | two; the rest wait behind "Catch up" |
+| "who spoke first?" for every unclear recording | the table under "When the brief asks" covers which recordings wait in Catch up. `recordingsShow` counts unread recordings |
+| a daily limit on questions in the brief | every question that needs him can stand there. The others wait behind "Catch up" |
 | proof from a mail or another person only led to a question | it closes the thing when it is about him and settles it; "I paid my rent" from a friend shows nothing about his. A worry kept in somebody else's words is told as theirs |
 | a copied or opened message was told to the learning step as sent | "he copied it or opened it; whether it was sent is not known" |
 | words he changed while a Brain Dump line was being written were called sent; a line claimed on December 31 was written into January's Doc again | the claim keeps the Doc (`sendTo`) and the words are looked at again; his new words go into the same line |

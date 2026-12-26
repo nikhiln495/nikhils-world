@@ -139,10 +139,10 @@ function nwtState_() {
 }
 function nwtSave_() { var s = nwtState_(), text = JSON.stringify(s); if (text !== NWC.recWas) { nwcStateText_(NWT_STATE, text); NWC.recWas = text; } }
 // Every recording since then, the newest first: [{ b: its name, at, end: when its last part came in, dir, ids: { <part>: file id }, said: { <part>: what its file says } }]
-function nwtList_(since, alerts) {
+function nwtList_(since, alerts, probe) {
   var by = {}, token = '', from = since;
   // Include older recordings while an alert can still show, without re-reading other recordings before the cursor.
-  if (alerts) Object.keys(alerts).forEach(function (b) { if (Date.now() - alerts[b].at <= 14 * 86400000) from = Math.min(from, alerts[b].at); });
+  if (alerts) Object.keys(alerts).forEach(function (b) { if (b === probe || Date.now() - alerts[b].at <= 14 * 86400000) from = Math.min(from, alerts[b].at); });
   do {
     var r = nwdGet_('files?q=' + encodeURIComponent("trashed = false and mimeType contains 'audio/' and createdTime > '" + new Date(from).toISOString() + "'") + '&pageSize=1000&fields=' + encodeURIComponent('nextPageToken,files(id,name,parents,createdTime,description)') + (token ? '&pageToken=' + encodeURIComponent(token) : ''));
     (r.files || []).forEach(function (f) {
@@ -174,13 +174,33 @@ function nwtDone_(r, n) {
   r.receipt = receipt; nwtClear_(nwtState_(), r.b);
 }
 function nwtOn_() { return nwcIsLive_() && nwcCfg_('RECORDINGS_ALL') !== 'false' && !!nwiProp_('RECLY_ROOT_FOLDER_ID'); }
+// Voice numbers start over in every recording. A stable name and one unnamed voice make another look worthwhile.
+// A tap is proof only for the recording it was about. Neither a number nor a shared name makes any line his by itself.
+function nwtNamed_(l) { return !NWK_NUMBER_RE.test(l) && !/^(?:unknown|unsure|speaker)\b/i.test(l); }
+function nwtGroup_(turns) {
+  if (turns.some(function (x) { return x.g; })) return ''; // worker labels start over in every section
+  var all = Object.keys(nwkVoices_(turns)), names = all.filter(nwtNamed_).map(nwcNorm_).sort();
+  return names.length && names.length + 1 === all.length ? nwcHash_(names.join('|'), 16) : '';
+}
+function nwtOtherHint_(s, b, bad) {
+  var x = bad.group && (s.other || {})[bad.group];
+  return x && x.b !== b && x.at > (bad.tried || 0) ? x : null;
+}
+// Rotate through blocked recordings, including ones behind the cursor. One light check per run, no model unless something changed.
+function nwtProbe_(s) {
+  return Object.keys(s.bad).filter(function (b) { var x = s.bad[b]; return x.n && /which voice/.test(x.why); }).sort(function (a, b) {
+    return Number(!!nwtOtherHint_(s, b, s.bad[b])) - Number(!!nwtOtherHint_(s, a, s.bad[a])) || (s.bad[a].looked || 0) - (s.bad[b].looked || 0);
+  })[0];
+}
 // The step of a run (nwdRun_, after the talks). all: by hand, as many as there is time for.
 function nwtAll_(all) {
   if (!nwtOn_() || NWC.recs) return;
   NWC.recs = true;
-  var s = nwtState_(), now = Date.now(), n = 0, jobs;
+  var s = nwtState_(), now = Date.now(), probe = nwtProbe_(s), n = 0, jobs;
   NWC.recWas = JSON.stringify(s);
-  var open = nwtList_(Date.parse(s.from), s.bad).filter(function (r) {
+  var list = nwtList_(Date.parse(s.from), s.bad, probe);
+  if (probe && !list.some(function (r) { return r.b === probe; })) nwtClear_(s, probe);
+  var open = list.filter(function (r) {
     if (nwtSettled_(r)) { nwtClear_(s, r.b); return false; }
     if (r.receipt.length) {
       jobs = jobs || nwiBigJson_('VOICE_FACETS', []);
@@ -190,34 +210,46 @@ function nwtAll_(all) {
   });
   // The day's allowance can run out mid-recording. Even after three misses, look for the missing text of one memo per run, oldest check first.
   var retry = open.filter(function (r) {
-    var x = s.bad[r.b]; return !r.queued && x && x.n >= NWT_TRIES && (x.waiting || x.why === 'there is no text of it yet');
+    var x = s.bad[r.b]; return !r.queued && x && now - x.at <= 14 * 86400000 && x.n >= NWT_TRIES && (x.waiting || x.why === 'there is no text of it yet');
   }).sort(function (a, b) { return (s.bad[a.b].waiting || 0) - (s.bad[b.b].waiting || 0); })[0];
   try {
     for (var i = 0; i < open.length; i++) {
       var r = open[i], bad = s.bad[r.b] || { n: 0 };
-      if (r.queued || now - r.end < NWT_LATE_MS || (r !== retry && bad.n >= (/which voice/.test(bad.why) ? 1 : NWT_TRIES))) continue;
+      var blocked = bad.n && /which voice/.test(bad.why);
+      if (r.queued || now - r.end < NWT_LATE_MS || (blocked ? r.b !== probe : r !== retry && bad.n >= NWT_TRIES)) continue;
       if (NWC.stop || nwcOut_() || (!all && n >= NWT_RUN_MAX)) break;
       var res = null;
-      try { res = nwtRead_(r); }
+      try {
+        if (blocked) {
+          bad.looked = now;
+          var got = nwtText_(r, true);
+          if (!got) continue;
+          var named = Object.keys(nwkVoices_(got.turns)).filter(nwtNamed_).sort().join('|');
+          if (!nwtOtherHint_(s, r.b, bad) && !(got.own && named && nwcHash_(named, 16) !== bad.names)) continue;
+          res = nwtRead_(r, got);
+        } else res = nwtRead_(r);
+      }
       catch (e) {
         if (e.retry || e.cap || e.code === 429 || e.code >= 500) { NWC.notes.push('an older recording waits: ' + e.message); break; }
         res = { why: nwcClip_(e.message, 120) };
       }
       if (res.done) { n++; NWC.recRead = (NWC.recRead || 0) + 1; }
       else if (res.later) break; // the time is up: it goes on from there
-      else s.bad[r.b] = { n: Math.min(NWT_TRIES, bad.n + 1), why: res.why, at: r.at, end: r.end, waiting: res.waiting ? now : undefined };
+      else s.bad[r.b] = Object.assign({ n: Math.min(NWT_TRIES, bad.n + 1), why: res.why, at: r.at, end: r.end, waiting: res.waiting ? now : undefined }, res.voice || {});
       nwcFlush_(); nwtSave_();
     }
     // Up to here everything is settled, so the next list is short. What could not be read in three tries is in the brief, and no longer holds this up.
     var held = open.filter(function (r) { return !nwtSettled_(r) && !((s.bad[r.b] || {}).n >= (/which voice/.test((s.bad[r.b] || {}).why) ? 1 : NWT_TRIES)); }).map(function (r) { return r.at; });
     s.from = new Date(Math.min.apply(null, held.concat([now - 3 * 86400000]))).toISOString();
     Object.keys(s.bad).forEach(function (b) { if (now - s.bad[b].end > 60 * 86400000) delete s.bad[b]; });
+    Object.keys(s.other || {}).forEach(function (k) { if (now - s.other[k].at > 60 * 86400000) delete s.other[k]; });
+    Object.keys(s.hint || {}).forEach(function (b) { if (!s.bad[b]) delete s.hint[b]; });
   } finally { nwtSave_(); }
   if (NWC.recRead) NWC.notes.push(NWC.recRead + ' recording' + (NWC.recRead > 1 ? 's' : '') + ' that nothing had read');
 }
 // One recording. { done }, { later } (no time left) or { why }.
-function nwtRead_(r) {
-  var s = nwtState_(), got = nwtText_(r);
+function nwtRead_(r, changed) {
+  var s = nwtState_(), got = changed || nwtText_(r);
   if (!got || got.incomplete) return { why: got ? 'some parts are still missing or incomplete' : 'there is no text of it yet', waiting: true };
   var turns = got.turns, words = turns.map(function (t) { return t.t; }), link = 'https://drive.google.com/file/d/' + nwtFirstId_(r) + '/view';
   if (!/[\p{L}\p{N}]/u.test(words.join(''))) { nwtDone_(r, 0); return { done: true }; }
@@ -241,10 +273,19 @@ function nwtRead_(r) {
     nwkWho_(t, turns, null, nwkPlanned_(t.at, t.end));
     nwkLog_().push(t); NWC.talks.sort(function (a, b) { return a.at - b.at; });
   }
-  if (t.how !== 'played' && !(t.me && !t.mine && got.own) && !t.mine && nwtMine_(t, turns, s.hint && s.hint[r.b]) === 'later') { nwkLogSave_(); return { later: true }; }
+  var own = got.own && voices.filter(function (l) { return NWK_OWN_RE.test(l); }), group = nwtGroup_(turns);
+  var hint = s.hint && s.hint[r.b], match = nwtOtherHint_(s, r.b, { group: group });
+  if (own && own.length === 1 && !t.mine && !nwkCallsHim_(nwkSaid_(turns, own[0]))) {
+    t.me = own[0]; t.ps = (t.ps || []).filter(function (p) { return p.l !== t.me && voices.indexOf(p.l) >= 0; }); delete t.part;
+  }
+  if (t.how !== 'played' && !(t.me && !t.mine && got.own) && !t.mine && nwtMine_(t, turns, hint || match) === 'later') { nwkLogSave_(); return { later: true }; }
   nwkLogSave_();
   if (t.how === 'played') { nwkLogRow_(t, link, 'nothing of his in it'); nwtDone_(r, 0); return { done: true }; }
-  if (!t.me) return { why: 'which voice is yours is not clear', ask: true };
+  if (!t.me) {
+    var voice = { looked: Date.now(), tried: Date.now(), group: group, names: nwcHash_(voices.filter(nwtNamed_).sort().join('|'), 16) };
+    if (group) voice.firstNamed = nwtNamed_(turns[0].l);
+    return { why: 'which voice is yours is not clear', voice: voice };
+  }
   if (!t.id) t.id = got.id;
   nwkLogRow_(t, link, 'read ' + (got.own ? 'from the recorder\'s text' : 'from the transcript Doc') + ' because nothing had read it');
   t.st = 'who'; NWC.recTalk = t.b;
@@ -265,7 +306,7 @@ function nwtDraftComplete_(text) {
   });
 }
 // Its text: { turns, own: from the recorder, id: the file the text is in }, { incomplete } for a partial draft, or null while there is none.
-function nwtText_(r) {
+function nwtText_(r, recorderOnly) {
   // Find the text and its manifest in the same folder lookup. Audio names start with the base followed by an underscore.
   var q = 'files?q=' + encodeURIComponent("'" + r.dir + "' in parents and trashed = false and name contains '" + r.b + ".'") + '&fields=nextPageToken,files(id,name,size)';
   var page, file, meta;
@@ -277,6 +318,7 @@ function nwtText_(r) {
     });
   } while (page.nextPageToken && !(file && meta));
   if (file && Number(file.size) > 40) { var said = nwkTurns_(nwdText_(nwdMedia_(file.id))); if (said.length) return { turns: said, own: true, id: file.id }; }
+  if (recorderOnly) return null;
   var ns = nwtNums_(r), ids = ns.map(function (n) { return r.ids[n]; }), found = nwiFindMemoBlocks_(ids, true), turns = [], secs = 0;
   if (!Object.keys(found).length) return null;
   // A receipt for even one part would stop Sort.gs from reading the rest when the worker catches up. Require every linked part and section.
@@ -328,13 +370,14 @@ function nwtShort_(on) {
 }
 // A long talk takes one question for every few minutes of it. When the time of the run is up, what is known so far stays on the talk (t.part) and the next run goes on from there: 'later'.
 function nwtMine_(t, turns, hint) {
+  var clean = function (x) { return nwcOpenBad_(x.t) === 'private' ? '' : x.t; };
   var was = t.part && t.part.of === turns.length ? t.part : {}, on = nwtRanges_(was.on || '', turns.length), sure = was.i ? was.sure : 1, played = was.played || 0, asked = was.asked || 0, i = was.i || 0, his = [];
   while (i < turns.length) {
     if (nwcOut_()) { t.part = { of: turns.length, i: i, on: nwtShort_(on), sure: sure, played: played, asked: asked }; return 'later'; }
     var from = i, size = 0, lines = [];
-    while (i < turns.length && size < 14000) { var l = (i + 1) + ' | ' + turns[i].l + ': ' + nwcClip_(turns[i].t, 400); lines.push(l); size += l.length + 1; i++; }
-    var near = turns.slice(Math.max(0, from - 6), from).map(function (x, k) { return (on[from - Math.min(6, from) + k + 1] ? 'his' : 'not his') + ' | ' + nwcClip_(x.t, 160); });
-    var a = nwgBetter_(['Recorded on ' + nwiFmt_(new Date(t.at), 'EEEE, MMM d, yyyy, h:mm a') + '.', hint === 'first' ? 'He says that the one who speaks first is him.' : hint === 'other' ? 'He says that the one who speaks first is somebody else.' : '',
+    while (i < turns.length && size < 14000) { var l = (i + 1) + ' | ' + turns[i].l + ': ' + nwcClip_(clean(turns[i]), 400); lines.push(l); size += l.length + 1; i++; }
+    var near = turns.slice(Math.max(0, from - 6), from).map(function (x, k) { return (on[from - Math.min(6, from) + k + 1] ? 'his' : 'not his') + ' | ' + nwcClip_(clean(x), 160); });
+    var a = nwgBetter_(['Recorded on ' + nwiFmt_(new Date(t.at), 'EEEE, MMM d, yyyy, h:mm a') + '.', hint === 'first' ? 'He says that the one who speaks first is him.' : hint === 'other' ? 'He says that the one who speaks first is somebody else.' : hint ? 'In another recording with these voices he said ' + (hint.answer === 'first' ? 'he spoke first' : 'somebody else spoke first') + '. That first voice was ' + (hint.named ? 'named' : 'unnamed') + '. Here the order can be different. Check this recording for its own proof.' : '',
       near.length ? 'Just before:\n' + near.join('\n') : '', 'Lines:', nwcContentSafe_(lines.join('\n'))].filter(Boolean).join('\n'), NWT_RULES, NWT_SCHEMA, true);
     if (!a) { var e = new Error('whose words are in a recording could not be read; tried again next run'); e.retry = true; throw e; }
     asked++; if (a.played) played++;
@@ -348,7 +391,7 @@ function nwtMine_(t, turns, hint) {
   Object.keys(groups).forEach(function (k) { var g = groups[k], part = g.his / Math.max(1, g.all); if (part >= 0.7) g.at.forEach(function (n) { on[n] = 1; }); else if (part <= 0.3) g.at.forEach(function (n) { delete on[n]; }); });
   turns.forEach(function (x, k) { if (on[k + 1]) his.push(x.t); });
   if (played && played === asked && !his.length) { t.how = 'played'; t.me = ''; return; }
-  if (!his.length || sure < NWT_SURE || nwkCallsHim_(his.join('\n'))) { t.me = ''; delete t.mine; return; }
+  if (!his.length || sure < NWT_SURE || nwkCallsHim_(his.join('\n')) || turns.some(function (x, k) { return on[k + 1] && nwtNamed_(x.l) && !NWK_OWN_RE.test(x.l); })) { t.me = ''; delete t.mine; return; }
   t.mine = nwtShort_(on); t.me = 'Nikhil';
   // Who the others are is only known when their label is the same all through.
   if (turns.some(function (x) { return x.g; })) t.ps = (t.ps || []).filter(function (p) { return nwkSure_(p); }).length === 1 && (t.ps || []).length <= 2 ? t.ps.filter(nwkSure_).map(function (p) { return Object.assign({}, p, { l: '*' }); }) : [];
@@ -362,14 +405,15 @@ function nwtApply_(t, turns) {
 
 // ── In the brief ──
 function nwtBrief_(now) {
+  if (!(typeof nwcBriefQuestion_ === 'function')) return []; // while Consolidate.gs is still being installed
   if (!nwtOn_()) return [];
   var s = nwtState_(), out = [];
   Object.keys(s.bad).sort().reverse().forEach(function (b) {
     var x = s.bad[b], voice = /which voice/.test(x.why), when = nwiRecBegan_(b);
-    // Dec 26, 2026: as few questions as possible. Asked only while it is fresh and long enough to matter, one at a time; an older or a very short one stays open quietly, and is counted by recordingsShow().
-    if (x.n < (voice ? 1 : NWT_TRIES) || now.getTime() - when > (voice ? 3 : 14) * 86400000 || voice && x.end - when < 120000 || out.length >= 1) return;
-    out.push({ rank: 3.2, key: '0', line: { k: 'Not read yet', id: 'rec:' + nwcHash_(b, 10), t: 'your recording of ' + nwcHandoffLabel_(nwcDay_(new Date(when))) + ', ' + nwcHandoffClock_(nwiFmt_(new Date(when), 'HH:mm')) + ', about ' + Math.max(1, Math.round((x.end - when) / 60000)) + ' minutes. ' +
-      (voice ? 'I can\'t tell which voice is yours. Who spoke first?' : 'It didn\'t work ' + x.n + ' times: ' + x.why), taps: voice ? ['I did', 'somebody else', 'skip it'] : ['try again', 'skip it'] } });
+    // Unknown voices do not establish whose health, money or deadline it is. Ask quietly, with no transcript.
+    if (x.n < (voice ? 1 : NWT_TRIES) || now.getTime() - when >= NWC_ASK_MS || voice && (x.end - when < 120000 || s.hint && s.hint[b])) return;
+    out.push({ rank: 3.2, key: '0', line: nwcBriefQuestion_({ k: 'Not read yet', id: 'rec:' + nwcHash_(b, 10), t: 'your recording of ' + nwcHandoffLabel_(nwcDay_(new Date(when))) + ', ' + nwcHandoffClock_(nwiFmt_(new Date(when), 'HH:mm')) + ', about ' + Math.max(1, Math.round((x.end - when) / 60000)) + ' minutes. ' +
+      (voice ? 'I can\'t tell which voice is yours. Who spoke first?' : 'It didn\'t work ' + x.n + ' times: ' + x.why), taps: voice ? ['I did', 'somebody else', 'skip it'] : ['try again', 'skip it'] }, when, false) });
   });
   return out;
 }
@@ -378,7 +422,15 @@ function nwtAnswer_(item, answer) {
   if (!b) return 'it was read meanwhile';
   if (answer === 'skip it') { var r = nwtList_(nwiRecBegan_(b) - 1000).filter(function (x) { return x.b === b; })[0]; if (r) nwtDone_(r, 0); else delete s.bad[b]; nwtSave_(); return 'left as it is'; }
   if (!/^(?:I did|somebody else|try again)$/.test(answer)) return '';
-  s.hint = s.hint || {}; if (answer !== 'try again') s.hint[b] = answer === 'I did' ? 'first' : 'other';
+  s.hint = s.hint || {};
+  if (answer !== 'try again') {
+    s.hint[b] = answer === 'I did' ? 'first' : 'other';
+    var voice = s.bad[b];
+    if (voice.group) {
+      s.other = s.other || {};
+      s.other[voice.group] = { b: b, at: Date.now(), answer: s.hint[b], named: !!voice.firstNamed };
+    }
+  }
   s.bad[b] = Object.assign({}, s.bad[b], { n: 0 }); s.from = new Date(Math.min(Date.parse(s.from), nwiRecBegan_(b))).toISOString();
   nwtSave_(); return 'it is read again';
 }

@@ -464,5 +464,40 @@ test('the draft for the people who treat him tells both, the worry and what came
   assert.equal(got, 'false |  (he worked on it, Nov 20: you asked the gardener) | true | {"all":9,"done":1,"days":[1],"lately":1}');
 });
 
+test('a private half hint stays quiet even past the date of a prediction, as do older half-sure questions and work entries', () => {
+  const env = world();
+  preds(env, '28', pred('quiet', T0 - DAY, 'my rent payment will be late'));
+  caps(env, cap('w1', T0 - 3 * DAY, LEAK), { ...cap('w2', T0 - 3 * DAY, 'my prescription will run out'), work: true });
+  go(env);
+  inCtx(env, "NWC = nwcFresh_(); var s = nwzKeep_(); s.days['p:quiet'] = '2026-11-28'; " +
+    "nwzOpen_(new Date()).forEach(function (o) { if (o.i === 'p:quiet') s.hints[o.i] = { sig: nwzSig_(o), words: 'I sent the check', src: 'mail', by: Date.now() - 1000, sure: 0.6 }; " +
+    "else if (o.k === 'worry') s.ask.push({ i: o.i, k: o.k, h: o.ref.id, t: o.t, was: o.at, at: Date.now(), sure: o.work ? 0.9 : 0.7, ref: o.ref }); }); nwzSave_(s);");
+  later(env, 1);
+  assert.ok(state(env).hints['p:quiet']); assert.equal(state(env).ask.length, 2);
+  assert.equal(asks(env).length, 0); assert.doesNotMatch(JSON.stringify(env.fsVal('brief_today')), /sent the check|prescription/);
+});
+test('a fresh settlement question gives way to his manual mark before the next model run, even when a late yes arrives', () => {
+  const env = world(), text = 'the prescription will run out before my visit', entry = cap('d_1', T0 - 3 * DAY, text);
+  caps(env, entry); go(env);
+  inCtx(env, `NWC = nwcFresh_(); var saved = nwzKeep_(), o = nwzOpen_(new Date()).filter(function (x) { return x.ref.id === 'd_1'; })[0];
+    saved.ask.push({ h: 'h1', i: o.i, k: 'worry', t: o.t, was: o.at, how: 'settled', say: 'the refill is ready', q: '', by: Date.now() - 60000, src: 'mail', sure: 0.9, at: Date.now(), ref: o.ref }); nwzSave_(saved);`);
+  later(env, 1);
+  const [q] = asks(env, 'Is this settled?'); assert.equal(q.need, 1, JSON.stringify(q)); assert.ok(!q.t.includes('prescription')); assert.ok(q.more.includes('prescription'));
+  caps(env, { ...entry, text: text + ' - ADDRESSED' }); tap(env, q.id, 'yes'); later(env, 1);
+  assert.deepEqual(said(env), ['nothing to change']); assert.equal(asks(env, 'Is this settled?').length, 0); assert.equal(get(env, 'd_1').settled, undefined);
+});
+test('all overdue predictions wait until the day in question is two weeks old; a new outcome or repeated deferral does not keep them asking', () => {
+  const env = world(), group = Array.from({ length: 32 }, (_, i) => pred('e_' + i, T0 - DAY + 1000 * i, 'I expect my refund for parcel ' + i + ' will be late'));
+  preds(env, '28', ...group); go(env);
+  inCtx(env, "NWC = nwcFresh_(); var saved = nwzKeep_(); for (var ix = 0; ix < 32; ix++) saved.days['p:e_' + ix] = '2026-11-28'; nwzSave_(saved);");
+  later(env, 1);
+  const qs = () => asks(env, 'How did it go?');
+  assert.equal(qs().length, 32); assert.ok(qs().every(x => x.need));
+  tap(env, 'went:e_2', "don't know yet"); group[1].outcome = 'The refund arrived.'; group[1].result = 'came true'; preds(env, '28', ...group); later(env, 1);
+  assert.ok(qs().every(q => !['went:e_1', 'went:e_2'].includes(q.id)));
+  later(env, 24 * 5); assert.ok(qs().some(q => q.id === 'went:e_2'));
+  later(env, 24 * 9); assert.equal(qs().length, 0); assert.equal(env.fsVal('practice_log_2026_11_28').entries[2].outcome, undefined);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

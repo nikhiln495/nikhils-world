@@ -1,4 +1,4 @@
-// Dec 26, 2026 build (app): what closed by itself (tools/inbox/Close.gs) is shown under the entry with its proof and "Open again", behind one quiet line in the brief, and the brief asks one question at a time.
+// Dec 26, 2026 build (app): what closed by itself (tools/inbox/Close.gs) is shown under the entry with its proof and "Open again", behind one quiet line in the brief, and the brief only asks what cannot wait.
 // Run: NODE_PATH=$(npm root -g) node scripts/dec26-close-app-test.js
 // The fake Firestore from p1-check.js runs the real window.storage. Invented entries only.
 const { openPage } = require('./p1-check');
@@ -49,21 +49,28 @@ const mark = (more) => ({ at: at(26, '14:20'), day: '2026-12-26', how: 'worked o
   }
   console.log('\n[In the brief]');
   {
-    const Q1 = { k: 'Is this settled?', id: 'settled:q1', t: 'On Fri, Dec 25 you said “the mason was here”. Does that settle your worry of Wed, Dec 23?', more: '“' + ROOF + '”', taps: ['yes', 'not yet'] }, Q2 = { k: 'How did it go?', id: 'went:e_1', t: 'On Tue, Dec 22 you expected “the soup will be cold”', taps: ["it didn't happen", 'partly', 'it did', "don't know yet"] };
+    const Q1 = { need: 1, k: 'Is this settled?', id: 'settled:q1', t: 'On Fri, Dec 25 you said “the mason was here”. Does that settle your worry of Wed, Dec 23?', more: '“' + ROOF + '”', taps: ['yes', 'not yet'] }, Q2 = { need: 1, k: 'How did it go?', id: 'went:e_1', t: 'On Tue, Dec 22 you expected “the soup will be cold”', taps: ["it didn't happen", 'partly', 'it did', "don't know yet"] };
     const more = [1, 2, 3, 4, 5].map(i => ({ k: 'Is this yours?', id: 'mine:m' + i, t: '“you kept your cool, number ' + i + '” Is that a win of yours?', taps: ['yes', 'no'] }));
-    const brief = JSON.stringify({ day: '2026-12-26', tz: 'America/Anchorage', at: at(26, '14:20'), u: 1, device: 'NW Consolidator', lines: [{ k: 'Marked done or closed since yesterday', id: 'marked', t: '1', n: 1 }], marked: [{ id: 'close:h1', t: 'worry “' + PIPE + '”', s: 'addressed', q: 'you called the plumber', at: at(26, '14:20'), n: 1, closed: 1 }], maybe: [], asks: [Q1, Q2, ...more] });
+    const pay = { k: 'Probably done?', id: 'it:pay', need: 1, t: 'Pay for the lamp', q: 'I may have paid', taps: ['yes', 'no'] };
+    const old = { ...more[0], id: 'mine:old', need: 1, t: 'Expired when offline', until: Date.parse(at(26, '14:59')) };
+    const brief = JSON.stringify({ day: '2026-12-26', tz: 'America/Anchorage', at: at(26, '14:20'), u: 1, device: 'NW Consolidator', lines: [{ k: 'Marked done or closed since yesterday', id: 'marked', t: '1', n: 1 }], marked: [{ id: 'close:h1', t: 'worry “' + PIPE + '”', s: 'addressed', q: 'you called the plumber', at: at(26, '14:20'), n: 1, closed: 1 }], maybe: [], asks: [more[0], old, Q1, ...more.slice(1), Q2, pay] });
     const ctx = await openPage({ now: NOW, fakeFirestore: asDocs({ ...F.base(), 'brief:today': brief }) }), { page } = ctx; await wait(page, 2500);
     const box = page.locator('[data-nw-brief]'), lines = page.locator('[data-nw-brief-line]'), line = lines.first(), catchUp = page.locator('[data-nw-brief-catch]'); await box.waitFor({ timeout: 8000 });
     ok(!/pipe under|roof is not/.test(await box.innerText()), 'no old worry stands on the first screen'); ok(await box.getByRole('button', { name: /Marked done or closed since yesterday: 1/ }).count() === 1, 'what closed is behind one quiet line');
-    ok(await lines.count() === 1 && /the mason was here/.test(await line.innerText()), 'one question at a time'); ok(/^Catch up: 6 more questions/.test((await catchUp.innerText()).trim()), 'the others wait behind "Catch up": ' + (await catchUp.innerText()).trim());
+    ok(await lines.count() === 2 && /the mason was here/.test(await line.innerText()) && /Pay for the lamp/.test(await box.innerText()), 'all the questions that cannot wait are visible');
+    ok(!/Expired when offline|you kept your cool|Nothing needs you/.test(await box.innerText()), 'quiet and expired questions stay off the first screen');
+    ok(/^Catch up: 5 questions/.test((await catchUp.innerText()).trim()), 'the others wait behind "Catch up": ' + (await catchUp.innerText()).trim());
     await line.getByRole('button', { name: 'Which one?' }).click(); ok(/the roof is not strong enough/.test(await line.innerText()) && await line.getByRole('button', { name: 'Which one?' }).count() === 0, '"Which one?" shows the worry it means');
     const fit = await line.getByRole('button').evaluateAll(l => l.every(b => { const r = b.getBoundingClientRect(); return r.x >= 0 && r.right <= 390 && r.height >= 32; })); ok(fit, 'all of its buttons fit a 390-px phone');
     await box.getByRole('button', { name: /Marked done or closed/ }).click(); const m = page.locator('[data-nw-brief-mark]').first(), text = await m.innerText(); ok(/worry “the pipe under the sink.*”: addressed/.test(text.replace(/\s+/g, ' ')) && /· you called the plumber/.test(text) && !/“you called/.test(text), 'the list says what was closed and why: ' + text.replace(/\s+/g, ' ').slice(0, 150));
     const saved = async () => (await cloud(page, 'brief_answers')).entries.filter(e => !e.deleted).map(e => e.item + '|' + e.answer).join(' ');
     await m.getByRole('button', { name: 'Undo' }).click(); await wait(page, 700); await line.getByRole('button', { name: 'Not yet' }).click(); await wait(page, 700); ok(await saved() === 'close:h1|undo settled:q1|not yet', 'the taps are saved for the next run: ' + await saved());
-    ok(await lines.count() === 1 && /the soup will be cold/.test(await line.innerText()), 'the next question comes right after his tap'); ok(await line.getByRole('button', { name: 'Which one?' }).count() === 0 && await line.getByRole('button', { name: "Don't know yet" }).count() === 1, '"How did it go?" has its four answers, "Don\'t know yet" is one of them');
+    ok(await lines.count() === 1 && /the soup will be cold/.test(await line.innerText()), 'the question he answered leaves immediately'); ok(await line.getByRole('button', { name: 'Which one?' }).count() === 0 && await line.getByRole('button', { name: "Don't know yet" }).count() === 1, '"How did it go?" has its four answers, "Don\'t know yet" is one of them');
     await line.getByRole('button', { name: "It didn't happen" }).click(); await wait(page, 700);
-    ok(await lines.count() === 0 && /^Catch up: 5 questions/.test((await catchUp.innerText()).trim()), 'after two in a day none comes by itself any more, the rest still waits: ' + (await catchUp.innerText()).trim());
+    const task = page.locator('[data-nw-brief-ask]');
+    ok(await lines.count() === 0 && /I may have paid/.test(await task.innerText()), 'a needed question stays until he answers it');
+    await task.getByRole('button', { name: 'Yes, done' }).click(); await wait(page, 700);
+    ok(/it:pay\|yes$/.test(await saved()) && /Nothing needs you/.test(await box.innerText()), 'the third answer is saved and Catch up is optional');
     await catchUp.getByRole('button', { name: /Catch up/ }).click(); ok(await lines.count() === 5, 'one tap shows them all'); await lines.first().getByRole('button', { name: 'No', exact: true }).click(); await wait(page, 700); ok(/mine:m1\|no$/.test(await saved()) && await lines.count() === 4, 'and they are answered there: ' + await saved());
     await page.getByRole('button', { name: 'Undo', exact: true }).last().click(); await wait(page, 700); ok(await lines.count() === 5, '"Undo" brings a question back'); await finish(ctx, 'brief');
   }
