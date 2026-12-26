@@ -221,6 +221,14 @@ test('no entry for a video call, for something near, for work, without an addres
   const env = trips(); env.put('own', '2026-11-30T01:00:00Z'); go(env); leave(env)[0].start.dateTime = '2026-11-30T00:05:00.000Z'; env.cal.get('own').status = 'cancelled'; later(env); assert.equal(leave(env).length, 1);
 });
 
+test('a flight counts three hours at the airport, a train half an hour; fetching somebody there and a street called Airport Road do not', () => {
+  const at = (more, far) => { const env = trips({ far: far || 40 }); env.put('own', '2026-11-30T08:00:00Z', more); go(env); return leave(env); }; // 11 PM
+  const [f] = at({ summary: 'Flight to Seattle', location: 'Testville International Airport' }); assert.equal(f.summary, 'Leave by 7:14 PM: Flight to Seattle, about 46 min by car (from consolidator, 70% sure)'); assert.match(f.description, /three hours at the airport/);
+  assert.match(at({ summary: 'Train to the coast', location: 'Central Railway Station' })[0].summary, /^Leave by 9:44 PM/);
+  assert.match(at({ summary: 'Pick up Pat', location: 'Testville Airport' })[0].summary, /^Leave by 10:04 PM/); assert.match(at({ location: '5 Airport Road, Testville' })[0].summary, /^Leave by 10:04 PM/);
+  assert.match(at({ summary: 'Flight home', location: 'Airport next door' }, 5)[0].summary, /^Leave by 7:54 PM/); assert.equal(at({ summary: 'Flight home', location: 'Munich Airport' }, 900).length, 0, 'another city');
+});
+
 test('in the evening the brief says when tomorrow begins, without a name', () => {
   const env = trips(); env.put('a', '2026-11-30T20:00:00Z'); env.put('b', '2026-12-01T02:00:00Z', { location: '' }); go(env); // 11 AM and 5 PM tomorrow
   const l = () => env.fsVal('brief_today').lines.find(x => x.k === 'Tomorrow'); assert.equal(l(), undefined, 'not at 1:30 PM');

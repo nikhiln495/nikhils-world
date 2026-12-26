@@ -445,7 +445,7 @@ function nwgTell_(x) {
 // ── When to leave ──
 // For something at an address, today or tomorrow, whoever put it in: an entry of five minutes at the time he has to be out of the door, with an alert then and one half an hour
 // before. Buffers don't work for him, a clock time with an alert does. The way is counted by car from where he stays (State row "place:home", private: [{ from: "yyyy-MM-dd", at:
-// "address" }]) with Google Maps, with room for traffic by day and ten minutes to park and walk. When the visit moves or goes, the entry follows, unless he changed it.
+// "address" }]) with Google Maps, with room for traffic by day and ten minutes to park and walk. A flight counts three hours at the airport. When the visit moves or goes, the entry follows, unless he changed it.
 // NWG_LEAVE = { "<entry id>": { at, id, by, min } }. CALENDAR_LEAVE "false" turns it off.
 var NWG_NO_WAY = /https?:|\bwww\.|\b(?:zoom|google meet|meet\.google|teams|skype|facetime|whatsapp|online|virtual|webinar|video|phone)\b/i;
 function nwgHome_(at) {
@@ -457,6 +457,12 @@ function nwgWay_(home, place, at) { // minutes by car, 0 when Google finds no wa
   if (!leg || !leg.duration || !leg.duration.value) return 0;
   var h = Number(nwiFmt_(new Date(at), 'HH')), now = leg.duration_in_traffic && leg.duration_in_traffic.value;
   return Math.ceil((now ? now * 1.1 : leg.duration.value * (h >= 8 && h < 22 ? 1.5 : 1.15)) / 60);
+}
+// How many minutes before its time he has to be there: three hours for a flight, half an hour for a train or a long bus, ten to park and walk. Fetching somebody is no flight of his.
+function nwgEarly_(title, place) {
+  if (/\b(?:pick(?:ing)?[ -]?up|drop(?:ping)?[ -]?off|collect(?:ing)?|fetch(?:ing)?|see(?:ing)? off|meet(?:ing)?|welcom(?:e|ing))\b/i.test(title)) return 10;
+  if (/\b(?:flight|boarding|fly(?:ing)?)\b/i.test(title) || /\bairport\b(?!,? *(?:main )?(?:road|rd)\b)/i.test(place)) return 180;
+  return /\b(?:train|(?:night|overnight|sleeper) bus)\b/i.test(title) || /\b(?:railway|train) station\b/i.test(place) ? 30 : 10;
 }
 function nwgLeave_() {
   if (!nwgOn_() || !nwcIsLive_()) return;
@@ -471,10 +477,10 @@ function nwgLeave_() {
     here[e.id] = at; ahead.push(at);
     if (!ways || made[e.id] && made[e.id].at === at || place.length < 6 || NWG_NO_WAY.test(place + ' ' + e.summary) || nwcWorkText_(e.summary) || nwcPrivateLine_(e.summary) || nwcOut_() || at - now < 45 * 60000) return;
     var home = nwgHome_(new Date(at)); if (!home) return;
-    var min = nwgWay_(home, place, at), by = at - (min + 10) * 60000, old = made[e.id]; if (old) off(old);
-    if (min < 12 || by < now + 5 * 60000) { made[e.id] = { at: at }; return; }
+    var min = nwgWay_(home, place, at), early = nwgEarly_(e.summary, place), by = at - (min + early) * 60000, old = made[e.id]; if (old) off(old);
+    if (min < 12 && early < 30 || !min || min > 240 || by < now + 5 * 60000) { made[e.id] = { at: at }; return; } // more than four hours by car: he is somewhere else by then
     var hm = nwiFmt_(new Date(by), 'HH:mm'), title = 'Leave by ' + nwcHandoffClock_(hm) + ': ' + nwcClip_(nwgBare_(e.summary), 60) + ', about ' + min + ' min by car (from consolidator, 70% sure)', zone = nwiTz_(new Date(by));
-    var start = { dateTime: new Date(by).toISOString(), timeZone: zone }, end = { dateTime: new Date(by + 300000).toISOString(), timeZone: zone }, text = 'For ' + nwcHandoffClock_(nwiFmt_(new Date(at), 'HH:mm')) + ' at ' + nwcClip_(place, 160) + '. Counted by car from where you stay, with room for traffic and ten minutes to park and walk.\n' + NWG_TAIL;
+    var start = { dateTime: new Date(by).toISOString(), timeZone: zone }, end = { dateTime: new Date(by + 300000).toISOString(), timeZone: zone }, text = 'For ' + nwcHandoffClock_(nwiFmt_(new Date(at), 'HH:mm')) + ' at ' + nwcClip_(place, 160) + '. Counted by car from where you stay, with room for traffic and ' + (early > 60 ? 'three hours at the airport' : early > 10 ? 'half an hour at the station' : 'ten minutes to park and walk') + '.\n' + NWG_TAIL;
     var body = { id: 'ng' + nwcHash_('leave|' + e.id + '|' + at, 32), summary: title, description: text, start: start, end: end, visibility: 'private', transparency: 'transparent', reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 30 }, { method: 'popup', minutes: 0 }] },
       extendedProperties: { 'private': { nwCal: '1', nwWhat: 'leave', nwSig: nwgSig_(title, start, end), nwLen: String(text.length) } } };
     try { nwgSend_('post', '', body); } catch (err) { if (err.code !== 409) throw err; }

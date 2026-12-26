@@ -946,7 +946,7 @@ function nwcPrompt_(u) {
   if (open.length) predictions += '\nOpen predictions with an outcome; later news, his fear now, consequences and corrections can be added (id, day, what he predicted, what happened, result, tags, people): ' +
     JSON.stringify(open.map(function (w) { return [w.id, w.day, w.text, w.outcome, w.result, w.tags, w.who]; }));
   var nonce = nwcHash_(u.idBase + ':' + Date.now() + ':' + Math.random(), 12);
-  var content = ['<<<CONTENT ' + nonce, nwcContentSafe_(String(u.text || '').slice(0, NWC_CHARS)), 'CONTENT ' + nonce + '>>>'];
+  var content = ['<<<CONTENT ' + nonce, nwcContentSafe_(String(u.text || '').slice(0, u.chars || NWC_CHARS)), 'CONTENT ' + nonce + '>>>']; // u.chars: groups of lines (nwdUnit_), which are cut to size before, so none is lost here
   if (u.predictionsOnly) return [
     'Source: ' + u.desc + '. Dated ' + nwiFmt_(u.when, 'EEEE, MMM d, yyyy, h:mm a') + '.',
     u.outcomesOnly ? 'Return ONLY outcomes for the waiting predictions.' : 'Return ONLY predictions and outcomes, including those embedded in other entries.',
@@ -5478,6 +5478,8 @@ function nwcCalendarMail_(msg, sender, subject, body) {
 }
 function nwcAutoMail_(msg, sender, subject, body) {
   if (nwcCalendarMail_(msg, sender, subject, body)) return 'calendar';
+  // A program's own report (a test run on GitHub, a script that failed) says nothing about his life, and Watch.gs says when something stops coming in.
+  if (/^(?:notifications@github\.com|apps-scripts-notifications@google\.com)$/i.test(sender) && /\b(?:run (?:failed|cancell?ed|succeeded|skipped)|workflow run|summary of failures)\b/i.test(subject)) return 'digest';
   var auto = NWC_AUTO_SENDER.test(sender) || !!(nwcHeader_(msg, 'Feedback-ID') || nwcHeader_(msg, 'X-Feedback-Id')) ||
     /\b(?:bulk|junk)\b/i.test(nwcHeader_(msg, 'Precedence')) || /^\s*auto-(?:generated|replied)\b/i.test(nwcHeader_(msg, 'Auto-Submitted')) ||
     /\bbounces?\b/i.test(nwcHeader_(msg, 'Return-Path'));

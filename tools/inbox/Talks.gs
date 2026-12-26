@@ -13,7 +13,9 @@
 // State rows: talk:queue (file id | since, minutes | tries), talk:log (JSON, the last 120 talks: nwkLog_), talk:met (JSON: the last messages with each of the
 // people who treat him). Names stay in that private log sheet; none are in this file.
 // Script Property TALKS_HERE: the recordings that are read here, for the voice sorter.
-var NWK_NAME_RE = /^(\d{8}T\d{6}Z_watch_[A-Za-z0-9]+)\.transcript\.txt$/, NWK_LINE_RE = /^\[(\d{1,2}):(\d\d):(\d\d)\]\s*(S\d+|Speaker \d+):\s*(.*)$/i;
+var NWK_NAME_RE = /^(\d{8}T\d{6}Z_watch_[A-Za-z0-9]+)\.transcript\.txt$/, NWK_LINE_RE = /^\[(\d{1,2}):(\d\d):(\d\d)\]\s*([^:\[\]]{1,40}):\s*(.*)$/;
+var NWK_NUMBER_RE = /^(?:S|Speaker )\d+$/i, NWK_OWN_RE = /^(?:nikhil|nik|nick)\b/i; // Dec 26, 2026: a voice the recorder knows has a name in place of S1
+var NWK_TURN = 3000; // characters of one turn in one piece
 var NWK_HIM = 0.85, NWK_WHO = 0.8, NWK_MAYBE = 0.35; // how sure it has to be: that a voice is his, who somebody is, that it is worth a question
 var NWK_ROOM = 7000, NWK_KEEP = 120, NWK_OLD_MS = 7 * 86400000;
 var NWK_NOISE_RE = /^(?:(?:m+|mm+-?hm+|uh-?huh|uh|um|oh|ah|a+h+|hm+|yeah|yep|yes|right|okay|ok|sure|wow|got it|exactly|of course|true|no|i see)[\s,.!…-]*)+$/i;
@@ -74,7 +76,7 @@ function nwkVoices_(turns) { // { voice: words } of everybody who says something
 }
 
 // ── Who is who ──
-var NWK_RULES = ['A recording from Nikhil\'s watch was written down by a machine that told the voices apart (S1, S2 …). Work out who is who, from the words alone.',
+var NWK_RULES = ['A recording from Nikhil\'s watch was written down by a machine that told the voices apart (S1, S2 …). Work out who is who, from the words alone. A voice with a name in place of a number is one the machine knows: "Nick" and "Nik" are Nikhil.',
   '"me": the voice that is Nikhil. He wears the watch and speaks about his own day, body, medicine, plans, family and friends. When a voice calls the other one "Nikhil", the other one is him and never the voice that says the name. The recording can begin with a call that somebody next to him makes on the speaker, so the one who speaks first or most need not be him. "me_sure" is 0 to 1, "me_proof" words of that voice, copied exactly, that show it best.',
   '"people": every other voice that says more than a few words: "label"; "name": one of the names in the lists, or a name the words themselves give to that voice, else empty; "sure" 0 to 1; "proof": words copied exactly, said by that voice or to it, that show it. Somebody they talk ABOUT is not the one who speaks: "I messaged her, she is away" is about a third person. When a voice speaks of their sessions, their plan and one of the people who treat him in the third person, it is most likely another one of them.',
   '"how": "call" (on the phone or by video: one of them calls, hangs up, or says bye to a line), "together" (in the same place), "played" (a class, a show, a video or an announcement that he only listens to), "not clear". "how_sure" is 0 to 1.',
@@ -116,11 +118,14 @@ function nwkWho_(t, turns, sum, plan) {
   if (!a) { var e = new Error('who was in a recorded talk could not be read; tried again next run'); e.retry = true; throw e; }
   var proof = nwkProof_;
   t.how = Number(a.how_sure) >= 0.6 && a.how !== 'not clear' ? a.how : '';
-  t.me = voices[a.me] && Number(a.me_sure) >= NWK_HIM && proof(nwkSaid_(turns, a.me), a.me_proof) && !nwkCallsHim_(nwkSaid_(turns, a.me)) ? a.me : '';
-  t.ps = nwaArr_(a.people).filter(function (p) { return p && voices[p.label] && p.label !== t.me; }).slice(0, 8).map(function (p) {
+  var own = Object.keys(voices).filter(function (l) { return NWK_OWN_RE.test(l); }), named = function (l) { return !NWK_NUMBER_RE.test(l); }; // the recorder knows these voices
+  t.me = own.length === 1 ? own[0] : voices[a.me] && !named(a.me) && Number(a.me_sure) >= NWK_HIM && proof(nwkSaid_(turns, a.me), a.me_proof) && !nwkCallsHim_(nwkSaid_(turns, a.me)) ? a.me : '';
+  var told = nwaArr_(a.people); Object.keys(voices).forEach(function (l) { if (named(l) && !told.some(function (p) { return p && p.label === l; })) told.push({ label: l, name: l, sure: 1, proof: '' }); });
+  t.ps = told.filter(function (p) { return p && voices[p.label] && p.label !== t.me; }).slice(0, 8).map(function (p) {
     var name = nwcClip_(String(p.name || '').trim(), 40), s = Math.max(0, Math.min(1, Number(p.sure) || 0)), care = nwkCare_(name);
     var known = care >= 0 || nwkFriends_().some(function (x) { return nwcNorm_(x) === nwcNorm_(name); }) || (nwcNorm_(name) && (' ' + nwcNorm_(all) + ' ').indexOf(' ' + nwcNorm_(name) + ' ') >= 0) || /\b(?:mother|mom|father|dad)\b/i.test(name);
-    if (!known) { name = ''; s = 0; } else if (!proof(all, p.proof)) s = Math.min(s, 0.6);
+    if (named(p.label)) { if (nwcNorm_(name).indexOf(nwcNorm_(p.label)) < 0) { name = p.label; care = nwkCare_(name); } s = 0.98; }
+    else if (!known) { name = ''; s = 0; } else if (!proof(all, p.proof)) s = Math.min(s, 0.6);
     // A talk at the time of a session in his calendar, with one other voice: that person.
     if (care >= 0 && s >= 0.5 && Object.keys(voices).length === 2 && plan.some(function (e) { return nwkCare_(e.name) === care && e.at - 20 * 60000 <= t.at && t.at <= e.end; })) s = Math.max(s, 0.95);
     return { l: p.label, n: name, s: Math.round(s * 100) / 100, p: care };
@@ -133,7 +138,7 @@ function nwkWho_(t, turns, sum, plan) {
 // one of the people who treat him was only "60% sure", so their update did not start from it).
 function nwkProof_(text, q) {
   var bare = function (x) { return (' ' + nwiSortWords_(x) + ' ').replace(/ (?:uh|um|er|like|you know|i mean)(?= )/g, '').trim(); }, all = ' ' + bare(text) + ' ';
-  return String(q || '').replace(/^\s*(?:S\d+|Speaker \d+)\s*:\s*/i, '').split(/\.{3,}|…|\s\/\s|\n/).some(function (x) { return bare(x).split(' ').filter(Boolean).length >= 3 && (all.indexOf(' ' + bare(x) + ' ') >= 0 || nwaHolds_(text, x)); });
+  return String(q || '').replace(/^\s*(?:S\d+|Speaker \d+|[\p{L}][\p{L} .'’-]{0,39})\s*:\s*/iu, '').split(/\.{3,}|…|\s\/\s|\n/).some(function (x) { return bare(x).split(' ').filter(Boolean).length >= 3 && (all.indexOf(' ' + bare(x) + ' ') >= 0 || nwaHolds_(text, x)); });
 }
 // A voice that says his name to somebody, more than once, is not him ("this is Nikhil" is no such line).
 function nwkCallsHim_(said) { return (said.replace(/\b(?:this is|it['’]?s|i['’]?m|i am|name is)\s+Nikhil\b|\bNikhil(?: here| speaking)\b/gi, '').match(/,\s*Nikhil\b(?=[,.!?]|$)|(?:^|[.!?]\s+)Nikhil,/gim) || []).length > 1; }
@@ -143,8 +148,26 @@ function nwkWith_(t) { var n = (t.ps || []).filter(nwkSure_).map(function (p) { 
 function nwkWhat_(t) { return t.how === 'call' ? 'phone call' : 'talk'; }
 
 // ── His words in it ──
+// A long turn is cut at the end of a sentence, and each piece has about the time it was said at (he told somebody his whole story in one turn of 23,000 characters).
 function nwkSegs_(t, turns) {
-  return turns.map(function (x, i) { return { t: x.t, by: x.l === t.me ? 'me' : 'other', name: x.l === t.me ? '' : nwkName_(t, x.l), at: new Date(t.at + x.s * 1000), id: nwkKey_(t) + '.' + i, h: [], old: false }; });
+  var out = [];
+  turns.forEach(function (x, i) {
+    var long = turns[i + 1] ? Math.max(0, turns[i + 1].s - x.s) : 0, gone = 0;
+    nwkCut_(x.t).forEach(function (piece, k) {
+      out.push({ t: piece, by: x.l === t.me ? 'me' : 'other', name: x.l === t.me ? '' : nwkName_(t, x.l), at: new Date(t.at + (x.s + Math.round(long * gone / x.t.length)) * 1000), id: nwkKey_(t) + '.' + i + (k ? '.' + k : ''), h: [], old: false });
+      gone += piece.length + 1;
+    });
+  });
+  return out;
+}
+function nwkCut_(text) {
+  var out = [], t = String(text || '');
+  while (t.length > NWK_TURN) {
+    var head = t.slice(0, NWK_TURN), m = /^[\s\S]*[.!?…]["”]?(?=\s)/.exec(head), cut = m && m[0].length > NWK_TURN / 2 ? m[0].length : head.lastIndexOf(' ');
+    if (cut < NWK_TURN / 2) cut = NWK_TURN;
+    out.push(t.slice(0, cut).trim()); t = t.slice(cut).trim();
+  }
+  return t ? out.concat([t]) : out;
 }
 // Reads them, some at a time. True when all of it was read.
 function nwkRead_(t, turns) {

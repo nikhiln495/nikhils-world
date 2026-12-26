@@ -89,10 +89,12 @@ test('digests and Google Calendar\'s own mail are logged and never reach the mod
   env.addMail({ id: 'dg2', from: 'Post Office <mail@email.post.example>', subject: 'Your Daily Digest for Thu, 11/5 is ready to view', body: 'See what is coming.', headers: { 'X-Feedback-Id': 'x:digest' } });
   env.addMail({ id: 'cl1', from: 'Google Calendar <calendar-notification@google.com>', subject: 'Agenda', body: 'here is your schedule for Thu Nov 5, 2026 06:30 – 07:00 Session with the coach' });
   env.addMail({ id: 'cl2', from: 'Coach <coach@friend.example>', subject: 'Invitation: Session @ Daily from 06:30', body: 'Session with the coach Daily from 06:30 to 07:00', headers: { Sender: 'Google Calendar <calendar-notification@google.com>' } });
+  env.addMail({ id: 'gh1', from: 'A Person <notifications@github.com>', subject: '[some/repo] Run failed: Test harness - a branch (abc1234)', body: 'Test harness workflow run. Finished: 2026-11-05 05:43:45 UTC' }); // Dec 26, 2026: a program's own report
+  env.addMail({ id: 'gs1', from: 'Apps Script <apps-scripts-notifications@google.com>', subject: 'Summary of failures for Google Apps Script: Some Script', body: 'Your script has recently failed to finish successfully.' });
   env.addMail({ id: 'fr1', from: 'Pat <pat@friend.example>', subject: 'weekly digest', body: 'I wrote up a digest of our walks.' }); // a person: read as usual
   env.go();
   const rows = env.rows();
-  assert.deepEqual(rows.filter(r => r.Status === 'ignored' && /^ignored: /.test(r.Went_To)).map(r => r.Went_To.slice(0, 15)).sort(), ['ignored: Google', 'ignored: Google', 'ignored: digest', 'ignored: digest']);
+  assert.deepEqual(rows.filter(r => r.Status === 'ignored' && /^ignored: /.test(r.Went_To)).map(r => r.Went_To.slice(0, 15)).sort(), ['ignored: Google', 'ignored: Google', 'ignored: digest', 'ignored: digest', 'ignored: digest', 'ignored: digest']);
   assert.equal(env.gemCalls.length, 1, 'only the friend\'s mail went to the model');
   assert.equal(env.fsWrites.length, 0);
 });

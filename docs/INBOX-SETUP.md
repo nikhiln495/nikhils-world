@@ -75,7 +75,7 @@ A Gmail-account Apps Script gets **90 minutes of trigger time per day, shared by
 ## Build v5 (Nov 15, 2026): what changed in the voice pipeline
 
 The repository now holds the project as it runs in Drive: `Code.gs`, `Voice.gs`, `Fireflies.gs`, `Cloud Bridge.gs` (the Cloud
-Run worker bridge) and `appsscript.json`. No keys are in these files. The worker's own source is not in this repository.
+Run worker bridge) and `appsscript.json`. No keys are in these files. The worker's own source is not in this repository. Which model it writes the recordings down with is set there too: on the bill of December 2026 it is Gemini 4 Carbon, not the `VERTEX_MODEL` of this script.
 
 - **One header line per memo:** `(voice memo, 2:39 AM, 2 min 17 s, automatic draft, speakers as heard)`, then the text, then
   the `Source audio:` line (kept: it is how a retry finds an entry already written).
@@ -244,7 +244,7 @@ Review the whole queue before going live. The next live run can apply earlier pr
    (`CONSOLIDATE_GMAIL_GAPS`) and read later, also in the order it came, without Gmail's Promotions, Social and Forums mail and without
    log rows for old newsletters. A request in mail read more than two days after it came is logged as ignored when its date has already
    passed, or when he wrote in that thread later (Correct_To "task" still files it). Newsletters and job alerts (any mail with a List-Unsubscribe header,
-   an advertising address such as `marketing@…` or `offers@…`, or a sender on the learned ignore list; a new receipt or booking sent like one is read), digests ("Daily digest", "and 10 more from …" from an automated sender), Google
+   an advertising address such as `marketing@…` or `offers@…`, or a sender on the learned ignore list; a new receipt or booking sent like one is read), digests ("Daily digest", "and 10 more from …" from an automated sender), a program's own report (a test run on GitHub, a script that failed), Google
    Calendar's own mail (his calendar already has those events) and anything about the union are set aside before the model sees
    them and are logged ("ignored: newsletter", "ignored: digest", "ignored: union rule"). Mail he sent from an address in
    `CONSOLIDATE_OWN_ADDRESSES` counts as his own, like mail from this account. Quoted replies and signatures are cut before the text goes to the model.
@@ -1482,6 +1482,8 @@ is read in the next hourly run.
 | Step | What happens |
 |---|---|
 | who is who | one model call: which voice is his, who the others are, a call or in the same room. Each answer comes with words that have to stand in the text; without them it counts for little. His calendar at that time, the recorder's summary, the people of `provider:set` with their `role`, and the names in his joys help |
+| a voice with a name | since Dec 26, 2026 the recorder can know a voice and writes its name in place of S1 ("Nick: …"). His own is him without asking, and another one is that person |
+| a long turn | is cut at the ends of sentences (`NWK_TURN`), and all of it is read; until Dec 26 the end of a full group of lines was left out |
 | not sure | when it may have been one of the people who treat him, the brief asks once: "Who was it?" with "It was" and "It was not" |
 | his words | his lines are read as his, the others as said to him: something done although it was hard is a win, what drained him is a challenge, what he agreed to do is a task. The log says "Recorded talk"; entries in the app carry no link to the recording |
 | nothing twice | the transcription that comes later (Voice.gs) still goes into the transcript Doc, and nothing is filed from it a second time: neither by the voice sorter (it writes "not sorted into Nikhil's World: read from the recorder's own transcript") nor by the hourly run. When that one was read first, this one files nothing |
@@ -1654,7 +1656,7 @@ mentions are kept too: on Saturday and Sunday the brief brings back one that is 
 ### When to leave
 
 For something at an address in the next 36 hours, whoever put it in, `nwgLeave_` adds an entry of five minutes: "Leave by 3:20 PM: Dentist, about 30 min by car (from consolidator, 70% sure)", with an alert then
-and one half an hour before. The way is counted with Google Maps from where he stays (State row `place:home` in the private log), with room for traffic by day and ten minutes to park and walk. It
+and one half an hour before. The way is counted with Google Maps from where he stays (State row `place:home` in the private log), with room for traffic by day and ten minutes to park and walk. A flight counts three hours at the airport and a train half an hour at the station, unless he is only fetching somebody; more than four hours by car makes no entry, because he is in another city by then. It
 follows the visit when that moves or goes, unless he changed it. Not for video calls, work, or anything under 12 minutes away. From 6 PM the brief says when tomorrow begins.
 
 ### When Google has not given a permission (Access.gs)
