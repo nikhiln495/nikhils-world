@@ -174,6 +174,8 @@ function makeEntry(id,text,time,before=null) {
   return {id,text,time,before,manual:{},history:[],outcome:null,updates:[]};
 }
 function mount(stage, mode) {
+  const design=['One step','Recorder','Daybook'].indexOf(stage.dataset.variant);
+  if(design>=0)mode=design;
   const root=document.createElement('div');
   root.className='day';root.dataset.mode=mode;
   root.innerHTML='<div class="view"></div><div class="a11y" role="status" aria-live="polite" aria-atomic="true"></div><input type="file" accept="image/*" hidden aria-label="Choose a photo">';
@@ -195,6 +197,7 @@ function mount(stage, mode) {
     previous=null;screen='home';filter='All';hint='';recError='';pending=false;
   }
   fresh();
+  if(mode===2&&stage.dataset.startAt==='receipt')screen='receipt';
   const current=()=>entries.find(e=>e.id===selected);
   const waiting=()=>entries.find(e=>tags(e).includes('Prediction')&&!e.outcome);
   const pendingLine=()=>pending?'Sketchbook packed':'Pack the sketchbook';
@@ -262,24 +265,61 @@ function mount(stage, mode) {
     if(mode!==2)return '';
     return btn('receipt','<span>What changed yesterday</span><span aria-hidden="true">→</span>','soft listitem');
   }
+  // Examples are independent. An Undo applies to exactly one decision group.
+  let tipOpen=false,repeatStarted=false;
+  function changeProof(next){
+    if(next===proof)return;
+    evidenceStates[proof]={decision,questionSeen};proof=next;
+    decision=evidenceStates[next]?.decision||'automatic';
+    questionSeen=!!evidenceStates[next]?.questionSeen;
+  }
+  function evidencePicker(){
+    return row(btn('both','Action and result','mini',press(proof==='both'))+
+      btn('act','Action only','mini',press(proof==='act'))+
+      btn('wrong','Wrong match','mini',press(proof==='wrong')),'spread');
+  }
+  function question(){
+    if(mode!==2||proof!=='act'||decision!=='automatic'||questionSeen)return '';
+    return block(label('Friday, May 8')+'<h2>Did you get a brush?</h2>'+
+      row(btn('yes','Yes','main')+btn('no','No')+btn('later','Leave open'),'spread'));
+  }
   function receipt(){
-    const active=decision!=='undone',both=proof==='both',settled=active&&(both||decision==='yes');
-    const proofLine=both?'I asked for a brush. They gave me one and I painted the whole page.':'I asked them to set a brush aside.';
+    const active=decision!=='undone',both=proof==='both',mistake=proof==='wrong';
+    const confirmed=decision==='yes'||decision==='no';
+    const settled=active&&(both||mistake||confirmed);
+    const missed=settled&&decision!=='no';
+    const proofLine=mistake?'They gave me a brush at Thursday’s class.':
+      both?'I asked for a brush. They gave me one and I painted the whole page.':'I asked them to set a brush aside.';
+    const status=confirmed?'You confirmed the outcome.':settled?'Both closed automatically.':'Only the worry closed.';
     return block(btn('closeReceipt','← Back','bare')+head('What changed')+
+      label('Demo evidence')+evidencePicker()+
       label('Friday, May 8 &nbsp; / &nbsp; 9:10 am')+
       safeText('I’m worried there won’t be a brush for me at class.')+
       block(label('Worry')+'<h2>'+(active?'Addressed':'Open again')+'</h2>'+
         label('Prediction &nbsp; / &nbsp; Fear 5 out of 10')+
-        '<h2>'+(settled?'Didn’t happen':'Outcome unknown')+'</h2>'+
-        (settled?small('Also in Wins. One entry.'):'')+
-        label('My note &nbsp; / &nbsp; May 8, 5:20 pm')+safeText(proofLine)+
-        (active?row(small(decision==='yes'?'You confirmed the outcome.':both?'Both closed automatically.':'Only the worry closed.')+
-          btn('reopen','Undo','main','aria-label="Undo this change"'),'between'):
+        '<h2>'+(settled?(missed?'Didn’t happen':'Came true'):'Outcome unknown')+'</h2>'+
+        (missed?small('Also in Wins. One entry.'):'')+
+        label(mistake?'My note &nbsp; / &nbsp; Thu, May 7, 5:20 pm':'My note &nbsp; / &nbsp; Fri, May 8, 5:20 pm')+
+        safeText(proofLine)+
+        (confirmed?small('Your answer to “Did you get a brush?” was '+(missed?'Yes.':'No.')):'')+
+        (mistake?small(active?'Example mistake. This note is about Thursday. The worry was about Friday.':'Thursday’s note is separate again.'):'')+
+        (active?row(small(status)+btn('reopen','Undo','main','aria-label="Undo '+(confirmed?'the answer':settled?'both closures':'the worry closure')+'"'),'between'):
           small('Reopened. This note can’t close it again. Your words are still here.')),'tray')+
-      (!both&&active&&decision==='automatic'&&!questionSeen?block('<h2>Did you get a brush?</h2>'+
-        row(btn('yes','Yes','main')+btn('later','Leave open'),'spread')):'')+
-      note('Demo evidence')+row(btn('both','Action and result','mini',press(both))+btn('act','Action only','mini',press(!both)),'spread')+
-      small('Switch examples to see what the app can safely close.'));
+      question()+
+      (proof==='act'?btn('openBrief','See the brief','soft wide'):'')+
+      (both&&active?btn('repeat',repeatStarted?'View the new worry':'If it comes back','soft wide'):'')+
+      small('These are separate examples. Switch between them to check what stays changed.'));
+  }
+  function returnVisit(){
+    return block(btn('returnReceipt','← Earlier entry','bare')+head('A new worry')+
+      label('Monday, May 11 &nbsp; / &nbsp; 9:10 am')+
+      safeText('I’m worried the evening class won’t have enough brushes.')+
+      row('<strong>Open</strong>'+small('No outcome yet.'),'between')+
+      small('Friday’s entry stays addressed. No reminder was carried over.')+
+      btn('tip',tipOpen?'Hide earlier note':'What helped last time?','wide soft','aria-expanded="'+tipOpen+'"')+
+      (tipOpen?block(label('My note &nbsp; / &nbsp; May 8, 5:20 pm')+
+        safeText('I asked for a brush. They gave me one and I painted the whole page.'),'tray'):'')+
+      btn('closeReceipt','Back to my day','wide'));
   }
   function timeline(){
     const e=waiting(), last=entries[0];
@@ -350,6 +390,7 @@ function mount(stage, mode) {
       case 'asking':return block(head('Waiting for microphone access')+btn('cancelMic','Cancel'));
       case 'history':return history();
       case 'receipt':return receipt();
+      case 'repeat':return returnVisit();
       case 'entry':return saved(e);
       case 'outcome':return outForm(e);
       case 'versions':return block(btn('back','← Entry','bare')+head('Earlier versions')+
@@ -359,7 +400,8 @@ function mount(stage, mode) {
       case 'more':return block(goHome()+head('More')+btn('pending','Pending')+btn('three','Today’s three')+btn('practice','Practice')+btn('smaller','Stuck')+btn('reset','Restart this demo','bare'));
       case 'pending':return block(goHome()+head('Pending')+label('For later')+safeText(pendingLine())+btn('packed',pending?'Undo':'Packed','main')+small('Only this sample changes.'));
       case 'three':return block(goHome()+head('Today’s three')+steps.map((s,i)=>btn('set-'+i,(i===step?'Now / ':'')+s,'listitem',press(step===i))).join('')+small('Pick one to put on Home.'));
-      case 'brief':return block(goHome()+head('Today’s brief')+label('Morning')+safeText(steps[step]||'The book is open.')+label('Later')+
+      case 'brief':return block(goHome()+head('Today’s brief')+
+        (mode===2&&proof==='act'?question()+btn('returnReceipt','View yesterday’s decision','wide soft'):'')+label('Morning')+safeText(steps[step]||'The book is open.')+label('Later')+
         safeText('Drawing circle at 5 pm. Leave at 4:35 pm.')+btn('pending',pendingLine(),'soft')+btn('three','Today’s three'));
       case 'practice':return block(goHome()+head('Drawing practice')+small('Follow the outline of one leaf without lifting the pencil.')+btn('log','Log practice','main'));
       case 'reset':return block(head('Start this version over?')+small('This clears its samples, changes and attachments.')+btn('home','Keep them')+btn('clear','Start over'));
@@ -512,22 +554,30 @@ function mount(stage, mode) {
       case 'home':case 'smaller':case 'three':case 'brief':case 'pending':case 'more':case 'practice':case 'versions':case 'reset':open(a);break;
       case 'packed':pending=!pending;draw(a,pendingLine());break;
       case 'log':if(!draft&&!draftPhoto&&!draftAudio){draft='I practiced drawing a leaf.';put()}else open('write','draft','Finish this draft first.');break;
-      case 'clear':urls.forEach(release);fresh();sampleVoice=false;tour=false;open('home');break;
+      case 'clear':tipOpen=false;repeatStarted=false;urls.forEach(release);fresh();sampleVoice=false;tour=false;open('home');break;
       case 'set':step=n;open('home','',steps[step]);break;
       case 'advance':step=(step+1)%4;draw(a,steps[step]||'A place to stop.');break;
       case 'history':filter='All';open('history');break;
       case 'receipt':returnTo=screen;open('receipt','','Yesterday. Evidence and Undo.');break;
       case 'closeReceipt':open(returnTo,'receipt','Back to your day.');break;
+      case 'openBrief':open('brief','','Today’s brief.');break;
+      case 'returnReceipt':open('receipt','','Friday’s entry.');break;
+      case 'repeat':tipOpen=false;repeatStarted=true;open('repeat','','New worry. Friday’s entry is unchanged.');break;
+      case 'tip':tipOpen=!tipOpen;draw(a,tipOpen?'Friday’s note shown.':'Earlier note hidden.');break;
       case 'reopen':
-        if(decision==='yes'){decision='automatic';draw('reopen','Outcome reopened. Worry still addressed.')}
-        else{decision='undone';draw('closeReceipt','Reopened. Your original note is unchanged.')}break;
-      case 'both':case 'act':
-        if(proof===a)break;
-        evidenceStates[proof]={decision,questionSeen};proof=a;
-        decision=evidenceStates[a]?.decision||'automatic';questionSeen=!!evidenceStates[a]?.questionSeen;
-        draw(a,decision==='undone'?'Still open.':a==='both'||decision==='yes'?'Both closed.':'Worry addressed. Prediction still open.');break;
-      case 'yes':decision='yes';questionSeen=true;draw('reopen','Outcome confirmed.');break;
-      case 'later':questionSeen=true;draw('closeReceipt','Left open.');break;
+        if(decision==='yes'||decision==='no'){
+          decision='automatic';draw('reopen','Outcome reopened. Worry still addressed.');
+        }else{
+          decision='undone';questionSeen=true;
+          draw('closeReceipt','Reopened. The original note is unchanged.');
+        }
+        break;
+      case 'both':case 'act':case 'wrong':
+        changeProof(a);
+        draw(a,decision==='undone'?'Still open.':proof!=='act'||decision!=='automatic'?'Both closed.':'Worry addressed. Prediction still open.');break;
+      case 'yes':case 'no':
+        decision=a;questionSeen=true;open('receipt','reopen',a==='yes'?'Didn’t happen. Also saved as a win.':'Came true. Worry still addressed.');break;
+      case 'later':questionSeen=true;draw(screen==='brief'?'returnReceipt':'closeReceipt','Left open.');break;
       case 'filter':filter=['All','Win','Joy','Prediction','Went wrong'][n];draw(a,filter+' entries');break;
       case 'again':case 'write':open('write','draft');break;
       case 'demoVoice':sample(tour&&phase>=1&&phase<=3?phase-1:0);break;
