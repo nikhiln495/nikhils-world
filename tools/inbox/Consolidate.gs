@@ -4417,6 +4417,7 @@ function nwcHandleUnit_(u) {
   // himself, never reach the model, the log, the Ledger or the app.
   if (!nwcKeepPrivate_(u)) return true;
   u.inject = !!u.inject || NWC_INJECT_RE.test(u.text);
+  if (typeof nwyHeard_ === 'function') nwyHeard_(u); // for the list of what is true now (Now.gs)
   if (NWC.timing) console.log('Batch at ' + (Date.now()-NWC.timing) + ' ms');
   var raw;
   var rules = NWC_RULES;
@@ -5934,6 +5935,7 @@ var NWA_FIELDS = {
     ['use', 'entries[]', 'id device u deleted deletedAt restoredAt edits[] ledger.row ledger.stepNum ledger.stepAction time'],
   ],
   'practice:three-start': [['skip', '', 'start at', 'the day the 21 days began: a setting']],
+  'settings:recordings': [['skip', '', 'by at', 'who writes his recordings down: a switch (Recorder.gs)']],
   'practice:today:<day>': [
     ['did', 'practices[]', 'firstStep'],
     ['read', 'practices[]', 'when'],

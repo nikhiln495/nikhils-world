@@ -15226,6 +15226,46 @@ function LedgerStrip() {
   );
 }
 
+// ── System tab: who writes his recordings down (Dec 26, 2026) ──
+// One switch, read by the NW Inbox script (tools/inbox/Recorder.gs): settings:recordings { by: 'elevenlabs' | 'gemini', at }. Never touched means ElevenLabs.
+const NW_REC_KEY = 'settings:recordings';
+const NW_REC_WHO = [
+  ['elevenlabs', 'ElevenLabs', 'The recorder\'s own text. It is there a few minutes after you stop, tells the voices apart, and uses no Google credits. If it hasn\'t come after 45 minutes, Gemini writes the recording down.'],
+  ['gemini', 'Gemini', 'Writes every recording down itself, as before December 26. It takes longer, and it is the biggest part of what your Google credits pay for.'],
+];
+function NwRecordings({ active }) {
+  const [by, setBy] = useState('');
+  const [msg, setMsg] = useState('');
+  const [busy, wrap] = window.useBusy();
+  useEffect(() => {
+    if (!active) return undefined;
+    let on = true;
+    window.storage.get(NW_REC_KEY).then(r => { if (on) setBy(r?.value && JSON.parse(r.value).by === 'gemini' ? 'gemini' : 'elevenlabs'); }).catch(() => { if (on) setBy('elevenlabs'); });
+    return () => { on = false; };
+  }, [active]);
+  const pick = wrap(async (to) => {
+    if (to === by) return;
+    let where = false;
+    try { where = await window.storage.set(NW_REC_KEY, JSON.stringify({ by: to, at: new Date().toISOString() })); } catch (_) { where = false; }
+    if (where) setBy(to);
+    setMsg(where === 'cloud' ? 'Saved. It holds for every recording that is not written down yet.' : where ? 'On this device only, not in the cloud yet. It holds once you are online again.' : 'Nothing was stored. Try again.');
+  });
+  return (
+    <div data-nw-recordings style={{ background: '#1a1a1a', padding: 16, borderRadius: 12, border: '1px solid #333', marginBottom: 16 }}>
+      <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 8 }}>Who writes my recordings down</div>
+      {NW_REC_WHO.map(([id, name, text]) => (
+        <button key={id} data-nw-rec={id} aria-pressed={by === id} disabled={busy || !by} onClick={() => pick(id)}
+          style={{ display: 'block', width: '100%', minHeight: 44, textAlign: 'left', padding: 12, marginBottom: 8, borderRadius: 8, fontFamily: 'inherit', cursor: 'pointer', color: '#eee', background: by === id ? '#1f3a2a' : 'transparent', border: `1px solid ${by === id ? '#4ade80' : '#555'}` }}>
+          <span style={{ display: 'block', fontSize: 15, fontWeight: 700 }}>{by === id ? '✓ ' : ''}{name}</span>
+          <span style={{ display: 'block', fontSize: 13, color: '#ccc', lineHeight: 1.5, marginTop: 4 }}>{text}</span>
+        </button>
+      ))}
+      {msg && <div role="status" style={{ fontSize: 13, color: '#ccc', lineHeight: 1.5 }}>{msg}</div>}
+    </div>
+  );
+}
+window.NwRecordings = NwRecordings;
+
 // ── System tab: the Ledger link (this device only) and the Google sign-in ──
 function SystemCalendar() {
   const C = useCal();
@@ -21959,6 +21999,7 @@ function App() {
         <NwAppInfo active={activeTab === 'system'} />
         <NwClaudeCost active={activeTab === 'system'} />
         {window.NwLedgerSetup && <window.NwLedgerSetup active={activeTab === 'system'} />}
+        {window.NwRecordings && <window.NwRecordings active={activeTab === 'system'} />}
         {window.NwReturnSwitch && <window.NwReturnSwitch active={activeTab === 'system'} />}
         {window.NwCareSetup && <window.NwCareSetup />}
         <p style={{ fontSize: 13, color: '#888', marginBottom: 24, lineHeight: 1.6 }}>
