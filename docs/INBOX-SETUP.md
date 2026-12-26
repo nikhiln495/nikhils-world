@@ -1535,11 +1535,29 @@ shortened. What changes in the Ledger while the run goes on is told in the messa
 When Google does not store it, or it is gone, messages go whole, as before, and the run's line says so once. The run's line shows what it brought: "(454k in, 330k of it at a tenth
 of the price, 2k out)", with "the lists, kept" for what storing them took. The Script Property `CONSOLIDATE_KEEP_LISTS` with `false` turns it off.
 
-### Two smaller things in the draft for the people who treat him
+### Whose words bring up the card with people to call
 
-What he answers to an assistant may quote it ("[quoting "what you can't talk about"] put all of it in"). Such words of the assistant no longer count as his under "What I said I
-can't talk about". When something in his history is named in "What to wait and watch for", what he says about it himself goes with it.
+The card in the app, and the line about it in the draft for the people who treat him, are for what he says himself. In a recording with several people the voice sorter goes by
+"Speaker 1", and that is who speaks first, which need not be him.
+
+| The recording | What happens now |
+|---|---|
+| one voice, or the line has his name | as before: the card, and one line in the draft (the day and the time, never the words) |
+| several voices, his is known from the recorder's own transcript (Talks.gs) | only his lines count. A mark the voice sorter made before that is looked at again in the next hourly run (`nwkWhose_`), and taken back when he said no such thing |
+| several voices, his is not known | the card comes, and it says that he can just close it when it was somebody else. The draft says nothing |
+| the last session | only his side counts, not what the other one asks or tells |
+
+### What the draft for the people who treat him gets right now
+
+- **The day the words were written.** Older mail is read at night. Its lines stood in the draft as if they were from that night; now their own date counts (from the row's plan,
+  or from the id of the mail).
+- **"New since we last spoke"** holds only what has nothing from before that talk in it.
+- **"Not said in it"** is held against the talk once more (one short call). When that call fails, the heading says only "From before that".
+- **One thing stands once**: what was good or hard goes there, with what happened in it, and not under "What happened" again. Nothing hard is ever taken out for that.
+- What was agreed says where: in the session, or in the talk after it. "Done" needs a note that says so.
+- What he answers to an assistant may quote it ("[quoting "what you can't talk about"] put all of it in"). Such words of the assistant no longer count as his under "What I said
+  I can't talk about". When something in his history is named in "What to wait and watch for", what he says about it himself goes with it.
 
 ### Install steps (about 5 minutes)
 
-1. Replace Consolidate.gs, Provider.gs and Talks.gs. Save once, when all are in.
+1. Replace Sort.gs, Consolidate.gs, Provider.gs and Talks.gs. Save once, when all are in.

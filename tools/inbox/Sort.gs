@@ -668,9 +668,11 @@ function nwiSortOne_(key, it, manual, strict) {
   }
   // Dec 24, 2026: private things first. The app's card is for the time he said it; the words stay in the transcript.
   var keep = nwiKeepOut_(text), first = typeof nwcFirstAdd_ === 'function' && nwcFirstAdd_;
-  // With several voices in it, only the lines of the first voice (he pressed record) or of "Nikhil" can bring up the card.
-  var his = nwiSortSpeakers_(text) > 1 ? text.split('\n').filter(function (l) { return /^(?:\[[^\]]*\]\s*)*(?:Nikhil|Speaker 1):/i.test(l); }).join('\n') : text;
-  if (keep.care && first && nwiCare_(his) === 'now') first({ srcKey: 'voice', when: new Date(it.at) }, new Date(it.at), it.ids[0]);
+  // With several voices in it, only the lines of "Speaker 1" or of "Nikhil" can bring up the card. "Speaker 1" is who speaks first, and that need not be him:
+  // several says so (nwcFirstAdd_).
+  var by = function (re) { return text.split('\n').filter(function (l) { return re.test(l); }).join('\n'); }, alone = nwiSortSpeakers_(text) < 2;
+  var sure = keep.care && nwiCare_(alone ? text : by(/^(?:\[[^\]]*\]\s*)*Nikhil:/i)) === 'now';
+  if (keep.care && first && (sure || (!alone && nwiCare_(by(/^(?:\[[^\]]*\]\s*)*Speaker 1:/i)) === 'now'))) first({ srcKey: 'voice', when: new Date(it.at), several: !sure }, new Date(it.at), it.ids[0]);
   if (keep.cant || keep.care) {
     text = keep.text;
     if (!text) { note('(left where it is)'); return { done: true, found: got }; }

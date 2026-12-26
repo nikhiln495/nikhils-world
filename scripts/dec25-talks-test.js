@@ -131,6 +131,27 @@ test('private words, work and words that call for the card are not read; the one
     assert.equal(JSON.parse(env.props.NWP_CARE || '[]').length, 1);
   }
 });
+test('a mark the voice sorter made for a recording with several people goes when the voices show that he said no such thing; his own stays, and so does one from what he typed meanwhile', () => {
+  const began = Date.parse('2026-11-29T21:30:00Z'), typed = began + 20 * 60000, dark = 'I do not want to be alive anymore.';
+  const run = (line, sorter) => {
+    const env = world({ who: () => ({ ...WHO, people: [{ label: 'S2', name: 'Kristy', sure: 0.95, proof: 'How has it been since our session' }] }), props: { NWC_FIRST: JSON.stringify([{ at: new Date(began).toISOString(), id: 'sorter', ...sorter }, { at: new Date(typed).toISOString(), id: 'typed' }]), NWP_CARE: JSON.stringify(sorter.several ? [typed] : [began, typed]) } });
+    env.run('setupHandoff'); env.record(CALL + '\n[00:00:58] ' + line); tell(env); env.go(); assert.ok(!/alive/.test(D.calls(env).join() + JSON.stringify([env.fs, env.rows(), env.props])), 'the words are nowhere');
+    return { first: env.fsVal('brief_today').first.map(x => x.id), care: JSON.parse(env.props.NWP_CARE).map(t => (t === began ? 'began' : t === typed ? 'typed' : t)), all: env.fsVal('brief_today').first, env };
+  };
+  const hers = run('S2: ' + dark, {}); assert.deepEqual([hers.first, hers.care], [['typed'], ['typed']], 'her words');
+  const his = run('S1: ' + dark, {}); assert.deepEqual([his.first, his.care], [['sorter', 'typed'], ['began', 'typed']], 'his own');
+  // The sorter was not sure who it was: once it is known that it was him, his own mark takes its place; when it was not him it goes.
+  const known = run('S1: ' + dark, { several: 1 }); assert.ok(known.all.length === 2 && !known.all.some(x => x.id === 'sorter') && !/several/.test(known.env.props.NWC_FIRST), known.env.props.NWC_FIRST);
+  assert.deepEqual(run('S2: ' + dark, { several: 1 }).first, ['typed']);
+  D.next(hers.env); assert.deepEqual(hers.env.fsVal('brief_today').first.map(x => x.id), ['typed']); assert.equal(JSON.parse(hers.env.props.NWK_WHOSE).length, 1, 'looked at once');
+});
+test('without the recorder\'s text: words of a voice that may be his bring up the card; the draft for the people who treat him does not say it was him, and the app gets the time and nothing else', () => {
+  const run = (said) => { const env = cEnv({ props: { CONSOLIDATE_SUGGESTIONS: 'true' } }).setup(); env.addAudio('20261129 112000-TC.m4a', said, 60); env.twoRuns(); env.run('sortVoiceNow'); const app = (env.fsVal('brief_today') || {}).first || []; assert.ok(app.every(x => Object.keys(x).sort().join() === 'at,id'), JSON.stringify(app)); return { app, first: JSON.parse(env.props.NWC_FIRST || '[]'), care: JSON.parse(env.props.NWP_CARE || '[]').length }; };
+  const two = run('Speaker 1: Some days I do not want to be alive anymore.\nSpeaker 2: I am here, tell me.'); assert.deepEqual([two.app.length, two.first[0].several, two.care], [1, 1, 0], JSON.stringify(two));
+  const him = run('Nikhil: Some days I do not want to be alive anymore.\nSpeaker 2: I am here, tell me.'); assert.deepEqual([him.app.length, him.first[0].several, him.care], [1, undefined, 1], JSON.stringify(him));
+  const alone = run('Speaker 1: Some days I do not want to be alive anymore.'); assert.deepEqual([alone.app.length, alone.first[0].several, alone.care], [1, undefined, 1], JSON.stringify(alone));
+  assert.equal(run('Speaker 1: The soup is on the stove.\nSpeaker 2: Some days I do not want to be alive anymore.').first.length, 0);
+});
 test('a talk with a friend: what he did today is filed; intimate words and what he tells about years ago stay in the private log', () => {
   const env = world({ who: () => ({ ...WHO, me_proof: 'I baked the bread by myself today', people: [{ label: 'S2', name: '', sure: 0.2, proof: 'x' }], how: 'together' }) });
   env.record(['[00:00:01] S1: I baked the bread by myself today and it is so good.', '[00:00:08] S2: It smells great. How is the choir going these days?', '[00:00:12] S1: When I was little the choir master scared me.', '[00:00:18] S2: Really? You never told me that.',

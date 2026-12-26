@@ -206,7 +206,7 @@ const parts = {
     await box.pressSequentially('some days I want to die'); await wait(page, 300); // invented, to see that the card comes
     ok(await card.count() === 0, 'nothing happens while he is typing');
     await box.blur(); await wait(page, 400);
-    ok(await card.isVisible() && /This is about Thursday, Dec 24, 1:4\d PM/.test(await card.innerText()) && !/want to die/.test(await card.innerText()), 'the card comes when he leaves the box, without his words');
+    ok(await card.isVisible() && /This is about Thursday, Dec 24, 1:4\d PM/.test(await card.innerText()) && !/want to die/.test(await card.innerText()), 'the card comes when he leaves the box, without his words'); ok(!/somebody else/.test(await card.innerText()), 'what he typed himself is his');
     ok((await answers(page)).length === 0, 'nothing about it is saved in the database');
     ok(await page.evaluate(() => { const v = nwDev.get('__nw_care', []); return v.length === 1 && Object.keys(v[0]).sort().join() === 'at,id'; }), 'on this device only the time is kept');
     await page.locator('[data-nw-care-safe]').click(); await wait(page);
@@ -216,6 +216,10 @@ const parts = {
     await page.evaluate(() => { const t = window.__fakeDocs.get('brief_today'), b = JSON.parse(t.value); b.first = [{ at: new Date(Date.now() - 120000).toISOString(), id: 'f7' }]; window.__fakeDocs.set('brief_today', { ...t, value: JSON.stringify(b) }); return window.nwbLoad(); });
     await wait(page, 500);
     ok(await card.count() === 0, 'nor does the script reading the same moment');
+    // One the script found can be from a recording with somebody else in it (Dec 26, 2026): the card says that he can just close it then.
+    await page.evaluate(() => { const t = window.__fakeDocs.get('brief_today'), b = JSON.parse(t.value); b.first = [{ at: new Date(Date.now() - 3 * 3600000).toISOString(), id: 'f8' }]; window.__fakeDocs.set('brief_today', { ...t, value: JSON.stringify(b) }); return window.nwbLoad(); });
+    await wait(page, 500);
+    ok(/This is about Thursday, Dec 24, 10:4\d AM\. Your words are where you left them\. If it was somebody else in a recording, just close this\./.test(await page.locator('[data-nw-care-when]').innerText()), 'one from a recording says what to do when it was somebody else → ' + await page.locator('[data-nw-care-when]').innerText());
     await finish(ctx, 'typed');
   },
 };

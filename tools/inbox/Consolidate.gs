@@ -4177,15 +4177,17 @@ function nwcKeepPrivate_(u) {
   if (!u.text && !NWC.ids[id]) nwcLogRow_({ label: u.label, link: '' }, null, { kind: 'no_action', quote: '', status: 'ignored', went: 'left where it is', id: id });
   return !!u.text;
 }
-// The times the card is for: [{ at (ISO), id }], the last week's, five at most, one for the same moment read from two places.
+// The times the card is for: [{ at (ISO), id, several? }], the last week's, five at most, one for the same moment read from two places. several: see nwcFirstAdd_.
 function nwcFirst_() { var from = Date.now() - 7 * 86400000; return nwiBigJson_('NWC_FIRST', []).filter(function (x) { return x && Date.parse(x.at) >= from; }).slice(-5); }
 function nwcFirstAdd_(u, when, id) {
   if (!NWC) NWC = nwcFresh_(); // called by the voice sorter too
   if (u.srcKey === 'fireflies' || !nwcIsLive_()) return; // a session with his therapist: she heard it
-  var at = when && isFinite(+when) ? +when : +u.when, list = nwcFirst_(), key = nwcHash_('first|' + id, 10);
-  if (typeof nwpCareAt_ === 'function') nwpCareAt_(at); // Provider.gs: the time only, for his own draft to the people who treat him
-  if (!(at > Date.now() - 7 * 86400000) || list.some(function (x) { return x.id === key || Math.abs(Date.parse(x.at) - at) < 10 * 60000; }) || nwiBigJson_('NWC_FIRST_SEEN', []).indexOf(key) >= 0) return;
-  list.push({ at: new Date(at).toISOString(), id: key });
+  var at = when && isFinite(+when) ? +when : +u.when, all = nwcFirst_(), list = all, key = nwcHash_('first|' + id, 10), near = function (x) { return Math.abs(Date.parse(x.at) - at) < 10 * 60000; };
+  // several: a recording with more than one voice in it, and which one is his is not known (Dec 26, 2026). The card comes, and the draft for the people who treat him
+  // does not say that it was him. Once it is known, his own mark takes its place, or it goes (nwkWhose_ in Talks.gs). It stays in this project: the app gets the time.
+  if (!u.several) { if (typeof nwpCareAt_ === 'function') nwpCareAt_(at); list = all.filter(function (x) { return !(x.several && near(x)); }); } // Provider.gs keeps the time only
+  if (at > Date.now() - 7 * 86400000 && !list.some(function (x) { return x.id === key || near(x); }) && nwiBigJson_('NWC_FIRST_SEEN', []).indexOf(key) < 0) list = list.concat([Object.assign({ at: new Date(at).toISOString(), id: key }, u.several ? { several: 1 } : {})]);
+  else if (list.length === all.length) return;
   nwiSetBigJson_('NWC_FIRST', list);
   try { nwiFsUpdate_('brief:today', { lines: [] }, function (v) { v.first = list.map(function (x) { return { at: x.at, id: x.id }; }); v.u = Date.now(); return 1; }); nwcFsDrop_('brief:today'); } catch (e) { NWC.notes.push('the card in the app waits for the next run'); }
 }

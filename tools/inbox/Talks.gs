@@ -224,6 +224,25 @@ function nwkElsewhere_(t, f) {
 }
 // Asked by nwiConsolidateVoice_ about a recording: '' not known here, 'wait' its reading is under way, 'read' his words in it were read here.
 function nwkHas_(group) { var t = nwkLog_().filter(function (x) { return x.g === group; })[0]; return !t || t.st === 'seen' ? '' : t.st === 'read' ? 'read' : t.me && t.how !== 'played' ? 'wait' : ''; }
+// The card with people to call, and the line about it in the draft for the people who treat him, are for what he says himself. Until the voices of a recording are
+// known, the voice sorter (Sort.gs) goes by "Speaker 1", and that is who speaks first. Once they are known, the mark it made for that recording is looked at again:
+// when he said no such thing in it, it is taken back. The sorter's mark has the second the recording began, so a note he typed meanwhile is never touched. Each
+// recording is looked at once.
+function nwkWhose_() {
+  if (!nwcIsLive_()) return;
+  var first = nwcFirst_(), care = nwiBigJson_('NWP_CARE', []), done = nwiBigJson_('NWK_WHOSE', []), n = done.length, off = 0;
+  nwkLog_().forEach(function (t) {
+    var its = function (ms) { return Math.abs(ms - t.at) < 3000; };
+    if (!t.id || !t.me || done.indexOf(t.g) >= 0 || !(first.some(function (x) { return its(Date.parse(x.at)); }) || care.some(its)) || nwcOut_()) return;
+    var his = nwdClean_(nwkSegs_(t, nwkTurns_(nwdText_(nwdMedia_(t.id))))).now.length;
+    done.push(t.g);
+    if (his) return;
+    off++; first = first.filter(function (x) { return !its(Date.parse(x.at)); }); care = care.filter(function (ms) { return !its(ms); });
+  });
+  if (done.length === n) return;
+  if (off) { nwiSetBigJson_('NWC_FIRST', first); nwiSetBigJson_('NWP_CARE', care); }
+  nwiSetBigJson_('NWK_WHOSE', done.slice(-60));
+}
 // The step of a run (nwdRun_, after Drive said what is new).
 function nwkRun_() {
   var list = nwkQueue_().slice().sort(function (a, b) { return a.tries - b.tries || a.at - b.at; });
@@ -241,6 +260,7 @@ function nwkRun_() {
       else if (r && r.done === false) break; // the time is up: it goes on from there
     }
   } finally { nwkQueueSave_(); }
+  try { nwkWhose_(); } catch (e) { NWC.notes.push('whose words brought up the card is looked at in the next run (' + nwcClip_(e.message, 80) + ')'); }
 }
 
 // ── When they last spoke ──
