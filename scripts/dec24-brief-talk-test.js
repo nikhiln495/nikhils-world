@@ -1,6 +1,6 @@
 // Dec 24, 2026 build (app), his feedback on the brief: Home is the first screen, a line says its step, any line can be written about at any time
 // and Claude answers it there, what he asks for becomes a tap or a change, and earlier days open with the same buttons.
-// Run: NODE_PATH=$(npm root -g) node scripts/dec24-brief-talk-test.js [home|step|talk|after|work|ledger|quiet|offline|days|edit]
+// Run: NODE_PATH=$(npm root -g) node scripts/dec24-brief-talk-test.js [home|step|talk|after|work|ledger|kinds|quiet|offline|days|edit]
 // The fake Firestore from p1-check.js and a fake Claude; no Google request leaves the page. Invented entries only.
 const fs = require('fs');
 const path = require('path');
@@ -235,6 +235,25 @@ const parts = {
     const b = line(no.page, 'After the bike class'); await btn(b, 'Comment').click(); await send(no.page, b, 'Pat is back');
     ok((await talkDoc(no.page)).some(e => e.text === 'Pat is back' && !e.led) && /next check/.test(await b.innerText()), 'when Google refuses, it goes with the next check too');
     await no.browser.close();
+  },
+  async kinds() {
+    console.log('\n[Lines that are no task: Claude knows what they are, and what he wrote next to them]');
+    const say = [], bodies = [], lines = [
+      { k: 'Not read yet', id: 'rec:a1', t: "your recording of Tue, Dec 22, 9:10 AM, about 3 minutes. I can't tell which voice is yours. Who spoke first?", taps: ['I did', 'somebody else', 'skip it'] },
+      { k: 'Not read yet', id: 'rec:b2', t: "your recording of Tue, Dec 22, 9:30 AM, about 2 minutes. I can't tell which voice is yours. Who spoke first?", taps: ['I did', 'somebody else', 'skip it'] },
+      { k: 'Read', id: 'provider:2026-12-25:x1', when: 'Fri, Dec 25, 4:00 PM', t: 'your update for Dr. Example, written Dec 24, 9:05 AM', url: 'https://docs.google.com/document/d/example/edit', taps: ['again'] },
+      { k: 'Do', id: W1, row: 13, when: '3:00 PM', t: 'a work task (Ledger row 13)', work: 1 }];
+    const ctx = await open({}, { brief: BRIEF({ lines }), proxy: claude(b => { bodies.push(b); return say.shift(); }) }), { page } = ctx;
+    const a = line(page, 'Dec 22, 9:10 AM'), b = line(page, 'Dec 22, 9:30 AM'), c = line(page, 'Dr. Example'), text = (x) => x.messages[x.messages.length - 1].content;
+    await btn(a, 'Comment').click(); say.push({ answer: 'Noted: that was the radio.', changes: [] }); await send(page, a, 'that was the radio in the workshop');
+    await btn(b, 'Comment').click(); say.push({ answer: 'Noted: the radio too.', changes: [] }); await send(page, b, 'same as the other one');
+    await btn(c, 'Comment').click(); say.push({ answer: 'Yes, by itself.', changes: [] }); await send(page, c, 'does this one update itself?');
+    ok(/What this kind of line is: A recording that is not read yet/.test(text(bodies[0])) && !/he wrote on it/.test(text(bodies[0])), 'a recording: what the line is and what each tap does');
+    ok(/The other lines of this brief[^\n]*\n- Not read yet · your recording of Tue, Dec 22, 9:10 AM[^\n]*\(he wrote on it: "that was the radio in the workshop"\)/.test(text(bodies[1])), '"same as the other one": the other line and his words on it are there → ' + text(bodies[1]).slice(0, 900));
+    ok(/What this kind of line is: The inbox script writes this Doc by itself: every day after 5 PM/.test(text(bodies[2])), 'the update for a session: when it is written again');
+    ok(!/work task|Jo Example|Send the counts/.test(bodies.map(text).join('\n')), 'a work line is not among them');
+    ok(/NWP_HOUR = 17\b/.test(code('tools/inbox/Provider.gs')) && /soon < 6 \* 3600000/.test(code('tools/inbox/Provider.gs')), 'and it says what the script does (5 PM, 6 hours before)');
+    await finish(ctx, 'kinds');
   },
   async quiet() {
     console.log('\n[6. Private words]');
