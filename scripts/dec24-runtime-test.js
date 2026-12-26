@@ -368,5 +368,20 @@ test('the Brain Dump parts are looked up by name once an hour, and a full part s
   assert.deepEqual(run(), ['Brain Dump Nov 2026 part 3']);
 });
 
+// ── From a review of the whole code (Codex, Dec 26, 2026): each of these had gone wrong with made-up entries ──
+test("review 45.1: the recovery step takes no more time than the run has left", () => {
+  const e=world({props:{NW_RECOVERY_FOLDER_ID:'folder'}})
+  const room=inCtx(e,`
+    var took=0
+    nwiVoiceRoom_=()=>({s:10,light:true})
+    nwrOne_=()=>{ took=NWI_DEADLINE-Date.now() }
+    nwiSortRun_=nwiVoiceRun_=nwiArchiveLog_=
+      nwiAskedRun_=nwiBdSendRun_=nwiBackfillStep_=()=>{}
+    runVoiceInbox({triggerUid:'t'})
+    took
+  `)
+  assert.ok(room<=10000)
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exitCode = failed ? 1 : 0;

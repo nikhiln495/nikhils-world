@@ -31,8 +31,9 @@ function nwhSave_() { if (NWC && NWC.healthNew) { nwcPut_('NWC_HEALTH', JSON.str
 function nwhAt_(ms) { return nwcHandoffLabel_(nwcDay_(new Date(ms))) + ', ' + nwcHandoffClock_(nwiFmt_(new Date(ms), 'HH:mm')); }
 
 // A source of the log that is quiet: the time of the last row that was read, when it had some on at least 5 of the 6 days before the last one and has none for 30 hours.
+// Dec 26, 2026: once it is quiet it stays on the list until something comes in again, two weeks at most; until then the warning went away after four days although nothing came.
 function nwhQuiet_(now) {
-  var by = {}, out = [];
+  var by = {}, out = [], kept = nwcGetJson_('NWC_QUIET', {}), was = JSON.stringify(kept);
   (NWC.logRows || []).forEach(function (r) {
     if (!NWH_SOURCES[r.Source] || /^ignored: newsletter/.test(String(r.Went_To)) || !r.Time) return;
     var s = by[r.Source] = by[r.Source] || { days: {}, last: '' }, t = String(r.Time); s.days[t.slice(0, 10)] = 1; if (t > s.last) s.last = t;
@@ -40,10 +41,13 @@ function nwhQuiet_(now) {
   var edge = nwiFmt_(new Date(now.getTime() - 30 * 3600000), 'yyyy-MM-dd HH:mm:ss');
   Object.keys(by).forEach(function (k) {
     var s = by[k], n = 0;
+    if (s.last >= edge || kept[k] && s.last > kept[k].last) delete kept[k];
     if (s.last >= edge) return;
     for (var d = 2; d <= 7; d++) if (s.days[nwcDay_(new Date(now.getTime() - d * NWH_DAY))]) n++;
-    if (n >= 5) out.push({ k: k, last: s.last });
+    if (n >= 5 && !kept[k]) kept[k] = { last: s.last, at: now.getTime() };
+    if (kept[k] && now.getTime() - kept[k].at < 14 * NWH_DAY) out.push({ k: k, last: s.last });
   });
+  if (JSON.stringify(kept) !== was) nwcPut_('NWC_QUIET', JSON.stringify(kept));
   return out;
 }
 // Recordings of the last three days whose transcript is stuck: held by the worker, or waiting for more than 12 hours.

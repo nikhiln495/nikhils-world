@@ -1061,7 +1061,8 @@ function nwiPredDays_(when, dates) {
   var day = nwiFmt_(when, 'yyyy_MM_dd'), noon = when;
   try { noon = Utilities.parseDate(day.replace(/_/g, '-') + ' 12:00:00', nwiTz_(day.replace(/_/g, '-')), 'yyyy-MM-dd HH:mm:ss'); } catch (e) { /* use the source time */ }
   var days = [];
-  for (var k = 0; k < 14; k++) days.push(nwiFmt_(new Date(noon.getTime() - k * 86400000), 'yyyy_MM_dd'));
+  // Days of the calendar, not 24 hours each: on the day he flies home one day stood there twice (Dec 26, 2026).
+  for (var k = 0, base = Date.parse(day.replace(/_/g, '-')); k < 14; k++) days.push(new Date(base - k * 86400000).toISOString().slice(0, 10).replace(/-/g, '_'));
   return days.concat((dates || []).filter(function (d) { return /^\d{4}_\d{2}_\d{2}$/.test(d) && d < days[13]; }).slice(0, 24));
 }
 // What the model needs to know: the practices, the predictions still waiting for what happened, the names he
@@ -1716,6 +1717,11 @@ function nwiMemoWords_(text, memos) {
   if (p.words < NWI_TWIN_WORDS) return false;
   return (memos || nwiBigJson_('VOICE_WORDS', [])).some(function (x) { return x[3].length >= 12 && x[3].filter(function (h) { return p.seen[h]; }).length >= x[3].length * 0.6; });
 }
+// Is this line surely none of a memo's? A memo keeps the smallest of its hashes (NWI_TWIN_HASHES at most): one of the line that is smaller than the largest kept one and is not among them is not in the memo.
+function nwiNotInMemo_(text, memos) {
+  var own = nwiWordHashes_(text).low; if (!own.length) return false;
+  return (memos || []).every(function (x) { var top = x[3].length < NWI_TWIN_HASHES ? Infinity : x[3][x[3].length - 1], can = own.filter(function (h) { return h <= top; }); return can.length > 0 && !can.some(function (h) { return x[3].indexOf(h) >= 0; }); });
+}
 function nwiSortHash_(s) {
   return Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, String(s), Utilities.Charset.UTF_8)
     .map(function (b) { return ('0' + ((b + 256) % 256).toString(16)).slice(-2); }).join('');
@@ -1759,6 +1765,15 @@ function nwiPredPreview_(e, fields) {
     return f + '=' + nwiSortClip_(e[f], 100) + ((e.est || {})[f] ? ' (guessed)' : '');
   }).join(', ');
 }
+// Dec 26, 2026: the quote was checked, and next to it stood a sentence of the model's own with things in it that he never said. When more than a quarter of its words are not in the
+// recording, his own words (the quote) are what is saved, or nothing where there is no quote for it.
+var NWI_SMALL_WORDS = /^(?:the|and|with|was|had|for|you|are|his|her|him|she|they|them|that|this|from|have|has|not|but|who|how|all|out|get|got|did|its|our|were|been|then|than|into|about|just|really|very|because|when|what|which|there|their)$/;
+function nwiSortTrue_(what, quote, text, who) { // who: the people he named; their names may stand there
+  what = String(what || ''); if (!what) return '';
+  var stem = function (w) { return w.replace(/(?:ings?|e[dsr]|ly|s|e)$/, '').slice(0, 5); }, have = Object.create(null); nwiSortWords_(text + ' ' + (who || []).join(' ')).split(' ').forEach(function (w) { have[stem(w)] = 1; });
+  var own = nwiSortWords_(what).split(' ').filter(function (w) { return w.length > 2 && !NWI_SMALL_WORDS.test(w); }), made = own.filter(function (w) { return !have[stem(w)]; });
+  return !own.length || made.length <= own.length / 4 ? what : String(quote || '');
+}
 function nwiSortFile_(out, text, when, ctx, key, firstId) {
   out = out || {};
   var now = Date.now(), atIso = when.toISOString(), time = nwiFmt_(when, 'HH:mm');
@@ -1790,7 +1805,7 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
   var seed = nwiSortSeeds_(), oldSeed = nwiSortSeeds_(true);
 
   (out.joys || []).forEach(function (j) {
-    var what = nwiSortClip_(j && j.what, 1500);
+    var what = nwiSortTrue_(nwiSortClip_(j && j.what, 1500), nwiSortClip_(j && j.quote, 1500), text, nwiSortNames_(j && j.who));
     if (!what || !ok(j)) return;
     var who = nwiSortNames_(j.who), id = nwiSortId_('joy_', key, 'joy', seed('joy', j.quote));
     var c = cap('joy:', what + (who.length ? ' · with ' + who.join(', ') : ''), id);
@@ -1813,9 +1828,9 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
     preds.push({ e: e, c: c, quote: p.quote });
   });
   (out.wrong || []).forEach(function (w) {
-    var what = nwiSortClip_(w && w.what, 1500);
+    var what = nwiSortTrue_(nwiSortClip_(w && w.what, 1500), nwiSortClip_(w && w.quote, 1500), text, nwiSortNames_(w && w.who));
     if (!what || !ok(w)) return;
-    var did = nwiSortClip_(w.did, 600), who = nwiSortNames_(w.who), part = nwiSortClip_(w.part, 600), id = nwiSortId_('w_', key, 'wrong', seed('wrong', w.quote));
+    var did = nwiSortTrue_(nwiSortClip_(w.did, 600), '', text), who = nwiSortNames_(w.who), part = nwiSortTrue_(nwiSortClip_(w.part, 600), '', text), id = nwiSortId_('w_', key, 'wrong', seed('wrong', w.quote));
     var c = cap('wrong:', what + (did ? ' · did: ' + did : '') + (who.length ? ' · with: ' + who.join(', ') : '') + (part ? ' · which part: ' + part : ''), id); // nwWrongLine
     wrongs.push({ e: { id: id, at: atIso, time: time, what: what, did: did, who: who, part: part, source: 'voice', voice: src(w.quote), device: NWI_SORT_DEVICE, u: now, bd: c.id }, c: c, quote: w.quote });
   });

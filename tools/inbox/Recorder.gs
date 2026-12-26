@@ -200,6 +200,11 @@ function nwtRead_(r) {
   if (!/[\p{L}\p{N}]/u.test(words.join(''))) { nwtDone_(r, 0); return { done: true }; }
   if (nwiIsWorkMemo_(words) || nwiSpokenTag_(words) === 'private') { nwtDone_(r, 0); return { done: true }; }
   var voices = Object.keys(nwkVoices_(turns)), t = nwkLog_().filter(function (x) { return x.b === r.b; })[0], last = turns[turns.length - 1];
+  // One voice, and the recorder knows whose: with somebody else's name on it nothing in it is his (Dec 26, 2026: all of Pat's words had been filed as his). "Speaker 1" alone is his memo, as before.
+  var only = voices.length < 2 ? voices[0] || turns[0].l : '';
+  if (only && !NWK_NUMBER_RE.test(only) && !NWK_OWN_RE.test(only) && !/^(?:unsure|unknown|speaker)\b/i.test(only)) {
+    nwkLogRow_({ b: r.b, id: got.id, g: nwiSortHash_(r.b), at: r.at, end: r.at + (last.z || last.s) * 1000 + 5000, ps: [], me: '' }, link, 'only ' + nwcClip_(only, 30) + ' speaks in it: nothing of his'); nwtDone_(r, 0); return { done: true };
+  }
   if (voices.length < 2) {
     // A memo. The sorter had its joys, predictions, outcomes, what went wrong and practices when it is on its list; the rest of what it says was never looked at.
     var sorted = nwiGetList_('SORT_DONE').indexOf(r.b) >= 0, me = voices[0] || turns[0].l;
@@ -304,7 +309,8 @@ function nwtBrief_(now) {
   var s = nwtState_(), out = [];
   Object.keys(s.bad).sort().reverse().forEach(function (b) {
     var x = s.bad[b], voice = /which voice/.test(x.why), when = nwiRecBegan_(b);
-    if (x.n < (voice ? 1 : NWT_TRIES) || now.getTime() - when > 14 * 86400000 || out.length >= 2) return;
+    // Dec 26, 2026: as few questions as possible. Asked only while it is fresh and long enough to matter, one at a time; an older or a very short one stays open quietly, and is counted by recordingsShow().
+    if (x.n < (voice ? 1 : NWT_TRIES) || now.getTime() - when > (voice ? 3 : 14) * 86400000 || voice && x.end - when < 120000 || out.length >= 1) return;
     out.push({ rank: 3.2, key: '0', line: { k: 'Not read yet', id: 'rec:' + nwcHash_(b, 10), t: 'your recording of ' + nwcHandoffLabel_(nwcDay_(new Date(when))) + ', ' + nwcHandoffClock_(nwiFmt_(new Date(when), 'HH:mm')) + ', about ' + Math.max(1, Math.round((x.end - when) / 60000)) + ' minutes. ' +
       (voice ? 'I can\'t tell which voice is yours. Who spoke first?' : 'It didn\'t work ' + x.n + ' times: ' + x.why), taps: voice ? ['I did', 'somebody else', 'skip it'] : ['try again', 'skip it'] } });
   });

@@ -642,5 +642,26 @@ test('Done, New time and Drop on a line of the brief', () => {
   assert.equal(of(env, 'electricity')[0].Done, true);
 });
 
+// ── From a review of the whole code (Codex, Dec 26, 2026): each of these had gone wrong with made-up entries ──
+test("review 26.1: a run stopped between the two writes of a repeating task: the next one sets the date", () => {
+  const e=world()
+  day(e)
+  const q='cleaned the fish tank'
+  type(e,q+' '+AT,[done({
+    quote:q,what:'Clean the fish tank',
+    match_tasks:['Clean the fish tank']
+  })])
+  const write=e.ctx.nwcSetCells_
+  e.ctx.nwcSetCells_=(L,a)=>{
+    if (a.some(z=>z.col==='Deadline')) throw Error('stop')
+    return write(L,a)
+  }
+  go(e)
+  e.ctx.nwcSetCells_=write
+  e.advance(3600000)
+  go(e)
+  assert.equal(of(e,'fish tank')[0].Deadline,'2026-12-12 10:00')
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exitCode = failed ? 1 : 0;

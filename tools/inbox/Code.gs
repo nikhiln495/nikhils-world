@@ -132,12 +132,16 @@ function nwiGetText_(name) {
 }
 function nwiSetText_(name, text) {
   var old = nwiPropRaw_(name + '_GEN');
-  var drop = function (prefix) { for (var j = 0; nwiPropRaw_(prefix + j) !== null && nwiPropRaw_(prefix + j) !== undefined; j++) nwiPropDrop_(prefix + j); };
+  // The last piece goes first (Dec 26, 2026): a run that Google stops in here leaves the first ones, and the next save finds and drops them. The other way round a last piece was left alone, and
+  // was read as the end of a later text.
+  var there = function (k) { var v = nwiPropRaw_(k); return v !== null && v !== undefined; };
+  var drop = function (prefix) { var n = 0; while (there(prefix + n)) n++; for (var j = n - 1; j >= 0; j--) nwiPropDrop_(prefix + j); };
   text = String(text);
   if (!text) { drop(old ? name + '_' + old + '_' : name + '_'); nwiPropDrop_(name + '_GEN'); return; }
   var gen = old === 'a' ? 'b' : 'a', prefix = name + '_' + gen + '_';
   drop(prefix); // left over from a save that was stopped
   for (var i = 0; text.length > 0; i++) { var take = nwiFitBytes_(text, NWI_PIECE_BYTES); nwiPropPut_(prefix + i, text.slice(0, take)); text = text.slice(take); } // pieces of at most 8,000 BYTES
+  for (var k = i; k < i + 60; k++) if (there(prefix + k)) nwiPropDrop_(prefix + k); // nothing of an older text behind it
   nwiPropPut_(name + '_GEN', gen);
   drop(old ? name + '_' + old + '_' : name + '_');
 }

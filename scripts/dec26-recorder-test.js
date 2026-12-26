@@ -207,5 +207,15 @@ test('the same inside one paragraph and in text he typed into the Doc himself: u
   assert.deepEqual(joys(env).map(e => e.what), ['I baked bread for the first time in a year']);
 });
 
+test('one voice with a name on it: with somebody else\'s nothing in it is his; with his own, or with a number, it is his memo as before', () => {
+  const said = 'I repaired the garden gate this morning, all by myself. The hinge was the hard part.', run = (label) => { const env = world(), r = env.rec(T0 - 30 * HOUR, '[00:00:01] ' + label + ': ' + said); env.settled(); tell(env, win('I repaired the garden gate this morning, all by myself.')); env.go(); return { env, r }; };
+  const pat = run('Pat'); assert.deepEqual(joys(pat.env), []); assert.match(pat.r.mark(), /^here,done,/, 'settled: nobody is asked about it'); assert.match(pat.env.rows().find(x => x.Source === 'Recorded talk').Went_To, /only Pat speaks in it: nothing of his/);
+  for (const his of ['S1', 'Speaker 1', 'Nick', 'Nikhil']) assert.equal(joys(run(his).env).length, 1, his);
+});
+test('who spoke first is asked only about a fresh recording that is long enough, one at a time; the others stay open quietly', () => {
+  const env = world(); inCtx(env, "nwcIsLive_()"); const ask = (list) => { env.ctx.__bad = JSON.stringify(Object.fromEntries(list.map(([ago, min], i) => { const at = T0 - ago * 24 * HOUR; return [stamp(at) + '_watch_AB12CD3' + i, { n: 1, why: 'which voice is yours is not clear', at, end: at + min * MIN }]; }))); return JSON.parse(JSON.stringify(inCtx(env, "(function () { NWC = NWC || {}; NWC.recState = { from: '2026-11-01', bad: JSON.parse(__bad), k: {} }; return nwtBrief_(new Date(" + T0 + ")).map(function (x) { return x.line.t; }); })()"))); };
+  assert.equal(ask([[1, 10], [2, 12]]).length, 1); assert.equal(ask([[1, 1], [6, 30]]).length, 0);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

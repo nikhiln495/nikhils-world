@@ -1,6 +1,6 @@
 // Dec 24, 2026 build (app), his feedback on the brief: Home is the first screen, a line says its step, any line can be written about at any time
 // and Claude answers it there, what he asks for becomes a tap or a change, and earlier days open with the same buttons.
-// Run: NODE_PATH=$(npm root -g) node scripts/dec24-brief-talk-test.js [home|step|talk|after|work|ledger|quiet|offline|days|edit]
+// Run: NODE_PATH=$(npm root -g) node scripts/dec24-brief-talk-test.js [home|step|talk|after|work|ledger|kinds|quiet|offline|days|edit]
 // The fake Firestore from p1-check.js and a fake Claude; no Google request leaves the page. Invented entries only.
 const fs = require('fs');
 const path = require('path');
@@ -236,6 +236,25 @@ const parts = {
     ok((await talkDoc(no.page)).some(e => e.text === 'Pat is back' && !e.led) && /next check/.test(await b.innerText()), 'when Google refuses, it goes with the next check too');
     await no.browser.close();
   },
+  async kinds() {
+    console.log('\n[Lines that are no task: Claude knows what they are, and what he wrote next to them]');
+    const say = [], bodies = [], lines = [
+      { k: 'Not read yet', id: 'rec:a1', t: "your recording of Tue, Dec 22, 9:10 AM, about 3 minutes. I can't tell which voice is yours. Who spoke first?", taps: ['I did', 'somebody else', 'skip it'] },
+      { k: 'Not read yet', id: 'rec:b2', t: "your recording of Tue, Dec 22, 9:30 AM, about 2 minutes. I can't tell which voice is yours. Who spoke first?", taps: ['I did', 'somebody else', 'skip it'] },
+      { k: 'Read', id: 'provider:2026-12-25:x1', when: 'Fri, Dec 25, 4:00 PM', t: 'your update for Dr. Example, written Dec 24, 9:05 AM', url: 'https://docs.google.com/document/d/example/edit', taps: ['again'] },
+      { k: 'Do', id: W1, row: 13, when: '3:00 PM', t: 'a work task (Ledger row 13)', work: 1 }];
+    const ctx = await open({}, { brief: BRIEF({ lines }), proxy: claude(b => { bodies.push(b); return say.shift(); }) }), { page } = ctx;
+    const a = line(page, 'Dec 22, 9:10 AM'), b = line(page, 'Dec 22, 9:30 AM'), c = line(page, 'Dr. Example'), text = (x) => x.messages[x.messages.length - 1].content;
+    await btn(a, 'Comment').click(); say.push({ answer: 'Noted: that was the radio.', changes: [] }); await send(page, a, 'that was the radio in the workshop');
+    await btn(b, 'Comment').click(); say.push({ answer: 'Noted: the radio too.', changes: [] }); await send(page, b, 'same as the other one');
+    await btn(c, 'Comment').click(); say.push({ answer: 'Yes, by itself.', changes: [] }); await send(page, c, 'does this one update itself?');
+    ok(/What this kind of line is: A recording that is not read yet/.test(text(bodies[0])) && !/he wrote on it/.test(text(bodies[0])), 'a recording: what the line is and what each tap does');
+    ok(/The other lines of this brief[^\n]*\n- Not read yet · your recording of Tue, Dec 22, 9:10 AM[^\n]*\(he wrote on it: "that was the radio in the workshop"\)/.test(text(bodies[1])), '"same as the other one": the other line and his words on it are there → ' + text(bodies[1]).slice(0, 900));
+    ok(/What this kind of line is: The inbox script writes this Doc by itself: every day after 5 PM/.test(text(bodies[2])), 'the update for a session: when it is written again');
+    ok(!/work task|Jo Example|Send the counts/.test(bodies.map(text).join('\n')), 'a work line is not among them');
+    ok(/NWP_HOUR = 17\b/.test(code('tools/inbox/Provider.gs')) && /soon < 6 \* 3600000/.test(code('tools/inbox/Provider.gs')), 'and it says what the script does (5 PM, 6 hours before)');
+    await finish(ctx, 'kinds');
+  },
   async quiet() {
     console.log('\n[6. Private words]');
     const lists = (s, from, to) => s.slice(s.indexOf(from), s.indexOf(to)).trim();
@@ -244,13 +263,31 @@ const parts = {
     await btn(l, 'Comment').click();
     await send(page, l, "there's something about this i can't talk about");
     const doc = await talkDoc(page);
-    ok(doc.length === 1 && doc[0].quiet === true && ctx.proxyCalls.length === 0, 'something he can\'t talk about is kept where he wrote it, and Claude is not asked');
+    const here = () => page.evaluate(() => nwDev.get('__nw_brief_talk', []));
+    ok(doc.length === 0 && (await here())[0].quiet === true && ctx.proxyCalls.length === 0 && !/can't talk about/.test(await everything(page)), 'something he can\'t talk about stays on this device, as the app says, and Claude is not asked');
     ok(await btn(l, 'Ask Claude').count() === 0 && /Saved\. It stays here/.test(await page.locator('[data-nw-savedbar]').innerText()), 'with no question about it');
     await l.locator('textarea').last().pressSequentially('some days I want to die'); // invented, to see that the card comes
     await l.locator('[data-nw-talk-send]').click(); await wait(page, 900);
-    ok(await page.locator('[data-nw-care]').isVisible() && (await talkDoc(page)).length === 1 && ctx.proxyCalls.length === 0, 'words that call for the card are not saved and not sent: the card comes');
+    ok(await page.locator('[data-nw-care]').isVisible() && (await talkDoc(page)).length === 0 && (await here()).length === 1 && ctx.proxyCalls.length === 0, 'words that call for the card are not saved and not sent: the card comes');
     ok(!/want to die/.test(await everything(page)), 'and they are nowhere in the database, not even as a draft');
     await finish(ctx, 'quiet');
+    // Dec 26, 2026, the other side: an ordinary comment on the same line is saved and answered as always, and the quiet one is not told to Claude then either.
+    const c2 = await open({ 'dump:captures:2026_12': JSON.stringify({ month: '2026_12', entries: [
+      { id: 'c1', at: new Date(Date.parse(NOW) - 3600000).toISOString(), tag: 'private:', text: 'violet lantern bulb COBALT' }, { id: 'c2', at: new Date(Date.parse(NOW) - 3600000).toISOString(), tag: 'note:', words: 'ai', text: 'violet lantern bulb TEAL' }, { id: 'c3', at: new Date(Date.parse(NOW) - 3600000).toISOString(), tag: 'note:', text: 'the lamp needs a violet lantern bulb OCHRE' }] }) },
+      { proxy: claude(() => ({ answer: 'A small one.', changes: [] })) }), p2 = c2.page, l2 = line(p2, 'Fix the lamp');
+    await btn(l2, 'Comment').click(); await send(p2, l2, "there's something about this i can't talk about"); await send(p2, l2, 'which violet lantern bulb does the lamp need?');
+    const told = JSON.stringify(c2.proxyCalls); ok(c2.proxyCalls.length === 1 && (await talkDoc(p2)).length === 2 && !/can't talk about/.test(told), 'an ordinary comment after it is saved and answered, without the quiet one');
+    ok(/OCHRE/.test(told) && !/COBALT|TEAL/.test(told), 'his own line about it goes along; a private one and one an AI wrote do not');
+    const r = await p2.evaluate(async () => {
+      const at = new Date().toISOString(), base = { id: 'bt_x1', at, day: at.slice(0, 10), item: 'row:x', who: 'me', text: 'the green words', u: Date.now() };
+      await nwbTalkPut(base, false); await nwbTalkPut({ ...base, text: 'private: the green words', quiet: true, u: Date.now() + 1 }, false);
+      for (let i = 0; i < 301; i++) await nwbTalkPut({ id: 'm' + i, who: 'me', at, item: 'row:y', text: 'entry ' + i }, true);
+      nwLedgerQueue({ kind: 'comment', key: 'k', row: 3, line: 'old words', mid: 'm_a' }); nwLedgerQueue({ kind: 'comment', key: 'k', row: 3, line: 'other words', mid: 'm_b' }); nwLedgerRequeue('m_a', 'new words'); const one = nwPending().map(x => x.op.line).sort().join(); nwLedgerRequeue('m_a', '');
+      const list = nwDev.get('__nw_brief_talk', []); return { mine: list.filter(e => /^m\d/.test(e.id)).length, moved: list.some(e => e.id === 'bt_x1'), one, two: nwPending().map(x => x.op.line).join() };
+    });
+    const old = (await talkDoc(p2)).find(e => e.id === 'bt_x1'); ok(r.moved && old.moved === true && old.deleted === true && !/green words/.test(JSON.stringify(old)), 'an edit that makes it private takes the words out of the database; they stay on this device');
+    ok(r.mine === 301, 'his own old words on this device are never dropped to make room'); ok(r.one === 'new words,other words' && r.two === 'other words', 'a comment that waits for the Ledger goes there as it is after an edit, and not at all after an undo');
+    await finish(c2, 'quiet, the other side');
   },
   async offline() {
     console.log('\n[7. No internet]');

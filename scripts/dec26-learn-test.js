@@ -87,10 +87,10 @@ test('one draft is no habit; one he sent as it was, only finished, or threw away
   assert.ok(!page(env).some(l => /green ink/.test(l)));
 });
 
-test('a message Claude wrote for him in the app is laid next to what he sent; one he sent as it was says only that', () => {
+test('a message Claude wrote for him in the app is laid next to what he made of it, copied or opened, never told as sent; one he took as it was says only that', () => {
   const env = world(), E = (id, text, sent, more) => ({ id, at: '2026-11-29T19:00:00Z', day: '2026-11-29', item: 'row:x', who: 'claude', to: '', text: 'It is for Pat.', u: 1, msg: { to: 'Pat', subject: '', text, ...(sent ? { sent, via: 'WhatsApp', at: '2026-11-29T19:01:00Z' } : {}) }, ...more });
   env.fsPut('brief_talk_2026_11', { month: '2026_11', entries: [E('b1', 'Hi Pat, are you free on Friday for the lantern walk?', 'free friday? lantern walk!'), E('b2', 'The key hangs by the door.', 'The key hangs by the door.'), E('b3', 'Not sent yet', ''), E('b4', 'x y z', 'a b c', { deleted: true })] });
-  go(env); const k = kept(env, 'learn'); assert.deepEqual(k.obs.map(o => o.x), ['A text message to a person that Claude wrote for him in the app, and what he sent. The draft: “Hi Pat, are you free on Friday for the lantern walk?” What he sent: “free friday? lantern walk!”']);
+  go(env); const k = kept(env, 'learn'); assert.deepEqual(k.obs.map(o => o.x), ['A text message to a person that Claude wrote for him in the app, and the text he made of it. He copied it or opened it in another app; whether it was sent is not known. The draft: “Hi Pat, are you free on Friday for the lantern walk?” His text: “free friday? lantern walk!”']);
   assert.deepEqual(k.sent, { app: 2, appSame: 1 }, 'copied or opened: whether it went out is not known'); later(env); assert.deepEqual(kept(env, 'learn').sent, { app: 2, appSame: 1 }, 'once');
 });
 
@@ -238,6 +238,489 @@ test('in the evening the brief says when tomorrow begins, without a name', () =>
   const l = () => env.fsVal('brief_today').lines.find(x => x.k === 'Tomorrow'); assert.equal(l(), undefined, 'not at 1:30 PM');
   later(env, 5 * HOUR); assert.deepEqual([l().when, l().t], ['11:00 AM', 'the first thing with a time in your calendar, leave by 10:20 AM; 2 that day']); assert.ok(!/Dentist/.test(JSON.stringify(l())));
   const off = trips({ props: { CALENDAR_LEAVE: 'false' } }); off.put('a', '2026-11-30T20:00:00Z'); go(off); later(off, 5 * HOUR); assert.equal(off.fsVal('brief_today').lines.find(x => x.k === 'Tomorrow').t, 'the first thing with a time in your calendar');
+});
+
+// ── From a review of the whole code (Codex, Dec 26, 2026): each of these had gone wrong with made-up entries ──
+function gs(fn) { const e = world(); e.ctx.assert = assert; return inCtx(e, '(' + fn.toString() + ')()'); }
+test("review 1.1: work and somebody's name in a task's first step never reach the open brief; the line says \"a work task\"", () => {
+  for (const extra of [
+    {First_Physical_Step:'private: VINE student Pat Jones scored 80'},
+    {Comments:'From Gmail, Nov 29, 9:10 AM: "VINE student Pat Jones scored 80" (consolidator)'}
+  ]) {
+    const e = world({rows:[{
+      Parent_Task:'Check notes', Step_Num:'Step 1',
+      Step_Action:'Read the file', Domain:'Home',
+      Deadline:'2026-11-29', ...extra
+    }]})
+    go(e)
+    assert.doesNotMatch(JSON.stringify([
+      e.fsVal('brief_today'),
+      e.fsVal('brief_days_2026_11'),
+      doc(e)
+    ]), /Pat Jones/)
+  }
+});
+
+test("review 4.1: a private, work, AI or other person's capture never becomes an \"idea of yours\"", () => {
+  for (const flags of [
+    {tag:'private:'}, {tag:'work:'},
+    {words:'ai'}, {words:'Jo'}
+  ]) {
+    const e = world()
+    const t = 'A dance where only the green lamps move'
+    e.fsPut('dump_captures_2026_11', {entries:[{
+      id:'d', at:'2026-11-28T19:00:00Z',
+      text:t, status:'sent', ...flags
+    }]})
+    e.tell = u => ({
+      changes:[], ideas:[{t,note:num(u,/green lamps/)}]
+    })
+    go(e)
+    later(e,14*DAY)
+    assert.ok(!JSON.stringify(e.fsVal('brief_today')).includes(t))
+  }
+});
+
+test("review 7.1: a sentence he adds in Hindi counts as his change, and the next version leaves the Doc alone", () => {
+  const e = world(), c = e.ctx
+  const d = e.newDoc('draft', ['I took 5 mg. अब दवाई बंद है।'])
+  const set = {
+    doc:d.id, period:'x',
+    sig:c.nwcHash_(c.nwcNorm_('I took 5 mg.'),24)
+  }
+  c.nwpWrite_(set,{period:'x'},[['h1','new']],new c.Date())
+  assert.match(JSON.stringify(d.children.map(x=>x.text)),/दवाई/)
+});
+
+test("review 8.1: words he changed while a line was being written are not called sent", () => {
+  gs(() => {
+    const c = {id:'x',status:'device',text:'old'}
+    const v = {entries:[{...c,text:'new'}]}
+    DocumentApp.openById = id => id
+    nwiFsUpdate_ = (k,v0,fn) => fn(v)
+    nwiBdsWrite_ = () => {}
+    nwiBdsSendOne_('dump:captures:2026_12',c,'old',
+      {getId:()=>1,getName:()=>1})
+    assert.notEqual(v.entries[0].status,'sent')
+  })
+});
+
+test("review 8.2: a line claimed on December 31 is finished in the Doc it was claimed for, not written into January's again", () => {
+  gs(() => {
+    const c={id:'x',status:'device'}, v={entries:[c]}
+    let n=0
+    const docs=new Set()
+    DocumentApp.openById=id=>id
+    nwiFsUpdate_=(k,initial,fn)=>{
+      if (++n===2) throw Error('cut after Doc save')
+      fn(v)
+    }
+    nwiBdsWrite_=doc=>docs.add(doc)
+    const send=id=>nwiBdsSendOne_(
+      'dump:captures:2026_12',c,'x',
+      {getId:()=>id,getName:()=>id})
+    assert.throws(()=>send('Dec'))
+    send('Jan')
+    assert.equal(docs.size,1)
+  })
+});
+
+test("review 9.1: a short chat with an assistant: its \"I\" is not his", () => {
+  gs(() => {
+    const f={name:'notes'}
+    const w=nwdWhose_(f,'doc',{},[
+      {t:'Nikhil: Ok, thanks.'},
+      {t:'Claude: I paid my rent.'}
+    ])
+    assert.equal(
+      nwdUnit_(f,{},w.segs).view({quote:'I paid my rent.'}).own,
+      false
+    )
+  })
+});
+
+test("review 9.2: what another man says he did is not his", () => {
+  gs(() => {
+    const w=nwdWhose_(
+      {name:'letter',ownedByMe:false},'text',{},
+      [{t:'Ben said he wrote: “I paid the rent”'}]
+    )
+    assert.ok(!w.segs.some(g=>g.by==='me'))
+  })
+});
+
+test("review 10.1: one real part does not carry an invented one", () => {
+  gs(() => {
+    NWC={}
+    nwiFmt_=()=>''
+    nwkFriends_=nwkPeople_=()=>[]
+    nwcAsk_=()=>({ok:true,value:{
+      me:'S1',me_sure:1,people:[],
+      me_proof:'I am Nikhil ... I paid the rent'
+    }})
+    const turns=[{
+      l:'S1',s:0,
+      t:'Hello, Nikhil. I paid the rent last week in town.'
+    }]
+    const t=nwkWho_({at:0,end:1000},turns,null,[])
+    assert.equal(t.me,'')
+  })
+});
+
+test("review 11.1: a real quote does not carry invented details into the app", () => {
+  gs(() => {
+    const db={}, q='I had tea today'
+    nwiFsUpdate_=(k,v,f)=>f(db[k]??=v)
+    nwiSortFile_(
+      {joys:[{quote:q,what:q+' with the CEO'}]},
+      q,new Date(),{practices:[],waiting:[]},'x','y'
+    )
+    assert.doesNotMatch(JSON.stringify(db),/CEO/)
+  })
+});
+
+test("review 12.1: what somebody else says they can't talk about is not his", () => {
+  gs(() => {
+    NWP={in:{cant:true},at:1,cant:[]}
+    nwpWords_("Nikhil: Let's meet next week.\n"+
+              "Pat: I can't talk about COBALT.")
+    assert.equal(NWP.cant.length,0)
+  })
+});
+
+test("review 13.1: the list of files never names a private line", () => {
+  gs(() => {
+    NWC={drive:{},memoWords:[]}
+    nwdContent_=()=>({lines:[{t:'private: I bought my bus ticket'}]})
+    nwcStateRead_=()=>({})
+    nwdNames_=(_,a)=>{a[0].h=['h']; return 1}
+    const r=nwdWords_(
+      {name:'notes',made:[]},'doc',{has:{},add:()=>{}},true)
+    assert.doesNotMatch(r.what,/ticket/)
+  })
+});
+
+test("review 13.2: the first look at a talk does not get what he can't talk about", () => {
+  gs(() => {
+    NWC={}
+    let prompt
+    nwiFmt_=()=>''
+    nwkFriends_=nwkPeople_=()=>[]
+    nwcAsk_=p=>(prompt=p[0].text,{ok:true,value:{}})
+    nwkWho_({at:0,end:1000},
+      [{l:'S1',t:"I can't talk about COBALT."}],null,[])
+    assert.doesNotMatch(prompt,/COBALT/)
+  })
+});
+
+test("review 15.1: \"your payment was not successful\" is no proof", () => {
+  gs(() => {
+    assert.equal(nwcSaysDone_('I did not pay the rent.'),false)
+  })
+});
+
+test("review 15.2: a payment that waits, failed or is only asked for is no proof", () => {
+  gs(() => {
+    assert.equal(nwcProof_(
+      {srcKey:'email',proven:true},
+      {said:'proof',quote:'Your payment was not successful'}
+    ),false)
+  })
+});
+
+test("review 16.1: paid early: only the next one is finished, not all that come after it", () => {
+  gs(() => {
+    const rows=[
+      {Deadline:'2027-01-03'},
+      {Deadline:'2027-01-10'}
+    ]
+    const r=nwcDoneRows_(
+      {all:rows,rows},{quote:'I paid rent'},'2026-12-31')
+    assert.equal(r.rows.length,1)
+    assert.equal(r.rows[0].Deadline,'2027-01-03')
+  })
+});
+
+test("review 17.1: a plan is no proof in the update for the people who treat him", () => {
+  gs(() => {
+    NWP={in:{}}
+    const a=nwpCheck_({
+      agreed:[{t:'Pay the rent',state:'done',notes:[1,2]}]
+    },[
+      {n:1,was:true,text:'Please pay the rent.'},
+      {n:2,text:'I will pay the rent tomorrow.'}
+    ],'').agreed[0]
+    assert.notEqual(a.state,'done')
+  })
+});
+
+test("review 25.1: the recordings' queue is saved before the place in Drive moves on", () => {
+  gs(() => {
+    const writes=[]
+    NWC={
+      drive:{queue:[],was:'',meta:{},own:0},
+      talks:[],talkQ:[],talkQWas:''
+    }
+    nwcOut_=()=>false
+    nwdPlace_=()=>({own:true})
+    nwiProp_=()=>'rec'
+    nwdGet_=()=>({
+      changes:[{fileId:'t',file:{
+        id:'t',name:'20261225T112233Z_watch_ab.transcript.txt',
+        chain:[{id:'rec'}]
+      }}],
+      newStartPageToken:'B'
+    })
+    nwcStateWrite_=nwcPut_=k=>writes.push(k)
+    nwdFollow_({at:{'':{next:'A'}}},'')
+    assert.equal(writes[0],'talk:queue')
+  })
+});
+
+test("review 27.1: a big value saved after a stopped save has nothing of the old one behind it", () => {
+  gs(() => {
+    const k='NWC_JOURNAL'
+    const save=n=>nwiSetBigJson_(k,['a'.repeat(n)])
+    save(20000)
+    const drop=nwiPropDrop_
+    nwiPropDrop_=key=>{
+      if (key.endsWith('_a_2')) throw Error('stop')
+      drop(key)
+    }
+    try { save(9000) } catch {}
+    nwiPropDrop_=drop
+    save(10000)
+    assert.equal(nwiBigJson_(k)[0].length,10000)
+  })
+});
+
+test("review 28.1: a new line below an old memo is read", () => {
+  gs(() => {
+    const s='On my way home from school I stopped at the corner shop '+
+      'and picked up some groceries. I had a nice conversation with '+
+      'the shopkeeper and then I walked home.'
+    NWC={memoWords:[[0,0,0,nwiWordHashes_(s).low]]}
+    const lines=[{t:s},{t:'Call the dentist tomorrow.'}]
+    nwdMemo_(lines)
+    assert.ok(!lines[1].memo)
+  })
+});
+
+test("review 33.1: \"the day after tomorrow\" is two days on", () => {
+  const e=world({props:{TIME_ZONE:'Asia/Kolkata'}})
+
+  assert.equal(inCtx(e,`
+    nwgDay_({
+      u:{},it:{},quote:'Dentist day after tomorrow',
+      when:new Date('2026-12-31T12:00Z')
+    },{day:'2027-01-02',what:'plan'}).day
+  `),'2027-01-02')
+});
+
+test("review 33.2: \"January 2\", written on December 31, is the one that comes", () => {
+  const e=world({props:{TIME_ZONE:'Asia/Kolkata'}})
+  assert.equal(inCtx(e,`
+    nwcFollowupCue_({
+      own:true,srcKey:'braindump',
+      when:new Date('2026-12-31T12:00Z')
+    },'Follow up with Pat on January 2 if no reply')?.day
+  `),'2027-01-02')
+});
+
+test("review 33.3: a chat of December 31 pasted on January 1 keeps its own days", () => {
+  const e=world()
+  e.setBd([
+    {h:'Friday, Jan 1, 2027'},
+    'Thursday, Dec 31, 2026, Claude chat',
+    'FRI JAN 1',
+    'Nikhil: dinner at five tomorrow'
+  ])
+  e.ctx.doc=e.ctx.DocumentApp.openById(e.bd.id)
+  assert.equal(inCtx(e,`
+    var days=[]
+    nwcBdScan_(doc,doc.getBody().getParagraphs(),
+      (r,h,d)=>days.push(d))
+    days[0]
+  `),'2027-01-01')
+});
+
+test("review 33.4: \"Pay rent (Jan 1)\", made on December 30, was made on December 30", () => {
+  gs(() => {
+    nwcDay_=()=>'2026-12-31'
+    NWC={logRows:[{
+      Kind:'task',
+      Went_To:'Ledger: new task "Pay rent (Jan 1)", rows 2',
+      Time:'2026-12-30 10:00:00'
+    }]}
+    assert.equal(nwcTaskBorn_({idx:{}},{
+      task:'Pay rent (Jan 1)',
+      all:[{Parent_Task:'Pay rent (Jan 1)'}]
+    }),'2026-12-30')
+  })
+});
+
+test("review 34.1: \"yesterday\" on the day he flies home is the day before on the calendar", () => {
+  const e=cEnv({
+    now:'2027-03-07T03:01:00Z',
+    props:{TZ_SCHEDULE:JSON.stringify([
+      {from:'2026-12-16',tz:'Asia/Kolkata'},
+      {from:'2027-03-06',tz:'America/Anchorage'}
+    ])}
+  })
+
+  assert.equal(inCtx(e,`
+    nwcDoneWhen_(
+      {when:new Date('2027-03-07T03:00Z')},
+      {quote:'I washed the car yesterday'}
+    ).stamp
+  `),'2027-03-05 12:00')
+});
+
+test("review 34.2: the last days before the flight home are each there once", () => {
+  const e = cEnv({ now:'2027-03-07T03:01:00Z', props:{TZ_SCHEDULE:JSON.stringify([{from:'2026-12-16',tz:'Asia/Kolkata'},{from:'2027-03-06',tz:'America/Anchorage'}])} });
+  assert.equal(new Set(
+    e.ctx.nwiPredDays_(new Date('2027-03-06T21:00Z'))
+  ).size,14)
+});
+
+test("review 35.1: a mail sent to work as well is not learned from", () => {
+  const e=world()
+  e.drafts=[{id:'d',th:'t',to:'p@friend.test',t:LONG}]
+  go(e)
+  e.drafts=[]
+  e.sent=[{
+    id:'s',th:'t',to:'x@alaska.edu',t:'private: '+SHORT
+  }]
+  later(e)
+  assert.doesNotMatch(cell(e,'learn'),/private:/)
+});
+
+test("review 36.1: a line he struck does not come back in other words", () => {
+  const e=learned()
+  const t='Messages to friends: one or two short sentences, no explanation.'
+  e.rulesDoc.children=e.rulesDoc.children.filter(
+    c=>!c.text.startsWith(t))
+
+  function teach(what,line) {
+    seedObs(e)
+    seedObs(e)
+    e.teach=()=>[{
+      what,id:what==='change'?'l1':null,
+      about:'messages',line,by:[1,2]
+    }]
+    quiet(()=>e.run('learnNow'))
+  }
+
+  teach('change','Avoid lengthy replies in every message.')
+  teach('add',t)
+  assert.ok(!part(e,HEAD).some(x=>x.startsWith(t)))
+});
+
+test("review 37.1: a run stopped after the page was written does not write the line twice", () => {
+  const e=learned()
+  const t='Keep every answer under sixteen words.'
+  seedObs(e)
+  seedObs(e)
+  e.teach=()=>[{what:'add',line:t,about:'answers',by:[1,2]}]
+
+  const save=e.ctx.nwlSave_
+  e.ctx.nwlSave_=()=>{throw Error('stop')}
+  try { quiet(()=>e.run('learnNow')) } catch {}
+  e.ctx.nwlSave_=save
+  quiet(()=>e.run('learnNow'))
+
+  assert.equal(part(e,HEAD).filter(x=>x.startsWith(t)).length,1)
+});
+
+test("review 38.1: an older note cannot end what a newer one says", () => {
+  const e=world()
+  go(e)
+  const c=e.ctx, t='The kayak is lent to Jo'
+  const k={n:1,list:[{i:'f1',t,by:2}],ended:[],ideas:[]}
+  const apply=(change,at)=>c.nwyApply_(
+    k,{changes:[{...change,notes:[1]}]},[{at}],new c.Date())
+
+  apply({what:'end',id:'f1'},1)
+  apply({what:'add',fact:t},3)
+  assert.equal(k.list.length,1)
+});
+
+test("review 40.1: a copied message is not told as a sent one", () => {
+  const e=world()
+  e.fsPut('brief_talk_2026_11',{entries:[{
+    id:'x',who:'claude',
+    msg:{text:LONG,sent:SHORT,via:'Copy'}
+  }]})
+  go(e)
+  assert.equal(kept(e,'learn').sent.sent||0,0)
+});
+
+test("review 41.1: \"nothing came in\" stays until something comes in", () => {
+  const e=world()
+  go(e)
+  const c=e.ctx, t=NOWMS(e)
+  c.NWC.logRows=Array.from({length:14},(_,i)=>({
+    Source:'Drive',
+    Time:c.nwiFmt_(new c.Date(t-i*DAY),'yyyy-MM-dd HH:mm:ss')
+  }))
+  for(const i of [2,4])
+    assert.equal(c.nwhQuiet_(new c.Date(t+i*DAY)).length,1)
+});
+
+test("review 43.1: a long list fits into its cell", () => {
+  const e=world()
+  inCtx(e,`
+    NWC=nwcFresh_()
+    nwcStateWrite_('app:doc:x','x',
+      Array.from({length:4000},(_,i)=>nwcHash_(String(i),12)))
+  `)
+  const r=e.tab('State').find(x=>x.Key==='app:doc:x')
+  assert.ok(r.Hashes.length<=50000)
+});
+
+test("review 44.1: many cells are read in several calls", () => {
+  const e=world()
+  inCtx(e,`
+    NWC=nwcFresh_()
+    NWC.stateRows={}
+    const ks=Array.from({length:100},(_,i)=>'app:doc:'+i)
+    ks.forEach((k,i)=>NWC.stateRows[k]=i+2)
+    nwcStateReadMany_(ks)
+  `)
+  assert.ok(e.sheetCalls.at(-1).url.length<=2082)
+});
+
+// ── The other side of these checks: the right thing still happens by itself ──
+test('both sides: a receipt that says it happened is proof, with what such mails always add; one that says it did not is none', () => {
+  const env = world(), says = (q) => inCtx(env, `nwcProof_({ own: false, srcKey: 'email', proven: true }, { said: 'proof', quote: ${JSON.stringify(q)} })`);
+  for (const q of ['Your payment was successful.', 'Thank you for your payment. Please do not reply to this email.', 'We have received your payment. If you have any questions, call us.', 'Your booking is confirmed! If your plans change, you can cancel until Friday.', 'Your appointment has been confirmed for Dec 3.', 'If your payment failed you would have heard from us. Payment received: $20.']) assert.equal(says(q), true, q);
+  for (const q of ['Your payment was not successful.', 'Your payment was not successful. Your booking is confirmed only after payment.', 'Your payment could not be processed.', 'Payment received. It was later reversed.', 'Once your payment is confirmed we will ship it.', 'Is your payment complete?', 'Your order was cancelled.', 'Your payment is pending.', 'Payment will be confirmed soon.', "Your application wasn't submitted."]) assert.equal(says(q), false, q);
+});
+test('both sides: one payment finishes the one that is due, or the next one when it comes early; "all of it" finishes them all', () => {
+  const env = world(), rows = ['2027-01-03', '2027-01-10'].map(d => ({ Step_Action: 'Pay the rent of ' + d, Deadline: d })), done = (q, day, list = rows) => inCtx(env, `nwcDoneRows_({ task: 'Rent', all: ${JSON.stringify(list)}, rows: ${JSON.stringify(list)} }, { quote: ${JSON.stringify(q)}, done_steps: [] }, '${day}')`);
+  const next = done('I paid rent', '2026-12-31'); assert.deepEqual([next.rows.map(r => r.Deadline).join(), next.later], ['2027-01-03', 1]);
+  assert.equal(done('I paid rent', '2027-01-03').rows.map(r => r.Deadline).join(), '2027-01-03'); assert.equal(done('I paid all of the rent', '2026-12-31').rows.length, 2);
+  const other = [{ Step_Action: 'Buy the paint', Deadline: '2027-01-03' }, { Step_Action: 'Call the plumber', Deadline: '2027-01-10' }]; assert.equal(done('the shed is finished', '2026-12-31', other).rows.length, 2, 'steps that are not the same thing: the task is done, so they are');
+});
+test('both sides: what goes to the open brief keeps his own words; "The whole line" keeps work words too, and never private ones', () => {
+  const env = world(), out = (x) => JSON.parse(JSON.stringify(inCtx(env, `nwcOpenLine_(${JSON.stringify(x)})`)));
+  const plain = { k: 'Do', id: 'row:a', row: 4, t: 'Paint the shed', s: 'buy the paint', first: 'Put the brush by the door', q: 'the shed is next', more: 'Paint the shed. From the staff meeting for my job at the VINE office.' };
+  assert.deepEqual(out(plain), plain); assert.equal(out({ ...plain, more: 'private: my own thing' }).more, undefined); assert.equal(out({ ...plain, first: 'private: my own thing' }).t, 'Paint the shed');
+  const work = out({ ...plain, first: 'Send the VINE mentor the file' }); assert.deepEqual([work.t, work.work, work.first, work.q], ['a work task (Ledger row 4)', 1, undefined, undefined]);
+  assert.deepEqual(out({ k: 'You took this out', id: 'x', work: 1, t: 'a work task you took out. Is it done?', taps: ['done', 'not needed'] }).taps, ['done', 'not needed'], 'a question made without its name stays');
+});
+test('both sides: a line about how he likes messages goes to the app; one with a name, a number or health in it stays on the page', () => {
+  const env = world(), open = (t) => inCtx(env, `nwlOpen_(${JSON.stringify(t)})`);
+  for (const t of ['Messages to friends: short, no greeting, one question at most.', 'He leaves out "I hope you are well". Claude writes it like that.', 'In a WhatsApp he uses small letters.']) assert.equal(open(t), true, t);
+  for (const t of ["Except for Pat's diabetes.", 'Messages to the clinic: name the medicine first.', 'Ask Jo before sending.', 'Call 9845611 first.']) assert.equal(open(t), false, t);
+});
+test('both sides: his own words about a thing stay as they were said; only an invented detail is left out', () => {
+  const env = world(), t = 'then we baked cookies with Sam in the evening and I walked home', what = (w, who) => inCtx(env, `nwiSortTrue_(${JSON.stringify(w)}, 'we baked cookies with Sam', ${JSON.stringify(t)}, ${JSON.stringify(who || [])})`);
+  assert.equal(what('baking cookies with Sam'), 'baking cookies with Sam'); assert.equal(what('walking home with Rae', ['Rae']), 'walking home with Rae'); assert.equal(what('cookies with the mayor'), 'we baked cookies with Sam');
+});
+test('both sides: what is true now ends when a newer note says so, also when it had ended and is true again', () => {
+  const env = world(), run = (by, last, what) => inCtx(env, `(function () { var k = { list: [{ i: 'f1', k: 'Plans', t: 'Swims on Mondays', since: '2026-11-01', by: ${by} }], ended: [] }; nwyApply_(k, { changes: [{ what: '${what}', id: 'f1', topic: 'Plans', fact: 'Swims on Mondays', notes: [1], why: 'x' }] }, [{ n: 1, at: ${last}, src: 'Brain Dump', kind: 'his words', text: 'x' }], new Date(${last})); return k.list.length; })()`);
+  const T = Date.parse('2026-11-29T12:00:00Z'); assert.equal(run(T - 1000, T, 'end'), 0, 'newer: it ends'); assert.equal(run(T + 1000, T, 'end'), 1, 'older: it stays');
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

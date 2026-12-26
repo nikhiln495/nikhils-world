@@ -1956,7 +1956,7 @@ function partDec12Lines() {
       wrong: [{ what: 'I left the bathroom window open', did: 'closed it', who: ['Corky'], part: 'not checking before I left', quote: 'I left the bathroom window open and Corky yelled, the part was not checking' }],
       reps: [],
     };
-    env.addAudio('20261126 154500-AB12.m4a', 'I think the car will not start tomorrow, like a seven. I did make the sun window for skiing, after was a three, I had to rush lunch, how bad four. I left the bathroom window open and Corky yelled, the part was not checking before I left.', 60);
+    env.addAudio('20261126 154500-AB12.m4a', 'I think the car will not start tomorrow, like a seven. I did make the sun window for skiing, after was a three, I had to rush lunch, how bad four. I left the bathroom window open and Corky yelled, the part was not checking before I left. Then I closed it.', 60);
     env.twoRuns();
     eq(caps(env).sort(), [
       "predict outcome: I did make the sun window for skiing (didn't) · result guessed · after: 3/10 · because of it: I had to rush lunch (how bad 4/10)",

@@ -14668,6 +14668,8 @@ const nwLedgerQueue = (op) => {
     ? { ok: true, where: 'device-only', pending: id }
     : { ok: false, error: 'Nothing was stored. Try again.' };
 };
+// The comment of a brief line that waits here (op.mid: its message): the new words after an edit, gone after a delete or Undo.
+const nwLedgerRequeue = (mid, line) => { const list = nwPending(); if (list.some(x => x.op && x.op.mid === mid && x.op.line !== line)) nwPendingSet(line ? list.map(x => (x.op && x.op.mid === mid ? { ...x, op: { ...x.op, line } } : x)) : list.filter(x => !(x.op && x.op.mid === mid))); };
 const NWP = { subs: new Set() };
 function usePending() { const [l, setL] = useState(nwPending()); useEffect(() => { NWP.subs.add(setL); return () => NWP.subs.delete(setL); }, []); return l; }
 
@@ -15498,14 +15500,16 @@ function nwDumpPlanBase(doc, paras, now = new Date(), day = null) {
 // Since Dec 18, 2026 a month can have parts, in order: "Brain Dump Dec 2026", "Brain Dump Dec 2026 part 2", "… part 3" (the NW Inbox
 // starts the next part when the current one is big, so each stays small enough to add to a project). The app writes to the highest part.
 const nwDumpPartOf = (name, title) => { const n = String(name || '').trim(); if (n === title) return 1; const m = /^ part (\d+)$/.exec(n.startsWith(title) ? n.slice(title.length) : ''); return m ? Number(m[1]) : 0; };
+// Dec 26, 2026: only his own Docs count (NW_MINE). A Doc of the same name that somebody shared with him was taken as well.
+const NW_MINE = " and 'me' in owners";
 async function nwDumpFindDoc(now = new Date()) {
   const title = nwDumpTitle(now);
-  const q = `mimeType='application/vnd.google-apps.document' and name contains '${title.replace(/'/g, "\\'")}' and trashed=false`;
+  const q = `mimeType='application/vnd.google-apps.document' and name contains '${title.replace(/'/g, "\\'")}'${NW_MINE} and trashed=false`;
   const res = await nwGFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&orderBy=modifiedTime%20desc&pageSize=50&fields=files(id,name,modifiedTime,parents)`);
   let f = (res.files || []).filter(x => nwDumpPartOf(x.name, title)).sort((a, b) => nwDumpPartOf(b.name, title) - nwDumpPartOf(a.name, title))[0];
   if (!f) {
     // This month's doc isn't there yet (e.g. the 1st): use the newest doc whose name starts with "Brain Dump" (not a Pastes doc).
-    const q2 = "mimeType='application/vnd.google-apps.document' and name contains 'Brain Dump' and trashed=false";
+    const q2 = `mimeType='application/vnd.google-apps.document' and name contains 'Brain Dump'${NW_MINE} and trashed=false`;
     const r2 = await nwGFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q2)}&orderBy=modifiedTime%20desc&pageSize=10&fields=files(id,name,modifiedTime,parents)`);
     const hit = (r2.files || []).find(x => /^Brain Dump/i.test(x.name || '') && !/^Brain Dump (Pastes|Confidential)/i.test(x.name || ''));
     if (hit) f = { ...hit, fallback: true };
@@ -15513,13 +15517,15 @@ async function nwDumpFindDoc(now = new Date()) {
   if (!f) throw Object.assign(new Error(`No Google Doc named "${title}" (or any "Brain Dump …") was found.`), { code: 'no-doc' });
   return f;
 }
-// This month's Pastes doc, made on first use in the Brain Dump's folder.
-async function nwDumpPasteDoc(now = new Date(), title = nwDumpPasteTitle(now)) {
-  const q = `mimeType='application/vnd.google-apps.document' and name='${title.replace(/'/g, "\\'")}' and trashed=false`;
-  const res = await nwGFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&orderBy=modifiedTime%20desc&pageSize=5&fields=files(id,name,modifiedTime,parents)`);
-  const f = (res.files || [])[0];
+// This month's Pastes doc, made on first use in the Brain Dump's folder. The Confidential doc is for him alone (Dec 26, 2026): it is made at the top of his Drive, because the Brain Dump's folder can be
+// opened with a link and a new Doc gets the sharing of its folder; and while the one that is there can be opened by anyone else, the line stays on this device and the screen says why.
+async function nwDumpPasteDoc(now = new Date(), title = nwDumpPasteTitle(now), conf = false) {
+  const q = `mimeType='application/vnd.google-apps.document' and name='${title.replace(/'/g, "\\'")}'${NW_MINE} and trashed=false`;
+  const res = await nwGFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&orderBy=modifiedTime%20desc&pageSize=5&fields=files(id,name,modifiedTime,parents,ownedByMe,shared)`);
+  const own = (res.files || []).filter(x => x.ownedByMe !== false), f = conf ? own.find(x => !x.shared) : own[0];
   if (f) return f;
-  const main = await nwDumpFindDoc(now);
+  if (conf && own.length) throw Object.assign(new Error(`"${title}" can be opened by someone else too, so this line stays on this device. In Google Drive, set its sharing to "Restricted" and send again.`), { code: 'conf-open' });
+  const main = conf ? {} : await nwDumpFindDoc(now);
   const made = await nwGFetch('https://www.googleapis.com/drive/v3/files?fields=id,name,parents', { method: 'POST', body: JSON.stringify({ name: title, mimeType: 'application/vnd.google-apps.document', ...(main.parents && main.parents.length ? { parents: main.parents } : {}) }) });
   return { id: made.id, name: made.name || title, made: true };
 }
@@ -15567,7 +15573,7 @@ async function nwDumpFindCapture(c, paste = false) {
 }
 // Reads fresh, then writes with requiredRevisionId; a stale revision is read again (up to 3 tries). An update replaces only its own marked, unchanged prior delivery.
 async function nwDumpAdd(paras, now = new Date(), opts = {}) {
-  const f = opts.doc ? { id: opts.doc.id, name: opts.doc.title || opts.doc.name || '', fallback: !!opts.doc.fallback } : opts.conf ? await nwDumpPasteDoc(now, nwDumpConfTitle(now)) : opts.paste ? await nwDumpPasteDoc(now) : await nwDumpFindDoc(now);
+  const f = opts.doc ? { id: opts.doc.id, name: opts.doc.title || opts.doc.name || '', fallback: !!opts.doc.fallback } : opts.conf ? await nwDumpPasteDoc(now, nwDumpConfTitle(now), true) : opts.paste ? await nwDumpPasteDoc(now) : await nwDumpFindDoc(now);
   const mark = opts.captureId ? nwDumpCaptureMark(opts.captureId, !!opts.paste) : null;
   let last = null;
   for (let tries = 0; tries < 3; tries++) {
@@ -15873,7 +15879,7 @@ async function nwDumpDocOf(c) {
   if (c.sentDoc && c.sentDoc.id) return { id: c.sentDoc.id, name: c.sentDoc.title || '' };
   const when = new Date(c.sentAt || c.happenedAt || c.at);
   const title = nwCapIsConf(c) ? nwDumpConfTitle(when) : nwDumpTitle(when);
-  const q = `mimeType='application/vnd.google-apps.document' and name='${title.replace(/'/g, "\\'")}' and trashed=false`;
+  const q = `mimeType='application/vnd.google-apps.document' and name='${title.replace(/'/g, "\\'")}'${NW_MINE} and trashed=false`;
   const res = await nwGFetch(`https://www.googleapis.com/drive/v3/files?q=${encodeURIComponent(q)}&orderBy=modifiedTime%20desc&pageSize=5&fields=files(id,name,modifiedTime)`);
   const f = (res.files || [])[0];
   return f ? { id: f.id, name: f.name } : { missing: title };
@@ -16242,7 +16248,7 @@ function nwDumpSendWaiting() {
         if (delivery.paras.length) { w = await nwDumpAdd(delivery.paras, new Date(), { day: delivery.day || null, link: pasteLink, captureId: c.id, doc: delivery.doc, previousParas: delivery.previousParas, beforeWrite: () => nwCapDeliveryCheck(c, delivery) }); doc = { title: w.title, fallback: w.fallback }; }
         const finished = await nwCapDeliveryFinish(c, delivery, pasteLink);
         if (finished && finished.status === 'sent' && nwCapSendSig(finished) === delivery.sig) sent++;
-      } catch (e) { error = nwGErr(e, 'Docs'); break; }
+      } catch (e) { error = nwGErr(e, 'Docs'); if (e && e.code === 'conf-open') continue; break; } // the other lines still go
     }
     // Edits of captures already in the Doc (Nov 30), waiting on this device: each changes its own paragraphs, or says why not.
     let edited = 0;
@@ -20491,15 +20497,19 @@ const nwbWhen = (m) => String(m.happenedAt || m.at || '');
 function nwbTalkOf(id) {
   return Object.values(NWB.talk).reduce((a, l) => a.concat(l), []).concat(nwDev.get(NWB_TALK_DEV, [])).filter(m => m && m.item === id && !m.deleted).sort((a, b) => (nwbWhen(a) < nwbWhen(b) ? -1 : nwbWhen(a) > nwbWhen(b) ? 1 : String(a.at) < String(b.at) ? -1 : 1));
 }
-// Adds a message, or changes the one with that id. dev: on this device only.
+// Adds a message, or changes the one with that id. dev: on this device only. So are words he can't say more about, and "private:" ones (quiet), as the app tells him; when an
+// edit makes them so, the words leave the database too (Dec 26, 2026). Of the old ones on this device only Claude's answers go, never his own words.
 async function nwbTalkPut(m, dev) {
-  if (dev) {
-    const list = nwDev.get(NWB_TALK_DEV, []), ok = nwDev.set(NWB_TALK_DEV, (list.some(e => e.id === m.id) ? list.map(e => (e.id === m.id ? m : e)) : list.concat([m])).slice(-300));
+  const at = Object.keys(NWB.talk).find(k => (NWB.talk[k] || []).some(e => e.id === m.id)), month = at || nwbMonth(nwISODate(new Date(m.at))); // the month it was saved in, also after a change of time zone
+  const cloud = (list, e) => (list.some(o => o.id === e.id) ? list.map(o => (o.id === e.id ? { ...o, ...e } : o)) : list.concat([e])), save = (e) => nwbSaveTo(nwbTalkKey(month), () => NWB.talk[month] || [], list => cloud(list, e), next => { NWB.talk = { ...NWB.talk, [month]: next }; }, { month });
+  if (dev || m.quiet) {
+    const list = nwDev.get(NWB_TALK_DEV, []), all = list.some(e => e.id === m.id) ? list.map(e => (e.id === m.id ? m : e)) : list.concat([m]), extra = all.filter(e => e.who !== 'me').length - 300;
+    let n = 0; const ok = nwDev.set(NWB_TALK_DEV, extra > 0 ? all.filter(e => e.who === 'me' || ++n > extra) : all);
     nwbEmit();
+    if (ok !== false && !dev && at && !(NWB.talk[at].find(e => e.id === m.id) || {}).moved) return save({ id: m.id, text: '', t: '', edits: [], quiet: true, moved: true, deleted: true, deletedAt: new Date().toISOString(), u: Date.now() });
     return ok === false ? false : 'cloud';
   }
-  const month = nwbMonth(nwISODate(new Date(m.at)));
-  return nwbSaveTo(nwbTalkKey(month), () => NWB.talk[month] || [], list => (list.some(e => e.id === m.id) ? list.map(e => (e.id === m.id ? { ...e, ...m } : e)) : list.concat([m])), next => { NWB.talk = { ...NWB.talk, [month]: next }; }, { month });
+  return save(m);
 }
 // Dec 25, 2026 (his ask: "have the comments go as i enter them"): with Google signed in on this device a comment goes into the row's Comments at once,
 // worded the way the consolidator writes it (nwcTalkLine_), and `led` on the message tells the consolidator that it is there. Without a sign-in, a link
@@ -20511,10 +20521,12 @@ const nwbLedgerLine = (m) => {
 const nwbLedgerReady = () => pOnline() && !!nwDev.get('__nw_ledger_link', '') && !!(window.nwGoogle && window.nwGoogle.token());
 // m: the message as it is now; was: as it stood in the Ledger (an edit, a delete). True when the Ledger holds what it should.
 async function nwbLedgerNow(x, r, m, was) {
-  if (m.quiet || !r || !nwbLedgerReady()) return false;
+  const line = m.quiet || m.deleted ? '' : nwbLedgerLine(m);
+  nwLedgerRequeue(m.id, line); // a comment that still waits on this device for the Ledger goes there as it is now, or not at all
+  if (m.quiet && !was || !r || !nwbLedgerReady()) return false;
   const kept = Object.values(NWB.talk).reduce((a, l) => a.concat(l), []).concat(nwDev.get(NWB_TALK_DEV, [])).find(e => e && e.id === m.id), there = !!((kept && kept.led) || m.led);
   if (was && !there) { if (m.deleted) return true; was = null; } // it never got there
-  try { await nwLedgerApply({ kind: 'comment', ...nwLedgerIdentity(r), row: r.row, line: m.deleted ? '' : nwbLedgerLine(m), from: was ? nwbLedgerLine(was) : '' }); }
+  try { await nwLedgerApply({ kind: 'comment', ...nwLedgerIdentity(r), row: r.row, line, from: was ? nwbLedgerLine(was) : '' }); }
   catch (_) { return false; }
   await nwbTalkPut({ ...m, led: 'app', u: Date.now() }, !!x.work);
   nwLedgerLoad().catch(() => {});
@@ -20565,7 +20577,7 @@ function NwBriefMessage({ m, x, r }) {
     <div style={{ ...nwbSmall, marginTop: 4 }}>{m.msg.via ? `${m.msg.via === 'Copy' ? 'Copied' : `Opened in ${m.msg.via}`} ${nwbStamp(nwLedgerStamp(new Date(m.msg.at)))}. When it is sent, tap Done.` : 'Change what you like. It opens there with the text in it; you pick the person and send it.'}</div>
   </div>;
 }
-const nwbPrivate = (t) => nwiCare_(t) !== '' || nwiCantSay_(t);
+const nwbPrivate = (t) => nwiCare_(t) !== '' || nwiCantSay_(t) || /(?:^|\n)\s*(?:[a-z]+:\s*)*(?:private|confidential):/i.test(String(t || ''));
 // Lines with the same words, best first: other open tasks, and what he wrote in the last weeks (this device's copy of the Brain Dump, and his captures).
 function nwbLike(words, list, least, max, budget) {
   const stems = pWordList(words).map(pStem5), out = []; let used = 0;
@@ -20574,6 +20586,21 @@ function nwbLike(words, list, least, max, budget) {
     .some(x => { if (out.length >= max || used + x.t.length > budget) return true; out.push(x); used += x.t.length; return false; });
   return out;
 }
+// What the lines that are no task of the Ledger are, so a question about one gets an answer ("does this get updated by itself?", Dec 26, 2026). The script makes them: docs/INBOX-SETUP.md.
+const NWB_HOW = [
+  [/^provider:/, 'The inbox script writes this Doc by itself: every day after 5 PM, again after he spoke or wrote with that person, and once more in the last 6 hours before a session. "Again" has it written new within the hour. When he changes the text himself, his version stays as it is until the next session. It is private until he shares it.'],
+  [/^rec:/, 'A recording that is not read yet, because the script can\'t tell which voice is his. "I did": he speaks first in it. "Somebody else": another person speaks first. "Skip it": it is left out. After his tap it is read again within the hour.'],
+  [/^settled:/, 'Something open of his (a worry, a prediction, a point for a session) looks dealt with, but the script is not sure. "Yes" closes it, "not yet" leaves it open.'],
+  [/^went:/, 'A prediction of his whose day is over. His tap is saved as how it turned out.'],
+  [/^mine:/, 'A line from his notes that may be a pasted answer of an AI. "Yes" files it as his, "no" leaves it out.'],
+  [/^watch:access:/, 'The script needs a permission from Google that only he can give, in the script editor.'],
+  [/^watch:/, 'Something that should come in by itself has stopped.'],
+  [/^cal:leave:/, 'Worked out from the place in his calendar and the usual drive, by car.'],
+  [/^cal:off:/, 'Something in his calendar may be cancelled or moved. Nothing is taken out of the calendar without his tap.'],
+  [/^cal:new:/, 'Entries the script put into his calendar by itself, each marked "from consolidator" with how sure it is. He can change or delete them; they do not come back.'],
+  [/^learned:/, 'Lines the script learned from what he did. They stand in his Doc with the rules for his AIs, and he can strike any of them.'],
+  [/^maybe$/, 'Things that look finished, but the script is not sure. His tap decides.']
+];
 async function nwbFacts(x, L, day, words) {
   const r = nwbRow(x, L), rows = nwbAllRows(L), st = nwbSteps(x, L), id = nwbTalkId(x), name = nwbName(x, L), clip = (s, n) => { const t = String(s || '').trim(); return t.length > n ? `${t.slice(0, n)}…` : t; };
   const say = (q) => [`row ${q.row}`, q.Parent_Task, nwStepLabel(q.Step_Num), nwIsDone(q) ? `done ${q.Completed_At || ''}`.trim() : 'open', q.Deadline ? `due ${q.Deadline}` : '', q.Step_Action, q.First_Physical_Step ? `first: ${clip(q.First_Physical_Step, 200)}` : '', q.Hands_On_Mins ? nwMinsText(q.Hands_On_Mins) : '', q.Waiting_Time ? `waits for: ${q.Waiting_Time}` : '', q.Comments ? `comments: ${clip(q.Comments, 900)}` : ''].filter(Boolean).join(' | ');
@@ -20585,11 +20612,18 @@ async function nwbFacts(x, L, day, words) {
   if (near.length) out.push(`Other open tasks with the same words:\n${near.map(o => say(o.q)).join('\n')}`);
   const from = Date.now() - 45 * 86400000, lines = [];
   Object.values((nwDev.get('__nw_dump_hist', { docs: {} }) || {}).docs || {}).forEach(d => (d.p || []).forEach(p => { const at = Date.parse(p.h) || 0; if (at >= from) lines.push({ t: clip(p.t, 300), when: at, h: p.h }); }));
-  for (const m of [nwbMonth(), nwbMonthBefore(nwbMonth())]) nwbEntries(await nwbRead(`dump:captures:${m}`)).forEach(c => { const at = Date.parse(c.happenedAt || c.at) || 0; if (!c.deleted && c.text && at >= from) lines.push({ t: clip(c.text, 300), when: at, h: nwbStamp(nwLedgerStamp(new Date(at))) }); });
+  for (const m of [nwbMonth(), nwbMonthBefore(nwbMonth())]) nwbEntries(await nwbRead(`dump:captures:${m}`)).forEach(c => { const at = Date.parse(c.happenedAt || c.at) || 0; if (!c.deleted && c.status !== 'removed' && c.text && at >= from && !/\b(?:private|confidential|work):/i.test(String(c.tag || '')) && (!c.words || c.words === 'mine')) lines.push({ t: clip(c.text, 300), when: at, h: nwbStamp(nwLedgerStamp(new Date(at))) }); });
   const seen = new Set(), mine = nwbLike(about, lines, 2, 14, 4000).filter(o => { const k = nwbNorm(o.t).slice(0, 90); return seen.has(k) ? false : seen.add(k); });
   if (mine.length) out.push(`Lines he wrote in the last weeks with the same words (they may be about something else):\n${mine.map(o => `- ${o.h}: ${o.t}`).join('\n')}`);
   const did = NWB.answers.filter(e => !e.deleted && e.item === id).map(e => `${nwbStamp(nwLedgerStamp(new Date(e.at)))}: ${NWB_SAID[e.answer] || e.answer}${e.value ? ` ${e.value}` : ''}${e.applied ? ` (${e.result})` : ' (waits for the next check)'}`);
   if (did.length) out.push(`What he tapped on this line:\n${did.join('\n')}`);
+  const how = NWB_HOW.find(h => h[0].test(id)); if (how) out.push(`What this kind of line is: ${how[1]}`);
+  // The other lines of that brief with what he wrote on them that day, so "same as the later one" can be understood. Work lines stay out.
+  const brief = NWB.brief || {}, beside = day !== brief.day ? [] : (brief.lines || []).concat(brief.asks || []).filter(o => o && !o.work && nwbTalkId(o) !== id).slice(0, 16).map(o => {
+    const own = nwbTalkOf(nwbTalkId(o)).filter(m => m.who === 'me' && Date.now() - (Date.parse(nwbWhen(m)) || 0) < 86400000 && !nwbPrivate(m.text)).slice(-2);
+    return `- ${[o.k, o.when, clip(nwbName(o, L), 140)].filter(Boolean).join(' · ')}${own.length ? ` (he wrote on it: ${own.map(m => `"${clip(m.text, 200)}"`).join(' and ')})` : ''}`;
+  });
+  if (beside.length) out.push(`The other lines of this brief (only to understand what he refers to):\n${beside.join('\n')}`);
   out.push(`Local time now: ${pClock()}, ${nwISODate()}.`);
   return out.join('\n\n');
 }
@@ -20609,10 +20643,10 @@ const nwbDoText = (c) => ({ done: 'Mark it done', not_done: 'Take the done mark 
 // Asks Claude about the newest thing he wrote on this line and saves the answer. Throws with a plain message.
 async function nwbAsk(x, L, day, write) {
   const id = nwbTalkId(x), past = nwbTalkOf(id), now = [];
-  while (past.length && past[past.length - 1].who === 'me') now.unshift(past.pop());
+  while (past.length && past[past.length - 1].who === 'me') { const m = past.pop(); if (!m.quiet && !nwbPrivate(m.text)) now.unshift(m); }
   if (!now.length && !write) return null;
   const history = [], said = (m) => `${nwbStamp(nwLedgerStamp(new Date(nwbWhen(m))))}: ${m.text}`;
-  past.filter(m => m.who !== 'me' || !nwbPrivate(m.text)).slice(-16).forEach(m => {
+  past.filter(m => m.who !== 'me' || (!m.quiet && !nwbPrivate(m.text))).slice(-16).forEach(m => {
     const role = m.who === 'me' ? 'user' : 'assistant', last = history[history.length - 1], text = m.who === 'me' ? said(m) : [m.text].concat(m.msg ? [`(The message${m.msg.sent && m.msg.sent !== m.msg.text ? ', as he changed it' : ''}: ${m.msg.sent || m.msg.text})`] : [], (m.changes || []).map(c => `(${nwbDoText(c)})`)).join('\n');
     if (!last && m.msg) history.push({ role: 'user', content: 'He tapped "Write it".' }, { role, content: text }); // the first thing on this line
     else if (last && last.role === role) last.content += `\n${text}`; else if (last || role === 'user') history.push({ role, content: text });
@@ -20623,7 +20657,7 @@ async function nwbAsk(x, L, day, write) {
   let v = null;
   try { v = JSON.parse((data.content || []).filter(b => b && b.type === 'text').map(b => b.text).join('')); } catch (_) {}
   if (data.stop_reason === 'refusal' || !v || typeof v.answer !== 'string' || !v.answer.trim()) throw new Error("Claude's answer could not be read. Ask again.");
-  const m = nwbDevice({ id: nwNewId('bt'), at: new Date().toISOString(), day, item: id, who: 'claude', to: now.length ? now[now.length - 1].id : '', text: v.answer.trim(), u: Date.now() }), changes = nwbChanges(v.changes, x), msg = v.message;
+  const m = nwbDevice({ id: nwNewId('bt'), at: new Date().toISOString(), day, item: id, who: 'claude', to: now.length ? now[now.length - 1].id : '', text: v.answer.trim(), u: Date.now() }), changes = now.length ? nwbChanges(v.changes, x) : [], msg = v.message; // "Write it" alone asks for a text, never for a change
   if (changes.length) m.changes = changes;
   if (msg && typeof msg.text === 'string' && msg.text.trim() && !nwbPrivate(msg.text)) m.msg = { to: String(msg.to || '').trim().slice(0, 60), subject: String(msg.subject || '').trim().slice(0, 120), text: msg.text.trim().slice(0, 3000) };
   if (!await nwbTalkPut(m, !!x.work)) throw new Error(`The answer could not be saved: ${m.text}`);
@@ -20671,7 +20705,8 @@ function NwBriefMsg({ m, x, r: row }) {
     const at = when ? new Date(when).toISOString() : m.happenedAt;
     // The Ledger line follows at once when it can (nwbLedgerNow); else the consolidator brings it up to date with the next check.
     const put = async (next, was) => { const where = await nwbTalkPut(next, dev); if (where) await nwbLedgerNow(x, row, next, was); return where; };
-    const next = { ...m, text: t, happenedAt: at, edits: (m.edits || []).concat([{ at: new Date().toISOString(), text: m.text, happenedAt: m.happenedAt }]), u: Date.now() };
+    if (nwiCare_(t) === 'now') { nwCareNote(); return; }
+    const next = { ...m, text: t, happenedAt: at, quiet: nwbPrivate(t) || undefined, edits: (m.edits || []).concat([{ at: new Date().toISOString(), text: m.text, happenedAt: m.happenedAt }]), u: Date.now() };
     const r = await window.nwLog({ tab: 'home', what: 'Comment edited', run: async () => ({ where: await put(next, m), undo: () => put({ ...m, u: Date.now() }, next), undoDone: 'Put back' }) });
     if (r && r.where) setEdit(false);
   });
@@ -20741,7 +20776,7 @@ function NwBriefTalk({ x, L, day, write = 0 }) {
     if (quiet) { setState(''); return; }
     let note = '';
     if (r && !inLedger) {
-      if (x.work) { nwLedgerQueue({ kind: 'comment', ...nwLedgerIdentity(r), row: r.row, line: nwbLedgerLine(m) }); note = 'Your comment waits on this device for the Ledger. It goes there with "Send to Ledger" on the Practice tab.'; }
+      if (x.work) { nwLedgerQueue({ kind: 'comment', ...nwLedgerIdentity(r), row: r.row, line: nwbLedgerLine(m), mid: m.id }); note = 'Your comment waits on this device for the Ledger. It goes there with "Send to Ledger" on the Practice tab.'; }
       else if (pOnline()) note = 'Your comment goes into the Ledger with the next check. With Google signed in here it goes at once.';
     }
     await ask();
@@ -20816,7 +20851,7 @@ function NwBriefItem({ x, L, day, onAnswer, last, state }) {
 }
 
 const NWB_HIDDEN = '__nw_brief_hidden'; // the day he hid it for, on this device
-const NWB_ASKS_A_DAY = 5, NWB_ASK_ID = /^(?:settled|went|mine):/; // the questions of the brief (brief:today.asks): this many come by themselves in a day, the others wait behind "Catch up"
+const NWB_ASKS_A_DAY = 2, NWB_ASK_ID = /^(?:settled|went|mine):/; // the questions of the brief (brief:today.asks): this many come by themselves in a day, the others wait behind "Catch up"
 function NwBrief({ active }) {
   const S = useBrief(), L = useLedger();
   const [hidden, setHidden] = React.useState(() => nwDev.get(NWB_HIDDEN, ''));

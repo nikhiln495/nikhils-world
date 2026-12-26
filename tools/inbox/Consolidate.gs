@@ -402,15 +402,16 @@ function nwcStateAppend_(key, line) {
 // The lists of several rows of the State tab in one request (Dec 24, 2026): { key: { exists, list } }.
 function nwcStateReadMany_(keys) {
   var idx = nwcStateIndex_(), out = {}, have = keys.filter(function (k, i) { out[k] = { exists: !!idx[k], list: [] }; return idx[k] && keys.indexOf(k) === i; });
-  if (have.length) {
-    var r = nwcFetch_(nwcSheetUrl_(nwcLogId_(), '/values:batchGet?' + have.map(function (k) { return 'ranges=' + encodeURIComponent('State!E' + idx[k] + ':E' + idx[k]); }).join('&') + '&valueRenderOption=FORMATTED_VALUE'));
-    (r.valueRanges || []).forEach(function (v, i) { out[have[i]].list = String((((v.values || [])[0]) || [])[0] || '').split(',').filter(Boolean); });
+  for (var at = 0; at < have.length; at += 60) { // Google takes an address of about 2,000 characters: 60 cells at a time (Dec 26, 2026)
+    var some = have.slice(at, at + 60), r = nwcFetch_(nwcSheetUrl_(nwcLogId_(), '/values:batchGet?' + some.map(function (k) { return 'ranges=State!E' + idx[k]; }).join('&') + '&valueRenderOption=FORMATTED_VALUE'));
+    (r.valueRanges || []).forEach(function (v, i) { out[some[i]].list = String((((v.values || [])[0]) || [])[0] || '').split(',').filter(Boolean); });
   }
   return out;
 }
 var NWC_STATE_KEEP = 5000;   // hashes kept per doc (a cell holds 50,000 characters)
 function nwcStateWrite_(key, name, list) {
   list = list.slice(-NWC_STATE_KEEP);
+  for (var size = list.join(',').length; size > 49000 && list.length; size = list.join(',').length) list = list.slice(Math.max(1, Math.ceil(list.length * (1 - 48000 / size)))); // the oldest go when they don't fit into the cell
   var line = [key, nwcClip_(name, 80), new Date().toISOString(), list.length, list.join(',')], idx = nwcStateIndex_();
   if (idx[key]) nwcPost_(nwcSheetUrl_(nwcLogId_(), '/values:batchUpdate'), { valueInputOption: 'RAW', data: [{ range: 'State!A' + idx[key] + ':E' + idx[key], values: [line] }] });
   else nwcStateAppend_(key, line);
@@ -1379,8 +1380,11 @@ function nwcTaskBorn_(L, t) {
   var add = function (mon, d, y) {
     var mo = 'JanFebMarAprMayJunJulAugSepOctNovDec'.indexOf(mon) / 3 + 1, year = Number(y) || Number(today.slice(0, 4)), day = year + '-' + ('0' + mo).slice(-2) + '-' + ('0' + d).slice(-2);
     if (!y && day > today) day = (year - 1) + day.slice(4);
-    if (mo % 1 === 0 && mo > 0 && day <= today) days.push(day);
-  };
+    if (mo % 1 === 0 && mo > 0 && day <= today && (y || nwcHandoffDays_(today, day) <= (named ? 120 : 300))) days.push(day); // "Pay rent (Jan 1)", made in December, is no task of last January (Dec 26, 2026)
+  }, named = false;
+  // What this script made itself has its time in the log.
+  var made = NWC.logRows.filter(function (r) { var m = (r.Kind === 'task' || r.Correct_To === 'task') && /Ledger: new task "([\s\S]+?)", rows/.exec(r.Went_To || ''); return m && nwcNorm_(m[1]) === name && /^\d{4}-\d\d-\d\d/.test(r.Time || ''); }).map(function (r) { return String(r.Time).slice(0, 10); }).sort()[0];
+  if (made && !t.all.some(function (r) { return tc && /^[0-9a-f]{24}$/i.test(String(r[tc] || '').trim()); })) return made;
   t.all.forEach(function (r) {
     var card = tc ? String(r[tc] || '').trim() : '';
     if (/^[0-9a-f]{24}$/i.test(card)) days.push(nwcDay_(new Date(parseInt(card.slice(0, 8), 16) * 1000)));
@@ -1388,7 +1392,7 @@ function nwcTaskBorn_(L, t) {
       var m = /^\W{0,3}(?:(?:From [^,]{2,60},|[Aa]dded(?: on)?) )?([A-Z][a-z]{2})[a-z]* (\d{1,2})\b(?:,? (20\d\d))?/.exec(c.trim()), iso = /^\W{0,3}(?:[Aa]dded (?:on )?)?(20\d\d-\d\d-\d\d)\b/.exec(c.trim());
       if (m) add(m[1], m[2], m[3]); else if (iso && iso[1] <= today) days.push(iso[1]);
     });
-    [r.Parent_Task, r.Step_Action].forEach(function (x) { var m = /\(([A-Z][a-z]{2})[a-z]* (\d{1,2})(?:, (20\d\d))?\)/.exec(String(x || '')); if (m) add(m[1], m[2], m[3]); });
+    named = true; [r.Parent_Task, r.Step_Action].forEach(function (x) { var m = /\(([A-Z][a-z]{2})[a-z]* (\d{1,2})(?:, (20\d\d))?\)/.exec(String(x || '')); if (m) add(m[1], m[2], m[3]); }); named = false;
   });
   NWC.logRows.forEach(function (r) {
     if (r.Kind !== 'task' && r.Correct_To !== 'task') return;
@@ -2988,10 +2992,15 @@ function nwcSaysDone_(quote) { return nwcFinishedPart_(quote).some(function (p) 
 // Money, health, work, school, travel, legal: by the task's name, the steps, its Domain, or what the model says.
 function nwcBig_(it, names) { return !!it.important || !!it.is_work || NWC_BIG_RE.test(names.concat([it.what, it.title]).join('\n')) || nwcWorkText_(names.join('\n')); }
 // Proof with no words of his: a receipt, a confirmation or a booking sent to him by a sender Gmail vouches for. A mail he sent is his own.
-var NWC_PROOF_RE = /\b(?:receipt|payment (?:received|confirmed|successful|complete)|(?:order|booking|reservation|appointment|registration|payment|transfer|enrol?lment|application|submission)\b[^.\n]{0,60}\b(?:confirmed|received|complete[d]?|successful|submitted)|(?:is|are|has been|have been|was|were) (?:confirmed|booked|received|submitted|completed|scheduled|paid|processed)|thank you for (?:your )?(?:order|payment|booking|purchase|submission|registering)|you(?:['’]ve| have) (?:paid|booked|registered|submitted|signed))\b/i;
+var NWC_PROOF_RE = /\b(?:receipt|payment (?:received|confirmed|successful|complete)|(?:order|booking|reservation|appointment|registration|payment|transfer|enrol?lment|application|submission)\b[^.\n]{0,60}\b(?:confirmed|received|complete[d]?|successful|submitted)|(?:is|are|has been|have been|was|were) (?:confirmed|booked|received|submitted|completed|scheduled|paid|processed)|(?:received|got|processed|accepted) your [^.\n]{0,40}\b(?:payment|transfer|deposit|fee|order|application|submission|registration|form|documents?|signature|request)|your [^.\n]{0,30}\b(?:payment|transfer|order|application|submission) (?:went|has gone) through|thank you for (?:your )?(?:order|payment|booking|purchase|submission|registering)|you(?:['’]ve| have) (?:paid|booked|registered|submitted|signed))\b/i;
+// Dec 26, 2026: "your payment was not successful" has "payment … successful" in it. A sentence shows it only when it says that it happened; and one that says it did not, or was taken back, stands
+// against the whole mail. What a mail says for every case ("If your payment failed, …", "please do not reply") counts for nothing either way.
+var NWC_PROOF_NO_RE = /\b(?:unsuccessful(?:ly)?|not (?:been )?(?:successful|completed?|confirmed|received|processed|paid|gone through|go through|approved|accepted)|failed|declined|rejected|reversed|cancell?ed|refunded|could ?n[o'’]t|could not|unable to|was ?n[’']t|did ?n[’']t|has ?n[’']t|have ?n[’']t|has not|have not|did not|on hold)\b/i;
+var NWC_PROOF_WAIT_RE = /\b(?:will be|not yet|un(?:confirmed|paid|processed)|due|pending|awaiting|expired?|incomplete|once|if|unless|please (?:complete|confirm|pay|submit|retry|try))\b|\?\s*$/i;
 function nwcProof_(u, it) {
-  if (u.own || u.srcKey !== 'email' || it.said !== 'proof') return false;
-  return (u.proven === true || u.agendaMail === 'booking') && NWC_PROOF_RE.test(it.quote) && !/\b(?:will be|not (?:yet )?|un)(?:confirmed|paid|received|processed)\b|\b(?:due|failed|declined|pending|cancelled|canceled)\b/i.test(it.quote);
+  if (u.own || u.srcKey !== 'email' || it.said !== 'proof' || !(u.proven === true || u.agendaMail === 'booking')) return false;
+  var parts = String(it.quote).split(/(?<=[.!?])\s+|[\n\r\v]+/).filter(function (p) { return p.trim() && !/^\W*(?:if|in case|should you|unless|(?:please )?do not reply)\b/i.test(p); });
+  return parts.some(function (p) { return NWC_PROOF_RE.test(p) && !NWC_PROOF_WAIT_RE.test(p.replace(/\bplease do not reply\b.*$/i, '')); }) && !parts.some(function (p) { return NWC_PROOF_NO_RE.test(p); });
 }
 // When he did it: the time his words give (done_at, only with the words that say it, never later than now), else the time of the entry.
 // { at: Date, stamp: 'YYYY-MM-DD HH:mm', guess: true when only the day is known }.
@@ -3007,8 +3016,9 @@ function nwcDoneWhen_(u, it) {
   // The model left the time out, and his words have it: a guess, and marked as one.
   var ago = /\b(yesterday|last night)\b/i.exec(it.quote), early = /\bthis morning\b/i.test(it.quote);
   if (ago || early) {
-    var hit = new Date(+base - (ago ? 86400000 : 0)), hm = ago ? (/night/i.test(ago[1]) || /\byesterday (?:evening|night)\b/i.test(it.quote) ? '21:00' : /\byesterday morning\b/i.test(it.quote) ? '09:00' : '12:00') : '09:00';
-    try { var then = Utilities.parseDate(nwcDay_(hit) + ' ' + hm + ':00', nwiTz_(nwcDay_(hit)), 'yyyy-MM-dd HH:mm:ss'); if (+then < +base) return { at: then, stamp: nwcStamp_(then), guess: true }; } catch (e) { /* the entry's own time */ }
+    var on = ago ? new Date(Date.parse(nwcDay_(base)) - 86400000).toISOString().slice(0, 10) : nwcDay_(base), hm = // the day before on the calendar, not 24 hours: on a day he changes the time zone those are two things (Dec 26, 2026)
+      ago ? (/night/i.test(ago[1]) || /\byesterday (?:evening|night)\b/i.test(it.quote) ? '21:00' : /\byesterday morning\b/i.test(it.quote) ? '09:00' : '12:00') : '09:00';
+    try { var then = Utilities.parseDate(on + ' ' + hm + ':00', nwiTz_(on), 'yyyy-MM-dd HH:mm:ss'); if (+then < +base) return { at: then, stamp: nwcStamp_(then), guess: true }; } catch (e) { /* the entry's own time */ }
   }
   return { at: base, stamp: nwcStamp_(base), guess: !!u.recap || (!!u.undated && nwcDay_(base) !== nwcDay_(now)) }; // a recap is often saved a day after the day it tells about
 }
@@ -3055,6 +3065,10 @@ function nwcDoneRows_(t, it, day) {
   }
   var all = /\b(?:all|whole|entire|everything|completely|fully)\b/i.test(it.quote);
   var now = open.filter(function (r) { var d = nwcHandoffDue_(r.Deadline); return all || !d || nwcHandoffDays_(d.day, day) <= 1; });
+  // Dec 26, 2026: none of them is due yet, and they are the same thing on other days (the rent of Jan 3 and of Jan 10): one time finishes the next one, not all of them.
+  var bare = function (r) { return String(r.Step_Action || '').replace(/\b(?:mon|tue|wed|thu|fri|sat|sun|jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?\b|\d+(?:[:.]\d+)?(?:st|nd|rd|th|am|pm)?/gi, ' '); };
+  if (!now.length && open.length > 1 && open.every(function (r) { return r.Deadline && (nwcNorm_(bare(r)) === nwcNorm_(bare(open[0])) || nwcSim_(bare(r), bare(open[0])) >= 0.75); }))
+    return { rows: open.sort(function (a, b) { return String(a.Deadline) < String(b.Deadline) ? -1 : 1; }).slice(0, 1), done: 0, later: open.length - 1, miss: '' };
   return { rows: now.length ? now : open, done: 0, later: now.length ? open.length - now.length : 0, miss: '' };
 }
 // The open tasks a finished thing is about: { sure: [{ t, line }], doubt: [t] }. The model saw every open name; the words have to fit too
@@ -3266,14 +3280,32 @@ function nwcDoneNew_(L, u, it, live, o) {
 // A repeating task: the task stays open. This round gets its own done row, and a step with a Deadline moves to its next date.
 function nwcDoneRound_(L, u, it, live, o) {
   var day = o.when.stamp.slice(0, 10), base = String(o.name).replace(/\s+$/, ''), named = base + ', ' + nwcHandoffLabel_(day), st = nwcLedgerStyle_(L), r0 = o.rows[0];
-  if (nwcAnyTaskNamed_(L, [named]).some(function (t) { return nwcNorm_(t.task) === nwcNorm_(named) && !t.rows.length; })) return { status: 'ignored', went: 'already done', note: 'this round of "' + base + '" is already in the Done Log' };
+  if (nwcAnyTaskNamed_(L, [named]).some(function (t) { return nwcNorm_(t.task) === nwcNorm_(named) && !t.rows.length; })) {
+    // Google can stop a run between the two writes: the round stands in the Done Log and the next date was not set (Dec 26, 2026). It is set now.
+    var fix = []; o.rows.forEach(function (r) { var due = nwcHandoffDue_(r.Deadline), to = due && due.day <= day && nwcNextRound_(r, day); if (to && to !== r.Deadline) fix.push({ col: 'Deadline', row: r.row, value: to }); });
+    if (live && fix.length) nwcSetCells_(L, fix);
+    return { status: 'ignored', went: 'already done', note: 'this round of "' + base + '" is already in the Done Log' + (live && fix.length ? '; its next date was missing and is set now' : '') };
+  }
   var all = o.rows.length > 1 || o.rows[0].Step_Action === '' ? base : o.rows[0].Step_Action;
   var row = { Parent_Task: named, Step_Num: nwcStepValue_(st, 1), Step_Action: nwcDoneName_(it.what || all), Domain: r0.Domain || '', Bucket: nwcBucketList_(L).done, Done: true, Completed_At: o.when.stamp, Comments: nwcDoneLine_(u, it, o.conf, o.when.guess) };
+  // The next date is set first, then the round goes into the Done Log (Dec 26, 2026). It was the other way round, and a run that Google stopped in between left the old date standing for good:
+  // the round was in the Done Log, so nothing looked at it again. Now such a run finds what it had set (NWC_ROUND) and adds only the round.
+  var next = [], cells = [], pend = nwcGetJson_('NWC_ROUND', null), clear = function () { if (live && cells.length || pend) { nwcPut_('NWC_ROUND', ''); nwcPutsFlush_(); } };
+  if (pend && pend.named !== named) pend = null;
+  o.rows.forEach(function (r) {
+    var key = nwcRowKey_(L, r), was = pend && nwaArr_(pend.next).filter(function (x) { return JSON.stringify(x.key) === JSON.stringify(key) && x.now === r.Deadline; })[0]; if (was) { next.push(was); return; }
+    var to = nwcNextRound_(r, day); if (to && to !== r.Deadline) { next.push({ key: key, was: r.Deadline || '', now: to }); cells.push({ col: 'Deadline', row: r.row, value: to }); }
+  });
+  if (live && cells.length) {
+    nwcPut_('NWC_ROUND', JSON.stringify({ named: named, next: next })); nwcPutsFlush_();
+    if (nwcSetCells_(L, cells) < 0) { clear(); NWC.ledger = null; return nwcMovedCheck_(); }
+  }
   var res = nwcDoneRow_(L, u, it, live, row, { words: it.quote, at: o.when.stamp, show: base });
-  if (res.status !== 'filed' && res.status !== 'dry-run') return res;
-  var next = [], cells = [];
-  o.rows.forEach(function (r) { var to = nwcNextRound_(r, day); if (to && to !== r.Deadline) { next.push({ key: nwcRowKey_(L, r), was: r.Deadline || '', now: to }); cells.push({ col: 'Deadline', row: r.row, value: to }); } });
-  if (live && cells.length) { try { if (nwcSetCells_(NWC.ledger || L, cells) < 0) next = []; } catch (e) { next = []; NWC.notes.push('the next date of "' + base + '" was not set: ' + e.message); } }
+  if (res.status !== 'filed' && res.status !== 'dry-run') { // it was not added, so the date goes back
+    if (live && cells.length) nwcSetCells_(NWC.ledger || L, cells.map(function (c, k) { return { col: c.col, row: c.row, value: next.filter(function (x) { return x.now === c.value; })[0].was }; }));
+    clear(); return res;
+  }
+  clear();
   if (next.length) res.where.ledger.round = { task: base, next: next };
   var bd = nwcDoneLines_(u, it, o.lines, live, res.where), then = next.length ? '; next: ' + nwcHandoffLabel_(next[0].now.slice(0, 10)) : '';
   res.went = live ? 'Ledger: this round of "' + base + '" marked done, row ' + res.where.ledger.rows[0] + then + bd.did : 'would add this round of "' + base + '" to the Done Log' + then + bd.would;
@@ -4458,7 +4490,8 @@ function nwcReplyRows_(L, quoted) {
 function nwcHandleUnit_(u) {
   u.writes = u.mailWrites || 0; u.marks = u.mailMarks || 0; u.jobs = u.mailJobs || {};
   var hit = nwcRuleHit_(u);
-  if (hit) { nwcLogRow_(u, null, { kind: 'no_action', quote: u.subject || nwcClip_(u.text, 100), status: 'ignored', went: nwcRuleWhy_(hit), plan: { rule: hit.text }, id: u.idBase + ':ignored' }); return true; }
+  if (hit) { nwcLogRow_(u, null, { kind: 'no_action', quote: hit.value === 'union' || nwcTalkQuiet_((u.subject || '') + '\n' + (u.text || '')) ? '' : u.subject || nwcClip_(u.text, 100), // why, never the words themselves
+      status: 'ignored', went: nwcRuleWhy_(hit), plan: { rule: hit.text }, id: u.idBase + ':ignored' }); return true; }
   // Dec 24, 2026: private things first (addendum, part 1). What he says he can't say or talk about, and words about wanting to die or hurting
   // himself, never reach the model, the log, the Ledger or the app.
   if (!nwcKeepPrivate_(u)) return true;
@@ -4661,8 +4694,10 @@ function nwcPasteText_(day, stamp) {
 var NWC_BD_CATCH_UP = 40; // up to this many older lines are read together with the new ones
 function nwcBdMonths_() {
   if (NWC.bdMonths) return NWC.bdMonths;
-  var done = {}, out = [];
-  [new Date(), new Date(Date.now() - 5 * 86400000)].forEach(function (d) {
+  var done = {}, out = [], day = nwcDay_(new Date()), days = [new Date(), new Date(Date.now() - 5 * 86400000)];
+  // Dec 26, 2026: a line of the month before that nothing had read (the script stood still over New Year) was passed over from the 6th on. Until the 20th that Doc is looked at once a day.
+  if (Number(day.slice(8)) <= 20 && nwcGet_('BD_BEFORE') !== day) { days.push(new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 2, 15, 12))); NWC.bdBefore = day; }
+  days.forEach(function (d) {
     var m = nwiFmt_(d, 'MMM yyyy');
     if (done[m]) return;
     done[m] = 1; out.push(nwiBrainDumpParts_(d));
@@ -4751,6 +4786,7 @@ function nwcRunBrainDump_() {
     if (before) { try { changed = before.file.getLastUpdated().getTime(); } catch (e) { changed = 0; } }
     if (changed > Date.now() - 2 * 86400000 && !NWC.stop && !nwcOut_()) nwcBdOpen_(before.file.getId(), before.name || '', 'new');
   });
+  if (NWC.bdBefore && !NWC.stop && !nwcOut_()) nwcPut_('BD_BEFORE', NWC.bdBefore);
   // A day he selects explicitly may already be marked read or be in an older month.
   // Never rewind the normal cursor or re-run task/win extraction for those paragraphs.
   if (!/^\d{4}_\d{2}_\d{2}$/.test(selected) || NWC.stop || nwcOut_()) return;
@@ -5365,7 +5401,7 @@ function nwcBdDoc_(doc, scan, part, stamp) {
     var lite = { head: t, from: '', domain: '', folder: '', label: 'Brain Dump', link: link, idBase: 'bd:' + p.h, text: t };
     var hit = nwcRuleHit_(lite);
     if (!hit && !scan && typeof nwlHeard_ === 'function') nwlHeard_(p); // Learn.gs: what he told an assistant about its answer
-    if (hit) { seen.add(p.h); if (!NWC.ids['bd:' + p.h + ':ignored']) nwcLogRow_(lite, null, { kind: 'no_action', quote: nwcClip_(t, 100), status: 'ignored', went: nwcRuleWhy_(hit), plan: { rule: hit.text }, id: 'bd:' + p.h + ':ignored' }); continue; }
+    if (hit) { seen.add(p.h); if (!NWC.ids['bd:' + p.h + ':ignored']) nwcLogRow_(lite, null, { kind: 'no_action', quote: hit.value === 'union' || nwcTalkQuiet_(t) ? '' : nwcClip_(t, 100), status: 'ignored', went: nwcRuleWhy_(hit), plan: { rule: hit.text }, id: 'bd:' + p.h + ':ignored' }); continue; }
     var pm = NWC_PASTE_RE.exec(t);
     if (pm || t.length > NWC_PIECE) { // a pointer (the full text is in the Pastes doc and is the evidence), or a long paragraph: read in pieces
       if (!flush()) break;
@@ -5695,7 +5731,7 @@ function nwcMail_(msg, at, me, quiet) {
     var from = nwcHeader_(msg, 'From'), subject = nwcHeader_(msg, 'Subject'), sender = nwcSender_(from), domain = sender.indexOf('@') >= 0 ? sender.split('@')[1] : '';
     var own = nwcOwnMail_(msg, sender, me);
     var u = { label: 'email', from_label: 'email', srcKey: 'email', link: 'https://mail.google.com/mail/u/0/#all/' + (msg.threadId || msg.id), idBase: 'gmail:' + msg.id, srcId: 'gmail:' + msg.id, threadId: msg.threadId || '', from: sender, domain: domain,
-      agendaMail: nwcAgendaMail_(msg, sender, me), subject: nwcClip_(subject, 120), desc: sender === me ? 'an email he sent' : own ? 'an email he sent from another address of his (a copy came to this inbox)' : 'an email to him (the sender and subject are at the top of the content)', when: new Date(at), own: own,
+      agendaMail: nwcAgendaMail_(msg, sender, me), subject: nwcTalkQuiet_(subject) || nwcUnionHit_(subject) ? '' : nwcClip_(subject, 120), desc: sender === me ? 'an email he sent' : own ? 'an email he sent from another address of his (a copy came to this inbox)' : 'an email to him (the sender and subject are at the top of the content)', when: new Date(at), own: own,
       proven: !own && nwcDmarcPass_(msg, domain), openLines: [] };
     var id0 = u.idBase;
     if (NWC.ids[id0 + ':ignored']) return true;
@@ -6136,7 +6172,7 @@ var NWA_FIELDS = {
     ['read', 'entries[]', 'who t day happenedAt changes[].do changes[].value changes[].done'],
     ['else', 'entries[]', 'msg', 'a message Claude wrote for him to send, and the words he sent: Learn.gs lays the two next to each other'],
     ['use', '', 'month'],
-    ['use', 'entries[]', 'id at item row to u device deleted deletedAt restoredAt edits[] quiet led changes[].asked changes[].go changes[].ans', 'which line it is on, and what this script has carried out (nwcTalk_)'],
+    ['use', 'entries[]', 'id at item row to u device deleted deletedAt restoredAt edits[] quiet moved led changes[].asked changes[].go changes[].ans', 'which line it is on, and what this script has carried out (nwcTalk_)'],
   ],
   'brief:days:<month>': [['skip', '', 'month entries[]', 'made by this script: the brief of each day, kept']],
   'gatekeeper-name': [['skip', '', '', 'the name he gave the inner critic: a setting']],
@@ -7148,7 +7184,7 @@ function nwcHandoffLine_(r, due, withDay) {
   var out = '- ' + (when ? when + ': ' : '') + (work ? nwcWorkName_(r) : nwcClip_(task || step, 90));
   if (work) return out;
   if (task && step && nwcNorm_(step) !== nwcNorm_(task)) out += '. ' + nwcClip_(step, 170);
-  if (first && nwcNorm_(first) !== nwcNorm_(step) && nwcNorm_(first) !== nwcNorm_(task)) out += (/[.!?…:]$/.test(out) ? ' ' : '. ') + 'First: ' + nwcClip_(first, 90);
+  if (first && !nwcOpenBad_(first) && nwcNorm_(first) !== nwcNorm_(step) && nwcNorm_(first) !== nwcNorm_(task)) out += (/[.!?…:]$/.test(out) ? ' ' : '. ') + 'First: ' + nwcClip_(first, 90);
   return out + (/\d/.test(String(r.Hands_On_Mins || '')) ? ' (' + String(r.Hands_On_Mins).trim() + ')' : '');
 }
 function nwcHandoffText_(L, now) {
@@ -7215,7 +7251,7 @@ function nwcHandoffCalendar_(now, today) {
     var list = nwcAgendaList_('singleEvents=true&orderBy=startTime&maxResults=20&timeMin=' + encodeURIComponent(now.toISOString()) + '&timeMax=' + encodeURIComponent(new Date(now.getTime() + 36 * 3600000).toISOString()), 'summary,status,start,end');
     var out = list.items.filter(function (e) { return e && e.status !== 'cancelled' && !nwcPrivateLine_(e.summary); }).map(function (e) {
       var at = e.start && e.start.dateTime ? new Date(e.start.dateTime) : null, day = at ? nwcDay_(at) : (e.start && e.start.date) || today, n = nwcHandoffDays_(day, today);
-      return n > 1 ? '' : '- ' + (n <= 0 ? 'Today' : 'Tomorrow') + (at ? ', ' + nwcHandoffClock_(nwiFmt_(at, 'HH:mm')) : ', all day') + ': ' + nwcClip_(nwcHandoffClean_(e.summary || 'Busy'), 90);
+      return n > 1 ? '' : '- ' + (n <= 0 ? 'Today' : 'Tomorrow') + (at ? ', ' + nwcHandoffClock_(nwiFmt_(at, 'HH:mm')) : ', all day') + ': ' + (nwcWorkText_(e.summary) ? 'a work event' : nwiCantSay_(e.summary) || nwiCare_(e.summary) ? 'busy' : nwcClip_(nwcHandoffClean_(e.summary || 'Busy'), 90));
     }).filter(Boolean);
     return out.length ? out : ['- nothing more today or tomorrow'];
   } catch (e) { return ['- could not be read just now']; }
@@ -7534,7 +7570,8 @@ function nwcTalkTask_(e, c, i) {
 function nwcTalk_() {
   if (!nwcIsLive_()) return;
   var day = nwcDay_(new Date()), months = [day.slice(0, 7).replace('-', '_')];
-  if (Number(day.slice(8)) <= 7) months.push(nwcDay_(new Date(Date.now() - 8 * 86400000)).slice(0, 7).replace('-', '_'));
+  // The month before: every run in the first week, then once a day, so a comment from a device that was offline for long still arrives (Dec 26, 2026).
+  if (Number(day.slice(8)) <= 7 || nwcGet_('TALK_BEFORE') !== day) { months.push(new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) - 2, 15, 12)).toISOString().slice(0, 7).replace('-', '_')); nwcPut_('TALK_BEFORE', day); }
   months.forEach(function (mk) {
     var key = 'brief:talk:' + mk, doc = nwcFsGet_(key), set = {}, any = false;
     ((doc && doc.entries) || []).forEach(function (e) {
@@ -7572,7 +7609,7 @@ function nwcBriefKind_(r) {
   return 'Do';
 }
 function nwcBriefLine_(L, r, due, o) {
-  var work = nwcWorkRow_(r), step = nwcHandoffClean_(String(r.Step_Action || '').replace(NWC_LEAD_DATE, '')), task = nwcHandoffClean_(r.Parent_Task), first = nwcHandoffClean_(r.First_Physical_Step), kind = nwcBriefKind_(r);
+  var work = nwcWorkRow_(r) || nwcWorkText_(r.First_Physical_Step), step = nwcHandoffClean_(String(r.Step_Action || '').replace(NWC_LEAD_DATE, '')), task = nwcHandoffClean_(r.Parent_Task), first = nwcHandoffClean_(r.First_Physical_Step), kind = nwcBriefKind_(r);
   var x = { k: kind, id: 'row:' + nwcKeyTag_(nwcRowKey_(L, r)), row: r.row, when: o.when || '' };
   if (work) { x.t = 'a work task (Ledger row ' + r.row + ')'; x.work = 1; x.doc = nwcWorkName_(r); return x; } // doc: its name for the Doc, when nothing in it can be a person's; never sent to the app
   x.t = nwcClip_(task || step, 80);
@@ -7592,7 +7629,7 @@ function nwcBriefUp_(r) {
   var today = nwcDay_(new Date()), out = '';
   String(r.Comments || '').split('\n').forEach(function (c) {
     var m = /^From ([^,]{2,60}), ([A-Z][a-z]{2}) (\d{1,2}), (\d{1,2}:\d\d [AP]M): (.+)$/.exec(c.trim());
-    if (!m || nwcTalkQuiet_(m[5])) return;
+    if (!m || nwcTalkQuiet_(m[5]) || nwcWorkText_(m[5])) return;
     var mo = 'JanFebMarAprMayJunJulAugSepOctNovDec'.indexOf(m[2]) / 3 + 1, year = Number(today.slice(0, 4)) - (mo > Number(today.slice(5, 7)) ? 1 : 0), ago = -nwcHandoffDays_(year + '-' + ('0' + mo).slice(-2) + '-' + ('0' + m[3]).slice(-2), today);
     if (mo % 1 || ago < 0 || ago > 1) return;
     out = m[1] + ', ' + m[2] + ' ' + m[3] + ', ' + m[4] + ': ' + nwcClip_(nwcHandoffClean_(m[5].replace(/ \((?:consolidator|from consolidator[^)]*)\).*$/, '').replace(/^"|"$/g, '')), 150);
@@ -7663,6 +7700,7 @@ function nwcBriefAge_(L, lines, today) {
 function nwcBriefMarked_(now, only) { // the done marks this script made since the start of yesterday (only: on that day), the newest first; after them what closed by itself (Close.gs)
   var from = nwcDay_(new Date(now.getTime() - 86400000)), closed = typeof nwzMarked_ === 'function' ? nwzMarked_(from, only) : [];
   return nwcMarks_().filter(function (m) { var on = nwcDay_(new Date(m.m)); return !m.x && (only ? on === only : on >= from); }).sort(function (a, b) { return b.m - a.m; }).map(function (m) {
+    if (!m.w && nwcWorkText_([m.t, m.s, m.q].join('\n'))) m = Object.assign({}, m, { w: 1 });
     var o = { id: m.i, t: m.w ? 'a work task' : nwcHandoffClean_(m.t), at: m.at, n: m.n };
     if (m.w) { o.work = 1; o.tag = m.k[0] || ''; } else { if (m.s) o.s = nwcHandoffClean_(m.s); o.q = nwcHandoffClean_(m.q); }
     if (m.a) o.never = 1;
@@ -7720,12 +7758,29 @@ function nwcBriefText_(b, now) {
   return out;
 }
 // The same brief in the app: brief:today, one small document, written only when it changed.
+// Dec 26, 2026: the app's data can be opened by anyone, so every field is looked at once more right before it goes there, whatever put it in. Until then only the names of a task and its step were
+// looked at: a first step or a mail quoted in the comments with work in it, and a finished thing from a work mail whose task had no work word in its name, went along as they were. A line with
+// work in it becomes "a work task"; a field with private words, something he can't say, words about dying or the union is left out, and a line whose name has them is not sent at all.
+var NWC_OPEN_TEXT = ['t', 's', 'first', 'up', 'tip', 'q', 'helped', 'more', 'why'];
+function nwcOpenBad_(t) { t = String(t || ''); return !t ? '' : nwcPrivateLine_(t) || nwiCantSay_(t) || nwiCare_(t) || nwcUnionHit_(t) ? 'private' : nwcWorkText_(t) ? 'work' : ''; }
+function nwcOpenLine_(x) {
+  var y = {}, work = !!x.work, bad = {};
+  Object.keys(x).forEach(function (k) { if (k !== 'doc') y[k] = x[k]; });
+  NWC_OPEN_TEXT.forEach(function (k) { bad[k] = typeof y[k] === 'string' ? nwcOpenBad_(y[k]) : ''; if (k === 'more' && bad[k] === 'work') bad[k] = ''; if (bad[k] === 'work') work = true; }); // "The whole line" (more) may hold work words: he decided that
+  if (/^(?:maybe|marked)$/.test(x.id)) { if (bad.t) y.t = String(x.n || ''); return y; }
+  if (x.work && !NWC_OPEN_TEXT.some(function (k) { return bad[k]; })) return y; // it was made without the names already
+  if (work) { NWC_OPEN_TEXT.forEach(function (k) { delete y[k]; }); if (x.taps && !x.row) return null; y.work = 1; y.t = x.row ? 'a work task (Ledger row ' + x.row + ')' : 'a work task'; return y; } // a question about work can't be asked there
+  if (bad.t) return null;
+  NWC_OPEN_TEXT.forEach(function (k) { if (bad[k]) delete y[k]; });
+  return y;
+}
+function nwcOpenLines_(list) { return nwaArr_(list).map(nwcOpenLine_).filter(Boolean); }
 function nwcBriefSend_(b, now) {
   if (!nwcIsLive_()) return false;
-  var lines = b.lines.map(function (x) { var y = {}; Object.keys(x).forEach(function (k) { if (k !== 'doc') y[k] = x[k]; }); return y; });
-  var body = { day: nwcDay_(now), tz: nwiTz_(now), lines: lines, marked: b.marked, maybe: b.maybe }, how = typeof nwlHow_ === 'function' ? nwlHow_() : [];
+  var lines = nwcOpenLines_(b.lines);
+  var body = { day: nwcDay_(now), tz: nwiTz_(now), lines: lines, marked: nwcOpenLines_(b.marked), maybe: nwcOpenLines_(b.maybe) }, how = typeof nwlHow_ === 'function' ? nwlHow_() : [];
   if (how.length) body.how = how; // how he likes messages and answers: every Claude call in the app gets it
-  var asks = typeof nwzAsks_ === 'function' ? nwzAsks_(now) : [];
+  var asks = typeof nwzAsks_ === 'function' ? nwcOpenLines_(nwzAsks_(now)) : [];
   if (asks.length) body.asks = asks; // the questions that wait (Close.gs): the app shows one at a time, the rest behind "Catch up"
   var sig = nwcHash_(JSON.stringify([body, b.first]), 24);
   if (b.first.length) body.first = b.first.map(function (x) { return { at: x.at, id: x.id }; });
@@ -7746,7 +7801,7 @@ function nwcBriefDay_(body, now) {
     nwaArr_(a).concat(nwaArr_(b)).forEach(function (x) { if (!x.id) return; if (!by[x.id]) { by[x.id] = {}; order.push(x.id); } Object.assign(by[x.id], x); });
     return order.map(function (id) { return by[id]; });
   };
-  var lines = body.lines.filter(function (x) { return x.id !== 'maybe' && x.id !== 'marked'; }), marked = nwcBriefMarked_(now, body.day);
+  var lines = body.lines.filter(function (x) { return x.id !== 'maybe' && x.id !== 'marked'; }), marked = nwcOpenLines_(nwcBriefMarked_(now, body.day));
   nwcFsWrite_('brief:days:' + mk, { month: mk, entries: [] }, function (v) {
     var e = v.entries.filter(function (x) { return x && x.id === body.day; })[0], was = e ? JSON.stringify([e.lines, e.marked, e.maybe]) : '';
     if (!e) { e = { id: body.day, day: body.day }; v.entries.push(e); }

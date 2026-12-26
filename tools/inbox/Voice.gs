@@ -98,7 +98,7 @@ function runVoiceInbox(e) {
     try { step('log archive', nwiArchiveLog_); } catch (e) { nwiLog_('log archive', '', '', '', 'stopped: ' + e.message + ' (no row lost; finished next run)'); }
     // Recovery runs last under the same lock. Leave time for normal Inbox traffic.
     if (!stopped && Date.now()-runStart<180000 && nwiProp_('NW_RECOVERY_FOLDER_ID')) {
-      NWI_DEADLINE=runStart+300000;
+      NWI_DEADLINE = nwiRunEnd_(runStart, 300000); // no longer than this run may take today (Dec 26, 2026: it had five minutes also when ten seconds were left)
       try { step('recovery', nwrOne_); } catch (e) { Logger.log('Voice recovery unavailable. Verify the private folder and request state.'); }
     }
   } finally {

@@ -62,10 +62,10 @@ const mark = (more) => ({ at: at(26, '14:20'), day: '2026-12-26', how: 'worked o
     const saved = async () => (await cloud(page, 'brief_answers')).entries.filter(e => !e.deleted).map(e => e.item + '|' + e.answer).join(' ');
     await m.getByRole('button', { name: 'Undo' }).click(); await wait(page, 700); await line.getByRole('button', { name: 'Not yet' }).click(); await wait(page, 700); ok(await saved() === 'close:h1|undo settled:q1|not yet', 'the taps are saved for the next run: ' + await saved());
     ok(await lines.count() === 1 && /the soup will be cold/.test(await line.innerText()), 'the next question comes right after his tap'); ok(await line.getByRole('button', { name: 'Which one?' }).count() === 0 && await line.getByRole('button', { name: "Don't know yet" }).count() === 1, '"How did it go?" has its four answers, "Don\'t know yet" is one of them');
-    await line.getByRole('button', { name: "It didn't happen" }).click(); await wait(page, 700); for (let i = 1; i < 4; i++) { await line.getByRole('button', { name: 'Yes', exact: true }).click(); await wait(page, 700); }
-    ok(await lines.count() === 0 && /^Catch up: 2 questions/.test((await catchUp.innerText()).trim()), 'after five in a day none comes by itself any more, the rest still waits: ' + (await catchUp.innerText()).trim());
-    await catchUp.getByRole('button', { name: /Catch up/ }).click(); ok(await lines.count() === 2, 'one tap shows them all'); await lines.first().getByRole('button', { name: 'No', exact: true }).click(); await wait(page, 700); ok(/mine:m4\|no$/.test(await saved()) && await lines.count() === 1, 'and they are answered there: ' + await saved());
-    await page.getByRole('button', { name: 'Undo', exact: true }).last().click(); await wait(page, 700); ok(await lines.count() === 2, '"Undo" brings a question back'); await finish(ctx, 'brief');
+    await line.getByRole('button', { name: "It didn't happen" }).click(); await wait(page, 700);
+    ok(await lines.count() === 0 && /^Catch up: 5 questions/.test((await catchUp.innerText()).trim()), 'after two in a day none comes by itself any more, the rest still waits: ' + (await catchUp.innerText()).trim());
+    await catchUp.getByRole('button', { name: /Catch up/ }).click(); ok(await lines.count() === 5, 'one tap shows them all'); await lines.first().getByRole('button', { name: 'No', exact: true }).click(); await wait(page, 700); ok(/mine:m1\|no$/.test(await saved()) && await lines.count() === 4, 'and they are answered there: ' + await saved());
+    await page.getByRole('button', { name: 'Undo', exact: true }).last().click(); await wait(page, 700); ok(await lines.count() === 5, '"Undo" brings a question back'); await finish(ctx, 'brief');
   }
   console.log(`\n${passes} passed, ${failures} failed`);
   process.exit(failures ? 1 : 0);

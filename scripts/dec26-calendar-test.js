@@ -332,5 +332,135 @@ test('at most so many entries in one run; the rest waits for him', () => {
   assert.equal(list(env).length, 2); assert.equal(env.rows().filter(r => /more than 2 calendar entries/.test(r.Went_To)).length, 1);
 });
 
+// ── From a review of the whole code (Codex, Dec 26, 2026): each of these had gone wrong with made-up entries ──
+function update(e, q, change) { mail(e, {body:q}, [event({quote:q})]); e.look = () => [clinic(change)]; go(e); }
+test("review 13.3: the log says why a line was left out, never the line", () => {
+  const e=world()
+  type(e,"I can't talk about the union settlement")
+  go(e)
+  assert.doesNotMatch(JSON.stringify(e.rows()),/settlement/)
+});
+
+test("review 13.4: a mail subject he can't talk about stays out of the log", () => {
+  const e=world()
+  mail(e,{
+    from:'me@x.com',
+    subject:"I can't talk about the settlement",
+    body:CLINIC
+  },[event({quote:CLINIC,title:'visit'})])
+  e.look=()=>[clinic()]
+  go(e)
+  assert.doesNotMatch(JSON.stringify([e.rows(),e.looks]),/settlement/)
+});
+
+test("review 15.3: a mail that says it did not work finishes no task", () => {
+  const e=world(), q='I did not book the dentist'
+  type(e,q,[item({
+    kind:'done',quote:q,confidence:.95,said:'plain',
+    match_tasks:['Book the dentist'],what:'Book the dentist'
+  })])
+  go(e)
+  assert.equal(e.ledgerObjs()[2].Done,false)
+});
+
+test("review 18.1: an entry he added a guest to is his: never moved", () => {
+  const e=booked(), a=list(e)[0]
+  a.attendees=[{email:'guest@example.org'}]
+  const before=a.start.dateTime
+  update(e,'Your visit with Dr. Rook has moved to Thursday, Dec 3 at 11:00 AM.',
+    {day:'2026-12-03',time:'11:00',same:1,change:'moved'})
+  assert.equal(a.start.dateTime,before)
+});
+
+test("review 18.2: an entry he changed the place of is his: never taken out", () => {
+  const e=booked()
+  list(e)[0].location='New clinic'
+  correct(e,/Rook/,'ignore')
+  go(e)
+  assert.equal(list(e).length,1)
+});
+
+test("review 19.1: an old mail of work makes no entry when the calendar is switched on later", () => {
+  const e=world({props:{CONSOLIDATE_CALENDAR_ALL:'false'}})
+  mail(e,{body:CLINIC,from:'Dr Rook <desk@alaska.edu>'},
+    [event({quote:CLINIC,title:'visit'})])
+  go(e)
+  assert.equal(JSON.parse(rowOf(e,/Rook/).Plan).u.work,true)
+  e.props.CONSOLIDATE_CALENDAR_ALL='true'
+  e.advance(3600000)
+  e.look=()=>[clinic()]
+  go(e)
+  assert.equal(list(e).length,0)
+});
+
+test("review 20.1: a visit he deleted does not come back under a slightly other name", () => {
+  const e=booked()
+  list(e)[0].status='cancelled'
+  update(e,
+    'Reminder: your visit with Dr. Rook is on Wednesday, Dec 2 at 4:00 PM.',
+    {title:'Appointment with Dr. Rook'})
+  assert.equal(list(e).length,0)
+});
+
+test("review 21.1: half an hour later is a move", () => {
+  const e=booked()
+  update(e,
+    'Your visit with Dr. Rook has moved to Wednesday, Dec 2 at 4:30 PM.',
+    {time:'16:30',same:1,change:'moved'})
+  assert.equal(list(e)[0].start.dateTime,
+               '2026-12-03T01:30:00.000Z')
+});
+
+test("review 22.1: an entry Google saved although its answer was lost can still be taken back", () => {
+  const e=world()
+  mail(e,{body:CLINIC},[event({quote:CLINIC,title:'visit'})])
+  e.look=()=>[clinic()]
+  const route=e.route
+  e.route=c=>{
+    const r=route(c)
+    return c.method==='post' && c.url.includes(BASE)
+      ? {code:503,body:{}} : r
+  }
+  go(e)
+  e.route=route
+  e.advance(3600000)
+  go(e)
+  correct(e,/Rook/,'ignore')
+  go(e)
+  assert.equal(list(e).length,0)
+});
+
+test("review 23.1: private and work titles of his calendar go to no model", () => {
+  const e=world({brief:true})
+  const slot={
+    start:{dateTime:'2026-11-30T01:00:00Z'},
+    end:{dateTime:'2026-11-30T02:00:00Z'}
+  }
+  his(e,'w',{...slot,summary:'VINE mentor call with Jo Example'})
+  his(e,'p',{...slot,summary:'private: secret phrase'})
+  const q='pottery with Sam on Friday'
+  type(e,q,[event({quote:q})])
+  go(e)
+  assert.doesNotMatch(e.looks[0].user,/secret phrase/)
+  assert.doesNotMatch(
+    inCtx(e,"nwcHandoffCalendar_(new Date(),'2026-11-29').join()"),
+    /Jo Example/)
+});
+
+test("review 31.1: a December line nothing had read by January 6 is still read", () => {
+  const e=cEnv({
+    now:'2027-01-06T12:00:00Z',
+    props:{TIME_ZONE:'Asia/Kolkata'}
+  })
+  quiet(()=>e.setup())
+  e.newDoc('Brain Dump Dec 2026',[
+    {text:'Thursday, Dec 31, 2026',heading:'HEADING1'},
+    'task: put the kayak outside'
+  ])
+  go(e)
+  go(e)
+  assert.match(JSON.stringify(e.gemCalls),/kayak/)
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exitCode = failed ? 1 : 0;

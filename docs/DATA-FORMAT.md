@@ -475,7 +475,8 @@ Fields added (all optional):
   long capture's heading and full text for the Pastes doc; `tz` is the device's time zone. `sig` is
   `JSON.stringify([text, tag || '', happenedAt || at || '', words || '', !!cascade, taskSplit === 'one' && (tag has 'task:' or 'worry:')])`; when
   it no longer matches the capture (it was edited on a device with an older app), the NW Inbox does not use `send`.
-- `madeOn`: the device that made it, kept when the NW Inbox claims it (`dev` becomes `"NW Inbox"`, `claimedAt` the time). If the
+- `madeOn`: the device that made it, kept when the NW Inbox claims it (`dev` becomes `"NW Inbox"`, `claimedAt` the time). `sendTo: { id, title }`
+  (Dec 26, 2026): the Doc the claimed line goes to, so a run that was stopped on the last day of a month finishes it there; it goes when the line is sent. If the
   claim cannot finish, or the capture changes after it, `dev` goes back to `madeOn`.
 - `delivery: { sig, doc: { id, title }, paras, paste, tz, day, pasteDoc?, previousParas?, previousPaste?, done? }` is the delivery
   receipt (Dec 19 review). Before writing either Google Doc, the sender pins the destination and the exact capture version in a
@@ -1063,6 +1064,9 @@ when there are more than 100.
 
 `brief:talk:<YYYY_MM>` = `{ month, entries: [...] }`, merged by `id`: what he writes on a line of the brief, at any time (before or after it is done,
 moved or dropped, on today's brief or an earlier one), and Claude's answers.
+Since Dec 26, 2026 a comment with `quiet: true` (he can't say more about it, or it starts with private: or confidential:) stays on the device (`__nw_brief_talk`). When an edit makes one quiet, its copy here is
+emptied: `{ id, text: '', quiet: true, moved: true, deleted: true }`. An entry stays in the month it was saved in, also after a change of time zone. A comment on a work line that waits for the Ledger
+(`__nw_ledger_pending`) carries the comment's id (`mid`), so an edit changes it and Undo takes it out.
 
 - His: `{ id, at, happenedAt, day, item, row?, t, who: "me", text, edits?, quiet?, led?, u, device, deleted?, deletedAt?, restoredAt? }`. `day` is the day of
   the brief he wrote on, `item` the line's `id` (for something marked done from a tap: the line it was), `t` the task's name then. An edit keeps the old
@@ -1311,7 +1315,7 @@ In the private log (sheet `State`, the text in column Hashes) and in two Docs of
 - The mark he sets himself (` - ADDRESSED`) stays what it was and wins.
 - In `brief:today`: a closed thing is in `marked` as `{ id: "close:<hash>", t, s, q, at, n, closed: 1 }` (answer `undo`). `asks` is the list of questions that wait, `[{ k, id, t, more?, taps }]`:
   `settled:<hash>` (`Is this settled?`, `more` the words it is about, shown on tap; answers `yes`, `not yet`), `went:<prediction id>` (`How did it go?`; answers `it didn't happen`, `partly`, `it did`,
-  `don't know yet`) and `mine:<hash of an Item_Id>` (`Is this yours?`; answers `yes`, `no`). The app shows one at a time, five a day, the rest behind "Catch up".
+  `don't know yet`) and `mine:<hash of an Item_Id>` (`Is this yours?`; answers `yes`, `no`). The app shows one at a time, two a day, the rest behind "Catch up".
 - In the private log, State row `close:look` = `{ at, to, seen, no: { "<open thing>": ms }, ask, made, days: { "p:<id>": "yyyy-MM-dd" | "" }, went: { "p:<id>": how often "don't know yet" }, undone: [{ k, at }] }`.
 
 ### His recordings (NW Inbox, since Dec 26, 2026)

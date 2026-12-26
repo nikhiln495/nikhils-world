@@ -281,7 +281,8 @@ function makeGoogle({ sheet = {}, formulas = null, doc = null, driveFiles = null
     const nm = q.match(/name='((?:[^'\\]|\\.)*)'/);
     const name = nm ? nm[1].replace(/\\'/g, "'") : null;
     const nc = q.match(/name contains '((?:[^'\\]|\\.)*)'/);
-    const files = F.driveFiles.filter(f => (nc ? f.name.includes(nc[1]) : (!name || f.name === name))).sort((a, b) => String(b.modifiedTime).localeCompare(String(a.modifiedTime)));
+    const mine = /'me' in owners/.test(q);
+    const files = F.driveFiles.filter(f => (!mine || f.ownedByMe !== false) && (nc ? f.name.includes(nc[1]) : (!name || f.name === name))).sort((a, b) => String(b.modifiedTime).localeCompare(String(a.modifiedTime)));
     return json(route, 200, { files });
   }
 

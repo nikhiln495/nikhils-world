@@ -136,10 +136,13 @@ function nwgOld_() {
 function nwgWait_(got) { return (got || []).filter(function (g) { return g.wait && g.c.row; }).map(function (g) { return g.c.row.row; }).sort(function (a, b) { return a - b; })[0] || 0; } // the first row that waits for the next run
 // Rows of the log → the calendar, and what became of each back into its row.
 function nwgSettle_(rows, quick) {
-  var list = rows.map(function (r) { var p = nwcParsePlan_(r); return p && p.it && p.u && p.u.when ? nwgCandidate_(p, null, r) : null; }).filter(Boolean), got;
-  if (!list.length) return [];
-  try { got = nwgDo_(list, { quick: quick }); }
+  var list = rows.map(function (r) { var p = nwcParsePlan_(r); return p && p.it && p.u && p.u.when ? nwgCandidate_(p, null, r) : null; }).filter(Boolean), got, out = [];
+  // An older row is held against today's rules first: nothing of work, nothing private (Dec 26, 2026).
+  list = list.filter(function (c) { var why = quick && (c.u.work || c.it.is_work || nwcWorkText_(c.quote) ? 'about work: his work calendar has it' : nwcPrivateLine_(c.quote) || nwiCantSay_(c.quote + '\n' + c.subject) || nwiCare_(c.quote) ? 'a private line' : ''); if (why) out.push({ c: c, status: 'ignored', went: why }); return !why; });
+  if (!list.length && !out.length) return [];
+  try { got = list.length ? nwgDo_(list, { quick: quick }) : []; }
   catch (e) { if (!e.garbled) throw e; got = list.map(function (c) { return { c: c, status: 'check', went: 'check: the calendar step could not read the answer (twice); Correct_To "event" tries it again' }; }); }
+  got = got.concat(out);
   var cells = [], put = function (row, k, v) { cells.push({ range: 'Log!' + nwcColLetter_(NWC_LOG_HEAD.indexOf(k)) + row, value: v }); };
   got.forEach(function (g) {
     var r = g.c.row, plan = g.c.plan;
@@ -230,7 +233,7 @@ function nwgDo_(list, o) {
   return out;
 }
 // Every entry of his in these days. mine: this script wrote it and he has not changed it.
-var NWG_FIELDS = 'id,status,summary,description,start,end,recurringEventId,extendedProperties(private)';
+var NWG_FIELDS = 'id,status,summary,description,location,attendees(email),start,end,recurringEventId,extendedProperties(private)';
 function nwgCalendar_(from, to) {
   var out = [], token = '', n = 0;
   do {
@@ -246,10 +249,17 @@ function nwgEntry_(e) {
   if (!isFinite(at) || !at) return null;
   var name = nwgBare_(e.summary), p = (e.extendedProperties || {})['private'] || {};
   return { id: e.id, series: e.recurringEventId || '', whole: whole, at: at, end: end, day: whole ? e.start.date : nwcDay_(new Date(at)), last: whole && e.end && e.end.date > e.start.date ? nwgNext_(e.end.date, -1) : whole ? e.start.date : nwcDay_(new Date(end)),
-    from: whole ? e.start.date : nwcStamp_(new Date(at)), to: whole ? '' : nwiFmt_(new Date(end), 'HH:mm'), name: nwcWorkText_(name) ? 'Work event, busy' : nwcClip_(name, 80),
-    mine: !!p.nwSig && p.nwSig === nwgSig_(e.summary, e.start, e.end) && Math.abs(String(e.description || '').length - Number(p.nwLen || 0)) <= 4 };
+    from: whole ? e.start.date : nwcStamp_(new Date(at)), to: whole ? '' : nwiFmt_(new Date(end), 'HH:mm'), name: nwcWorkText_(name) ? 'Work event, busy' : nwcPrivateLine_(name) || nwiCantSay_(name) || nwiCare_(name) ? 'Busy' : nwcClip_(name, 80), loc: String(e.location || ''),
+    // Dec 26, 2026: a guest he added or a place he changed makes it his own entry too; those are never moved or taken out.
+    mine: !!p.nwSig && p.nwSig === nwgSig_(e.summary, e.start, e.end) && Math.abs(String(e.description || '').length - Number(p.nwLen || 0)) <= 4 && !(e.attendees || []).length && (p.nwLoc === undefined || p.nwLoc === nwgLoc_(e.location)) };
 }
 function nwgNext_(day, n) { return new Date(Date.parse(day) + n * 86400000).toISOString().slice(0, 10); }
+function nwgLoc_(place) { return place ? nwcHash_(String(place), 8) : ''; }
+// The entry as it is right now, just before it is moved or taken out: true while it is still only this script's.
+function nwgStill_(near) {
+  var ev = null; try { ev = nwcFetch_(NWG_EVENTS + '/' + encodeURIComponent(near.id)); } catch (e) { if (e.code !== 404 && e.code !== 410) throw e; }
+  var x = nwgEntry_(ev); near.mine = !!(x && x.mine); return near.mine;
+}
 function nwgBare_(title) { return String(title || '').replace(/\s*\((?:moved\? )?from consolidator[^)]*\)\s*$/i, ''); }
 function nwgSig_(title, start, end) { var t = function (x) { return x && x.dateTime ? String(Date.parse(x.dateTime)) : String((x || {}).date || ''); }; return nwcHash_([title, t(start), t(end)].join('|'), 12); }
 
@@ -275,7 +285,7 @@ var NWG_DATED = /\b(?:jan|feb|mar|apr|may|june?|july?|aug|sept?|oct|nov|dec)[a-z
 function nwgDay_(c, x) { // → { day, off: true when the words and the answer do not fit }
   var words = [c.quote, c.it.when || ''].join('\n').toLowerCase(), written = nwcDay_(c.when), day = x.day;
   if (nwgUndated_(c) || NWG_DATED.test(words)) return { day: day };
-  var raw = [c.quote, c.it.when || ''].join('\n'), found = (raw.match(NWG_WEEK_RE) || []).concat(raw.match(NWG_WEEK_SHORT) || []).map(function (w) { return w.slice(0, 3).toLowerCase(); }), weeks = NWG_WEEK.filter(function (w) { return found.indexOf(w) >= 0; }), rel = /\b(?:tomorrow|tmrw?|tmr)\b/.test(words) ? 1 : /\b(?:today|tonight|this (?:morning|afternoon|evening))\b/.test(words) ? 0 : /\byesterday\b/.test(words) ? -1 : null;
+  var raw = [c.quote, c.it.when || ''].join('\n'), found = (raw.match(NWG_WEEK_RE) || []).concat(raw.match(NWG_WEEK_SHORT) || []).map(function (w) { return w.slice(0, 3).toLowerCase(); }), weeks = NWG_WEEK.filter(function (w) { return found.indexOf(w) >= 0; }), rel = /\bday after (?:tomorrow|tmrw?|tmr)\b/.test(words) ? 2 : /\b(?:tomorrow|tmrw?|tmr)\b/.test(words) ? 1 : /\b(?:today|tonight|this (?:morning|afternoon|evening))\b/.test(words) ? 0 : /\byesterday\b/.test(words) ? -1 : null;
   if (weeks.length === 1 && rel === null) {
     if (NWG_WEEK[new Date(Date.parse(day)).getUTCDay()] === weeks[0]) return { day: day };
     var gap = (NWG_WEEK.indexOf(weeks[0]) - new Date(Date.parse(written)).getUTCDay() + 7) % 7;
@@ -331,13 +341,14 @@ function nwgPlace_(c, e, cal, now, o, named) {
   if (e.change === 'cancelled') {
     near = near && nwgSameDay_(e, near, 1) ? near : cal.filter(function (x) { return !x.gone && nwgTwin_(e, x); })[0] || (near && near.mine ? near : null);
     if (!near) return { status: 'ignored', went: 'not for the calendar: it is off, and it was not in there' };
-    if (!near.mine) { if (!o.preview && !e.over) nwgTell_(near); return { status: 'check', went: 'check: a text says this is off, and the entry in the calendar is his own: ' + nwgWhenOf_(near) }; }
+    if (!near.mine || !o.preview && !nwgStill_(near)) { if (!o.preview && !e.over) nwgTell_(near); return { status: 'check', went: 'check: a text says this is off, and the entry in the calendar is his own: ' + nwgWhenOf_(near) }; }
     if (!o.preview) { nwgSend_('delete', near.id); nwgTook_(near.id); }
     near.gone = true;
     return { status: 'filed', went: 'Calendar: taken out, it is off (' + nwgWhenOf_(near) + ')', ids: [] };
   }
-  var moved = near && e.change === 'moved' && !nwgTwin_(e, near);
-  if (moved && near.mine && !near.series) {
+  // Half an hour is a move too, for what this script put in (Dec 26, 2026: 4:00 to 4:30 PM counted as the same time). His own entry has to differ by more.
+  var moved = near && e.change === 'moved' && (near.mine ? near.whole !== !e.time || (e.time ? Math.abs(near.at - e.at) >= 60000 : near.day !== e.day) : !nwgTwin_(e, near));
+  if (moved && near.mine && !near.series && (o.preview || nwgStill_(near))) {
     var there = cal.filter(function (x) { return x !== near && !x.gone && nwgTwin_(e, x); })[0]; // he put the new time in himself
     if (there) { if (!o.preview) { nwgSend_('delete', near.id); nwgTook_(near.id); } near.gone = true; return { status: 'filed', went: 'Calendar: taken out, it moved and the new time is in there already (' + nwgWhenOf_(there) + ')', ids: [], entry: there }; }
     if (!o.preview) nwgSend_('patch', near.id, nwgMoveBody_(near, c, e));
@@ -345,13 +356,17 @@ function nwgPlace_(c, e, cal, now, o, named) {
     return { status: 'filed', went: 'Calendar: moved to ' + label, ids: [near.id], entry: near, e: e };
   }
   var twin = moved ? cal.filter(function (x) { return x !== near && !x.gone && nwgTwin_(e, x); })[0] : near && nwgSameDay_(e, near, 1) ? near : cal.filter(function (x) { return !x.gone && nwgTwin_(e, x); })[0];
+  var tries = nwcGetJson_('NWG_TRY', {}), key = String((c.row || {}).Item_Id || ''), body = nwgBody_(c, e, moved);
+  // Google had saved it and its answer was lost: it is this row's own entry, so "ignore" can take it out again (Dec 26, 2026).
+  if (twin && key && tries[key] === twin.id) { delete tries[key]; if (!o.preview) nwcPut_('NWG_TRY', JSON.stringify(tries)); return { status: 'filed', went: 'Calendar: ' + label, ids: [twin.id], entry: twin, e: e }; }
   if (twin) return { status: 'ignored', went: 'already in his calendar: ' + nwgWhenOf_(twin), entry: twin };
+  if (!o.asked && nwgWasOut_(e)) return { status: 'ignored', went: 'he took this out of the calendar before' };
   if (!o.preview && !o.asked && (NWC.calMade = (NWC.calMade || 0) + 1) > NWG_RUN_MAX) return { status: 'check', went: 'check: more than ' + NWG_RUN_MAX + ' calendar entries in one run; Correct_To "event" puts it in' };
-  var body = nwgBody_(c, e, moved), entry = { id: body.id, series: '', whole: !e.time, at: e.at, end: e.stop, day: e.day, last: e.last, from: nwgShow_(e)[0], to: nwgShow_(e)[1], name: e.title, mine: true };
+  var entry = { id: body.id, loc: e.place || '', series: '', whole: !e.time, at: e.at, end: e.stop, day: e.day, last: e.last, from: nwgShow_(e)[0], to: nwgShow_(e)[1], name: e.title, mine: true };
   if (!o.preview) {
     try { nwgSend_('post', '', body); }
     catch (err) {
-      if (err.code !== 409) { if (!(err.code >= 400 && err.code < 500) || err.code === 429 || err.code === 401 || err.code === 403) err.retry = true; throw err; } // refused: the rows wait until he has said yes to Google (Access.gs)
+      if (err.code !== 409) { if (key && !(err.code >= 400 && err.code < 500)) { tries[key] = body.id; nwcPut_('NWG_TRY', JSON.stringify(tries)); } if (!(err.code >= 400 && err.code < 500) || err.code === 429 || err.code === 401 || err.code === 403) err.retry = true; throw err; } // refused: the rows wait until he has said yes to Google (Access.gs)
       var there = nwcAgendaRead_(body.id); // this same entry was made before
       if (!there || there.status === 'cancelled') return { status: 'ignored', went: 'he took this out of the calendar before' };
     }
@@ -377,7 +392,7 @@ function nwgBody_(c, e, moved) {
   var tail = ' (' + (moved ? 'moved? ' : '') + 'from consolidator, ' + e.sure + '% sure' + (e.what === 'happened' ? ' it happened' : '') + ')', title = e.title + tail, t = nwgSpan_(e), words = Object.keys(nwcStems_(e.title)).sort().join(' ');
   var text = '“' + nwcClip_(c.quote.replace(/[<>]/g, ' ').replace(/\s+/g, ' ').trim(), 400) + '”\n' + (c.u.from_label || c.u.label || 'a note') + ', ' + nwiFmt_(c.when, 'EEE, MMM d, h:mm a') + (c.u.link ? '\n' + c.u.link : '') + '\n' + NWG_TAIL;
   var body = { id: 'ng' + nwcHash_([words, e.day, e.time, e.what === 'birthday' ? 'y' : ''].join('|'), 32), summary: title, description: text, start: t.start, end: t.end, visibility: 'private',
-    transparency: e.time && e.what !== 'reminder' && e.sure >= 60 ? 'opaque' : 'transparent', reminders: nwgAlerts_(e), extendedProperties: { 'private': { nwCal: '1', nwWhat: e.what, nwSig: nwgSig_(title, t.start, t.end), nwLen: String(text.length) } } };
+    transparency: e.time && e.what !== 'reminder' && e.sure >= 60 ? 'opaque' : 'transparent', reminders: nwgAlerts_(e), extendedProperties: { 'private': { nwCal: '1', nwWhat: e.what, nwSig: nwgSig_(title, t.start, t.end), nwLen: String(text.length), nwLoc: nwgLoc_(e.place) } } };
   if (e.place) body.location = e.place;
   if (e.over) body.colorId = '8'; // grey: it is over
   if (e.what === 'birthday') body.recurrence = ['RRULE:FREQ=YEARLY'];
@@ -385,7 +400,7 @@ function nwgBody_(c, e, moved) {
   return body;
 }
 function nwgMoveBody_(near, c, e) { // the text he may have read stays; the day, the time, the name and the alerts are new
-  var b = nwgBody_(c, e, false);
+  var b = nwgBody_(c, e, false); b.extendedProperties['private'].nwLoc = nwgLoc_(near.loc);
   return { summary: b.summary, description: b.description, start: b.start, end: b.end, reminders: b.reminders, transparency: b.transparency, extendedProperties: b.extendedProperties };
 }
 // Alerts are what reaches his wrist. A plan that is as good as certain gets his calendar's own alerts, like the entries he makes. A looser one: the day before
@@ -426,13 +441,19 @@ function nwgDrop_(where) {
 }
 // What he deleted himself, looked up once a day: the names are examples of what does not belong there. What this script took out because it was off is none.
 function nwgNot_() { if (!NWC.calNot) NWC.calNot = nwiBigJson_('NWG_NOT', []); return NWC.calNot.map(function (x) { return x.t; }).slice(-15); }
+// Did he delete an entry like this one, at about that time? Also when a reminder calls it something a little different (Dec 26, 2026).
+function nwgWasOut_(e) {
+  try { nwgTaken_(true); } catch (x) { /* what was known this morning */ }
+  return nwiBigJson_('NWG_NOT', []).some(function (x) { return x.at && (e.time && !x.whole ? Math.abs(x.at - e.at) <= 3 * 3600000 : nwcDay_(new Date(x.at)) === e.day) && Math.max(nwcCover_(x.t, e.title), nwcCover_(e.title, x.t)) >= 0.5; });
+}
 function nwgTook_(id) { nwiSetBigJson_('NWG_TOOK', nwiBigJson_('NWG_TOOK', []).concat([id]).slice(-60)); }
-function nwgTaken_() {
+function nwgTaken_(now) { // now: before something new goes in, once a run
   var day = nwcDay_(new Date());
-  if (nwcGet_('CALENDAR_LOOKED') === day) return;
-  var r = nwcAgendaList_('showDeleted=true&maxResults=250&privateExtendedProperty=' + encodeURIComponent('nwCal=1') + '&updatedMin=' + encodeURIComponent(new Date(Date.now() - 20 * 86400000).toISOString()), 'id,status,summary');
+  if (now ? NWC.calLooked : nwcGet_('CALENDAR_LOOKED') === day) return;
+  NWC.calLooked = true;
+  var r = nwcAgendaList_('showDeleted=true&maxResults=250&privateExtendedProperty=' + encodeURIComponent('nwCal=1') + '&updatedMin=' + encodeURIComponent(new Date(Date.now() - 20 * 86400000).toISOString()), 'id,status,summary,start');
   var had = nwiBigJson_('NWG_NOT', []), took = nwiBigJson_('NWG_TOOK', []), n = had.length;
-  r.items.forEach(function (e) { if (e.status === 'cancelled' && e.summary && took.indexOf(e.id) < 0 && !had.some(function (x) { return x.id === e.id; })) had.push({ id: e.id, t: nwcClip_(nwgBare_(e.summary), 70) }); });
+  r.items.forEach(function (e) { if (e.status === 'cancelled' && e.summary && took.indexOf(e.id) < 0 && !had.some(function (x) { return x.id === e.id; })) had.push({ id: e.id, t: nwcClip_(nwgBare_(e.summary), 70), at: e.start ? e.start.dateTime ? Date.parse(e.start.dateTime) : nwgInstant_(e.start.date, '', '') : 0, whole: !(e.start || {}).dateTime }); });
   if (had.length !== n) { nwiSetBigJson_('NWG_NOT', had.slice(-40)); NWC.calNot = null; }
   nwcPut_('CALENDAR_LOOKED', day);
 }
