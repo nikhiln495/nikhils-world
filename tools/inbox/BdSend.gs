@@ -93,10 +93,12 @@ function nwiBdsLine_(c) {
   var w = c.words, who = !w || w === 'mine' ? '' : w === 'ai' ? ', AI draft' : ', words: ' + String(w).replace(/[()\n]/g, ' ').trim();
   var sfx = '(from Nikhil\'s World, ' + nwiFmt_(new Date(c.happenedAt || c.at), 'h:mm a') + who + ')';
   var body = (c.tag ? c.tag + ' ' : '') + lines[0];
-  // DONE stays the last thing on the line (index.html, nwDumpShape); so does ADDRESSED on a worry (Dec 21, 2026).
+  // DONE stays the last thing on the line (index.html, nwDumpShape); so does ADDRESSED on a worry (Dec 21, 2026). Since Dec 26, 2026 every way to say it: "(done)", "done", "- finished", a
+  // check mark. With the stamp behind it the hourly run read the line as still open.
   var worry = /(?:^|\s)worry:/.test(c.tag || '') && !/(?:^|\s)task:/.test(c.tag || '');
   var m = /^([\s\S]*?)(\s+-\s*DONE)$/.exec(body) || (worry ? /^([\s\S]*?)(\s+-\s*ADDRESSED)$/.exec(body) : null);
-  return m ? m[1] + ' ' + sfx + m[2] : body + ' ' + sfx;
+  var d = m ? null : typeof nwcDoneMark_ === 'function' ? nwcDoneMark_(body) : null, at = m ? m[1].length : d ? d.head.length : -1;
+  return at > 0 ? body.slice(0, at) + ' ' + sfx + body.slice(at) : body + ' ' + sfx;
 }
 
 // Claims, writes and marks one capture. Returns true when it is now in the Brain Dump and marked sent.

@@ -97,6 +97,11 @@ test('"- finished", "(completed)" and "- complete" at the end of a line say done
   ['paint the shed - finished', 'paint the shed (completed)', 'paint the shed – Complete.', 'task: paint the shed [finished]'].forEach(t => assert.equal(mark(t), true, t));
   ['get the shed finished', 'the shed is finished', 'see that it is complete', 'finished', 'task: - finished'].forEach(t => assert.equal(mark(t), false, t));
 });
+test('a line the script puts into the Brain Dump for him keeps its done mark at the end, whatever it looks like, and is read as done there', () => {
+  const env = world(), line = (text, tag) => inCtx(env, 'nwiBdsLine_(' + JSON.stringify({ id: 'd_x', text, tag: tag || 'task:', at: '2026-11-29T18:10:00Z' }) + ')'), stamp = /^task: paint the shed \(from Nikhil's World, \d{1,2}:\d\d [AP]M\)/;
+  ['paint the shed - DONE', 'paint the shed done', 'paint the shed (done)', 'paint the shed ✅', 'paint the shed - finished', 'paint the shed, done'].forEach(t => { const p = line(t); assert.match(p, stamp, p); assert.ok(p.endsWith(t.slice('paint the shed'.length).trim()), p); assert.ok(inCtx(env, '!!nwcDoneMark_(' + JSON.stringify(p) + ')'), p); });
+  ['get the shed done', 'paint the shed'].forEach(t => { const p = line(t); assert.match(p, /[AP]M\)$/, p); assert.ok(!inCtx(env, '!!nwcDoneMark_(' + JSON.stringify(p) + ')'), p); });
+});
 test('thanks to an assistant are no win of his, with or without a remark behind them; what he did himself stays one', () => {
   const env = world(), of = (t) => inCtx(env, 'nwcPraise_(' + JSON.stringify(t) + ')');
   ['tysm for the drawing. small steps are the way', 'thank you for waiting!', 'thanks so much for the list'].forEach(t => assert.equal(of(t), true, t));
