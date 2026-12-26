@@ -160,9 +160,9 @@ const checks = {
     const yes = ['task: buy milk done', 'task: buy milk - Done', 'task: buy milk (done)', 'task: buy milk ✅', 'buy milk - DONE', 'buy milk-DONE', 'buy milk – done', 'buy milk — done',
       'buy milk: done', 'buy milk, done', 'buy milk/done', 'buy milk [done]', 'buy milk DONE', 'buy milk Done.', 'buy milk done!', 'buy milk (done).', 'buy milk (Done!)',
       'buy milk ✓', 'buy milk ✔', 'buy milk ☑', 'buy milk ✔️', 'buy milk✅', 'recycled toilet paper roll - done', 'opened new wet wipes - done', 'fixed bathroom trash to accommodate more tp - DONE',
-      'task: get the report, done', 'task: get the report - done', 'task: get the report (done)', 'task: get the report ✅', 'buy milk and eggs done'];
+      'task: get the report, done', 'task: get the report - done', 'task: get the report (done)', 'task: get the report ✅', 'buy milk and eggs done', 'buy milk - finished', 'buy milk (completed)', 'buy milk – Complete.', 'buy milk [finished]'];
     const no = ['task: get the report done', 'get it done', 'Get it done.', 'call Priya when I’m done', "when I'm done", 'have it done', 'be done', 'it has to be done',
-      'buy milk', 'buy milk undone', 'done', 'task: done', 'buy milk done today', 'buy milk (not done)x', 'buy milk ✅ later'];
+      'buy milk', 'buy milk undone', 'done', 'task: done', 'buy milk done today', 'buy milk (not done)x', 'buy milk ✅ later', 'the milk is finished', 'get the milk finished', 'see that it is complete'];
     const gotYes = await Promise.all(yes.map(isDone)), gotNo = await Promise.all(no.map(isDone));
     yes.forEach((s, i) => ok(gotYes[i] === true, `done: "${s}"`));
     no.forEach((s, i) => ok(gotNo[i] === false, `not done: "${s}"`));

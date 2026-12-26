@@ -15384,10 +15384,10 @@ function nwMarkSplit(line, word) {
   // The tags in front ("task: ", "task: wins: ") are never part of a mark, and something must be done: "task: done" is not a done task.
   // Only real tags are skipped (D_LEAD_TAGS); any other word and a colon ("laundry: Done") is the task's own text.
   const lead = D_LEAD_TAGS_RE.exec(full), skip = lead ? lead[0].length : 0, body = full.slice(skip);
-  const w = word === 'addressed' ? 'addressed' : 'done';
+  const w = word === 'addressed' ? 'addressed' : 'done', near = w === 'done' ? '(?:done|finished|completed?)' : w; // after a dash or in brackets, "finished" and "completed" say it too (Dec 26, 2026)
   const m = (w === 'done' ? /^([\s\S]*?)(\s*[✓✔✅☑]\uFE0F?)$/.exec(body) : null)
-    || new RegExp(`^([\\s\\S]*?)(\\s*(?:\\(\\s*${w}\\s*[.!]?\\s*\\)|\\[\\s*${w}\\s*[.!]?\\s*\\])\\s*[.!]?)$`, 'i').exec(body)
-    || new RegExp(`^([\\s\\S]*?)(\\s*[-–—]\\s*${w}\\s*[.!]?)$`, 'i').exec(body)
+    || new RegExp(`^([\\s\\S]*?)(\\s*(?:\\(\\s*${near}\\s*[.!]?\\s*\\)|\\[\\s*${near}\\s*[.!]?\\s*\\])\\s*[.!]?)$`, 'i').exec(body)
+    || new RegExp(`^([\\s\\S]*?)(\\s*[-–—]\\s*${near}\\s*[.!]?)$`, 'i').exec(body)
     || new RegExp(`^([\\s\\S]*?)(\\s*[:,/]\\s*${w}\\s*[.!]?)$`, 'i').exec(body)
     || (() => {
       const p = w === 'done' ? /^([\s\S]*?)(\s+done\s*[.!]?)$/i.exec(body) : /^([\s\S]*?)(\s+ADDRESSED\s*[.!]?)$/.exec(body);

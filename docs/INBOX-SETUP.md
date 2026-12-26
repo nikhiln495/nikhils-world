@@ -1757,3 +1757,23 @@ nothing he finished, and praise for an answer is no win of his (`nwcAskedThere_`
 
 1. Add the file `Close` with `tools/inbox/Close.gs`. Replace Now.gs, Learn.gs, Provider.gs, Sort.gs, Recorder.gs and Consolidate.gs. Save once, when all are in.
 2. Run `closeTry` and read what it would close, then `closeNow`.
+
+## Dec 26, 2026: one more look before a task closes, and what he says to an assistant
+
+Three tasks had been closed by words about something else: "it sent the form for me" closed the wait for the answer to that form, and a request in a mail ("two crates were not sealed,
+would you tell Sam …") closed a task about those crates. And talk with an assistant had become entries of his: thanks as a win, a remark about the work at hand as a struggle, a
+week-old request as a new task.
+
+| What it reads | What happens now |
+|---|---|
+| words that would mark an open task done | the model is asked once more, about this step and these words only (`NWC_DONE_LOOK`). When it says that they are about something else, only an earlier part, a request or a plan, the task stays open and the brief asks "Probably done?". Nothing more is asked for a line he marked himself, a tap in the app, or his correction |
+| "were not sealed", "did not", "would you tell Sam …" | not finished. What he asks somebody else to do is open to the end of that sentence |
+| "- finished", "(completed)", "- complete" at the end of a line | done, like "- DONE" (docs/DATA-FORMAT.md, "Done marks"); the app shows no "Mark DONE" button for it either |
+| thanks to an assistant, with or without a remark behind it | no win. What he did himself in the same words stays one |
+| in a chat with an assistant: a struggle or a mistake with no word that says it was hard (`NWC_HARD_WORD`) | stays in the log; `Correct_To` files it. A line he typed himself is filed as before |
+| in a chat with an assistant: a request older than two days (`NWC_OLD_CHAT_DAYS`) | no new task: it was dealt with there. What he typed himself still becomes one for a week, a request in a mail for three weeks |
+
+### Install steps (about 3 minutes)
+
+1. Replace Consolidate.gs. Save.
+2. Nothing to run by hand: the next hourly run uses it.

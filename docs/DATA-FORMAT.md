@@ -564,6 +564,7 @@ these at its very end (a trailing `.` or `!` is allowed after a word mark):
 1. a check mark: `✓ ✔ ✅ ☑` (with or without the variation selector), after the head or joined to it;
 2. `(done)` or `[done]`;
 3. a dash then done: `-`, `–` or `—` with or without spaces (`buy milk - Done`, `buy milk-DONE`);
+   in 2 and 3 also `finished`, `completed` and `complete` (since Dec 26, 2026: `buy milk - finished`, `buy milk (completed)`);
 4. `:` `,` or `/` then done (`buy milk: done`, `buy milk, done`, `buy milk/done`);
 5. a space then done (`buy milk done`, `buy milk DONE.`), **unless** the last clause of the line (split on `, ; : . ! ?` and ` - `) holds one of the
    phrase words `get`, `have`, `be`, `when I'm` (`get it done`, `have it done`, `be done`, `when I'm done` are not marks).
