@@ -108,6 +108,21 @@ test('in a chat with an assistant a struggle needs a word that says it was one; 
   assert.deepEqual(joys(env).map(e => e.what).sort(), hardOnes.slice().sort(), JSON.stringify(env.rows().map(r => [r.Quote, r.Went_To]))); none.forEach(q => assert.match(log(env, new RegExp(q.slice(0, 16)), 'challenge').Went_To, /^nothing in these words says that it was hard/));
   const e2 = world(); typed(e2, none.slice(0, 1)); tell(e2, [hard(none[0])]); e2.go(); e2.go(); assert.doesNotMatch(log(e2, /green list/).Went_To, /^nothing in these words/);
 });
+test('in a chat with an assistant a worry needs a word of fear or doubt; "you better never …" is no prediction', () => {
+  const env = world(), fears = ['I am afraid the lamp falls on the cat', 'the paint is still wet and it might smear, yikes'], none = ['why does the list take so long today?', 'I will not use my voucher when the entry is free'], worry = (quote) => item({ kind: 'worry', quote, what: quote, confidence: 0.95 });
+  env.setBd([{ h: TODAY }, 'Sunday, Nov 29, 2026, Personal Support chat: the lamp (verbatim)'].concat(fears.concat(none).map((l, i) => '9:' + (10 + i) + ' AM Nikhil: ' + l))); tell(env, fears.concat(none).map(worry)); env.go(); env.go();
+  none.forEach(q => assert.match(log(env, new RegExp(q.slice(0, 16)), 'worry').Went_To, /^nothing in these words says that he is worried/)); fears.forEach(q => assert.doesNotMatch(log(env, new RegExp(q.slice(0, 16)), 'worry').Went_To, /^nothing in these words/));
+  const e2 = world(); typed(e2, ['you better never drop that vase', 'you will never see that vase again, I think']); tell(e2, ['you better never drop that vase', 'you will never see that vase again, I think'].map(q => item({ kind: 'prediction', quote: q, prediction: q, confidence: 0.95 }))); e2.go(); e2.go();
+  assert.match(log(e2, /better never drop/, 'prediction').Went_To, /^what one should do/); assert.doesNotMatch(log(e2, /never see that vase/, 'prediction').Went_To, /^what one should do/);
+});
+test('the files of the script share one space for names: no function and no list is named twice', () => {
+  const fs = require('fs'), dir = require('path').join(__dirname, '../tools/inbox/'), seen = {}, twice = [];
+  fs.readdirSync(dir).filter(f => /\.gs$/.test(f)).forEach(f => fs.readFileSync(dir + f, 'utf8').split('\n').forEach((l, i) => {
+    const fn = /^function (\w+)\s*\(/.exec(l), names = fn ? [fn[1]] : /^(?:var|const|let) /.test(l) ? [...l.matchAll(/(?:^(?:var|const|let) |, )([A-Z][A-Z0-9_]{3,}) = /g)].map(m => m[1]) : [];
+    names.forEach(n => { if (seen[n]) twice.push(n + ': ' + seen[n] + ', ' + f + ':' + (i + 1)); seen[n] = f + ':' + (i + 1); });
+  }));
+  assert.deepEqual(twice, []); assert.ok(Object.keys(seen).length > 1000, String(Object.keys(seen).length));
+});
 test('what he said to an assistant more than two days ago makes no new task; a line he typed himself does for a week', () => {
   const { taskItem } = require('./consolidate-test'), day = 'Wednesday, Nov 25, 2026', q = 'the lamp has to go to the repair shop', run = (lines) => { const env = world(); env.setBd([{ h: day }, ...lines]); tell(env, [taskItem({ quote: q, title: 'Lamp to the repair shop', domain: 'Home', steps: [{ action: 'Bring the lamp to the repair shop' }] })]); env.go(); return { env, row: log(env, /repair shop/, 'task') }; };
   const a = run(['Wednesday, Nov 25, 2026, Personal Support chat: the lamp (verbatim)', '9:10 AM Nikhil: ' + q, '9:11 AM Claude: Noted.']); assert.match(a.row.Went_To, /^old words, so nothing new/, JSON.stringify(a.row)); assert.ok(!a.env.ledgerObjs().some(r => /repair shop/.test(r.Parent_Task)));

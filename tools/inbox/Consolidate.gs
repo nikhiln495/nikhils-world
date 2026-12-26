@@ -1405,6 +1405,7 @@ function nwcLongAgo_(quote, when) {
 }
 // "Make sure the list isn't too long again" tells an AI what to do. It is no fear and no expectation (Dec 25, 2026: one was filed as a prediction).
 var NWC_ORDER_FIRST = /^\W*(?:(?:and|also|but|so|then|ok|okay|pls|please|just)\b[,\s]*)*(?:make sure|be sure|ensure|don['’]?t forget|remember to|remind|add|update|log|put|give|tell|check|fix|change|keep|send|write|look (?:up|into|at)|find|figure out|can you|could you|let me know|try to)\b/i;
+var NWC_ORDER_YOU = /^\W*(?:(?:and|but|so|then|like|oh|well|i['’]?m like)\b[,\s]*)*you(?:['’]?d| had)? (?:better|should|must|have to|need to|got to|gotta)\b/i; // "you better never drop it" (Dec 26, 2026)
 var NWC_EXPECTS = /\b(?:will|won['’]?t|gonna|going to|would|might|may|probably|likely|maybe|think|feels?|worr\w*|afraid|scared|anxious|nervous|fear\w*|expect\w*|hope|bet|guess|doubt|always|never|inevitabl\w*|what if)\b|['’]ll\b/i;
 // "Scared about Monday" is a worry. A prediction says what he thinks will happen (Dec 25, 2026: the same line had become both).
 var NWC_WORRY_WORD = /\b(?:worr(?:y|ied|ies|ying)|scared|anxious|nervous|afraid)\b/i;
@@ -1504,6 +1505,7 @@ function nwcDecide_(u, it, mode) {
       return { status: 'ignored', went: 'automated mail: kept in this log only' };
     if (u.own && /^(prediction|worry)$/.test(kind) && NWC_ORDER_FIRST.test(it.quote) && !NWC_EXPECTS.test(it.quote))
       return { status: 'ignored', went: 'an instruction, not a fear or an expectation' };
+    if (kind === 'prediction' && NWC_ORDER_YOU.test(it.quote) && !nwcUnderTag_(u, it.quote, 'predict')) return { status: 'ignored', went: 'what one should do, not what he expects', note: 'Correct_To "prediction" files it' };
     if (kind === 'prediction' && nwcOnlyHope_(u, it.quote)) return { status: 'ignored', went: 'a hope, not a prediction' };
     var now = u.own && kind === 'prediction' && nwcNotAhead_(u, it.quote);
     if (now) return { status: 'ignored', went: now, note: 'Correct_To "prediction" files it' };
@@ -1512,6 +1514,8 @@ function nwcDecide_(u, it, mode) {
     // Dec 26, 2026: in a chat with an assistant most of what he says is about the work at hand ("this one goes in the list too"): there a struggle or a mistake needs a word that says so.
     if (u.chatTurn && /^(?:challenge|went_wrong)$/.test(kind) && !NWC_HARD_WORD.test(it.quote) && !nwcUnderTag_(u, it.quote, 'challenge'))
       return { status: 'ignored', went: 'nothing in these words says that it was hard', note: 'Correct_To "' + kind + '" files it' };
+    if (u.chatTurn && kind === 'worry' && !NWC_CHAT_WORRY.test(it.quote) && !nwcUnderTag_(u, it.quote, 'worry'))
+      return { status: 'ignored', went: 'nothing in these words says that he is worried', note: 'Correct_To "worry" files it' };
     if (u.own && (u.srcKey === 'email' || u.srcKey === 'drive' && u.pasted) && /^(prediction|worry)$/.test(kind) && !NWC_FEARS_IT.test(it.quote))
       return { status: 'ignored', went: 'what he wrote to someone, not a fear or an expectation' };
     // Later on Dec 24, 2026: an advert is no task or event of his, and an advert with his name in it is not what came of a prediction. Automated
@@ -4282,6 +4286,7 @@ var NWC_CHAT_HIMSELF = /\b(?:i|we)(?:['’](?:ll|m|ve|d|re))?\b/i;
 // Dec 26, 2026: a prompt is what he wants from the assistant he talks to, whoever it is for ("make me a prompt for codex"); and what another assistant did ("codex changed three files") is
 // nothing for him to do. Asking another assistant himself ("ask Gemini to …") is still his step.
 var NWC_HARD_WORD = /\b(?:hard(?:er|est)?|difficult\w*|struggl\w*|(?:ca|could|wo|did|do|does|is|was|have|has|would|should)n['’]?t|(?:did|could|does|do|is|was|has|have) not|cannot|never|dilemma|troubl\w*|debilitat\w*|so much|ugh+|argh|yikes|oof|fuck\w*|shit\w*|damn|wtf|omg|oh (?:god|no)|scar\w+|afraid|fear\w*|terrif\w+|anxi\w+|nervous|panic\w*|worr\w+|stress\w*|tired|exhaust\w*|drain\w*|sleep\w*|fatigue\w*|hurt\w*|pain\w*|ache\w*|sore|sick|dizzy|lighthead\w*|stuck|block\w*|annoy\w*|frustrat\w*|overwhelm\w*|cr(?:y|ied|ying)|sad\w*|depress\w*|angry|anger|mad|hat(?:e|ed|ing)|suck\w*|awful|terrible|horrible|bad\w*|worse|worst|weird|gross|problem\w*|issue\w*|error\w*|fail\w*|los[et]|losing|miss(?:ed|ing)?|late|forg[eo]t\w*|broken?|wrong\w*|mistake\w*|guilt\w*|sham\w+|embarrass\w*|awkward|lonely|alone|uncomfortable|discomfort|cold|heavy|slow\w*|slip\w*|confus\w*|distract\w*|avoid\w*|procrastinat\w*|resist\w*|too (?:much|many|long|late|loud|far|tired)|not enough|no (?:time|energy|sleep)|tim(?:ed|ing|es) out|kept \w+ing|kill\w*|die|dying|burn\w*|crash\w*|brac(?:e|ed|ing)|tens(?:e|ion)\w*|tight\w*|unfinished|behind|rush\w*|regret\w*|trauma\w*|trigger\w*|barely|intimidat\w*|bother\w*|upset\w*|disappoint\w*|reject\w*|den(?:y|ied)|ran out|spin\w*|nois\w*|loud|mess\w*|insecure|doubt\w*|unsure|help)\b|[😭😢😩😞😔🥲🙄]|:\(|-_-/iu;
+var NWC_CHAT_WORRY = /\b(?:worr(?:y|ied|ies|ying)|afraid|scar(?:ed|y|es?|ing)|anxi\w+|nervous|terrif\w+|dread\w*|fears?|probably|likely|doubt\w*|suspect|predict\w*|what if|knowing (?:me|my luck)|i(?:['’]?m| am) (?:not )?sure|i (?:just )?(?:think|bet|guess|feel)|i (?:kind of |kinda )?expect (?:it|that|them|they|him|he|her|she|this|there|to)|concern\w*|freak\w*|fr(?:ee|o)z\w*|hopeless\w*|overth\w+|jeopardi\w*|hesitant|risk\w*|too late|never|beating myself|i wonder|in case|unless|panic\w*|stress\w*|overwhelm\w*|eek|yikes?|a{3,}h+|so idk if|don['’]?t even want|don['’]?t have enough|(?:might|could|will|would|gonna|going to) (?:\w+ ){0,3}(?:break|fail|miss|lose|die|hurt|melt|ruin|leave|fall|fuck \w+ up)|don['’]?t want (?:it|that|them|him|her|this|to (?:lose|miss|break|find|see|hear|end)))\b|[😭😰😨😱😢]|:\//iu;
 var NWC_CHAT_PROMPT = /\b(?:write|make|draft|create|give|gimme|build|prep(?:are)?|update|rewrite)\b[^.?!]{0,60}\bprompts?\b/i;
 var NWC_CHAT_AI_DID = /^(?:(?:so|and|also|but|ok(?:ay)?|hey|hi|btw|well|then|now)\b[\s,]*)*(?:claude|gemini|chatgpt|gpt|tomo|duet|codex|copilot)\s+(?:(?:has|had|just|already|also|then|even|again)\s+)*(?:made|did|said|says|wrote|gave|told|suggest\w*|found|built|changed|fixed|added|thinks?|keeps?|kept|is|was|has|can['’]?t|couldn['’]?t|didn['’]?t|won['’]?t)\b/i;
 function nwcAskedThere_(quote) {
