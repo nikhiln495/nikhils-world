@@ -184,10 +184,13 @@ function mount(stage, mode) {
   let outcomeText='',after=null,result=null,adding=false;
   let recorder=null,clock=null,elapsed=0,requesting=false,attempt=0,recError='',pending=false;
   const prefs={big:false,skin:'auto'};
+  // A prior-day example: one event, two decisions, one reversible change.
+  let evidenceStates={},proof='both', decision='automatic', returnTo='home', questionSeen=false;
   const id='v'+mode;
   function fresh() {
     entries=[makeEntry(++seq,'I’m afraid the paper will tear when I paint.', '7:50 am',4),
       makeEntry(++seq,'I finished the pencil study.', '7:30 am')];
+    evidenceStates={};proof='both';decision='automatic';questionSeen=false;returnTo='home';
     selected=null;step=0;phase=0;sampleDone=false;draft='';draftAudio=null;draftPhoto=null;
     previous=null;screen='home';filter='All';hint='';recError='';pending=false;
   }
@@ -255,6 +258,29 @@ function mount(stage, mode) {
     return '<div role="group" aria-label="Did it come true?">'+row(verdicts.map((t,i)=>btn('verdict-'+e.id+'-'+i,t,'mini')).join(''),'spread')+'</div>';
   }
   function line(c){return '<div class="line"><div>'+c+'</div></div>'}
+  function receiptLink(){
+    if(mode!==2)return '';
+    return btn('receipt','<span>What changed yesterday</span><span aria-hidden="true">→</span>','soft listitem');
+  }
+  function receipt(){
+    const active=decision!=='undone',both=proof==='both',settled=active&&(both||decision==='yes');
+    const proofLine=both?'I asked for a brush. They gave me one and I painted the whole page.':'I asked them to set a brush aside.';
+    return block(btn('closeReceipt','← Back','bare')+head('What changed')+
+      label('Friday, May 8 &nbsp; / &nbsp; 9:10 am')+
+      safeText('I’m worried there won’t be a brush for me at class.')+
+      block(label('Worry')+'<h2>'+(active?'Addressed':'Open again')+'</h2>'+
+        label('Prediction &nbsp; / &nbsp; Fear 5 out of 10')+
+        '<h2>'+(settled?'Didn’t happen':'Outcome unknown')+'</h2>'+
+        (settled?small('Also in Wins. One entry.'):'')+
+        label('My note &nbsp; / &nbsp; May 8, 5:20 pm')+safeText(proofLine)+
+        (active?row(small(decision==='yes'?'You confirmed the outcome.':both?'Both closed automatically.':'Only the worry closed.')+
+          btn('reopen','Undo','main','aria-label="Undo this change"'),'between'):
+          small('Reopened. This note can’t close it again. Your words are still here.')),'tray')+
+      (!both&&active&&decision==='automatic'&&!questionSeen?block('<h2>Did you get a brush?</h2>'+
+        row(btn('yes','Yes','main')+btn('later','Leave open'),'spread')):'')+
+      note('Demo evidence')+row(btn('both','Action and result','mini',press(both))+btn('act','Action only','mini',press(!both)),'spread')+
+      small('Switch examples to see what the app can safely close.'));
+  }
   function timeline(){
     const e=waiting(), last=entries[0];
     return head(phase===5?'This evening':'Today')+'<div class="ledger">'+
@@ -263,7 +289,7 @@ function mount(stage, mode) {
       (e?line(label('Earlier &nbsp; / &nbsp; '+e.time)+'<h2>'+esc(e.text||'Prediction')+'</h2>'+answers(e)+btn('detail-'+e.id,'Add what happened','bare tiny')):'')+
       (last&&last!==e?line(label(last.time+' &nbsp; / &nbsp; '+(tags(last).join(', ')||'Note'))+
         '<p>'+esc(last.text||'Attachment')+'</p>'+btn('entry-'+last.id,'Open entry','bare tiny')):'')+
-      '</div>'+box();
+      '</div>'+block(box()+receiptLink());
   }
   function home(){
     const extra=mode===2?btn('pending','Pending','bare'):btn('more','More','bare');
@@ -299,7 +325,7 @@ function mount(stage, mode) {
   function history(){
     const subset=entries.filter(e=>filter==='All'||tags(e).includes(filter));
     return block(goHome()+head(phase===5?'This evening':'My day')+
-      small(entries.length+' entries. Each appears once in the day.')+
+      small(entries.length+' entries. Each appears once in the day.')+receiptLink()+
       row(['All','Win','Joy','Prediction','Went wrong'].map((k,i)=>btn('filter-'+i,k==='Win'?'Wins':k,'mini',press(filter===k))).join(''),'choices')+
       (subset.map(e=>btn('entry-'+e.id,'<span><span class="cap">'+e.time+'</span><br><span class="words">'+esc(e.text||(e.audio?'Voice note':'Photo'))+'</span>'+
         '<small>'+(tags(e).join(', ')||'Note')+'</small>'+(e.outcome?'<small>'+verdicts[e.outcome.result]+' &nbsp; '+esc(e.outcome.text)+'</small>':'')+
@@ -323,6 +349,7 @@ function mount(stage, mode) {
       case 'record':return deck(true)+small('Audio stays in this demo. Stop to listen or add words.');
       case 'asking':return block(head('Waiting for microphone access')+btn('cancelMic','Cancel'));
       case 'history':return history();
+      case 'receipt':return receipt();
       case 'entry':return saved(e);
       case 'outcome':return outForm(e);
       case 'versions':return block(btn('back','← Entry','bare')+head('Earlier versions')+
@@ -489,6 +516,18 @@ function mount(stage, mode) {
       case 'set':step=n;open('home','',steps[step]);break;
       case 'advance':step=(step+1)%4;draw(a,steps[step]||'A place to stop.');break;
       case 'history':filter='All';open('history');break;
+      case 'receipt':returnTo=screen;open('receipt','','Yesterday. Evidence and Undo.');break;
+      case 'closeReceipt':open(returnTo,'receipt','Back to your day.');break;
+      case 'reopen':
+        if(decision==='yes'){decision='automatic';draw('reopen','Outcome reopened. Worry still addressed.')}
+        else{decision='undone';draw('closeReceipt','Reopened. Your original note is unchanged.')}break;
+      case 'both':case 'act':
+        if(proof===a)break;
+        evidenceStates[proof]={decision,questionSeen};proof=a;
+        decision=evidenceStates[a]?.decision||'automatic';questionSeen=!!evidenceStates[a]?.questionSeen;
+        draw(a,decision==='undone'?'Still open.':a==='both'||decision==='yes'?'Both closed.':'Worry addressed. Prediction still open.');break;
+      case 'yes':decision='yes';questionSeen=true;draw('reopen','Outcome confirmed.');break;
+      case 'later':questionSeen=true;draw('closeReceipt','Left open.');break;
       case 'filter':filter=['All','Win','Joy','Prediction','Went wrong'][n];draw(a,filter+' entries');break;
       case 'again':case 'write':open('write','draft');break;
       case 'demoVoice':sample(tour&&phase>=1&&phase<=3?phase-1:0);break;
