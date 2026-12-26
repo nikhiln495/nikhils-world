@@ -36,7 +36,7 @@
 var NWC_DEFAULTS = {
   CONSOLIDATE_ENABLED: 'true', CONSOLIDATE_CALENDAR: 'false', CONSOLIDATE_SUGGESTIONS: 'false', CONSOLIDATE_DRAFTS: 'false', CONSOLIDATE_DRY_RUN: 'true', CONSOLIDATE_FROM: '2026-11-16', CONSOLIDATE_DAILY_MAX: '300',
   CONSOLIDATE_BUDGET_MINUTES: '45', CONSOLIDATE_WORK_DOMAINS: 'alaska.edu', CONSOLIDATE_SCREENS: 'false', CONSOLIDATE_SCREENS_DAILY: '20', CONSOLIDATE_KEEP_LISTS: 'true',
-  CONSOLIDATE_CALENDAR_ALL: 'true', CALENDAR_MODEL: 'gemini-3.8-flash' // Calendar.gs (Dec 26, 2026)
+  CONSOLIDATE_CALENDAR_ALL: 'true', CALENDAR_MODEL: 'gemini-3.8-flash', CONSOLIDATE_FACTS: 'true', CONSOLIDATE_LEARN: 'true' // Calendar.gs, Now.gs, Learn.gs (Dec 26, 2026)
 };
 // Verify the original Ledger without including its link in public code.
 var NWC_LEDGER_HASH = 'e6ec0176113b37ff9409ec10cdc79f9a1e5ba88ea6bc09411bf1eda8db14ddcf';
@@ -4631,7 +4631,7 @@ function nwcScanRules_() {
 function nwcBdKeep_(id, stamp, lines, open, others) {
   if (!stamp) return;
   try {
-    var bare = lines.filter(function (p) { return !nwcPrivateLine_(p.text); }).map(function (p) { return { h: p.h, text: p.text, day: p.day, duetAt: p.duetAt, work: p.work, origin: p.origin, stamp: p.stamp, said: p.said, old: p.old }; });
+    var bare = lines.filter(function (p) { return !nwcPrivateLine_(p.text); }).map(function (p) { return { h: p.h, text: p.text, day: p.day, duetAt: p.duetAt, ai: p.ai, work: p.work, origin: p.origin, stamp: p.stamp, said: p.said, old: p.old }; });
     var json = JSON.stringify({ lines: bare, open: open.filter(function (l) { return !nwcPrivateLine_(l.text); }), others: !!others }), parts = {}, n = 0;
     if (json.length > NWC_BD_KEEP_MAX) return;
     for (var i = 0; i < json.length; i += NWC_EVIDENCE_CHUNK) parts['nwc-bd:' + id + ':' + n++] = json.slice(i, i + NWC_EVIDENCE_CHUNK);
@@ -4880,7 +4880,7 @@ function nwcChatWords_(lines, turn) {
       turn.body = false;
       turn.selection = false;
       turn.shut = null;
-      turn.theirs = !NWC_OWN_SPEAKER.test(m[4]);
+      turn.theirs = !NWC_OWN_SPEAKER.test(m[4]); if (turn.theirs) { turn.ai = true; turn.had = line.slice(m[0].length).trim(); } else if (turn.had) { turn.to = turn.had; turn.had = ''; } // to: how the answer began that he answers now (Learn.gs). The labels are his and those of assistants, never a friend's
       turn.label = turn.theirs && /:(?:\*\*)?\s*$/.test(m[0]); // with its colon: "Claude" alone on a line can be a heading of his
       turn.hush = !turn.theirs && !!(turn.hush || turn.asked); // his next message too, when he answers in two
       turn.asked = turn.theirs && NWC_ASKED_SAFE_RE.test(line);
@@ -4896,6 +4896,7 @@ function nwcChatWords_(lines, turn) {
     // "Garden plan (from Claude Duet)": the title of what an assistant put in this Doc.
     if (!m && NWC_FROM_AI_RE.test(line)) { turn.body = false; turn.theirs = turn.label = true; turn.hush = false; return; }
     if (turn.theirs && NWC_ASKED_SAFE_RE.test(line)) turn.asked = true;
+    if (turn.theirs && turn.ai && (turn.had || '').length < 240) turn.had = ((turn.had || '') + ' ' + line.trim()).trim().slice(0, 240);
     if (!turn.body || !line.trim()) return;
     // In his own turn "> …" is the line he answers, and a ``` block or a line in **bold** is pasted. After his line "this is what Gemini says:"
     // a paragraph that opens a quotation is its text and not his. He goes on after the mark that ends it, or at his next label.
@@ -4911,7 +4912,7 @@ function nwcChatWords_(lines, turn) {
     if (!m && ((nwcSuggestions_() && nwcOtherLine_(line)) || /^\s*(?:summary|challenges|wins|process tweak|fears|conversation \(verbatim\))\s*:/i.test(line) ||
         NWC_AI_LINE.test(line) || /^\s*(?:\d{1,2}:\d{2}\s*(?:[AP]M)?\s+)?[A-Z][\w'-]*(?: [A-Za-z][\w'-]*){0,2}:\s/.test(line))) {
       turn.body = false;
-      if (NWC_AI_LINE.test(line)) { turn.theirs = turn.label = true; turn.hush = false; turn.asked = NWC_ASKED_SAFE_RE.test(line); }
+      if (NWC_AI_LINE.test(line)) { turn.theirs = turn.label = turn.ai = true; turn.had = line.replace(/^[^:]*:\s*/, '').slice(0, 240); turn.hush = false; turn.asked = NWC_ASKED_SAFE_RE.test(line); }
       return;
     }
     if (turn.hush && nwiCare_(line) !== 'now') return;
@@ -5026,7 +5027,7 @@ function nwcBdScan_(doc, paras, emit) {
     // An assistant's label with no conversation around it ("Claude: it is booked.", "ChatGPT:" alone on a line): what follows is still the
     // answer, until his label, a day's heading, a line of the app or a line that starts with one of his tags.
     if (!chat && !stamp && turn.theirs && turn.label) { turn.lone = true; chat = turn; }
-    if (his && !nwcPrivateLine_(t) && !nwcPrivateLine_(his)) emit(raw, fingerprint(), turn.day || day, his, turn.mixedTimes ? {hh:12,mm:0,undated:true} : turn.at || (stamp ? null : {hh:12,mm:0, undated:true}), mark);
+    if (his && !nwcPrivateLine_(t) && !nwcPrivateLine_(his)) emit(raw, fingerprint(), turn.day || day, his, turn.mixedTimes ? {hh:12,mm:0,undated:true} : turn.at || (stamp ? null : {hh:12,mm:0, undated:true}), mark, turn.ai && (turn.to || ' '));
   });
 }
 function nwcPasteEvidence_(pointer, full) {
@@ -5209,14 +5210,14 @@ function nwcBdDoc_(doc, scan, part, stamp) {
   // Dec 25, 2026: which lines he typed or changed since the last reading, and what the lines that are gone had become (Edits.gs).
   var edits = !scan && !kept && !have && typeof nweDoc_ === 'function' ? nweDoc_(id, stamp) : null;
   // Dec 2: lines the NW Inbox wrote for an entry it already filed (BdSend.gs, marked "nw-cap:<id>") are never read back.
-  if (!kept && !have) nwcBdScan_(doc, paras, function (raw, h, day, text, at, mark) {
+  if (!kept && !have) nwcBdScan_(doc, paras, function (raw, h, day, text, at, mark, ai) {
     if (edits) nweDocLine_(edits, h, raw);
     if (scan && (day !== scan.day || mark.work || nwcWorkText_(raw) || nwcPrivateLine_(raw) || nwcPrivateLine_(text))) return;
     if (scan && NWC.checkedToday && NWC.checkedToday[id + ':' + h]) { seen.add(h); return; }
     if (mark.ours || mark.blocked) { seen.add(h); return; }
     if (edits && !seen.map[h] && mark.origin && nweTaken_(mark.origin.captureId, raw, h, seen)) return; // a note he changed in the app is read there
     if (at || raw !== text) {
-      if (!seen.map[h]) fresh.push({ h: h, text: text, day: day, duetAt: at, work: mark.work || nwcWorkText_(raw), origin: mark.origin, stamp: mark.stamp });
+      if (!seen.map[h]) fresh.push({ h: h, text: text, day: day, duetAt: at, ai: ai, work: mark.work || nwcWorkText_(raw), origin: mark.origin, stamp: mark.stamp });
       return;
     }
     var t = text.trim(), finished = nwcDoneMark_(t);
@@ -5293,6 +5294,7 @@ function nwcBdDoc_(doc, scan, part, stamp) {
     if (nwcPrivateLine_(t)) { seen.add(p.h); if (!NWC.ids['bd:' + p.h + ':private']) nwcLogRow_({ label: 'Brain Dump', link: link }, null, { kind: 'no_action', quote: '', status: 'ignored', went: 'ignored: private line', id: 'bd:' + p.h + ':private' }); continue; }
     var lite = { head: t, from: '', domain: '', folder: '', label: 'Brain Dump', link: link, idBase: 'bd:' + p.h, text: t };
     var hit = nwcRuleHit_(lite);
+    if (!hit && !scan && typeof nwlHeard_ === 'function') nwlHeard_(p); // Learn.gs: what he told an assistant about its answer
     if (hit) { seen.add(p.h); if (!NWC.ids['bd:' + p.h + ':ignored']) nwcLogRow_(lite, null, { kind: 'no_action', quote: nwcClip_(t, 100), status: 'ignored', went: nwcRuleWhy_(hit), plan: { rule: hit.text }, id: 'bd:' + p.h + ':ignored' }); continue; }
     var pm = NWC_PASTE_RE.exec(t);
     if (pm || t.length > NWC_PIECE) { // a pointer (the full text is in the Pastes doc and is the evidence), or a long paragraph: read in pieces
@@ -6053,11 +6055,12 @@ var NWA_FIELDS = {
   'med-log-daily': [['skip', '<day>', '', 'one tick for each tablet and day, which the app counts itself: a finished row for each would bury the rest']],
   'apple-health-import': [['skip', '', '', 'numbers from Apple Health']],
   'nw:return': [['skip', '', 'on at card', 'a copy of the step he was in; the step itself is read where it is']],
-  'brief:today': [['skip', '', 'day tz at u device lines[] marked[] maybe[] first[]', 'made by this script out of the Ledger on every run']],
+  'brief:today': [['skip', '', 'day tz at u device lines[] marked[] maybe[] first[] how[]', 'made by this script out of the Ledger on every run']],
   'brief:answers': [['else', 'entries[]', 'item answer value', 'his taps in the brief: carried out at the start of the same run (nwcAnswers_)'], ['use', 'entries[]', 'id at u device deleted applied result']],
   'brief:talk:<month>': [
     ['his', 'entries[]', 'text', 'his comments on a line of the brief; an answer of Claude (who: claude) is read next to them as context'],
     ['read', 'entries[]', 'who t day happenedAt changes[].do changes[].value changes[].done'],
+    ['else', 'entries[]', 'msg', 'a message Claude wrote for him to send, and the words he sent: Learn.gs lays the two next to each other'],
     ['use', '', 'month'],
     ['use', 'entries[]', 'id at item row to u device deleted deletedAt restoredAt edits[] quiet led changes[].asked changes[].go changes[].ans', 'which line it is on, and what this script has carried out (nwcTalk_)'],
   ],
@@ -7116,6 +7119,7 @@ function nwcHandoffText_(L, now) {
     ['t', '- No reminders from ' + (nwiProp_('HANDOFF_QUIET') || '10:00 PM to 7:00 AM') + '. All times here are ' + tz + ' time.'],
     ['t', '- When something is done, ask him to write "done: <task>" in his Brain Dump or tick it in his Ledger. This page follows within about an hour.']];
   var add = function (title, list) { out.push(['h', title]); list.forEach(function (x) { out.push(['t', x]); }); };
+  if (typeof nwyLines_ === 'function') { var facts = nwyLines_(); if (facts.length) add('True now (the newest counts; what he says himself counts more)', facts); } // Now.gs (Dec 26, 2026)
   nwcHandoffRules_(add);
   var changed = nwcHandoffChanged_(L, today, skip);
   if (changed.length) add('New or changed since yesterday', changed);
@@ -7200,12 +7204,12 @@ function nwcRulesRead_() {
     });
     if (!parts.some(function (x) { return /^rules/i.test(x.h) && x.lines.length; })) throw new Error('its rules were not found');
     if (JSON.stringify(nwiBigJson_('NWC_RULES_COPY', [])) !== JSON.stringify(parts)) nwiSetBigJson_('NWC_RULES_COPY', parts);
-  } catch (e) { NWC.notes.push('the rules Doc could not be read (' + e.message + '); the last copy is used'); parts = nwiBigJson_('NWC_RULES_COPY', []); }
+  } catch (e) { NWC.rulesOld = true; NWC.notes.push('the rules Doc could not be read (' + e.message + '); the last copy is used'); parts = nwiBigJson_('NWC_RULES_COPY', []); }
   return NWC.rulesParts = parts;
 }
 // The rules that hold for every AI, as text lines, for the model (this run's reading, else the last copy; the Doc is not opened for it).
 function nwcRulesNow_() {
-  return (NWC.rulesParts || nwiBigJson_('NWC_RULES_COPY', [])).filter(function (x) { return /^(?:rules that|frameworks|changes often)/i.test(x.h); })
+  return (NWC.rulesParts || nwiBigJson_('NWC_RULES_COPY', [])).filter(function (x) { return /^(?:rules that|frameworks|changes often|learned from what i do)/i.test(x.h); })
     .reduce(function (a, x) { return a.concat(x.lines); }, []).filter(function (l) { return !nwcPrivateLine_(l); }).slice(0, 60);
 }
 var NWC_RULE_WORDS = /\b(?:always|never|from now on|going forward|don['’]?t ever|do not ever|every (?:single )?time|no more|stop \w+ing|standing(?:,? permanent)? (?:rule|instruction)|permanent(?:ly)? (?:rule|instruction)|as a rule|remember (?:this|that) as)\b/i;
@@ -7552,6 +7556,8 @@ function nwcBrief_(L, now) {
   if (typeof nwkBrief_ === 'function') nwkBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Talks.gs: who was in a recorded talk
   if (typeof nwgBrief_ === 'function') nwgBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Calendar.gs: what went into his calendar
   if (typeof nwhBrief_ === 'function') nwhBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Watch.gs: what stopped coming in
+  if (typeof nwlBrief_ === 'function') nwlBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Learn.gs: how many new things were learned
+  if (typeof nwyBrief_ === 'function') nwyBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Now.gs: an old idea of his at the weekend
   var marked = nwcBriefMarked_(now), tail = [];
   if (maybe.length) tail.push({ k: 'Probably done?', id: 'maybe', t: maybe.map(function (a) { return a.w ? 'a work task' : nwcClip_(nwcHandoffClean_(a.t), 60); }).slice(-5).join('; '), n: maybe.length });
   if (marked.length) tail.push({ k: 'Marked done since yesterday', id: 'marked', t: String(marked.length), n: marked.length });
@@ -7639,7 +7645,9 @@ function nwcBriefText_(b, now) {
 function nwcBriefSend_(b, now) {
   if (!nwcIsLive_()) return false;
   var lines = b.lines.map(function (x) { var y = {}; Object.keys(x).forEach(function (k) { if (k !== 'doc') y[k] = x[k]; }); return y; });
-  var body = { day: nwcDay_(now), tz: nwiTz_(now), lines: lines, marked: b.marked, maybe: b.maybe }, sig = nwcHash_(JSON.stringify([body, b.first]), 24);
+  var body = { day: nwcDay_(now), tz: nwiTz_(now), lines: lines, marked: b.marked, maybe: b.maybe }, how = typeof nwlHow_ === 'function' ? nwlHow_() : [];
+  if (how.length) body.how = how; // how he likes messages and answers: every Claude call in the app gets it
+  var sig = nwcHash_(JSON.stringify([body, b.first]), 24);
   if (b.first.length) body.first = b.first.map(function (x) { return { at: x.at, id: x.id }; });
   var last = nwcGetJson_('BRIEF_SIG', {});
   if (last.sig === sig && now.getTime() - last.at < 55 * 60000) return false; // unchanged: the time is brought up to date once an hour
@@ -8819,6 +8827,8 @@ function nwcRun_(fromTrigger, maxMs) {
     again.forEach(function (s) { runStep(s, false, true, room >= enough ? now + Math.max(left - room, Math.round(left * 2 / 3)) : 0); });
     var third = stopped; stopped = [];
     if (typeof nwgRun_ === 'function') runStep(['Calendar', nwgRun_], false, true); // Dec 26, 2026: what has a day, from all the sources above, in one go
+    if (typeof nwlRun_ === 'function') runStep(['learning', nwlRun_], false, true); // what he did with what was made for him (Learn.gs)
+    if (typeof nwyRun_ === 'function') runStep(['true now', nwyRun_], false, true); // the facts every AI reads first, twice a day (Now.gs)
     // Dec 24, 2026: the handoff Doc is written here, before the older things, so a run that is stopped in them has written it.
     handoff();
     var made = NWC.made; try { nwcFlush_(); count(); } catch (e) { NWC.notes.push('log: ' + e.message); }

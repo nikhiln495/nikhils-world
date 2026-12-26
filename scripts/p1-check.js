@@ -215,11 +215,11 @@ function pageInit({ seed, now, offline, noList, fakeFirestore }) {
 // Google request is aborted, as before. Tests give it a fake (scripts/google-fake.js); the real Google is never called.
 // token: put a Drive token in this page's localStorage (the way a signed-in device has one). googleStub: a fake
 // google.accounts.oauth2 so "Connect Google" works without Google's script.
-async function openPage({ seed = {}, now = null, proxy = null, offline = false, timezoneId = 'America/Anchorage', noList = false, fakeFirestore = null, html = null, google = null, token = false, googleStub = false, device = null } = {}) {
+async function openPage({ seed = {}, now = null, proxy = null, offline = false, timezoneId = 'America/Anchorage', noList = false, fakeFirestore = null, html = null, google = null, token = false, googleStub = false, device = null, userAgent = null } = {}) {
   const browser = await chromium.launch({
     proxy: process.env.HTTPS_PROXY ? { server: process.env.HTTPS_PROXY } : undefined,
   });
-  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 }, timezoneId, serviceWorkers: 'block' });
+  const context = await browser.newContext({ ignoreHTTPSErrors: true, viewport: { width: 390, height: 844 }, timezoneId, serviceWorkers: 'block', ...(userAgent ? { userAgent } : {}) });
   const BODY = html ? html(HTML) : HTML;
   try { await context.grantPermissions(['clipboard-read', 'clipboard-write'], { origin: ORIGIN }); } catch (_) {}
   const page = await context.newPage();

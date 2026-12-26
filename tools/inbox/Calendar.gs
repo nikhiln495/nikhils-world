@@ -17,6 +17,7 @@
 //     hurting himself never get this far (Code.gs, Consolidate.gs).
 //   - Correct_To "ignore", "not mine" or "cancelled" on its row of the private log takes the entry out again; "event" puts one in that was left out.
 // Settings (Script Properties): CONSOLIDATE_CALENDAR must be "true"; CONSOLIDATE_CALENDAR_ALL "false" goes back to the old rules; CALENDAR_MODEL.
+// CALENDAR_LEAVE "false": no "Leave by …" entries (nwgLeave_).
 // Kept by the script: CALENDAR_POS (the last log row it read), CALENDAR_BACK and CALENDAR_BACK_TO (the rows from before), CALENDAR_LOOKED, NWG_NOT, NWG_TOOK, NWG_TELL.
 // By hand: calendarPreview() writes what it would do to the tab "Calendar_Preview" of the private log and nothing else; calendarNow() does it, the older ones too.
 
@@ -109,6 +110,7 @@ function nwgRun_() {
     nwcPut_('CALENDAR_POS', mine[i + NWG_MAX] ? mine[i + NWG_MAX].row - 1 : pos + rows.length);
   }
   if (rows.length && !mine.length) nwcPut_('CALENDAR_POS', pos + rows.length);
+  if (!nwcOut_()) try { nwgLeave_(); } catch (e) { NWC.notes.push('calendar, when to leave: ' + nwcClip_(e.message, 120)); }
 }
 // What was found before this step was there, or was held back: from the oldest on, so a plan comes before the words that moved it. In the time kept for older things.
 var NWG_LEFT = /^(?:dropped|an advert|automated mail|about work|a private line|not for the calendar|already in his calendar|he took this|nothing for the calendar|the same as|Calendar: |Someone else only|the original|intimate|Follow-up due)/;
@@ -183,16 +185,19 @@ function nwgPrompt_(list, cal, now) {
 }
 
 // ── Gemini's second look, the checks, and the write ──
+// One question to the better model (CALENDAR_MODEL); the usual one when Google doesn't have it. Now.gs and Learn.gs ask this way too.
+function nwgBetter_(text, rules, schema) {
+  var was = NWC.model, name = nwcCfg_('CALENDAR_MODEL');
+  try { NWC.model = name; return nwcCall_([{ text: text }], rules, schema); }
+  catch (e) { if (!name || !/^Gemini 40[034]/.test(e.message)) throw e; NWC.notes.push(name + ' is not available, the usual model was asked'); NWC.model = ''; return nwcCall_([{ text: text }], rules, schema); }
+  finally { NWC.model = was; }
+}
 // o.asked: he set Correct_To, so it goes in; o.preview: nothing is written. → [{ c, status, went, cal }], one for each candidate.
 function nwgDo_(list, o) {
   list = list.slice().sort(function (a, b) { return a.when - b.when; }); // as written: a plan stands before the words that move it
   var now = new Date(), early = Math.min.apply(null, list.map(function (c) { return isFinite(+c.when) ? +c.when : +now; }));
   var cal = o.cal || nwgCalendar_(new Date(Math.min(Math.max(early - 3 * 86400000, now.getTime() - 120 * 86400000), now.getTime() - 7 * 86400000)), new Date(now.getTime() + 120 * 86400000));
-  var was = NWC.model, ans = null, parts = [{ text: nwgPrompt_(list, cal, now) }];
-  try { NWC.model = nwcCfg_('CALENDAR_MODEL'); ans = nwcCall_(parts, NWG_RULES, NWG_SCHEMA); }
-  catch (e) { if (!NWC.model || !/^Gemini 40[034]/.test(e.message)) throw e; NWC.notes.push('calendar: ' + NWC.model + ' is not available, the usual model was asked'); NWC.model = ''; ans = nwcCall_(parts, NWG_RULES, NWG_SCHEMA); }
-  finally { NWC.model = was; }
-  var by = {}, out = []; ((ans && ans.items) || []).forEach(function (x) { if (x && x.n >= 1 && x.n <= list.length) (by[x.n] = by[x.n] || []).push(x); });
+  var ans = nwgBetter_(nwgPrompt_(list, cal, now), NWG_RULES, NWG_SCHEMA), by = {}, out = []; ((ans && ans.items) || []).forEach(function (x) { if (x && x.n >= 1 && x.n <= list.length) (by[x.n] = by[x.n] || []).push(x); });
   list.forEach(function (c, i) {
     var res = (by[i + 1] || []).slice(0, 3).map(function (x) {
       try { var like = x.like >= 1 && x.like <= i ? out[x.like - 1].all.filter(function (r) { return r.entry; })[0] : null; return nwgPlace_(c, nwgCheck_(c, x, now, o), cal, now, o, x.same >= 1 && cal[x.same - 1] || like && like.entry); }
@@ -415,6 +420,51 @@ function nwgTell_(x) {
   nwiSetBigJson_('NWG_TELL', list.concat([{ id: x.id, when: nwgWhenOf_(x), until: Math.min(x.end, Date.now() + 3 * 86400000) }]).slice(-5));
 }
 
+// ── When to leave ──
+// For something at an address, today or tomorrow, whoever put it in: an entry of five minutes at the time he has to be out of the door, with an alert then and one half an hour
+// before. Buffers don't work for him, a clock time with an alert does. The way is counted by car from where he stays (State row "place:home", private: [{ from: "yyyy-MM-dd", at:
+// "address" }]) with Google Maps, with room for traffic by day and ten minutes to park and walk. When the visit moves or goes, the entry follows, unless he changed it.
+// NWG_LEAVE = { "<entry id>": { at, id, by, min } }. CALENDAR_LEAVE "false" turns it off.
+var NWG_NO_WAY = /https?:|\bwww\.|\b(?:zoom|google meet|meet\.google|teams|skype|facetime|whatsapp|online|virtual|webinar|video|phone)\b/i;
+function nwgHome_(at) {
+  var list = []; try { list = JSON.parse(nwcStateRead_('place:home').list.join(',') || '[]'); } catch (e) { return ''; }
+  var day = nwcDay_(at); return (nwaArr_(list).filter(function (x) { return x && x.at && x.from <= day; }).sort(function (a, b) { return a.from < b.from ? 1 : -1; })[0] || {}).at || '';
+}
+function nwgWay_(home, place, at) { // minutes by car, 0 when Google finds no way
+  var d = Maps.newDirectionFinder().setOrigin(home).setDestination(place).setMode(Maps.DirectionFinder.Mode.DRIVING).setDepart(new Date(Math.max(Date.now() + 60000, at - 3600000))).getDirections(), leg = ((((d || {}).routes || [])[0] || {}).legs || [])[0];
+  if (!leg || !leg.duration || !leg.duration.value) return 0;
+  var h = Number(nwiFmt_(new Date(at), 'HH')), now = leg.duration_in_traffic && leg.duration_in_traffic.value;
+  return Math.ceil((now ? now * 1.1 : leg.duration.value * (h >= 8 && h < 22 ? 1.5 : 1.15)) / 60);
+}
+function nwgLeave_() {
+  if (!nwgOn_() || !nwcIsLive_()) return;
+  var ways = nwcCfg_('CALENDAR_LEAVE') !== 'false', made = nwiBigJson_('NWG_LEAVE', {}), now = Date.now(), was = JSON.stringify(made), here = {}, ahead = [], off = function (m) {
+    if (!m.id) return; var ev = null; try { ev = nwcFetch_(NWG_EVENTS + '/' + encodeURIComponent(m.id)); } catch (e) { if (e.code !== 404 && e.code !== 410) throw e; }
+    var x = nwgEntry_(ev); if (x && x.mine) { nwgSend_('delete', m.id); nwgTook_(m.id); }
+  };
+  var r = nwcAgendaList_('singleEvents=true&orderBy=startTime&maxResults=60&timeMin=' + encodeURIComponent(new Date(now).toISOString()) + '&timeMax=' + encodeURIComponent(new Date(now + 36 * 3600000).toISOString()), 'id,status,summary,location,start,end,extendedProperties(private)');
+  r.items.forEach(function (e) {
+    var p = ((e || {}).extendedProperties || {})['private'] || {}, at = e && e.start && e.start.dateTime ? Date.parse(e.start.dateTime) : 0, place = String((e || {}).location || '').trim();
+    if (!at || e.status === 'cancelled' || p.nwWhat === 'leave' || p.nwWhat === 'reminder') return;
+    here[e.id] = at; ahead.push(at);
+    if (!ways || made[e.id] && made[e.id].at === at || place.length < 6 || NWG_NO_WAY.test(place + ' ' + e.summary) || nwcWorkText_(e.summary) || nwcPrivateLine_(e.summary) || nwcOut_() || at - now < 45 * 60000) return;
+    var home = nwgHome_(new Date(at)); if (!home) return;
+    var min = nwgWay_(home, place, at), by = at - (min + 10) * 60000, old = made[e.id]; if (old) off(old);
+    if (min < 12 || by < now + 5 * 60000) { made[e.id] = { at: at }; return; }
+    var hm = nwiFmt_(new Date(by), 'HH:mm'), title = 'Leave by ' + nwcHandoffClock_(hm) + ': ' + nwcClip_(nwgBare_(e.summary), 60) + ', about ' + min + ' min by car (from consolidator, 70% sure)', zone = nwiTz_(new Date(by));
+    var start = { dateTime: new Date(by).toISOString(), timeZone: zone }, end = { dateTime: new Date(by + 300000).toISOString(), timeZone: zone }, text = 'For ' + nwcHandoffClock_(nwiFmt_(new Date(at), 'HH:mm')) + ' at ' + nwcClip_(place, 160) + '. Counted by car from where you stay, with room for traffic and ten minutes to park and walk.\n' + NWG_TAIL;
+    var body = { id: 'ng' + nwcHash_('leave|' + e.id + '|' + at, 32), summary: title, description: text, start: start, end: end, visibility: 'private', transparency: 'transparent', reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 30 }, { method: 'popup', minutes: 0 }] },
+      extendedProperties: { 'private': { nwCal: '1', nwWhat: 'leave', nwSig: nwgSig_(title, start, end), nwLen: String(text.length) } } };
+    try { nwgSend_('post', '', body); } catch (err) { if (err.code !== 409) throw err; }
+    made[e.id] = { at: at, id: body.id, by: by, min: min };
+  });
+  Object.keys(made).forEach(function (id) { var m = made[id]; if (m.at < now) delete made[id]; else if (!(id in here) && m.at < now + 36 * 3600000) { off(m); delete made[id]; } });
+  if (JSON.stringify(made) !== was) nwiSetBigJson_('NWG_LEAVE', made);
+  // The first thing with a time tomorrow, for the brief of the evening before.
+  var day = nwgNext_(nwcDay_(new Date(now)), 1); ahead = ahead.filter(function (at) { return nwcDay_(new Date(at)) === day; }).sort(); var next = JSON.stringify({ day: day, at: ahead[0] || 0, n: ahead.length });
+  if (nwcGet_('CALENDAR_NEXT') !== next) nwcPut_('CALENDAR_NEXT', next);
+}
+
 // ── In the brief ── Only how many and when: the brief is saved in the app, and what is in his calendar stays in his calendar.
 function nwgBrief_(now) {
   if (!nwgOn_()) return [];
@@ -423,6 +473,11 @@ function nwgBrief_(now) {
   var out = nwiBigJson_('NWG_TELL', []).filter(function (t) { return t.until > now.getTime(); }).map(function (t, i) {
     return { rank: 1.5, key: String(i), line: { k: 'Is it off?', id: 'cal:off:' + nwcHash_(t.id, 8), t: 'a message says that something in your calendar is off: ' + t.when + '. Your entry is still there', url: 'https://calendar.google.com/calendar/u/0/r/day' } };
   });
+  // The next time to be out of the door, in the six hours before it.
+  var way = nwiBigJson_('NWG_LEAVE', {}); Object.keys(way).forEach(function (id) { var m = way[id], left = (m.by || 0) - now.getTime(); if (left > 0 && left < 6 * 3600000) out.push({ rank: 0, key: nwiFmt_(new Date(m.by), 'HH:mm'), line: { k: 'Leave by', id: 'cal:leave:' + nwcHash_(id, 8), when: nwcHandoffClock_(nwiFmt_(new Date(m.by), 'HH:mm')), t: 'for what is in your calendar at ' + nwcHandoffClock_(nwiFmt_(new Date(m.at), 'HH:mm')) + ', about ' + m.min + ' minutes by car' } }); });
+  // From 6 PM: what tomorrow begins with, so what it needs can be laid out tonight.
+  var next = nwcGetJson_('CALENDAR_NEXT', {}), first = next.at && nwiFmt_(now, 'HH') >= '18' && next.day === nwgNext_(nwcDay_(now), 1);
+  if (first) { var go = Object.keys(way).map(function (id) { return way[id]; }).filter(function (m) { return m.at === next.at && m.by; })[0]; out.push({ rank: 6.5, key: '0', line: { k: 'Tomorrow', id: 'cal:next:' + next.day, when: nwcHandoffClock_(nwiFmt_(new Date(next.at), 'HH:mm')), t: 'the first thing with a time in your calendar' + (go ? ', leave by ' + nwcHandoffClock_(nwiFmt_(new Date(go.by), 'HH:mm')) : '') + (next.n > 1 ? '; ' + next.n + ' that day' : ''), url: 'https://calendar.google.com/calendar/u/0/r/day' } }); }
   return n ? out.concat([{ rank: 8.4, key: '0', line: { k: 'In your calendar', id: 'cal:new:' + nwcDay_(now), t: (n === 1 ? '1 new entry' : n + ' new entries') + ' since yesterday, each marked "from consolidator"', url: 'https://calendar.google.com/calendar/u/0/r/week' } }]) : out;
 }
 

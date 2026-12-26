@@ -125,6 +125,9 @@ The app opens and saves without internet (`sw.js`, registered at the end of `ind
    Since Dec 26, 2026 the card with people to call and the line about it in that draft count only what he says himself (`nwkWhose_`), and the draft dates a note by when its words were written (`nwpWritten_`).
    Since Dec 26, 2026 its `Calendar.gs` puts what has a day into his calendar by itself, from every source: private, no guests, how sure it is in the title, nothing twice. Only an entry it made
    and he has not touched may be moved or taken out. `Watch.gs` says in the brief when a source stopped coming in.
+   Since Dec 26, 2026 its `Learn.gs` writes what can be learned from his edits, corrections, taps and remarks into his rules page (a line he deletes there never comes back, one he changes is his), and
+   `Now.gs` keeps one short list of what is true now for the handoff. Nothing about other people's lives, his health or his character is learned; neither goes to Firestore, except up to eight
+   lines on how he likes messages and answers (`brief:today` `how`), which `pHow()` adds to every Claude call of the app.
    Since Dec 26, 2026 the part of its messages to the model that is the same for a run (rules and lists) is sent once (`nwcSameStart_`, `nwcKept_`): put what is the same for every text before `NWC_SPLIT`, what belongs to one text after it.
    **A new key or field the app saves goes into `NWA_FIELDS`** in `tools/inbox/Consolidate.gs`, with what the consolidator does with it (read as his
    words, context, read elsewhere, or skipped and why). `scripts/dec24-coverage-test.js` runs last in the harness, sees what every page test saved,
@@ -213,6 +216,6 @@ Every entry the app records can be edited later, including the date and time it 
   (`brief:talk`): Claude answers there from this device's Ledger copy, a change he asked for is a tap or is made by the consolidator, and a comment on a work line
   stays on the device. Every comment goes straight into the Ledger row from the app (`nwbLedgerNow`, `led: "app"`); without a Google sign-in the consolidator puts it there. Work names never go into either: the app takes them from its device copy of the
   Ledger by the row's tag (`nwbTag` = `nwcKeyTag_`). The card with people to call (`NwCareCard`) shows by itself over every screen, with a date and time
-  and numbers, never his words, and the person to call stays on the device. Its word lists are the same as `nwiCare_` in `tools/inbox/Code.gs`
+  and numbers, never his words, and the person to call stays on the device. "Write it" (Dec 26, 2026) writes the message a step is about; the app never sends it, it opens WhatsApp, Messages or Mail with it. Its word lists are the same as `nwiCare_` in `tools/inbox/Code.gs`
   (`scripts/dec24-app-test.js` compares them): change both.
 - **`Completed_At` is written as `YYYY-MM-DD HH:mm` in local time** (`nwLedgerStamp`), the Ledger's own format.
