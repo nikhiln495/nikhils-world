@@ -4975,8 +4975,18 @@ function nwcParaTexts_(doc, paras) {
   } catch (e) { /* each paragraph on its own, below */ }
   return paras.map(function (p) { return p.getText(); });
 }
+// "her post:" alone on a line, and what she wrote under it: not his words, up to the end of that capture, to "my reply:", or in text he typed into the Doc himself to an empty line (Dec 26, 2026).
+var NWC_TAGS_RE = /^\s*(?:(?:wins?|joys?|note|life|worry|idea|challenges?|private|task|done|work):\s*)*/i;
+var NWC_PASTE_HEAD_RE = /^(?:(?:[Hh]er|[Hh]is|[Tt]heir|(?!(?:Nikhil|It|That|What|Here|There)['’])[A-Z][\w.-]*(?: [A-Z][\w.-]*)?['’]s)\s+(?:[\w-]+\s+){0,3}(?:post|message|msg|text|mail|email|comment|reply|caption|story|letter|words|answer)s?|(?:[Ww]hat )?(?:[Ss]he|[Hh]e|[Tt]hey|(?!(?:You|Nikhil|I|We|It|That|This|What|Who)\b)[A-Z][\w'’-]+) (?:wrote|posted|texted|sent|replied|answered)(?: (?:back|me|to me))?)\s*:\s*$/;
+var NWC_PASTE_END_RE = /^(?:my (?:own )?(?:reply|answer|comment|message|words|response)|me|nikhil|i (?:wrote|said|replied|answered)(?: back)?)\s*:/i;
+// His lines among these. open: he pasted somebody's words before them. { his, open: still going on after the last one }
+function nwcNotPasted_(lines, open) {
+  var his = [];
+  lines.forEach(function (l) { var t = String(l).replace(NWC_TAGS_RE, '').trim(); if (NWC_PASTE_HEAD_RE.test(t)) open = true; else if (open && NWC_PASTE_END_RE.test(t)) open = false; if (!open) his.push(l); });
+  return { his: his, open: open };
+}
 function nwcBdScan_(doc, paras, emit) {
-  var currentDay = null, days = [], headings = [], chat = null, previous = null, texts = nwcParaTexts_(doc, paras);
+  var currentDay = null, days = [], headings = [], chat = null, previous = null, pasted = null, texts = nwcParaTexts_(doc, paras);
   var linesByIndex = paras.map(function (p, i) {
     var raw = texts[i], date = nwiHeadingDateKey_(raw.trim());
     if (date && nwiIsH1_(p)) { currentDay = date; headings[i] = true; }
@@ -4988,14 +4998,14 @@ function nwcBdScan_(doc, paras, emit) {
   if (typeof nwkPasted_ === 'function') { var lately = nwcDay_(new Date(Date.now() - 2 * 86400000)); linesByIndex.forEach(function (raw, i) { if (days[i] >= lately && raw.indexOf(']') > 0) nwkPasted_(raw, days[i]); }); }
   paras.forEach(function (p, i) {
     var raw = linesByIndex[i], t = raw.trim(), day = days[i];
-    if (!t) return;
-    if (headings[i]) { chat = null; previous = null; return; }
+    if (!t) { if (pasted && !pasted.origin) pasted = null; return; }
+    if (headings[i]) { chat = null; previous = null; pasted = null; return; }
     // An entire stamped paragraph may contain several speakers. Only the verified voice reader handles it.
     if (/\(voice, \d{1,2}:\d{2} [AP]M\)\s*$/i.test(t)) { chat = null; previous = null; return; }
     var mark = markerFor(p, raw, i);
     // A speaker's turn can span paragraphs, including the one with the final app stamp.
     // Reset at the boundary of a capture, never in the middle of the same one.
-    if (mark !== previous) chat = null;
+    if (mark !== previous) { chat = null; pasted = null; }
     previous = mark;
     if (NWC_DUET_HEAD.test(t)) {
       chat = { day: nwcChatDate_(t) || day };
@@ -5018,10 +5028,11 @@ function nwcBdScan_(doc, paras, emit) {
     if (stamp && /^(?:edit:\s*)?predict(?: outcome)?:/i.test(t)) return; // the app already filed it
     var lines = t.replace(/^(?:(?:note|life|work|worry|wins):\s*)+/i, '').split(/[\n\r\v]+/);
     if (!chat && (pointer || !lines.some(function (l) { return NWC_SPEAKER.test(l); }))) {
+      var part = nwcNotPasted_(raw.split(/[\n\r\v]/), !!pasted); pasted = part.open ? mark : null;
       if (nwcSuggestions_() && !pointer && lines.some(nwcOtherLine_)) return;
       // A single person other than Nikhil, or a draft, isn't his own account.
       if (stamp && stamp[1] && !/^words: Nikhil$/i.test(stamp[1]) && !pointer) return;
-      emit(raw, fingerprint(), day, raw, null, mark);
+      if (part.his.join('').trim()) emit(raw, fingerprint(), day, part.his.length === raw.split(/[\n\r\v]/).length ? raw : part.his.join('\n'), null, mark);
       return;
     }
     if (!chat && (mark.origin || (!stamp && nwcChatAhead_(linesByIndex, headings, i)))) chat = { day: day };

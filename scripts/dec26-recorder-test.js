@@ -173,5 +173,29 @@ test('the ranges a model writes are read as they are meant', () => {
   const env = cEnv().setup(); assert.equal(inCtx(env, "nwtShort_(nwtRanges_('1-3, 5,7–9 12-40', 14))"), '1-3,5,7-9,12-14'); assert.equal(inCtx(env, "nwtShort_(nwtRanges_('#2, 0, x', 5))"), '2');
 });
 
+console.log('\n[Words of somebody else that he pasted]');
+const DAY = 'Sunday, Nov 29, 2026', KEY = '2026-11-29';
+function dump(env, paras, day = DAY) { // one capture of the app: each line is a paragraph, and the receipt of the app says which belong together
+  env.setBd([{ h: day }, ...paras.flat()]); const doc = env.bd; doc.title = doc.title || 'Brain Dump Nov 2026';
+  env.fsPut('dump_captures_2026_11', { entries: paras.filter(Array.isArray).map((x, i) => ({ id: 'd_cap' + i, status: 'sent', day: KEY, sentDoc: { id: env.bdId ? env.bdId() : doc.id }, sentParas: x })) });
+}
+test('under "her post:" the lines are hers, to the end of that capture; his own line above it and the next capture are his', () => {
+  const env = world(); env.settled(); const lines = ['wins: I left a friendly comment under an old friend\'s song today:', 'wins: her post:', 'wins: I have been singing in the bath since I was four.', 'wins: Please help me win this contest by voting for my song (from Nikhil\'s World, 1:00 PM)'];
+  dump(env, [lines, ['wins: The bread came out perfect this time (from Nikhil\'s World, 1:10 PM)']]);
+  tell(env, win('I have been singing in the bath since I was four.'), win('Please help me win this contest by voting for my song'), win('I left a friendly comment under an old friend\'s song today'), win('The bread came out perfect this time')); env.go();
+  assert.deepEqual(joys(env).map(e => e.what.replace(/^wins: /, '').replace(/:$/, '')).sort(), ['I left a friendly comment under an old friend\'s song today', 'The bread came out perfect this time']);
+  assert.ok(!env.gemCalls.some(c => /singing in the bath/.test(JSON.stringify(c.body.contents)))); assert.ok(!env.rows().some(r => /singing in the bath|voting for my song/.test(r.Quote)));
+});
+test('the same inside one paragraph and in text he typed into the Doc himself: up to an empty line, or to "my reply:"', () => {
+  const his = (lines, open) => JSON.parse(JSON.stringify(inCtx(cEnv().setup(), `nwcNotPasted_(${JSON.stringify(lines)}, ${!!open})`)));
+  assert.deepEqual(his(['I wrote to Jo.', 'Jo\'s last message:', 'I sold my boat.', 'my reply:', 'That is a pity.']), { his: ['I wrote to Jo.', 'my reply:', 'That is a pity.'], open: false });
+  assert.deepEqual(his(['what she wrote:', 'I am so tired.']), { his: [], open: true }); assert.deepEqual(his(['still hers', 'me: mine again'], true), { his: ['me: mine again'], open: false });
+  // Not one of these: a line with something of his after the colon, his own post, a list of his.
+  for (const l of ['her message: I have to answer it tomorrow', 'my post:', 'Things for the trip:', 'I wrote:', 'Nikhil\'s message:', 'the plan for the post:', 'What I said:', 'It said:']) assert.deepEqual(his([l, 'I baked bread.']).his, [l, 'I baked bread.'], l);
+  const env = world(); env.settled(); env.setBd([{ h: DAY }, 'note: I wrote to an old friend today', 'her answer:', 'I moved to the coast and bought a boat', '', 'I baked bread for the first time in a year']);
+  tell(env, win('I moved to the coast and bought a boat'), win('I baked bread for the first time in a year')); env.go();
+  assert.deepEqual(joys(env).map(e => e.what), ['I baked bread for the first time in a year']);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);
