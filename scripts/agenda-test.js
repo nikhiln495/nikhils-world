@@ -72,6 +72,8 @@ function test(name, fn) { fn(); passed++; console.log('  ✓', name); }
     'Meet tomorrow 3pm for 2 hours', 'Meet the day after tomorrow 3pm', 'Meet today or tomorrow 3pm']) {
     hold(india, 'tomorrow 3pm', { quote });
   }
+  expect(india, 'January 1 at 10 am', '2027-01-01T04:30Z', 30, { now: '2026-12-26T09:00Z' }); expect(india, 'Fri, Jan 1 at 10 am', '2027-01-01T04:30Z', 30, { now: '2026-12-31T18:20Z' });
+  hold(india, 'December 20 at 10 am', { now: '2027-01-02T09:00Z' });
   const spring = world('America/Anchorage', '2027-03-13T21:00:00Z');
   expect(spring, 'tomorrow 12 pm', '2027-03-14T20:00Z', 30);
   hold(spring, 'tomorrow 02:30');

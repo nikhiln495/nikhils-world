@@ -1295,6 +1295,17 @@ In the private log (sheet `State`, the text in column Hashes) and in two Docs of
 - Script Properties `LEARN_NEW` = `{ day, n }` and `LEARN_WEEK` = `{ day, good, done, fears, came, partly }`, for the brief.
 - On his rules page: the sections "Learned from what I do" and "What the numbers say", above "Rules for one AI only". In the daily handoff: "True now", before his rules.
 
+- `now:heard` = `[{ a, s, t }]`: his own words the hourly run has read since the last look at that list (when, from where, the text), private lines and work already taken out; emptied when the look is done.
+
+### His recordings (NW Inbox, since Dec 26, 2026)
+
+- `settings:recordings` = `{ by: "elevenlabs" | "gemini", at }` in the app: who writes his recordings down (the switch on the System tab). Missing: `elevenlabs`. The script reads it before each voice run; Script Property
+  `VOICE_TEXT_BY` holds the last value for when the app's data can't be read.
+- In the transcript Doc a memo that the recorder wrote down has "Automatic draft — written down by the recorder (ElevenLabs), …" as its second line. Everything else about its shape is the same as the worker's.
+- In the private log, sheet `State`: `voice:<hash>` with Hashes `here,done,<n>` is a recording that Recorder.gs has read; `rec:open` = `{ from, bad: { "<recording>": { n, why, at, end } }, k, hint }`: up to when everything is
+  settled, what did not work and how often, how far a long memo has been read, and his answers to "Who spoke first?" (`first`, `other`).
+- In `brief:today` the line "Not read yet" has the item `rec:<hash>`; its answers are `I did`, `somebody else`, `skip it`, `try again`.
+
 ### Private Calendar actions from NW Inbox (the older rules, `CONSOLIDATE_CALENDAR_ALL=false`)
 
 Only the Apps Script consolidator can insert a private event or reminder on the primary calendar. This feature

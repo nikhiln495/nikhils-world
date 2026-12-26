@@ -87,6 +87,10 @@
 //     never comes back; one list says what is true now; an entry says when to be out of the door.
 // 54. dec26-write-test.js — Dec 26 build (app): "Write it" on a line about a message, one tap to WhatsApp, Messages or Mail, what he changed kept next to it; "Call" and
 //     "Open the link"; every Claude call knows how he likes it.
+// 55. dec26-recorder-test.js — Dec 26 build (NW Inbox): the recorder's own text is used, with the worker as the fallback; every recording is read once, also one that got stuck;
+//     whose words are whose; what he pasted of somebody else is not his.
+// 56. dec26-switch-app-test.js — Dec 26 build (app): the switch for who writes his recordings down.
+// 57. new-year-test.js — Dec 26 build (NW Inbox): the hourly run from Dec 31 into January, in India time.
 // 37. dec24-coverage-test.js — runs last: every key and field the browser tests saved (scripts/p1-check.js writes them down) is in the
 //     consolidator's list, and every field that is read reaches the text the model gets.
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
@@ -187,6 +191,9 @@ const steps = [
   ['Dec 26 build: what stopped coming in is said in the brief (NW Inbox)', ['dec26-watch-test.js']],
   ['Dec 26 build: what he does is learned from, what is true now, when to leave (NW Inbox)', ['dec26-learn-test.js']],
   ['Dec 26 build: messages written and opened in one tap, and how he likes it (app)', ['dec26-write-test.js']],
+  ['Dec 26 build: every recording is read, and who writes them down (NW Inbox)', ['dec26-recorder-test.js']],
+  ['Dec 26 build: the switch for who writes his recordings down (app)', ['dec26-switch-app-test.js']],
+  ['Dec 26 build: from December into the new year (NW Inbox)', ['new-year-test.js']],
 ];
 // After all the others: it looks at what the pages saved while they ran.
 const LAST = ['Dec 24 build: every key and field the app saves is in the consolidator\'s list', ['dec24-coverage-test.js']];

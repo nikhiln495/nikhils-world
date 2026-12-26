@@ -128,6 +128,8 @@ The app opens and saves without internet (`sw.js`, registered at the end of `ind
    Since Dec 26, 2026 its `Learn.gs` writes what can be learned from his edits, corrections, taps and remarks into his rules page (a line he deletes there never comes back, one he changes is his), and
    `Now.gs` keeps one short list of what is true now for the handoff. Nothing about other people's lives, his health or his character is learned; neither goes to Firestore, except up to eight
    lines on how he likes messages and answers (`brief:today` `how`), which `pHow()` adds to every Claude call of the app.
+   Since Dec 26, 2026 its `Recorder.gs` reads every recording that nothing has read 12 hours after it ended, and takes the recorder's own transcript (ElevenLabs) unless the switch in the app says Gemini
+   (`settings:recordings`); the cloud worker is the fallback. Words of somebody else that he pasted under "her post:" are not his (`nwcNotPasted_`). A day without a year is the one that comes, or one of the last 90 days.
    Since Dec 26, 2026 the part of its messages to the model that is the same for a run (rules and lists) is sent once (`nwcSameStart_`, `nwcKept_`): put what is the same for every text before `NWC_SPLIT`, what belongs to one text after it.
    **A new key or field the app saves goes into `NWA_FIELDS`** in `tools/inbox/Consolidate.gs`, with what the consolidator does with it (read as his
    words, context, read elsewhere, or skipped and why). `scripts/dec24-coverage-test.js` runs last in the harness, sees what every page test saved,

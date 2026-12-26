@@ -437,6 +437,9 @@ and attribution corrections do not create those rules on their own.
 | `CALENDAR_LEAVE` | `true` | since Dec 26, 2026: an entry that says when to be out of the door (`nwgLeave_`) |
 | `CONSOLIDATE_LEARN` | `true` | since Dec 26, 2026: learn from what he does, on his rules page (Learn.gs). Needs the handoff Doc |
 | `CONSOLIDATE_FACTS` | `true` | since Dec 26, 2026: the list of what is true now (Now.gs). Needs the handoff Doc |
+| `RECORDINGS_ALL` | `true` | since Dec 26, 2026: a recording that nothing has read 12 hours after it ended is read by the hourly run (Recorder.gs). `false` turns that off |
+| `RECORDINGS_FROM` | `2026-12-01` | the first day of recordings that is looked at for it |
+| `VOICE_TEXT_BY` | `elevenlabs` | written by the script: who wrote the recordings down last time. The switch itself is in the app (System, "Who writes my recordings down") |
 | `CONSOLIDATE_CALENDAR_SENDERS` | unset | older rules only: comma-separated exact email addresses approved for confirmed incoming bookings |
 | `CONSOLIDATE_DRAFTS` | `false` | with suggestions enabled, prepare unsent Gmail drafts for eligible due follow-ups |
 | `CONSOLIDATE_FIREFLIES_SPEAKER` | unset | exact transcript name starting with Nikhil, in the configured Fireflies folder |
@@ -1653,6 +1656,9 @@ daily handoff under **True now**, before his rules. To correct it he says it any
 What somebody told him about their own life or about a third person is no fact about him and stays out; lines about people get a second look for that, and none is made from a recording alone. Ideas he
 mentions are kept too: on Saturday and Sunday the brief brings back one that is at least two weeks old.
 
+The notes are the words the hourly run reads anyway: they are kept from one look to the next (State row `now:heard`, up to 44,000 characters, private lines and work already taken out), so nothing is opened a
+second time. They go to the model in portions of about 26,000 characters, the oldest first. An empty answer to a first look at many notes is no answer: they are read again.
+
 ### When to leave
 
 For something at an address in the next 36 hours, whoever put it in, `nwgLeave_` adds an entry of five minutes: "Leave by 3:20 PM: Dentist, about 30 min by car (from consolidator, 70% sure)", with an alert then
@@ -1672,3 +1678,42 @@ again at once. When something that is switched on lacks its permission, the brie
 2. For the times to leave: in the private log, sheet State, a row with Key `place:home` and in Hashes `[{"from":"2026-01-01","at":"your address"}]`.
 3. Run `learnNow`, then `factsNow`. The first asks for nothing; both show what they wrote.
 
+## Dec 26, 2026: every recording is read, and who writes them down can be switched (Recorder.gs)
+
+### Who writes them down
+
+The recorder app saves a transcript of its own next to the sound a few minutes after a recording ends (ElevenLabs), with the voices told apart over the whole recording. The cloud worker wrote the same sound down
+once more with Gemini, which was more than half of what the credits paid for. Now one switch decides, in the app under System: **Who writes my recordings down** (`settings:recordings`).
+
+| Setting | What happens |
+|---|---|
+| ElevenLabs (also when it was never touched) | the recorder's text goes into the transcript Doc, the Brain Dump and the sorter in the worker's own format, so nothing after that changes. No model, no cloud job, no minutes; two jobs under way don't hold it up |
+| the text is not there 45 minutes after the end, or it is empty | the worker writes the recording down, so nothing breaks when the allowance is used up or when he has no ElevenLabs any more |
+| most of it is in Kannada or another script | the worker does it: it tells the voices apart better there |
+| Gemini | the worker writes everything down, as before |
+
+A voice the recorder knows by name keeps the name; his own is Nikhil. A part of a recording in which nobody speaks is written down as "[No intelligible speech]", so the other parts no longer wait for it.
+
+### Every recording is read
+
+He asked that every recording is processed by default. Some never were: a last part without speech, a gap in the sound or a lost part kept the sorter waiting for good, and in a talk that only the worker
+had written down it was not known which voice is his. Once an hour `nwtAll_` lays the list of all recordings since `RECORDINGS_FROM` next to what was read. What is unread 12 hours after it ended is read
+there, the newest first, at most three a run.
+
+- **Its text** is the recorder's, or else what the transcript Doc has of it. A memo that begins with "work" or "private" stays out, as always.
+- **Which lines are his** is asked line by line when the labels don't tell. The model has to name words that show it. Not sure enough: nobody is taken for him, and the brief asks "Who spoke first?".
+- **What was filed already** from a memo by the voice sorter (joys, predictions, outcomes, what went wrong, practices) is not looked for again.
+- **Old recordings:** a joy, a win or a worry goes on its own day. No new task comes of words older than a week; one that is still open and was finished by them is ticked off.
+- After three tries without success the brief names the recording ("Not read yet"), with "try again" and "skip it". Nothing of what was said in it is shown there.
+
+`recordingsShow()` counts what was read and lists what was not. `recordingsNow()` reads what is open for as long as Google lets it run (about 5 minutes); run it again until it says 0.
+
+### Words of somebody else that he pasted
+
+"her post:" (or "Jo's last message:", "what she wrote:") alone on a line, and her words under it, in one capture: they are hers, so no win or joy of his comes of them. They end with that capture, at "my
+reply:", or in text he typed into the Doc himself at an empty line (`nwcNotPasted_`).
+
+### Install steps (about 5 minutes)
+
+1. Add the file `Recorder` with `tools/inbox/Recorder.gs`. Replace Talks.gs, Drive.gs, Sort.gs, Voice.gs, Cloud Bridge.gs, Calendar.gs, Learn.gs, Now.gs and Consolidate.gs. Save once, when all are in.
+2. Run `recordingsShow`, then `recordingsNow` until nothing is left.

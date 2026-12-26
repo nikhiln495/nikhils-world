@@ -217,7 +217,9 @@ test("Drive costs an hour with nothing new two short calls: no run lists every f
   require('./drive-fake.js').installDrive(env); env.gd.setUp(); env.driveQueries.length = 0;
   quiet(() => env.go()); env.gd.calls.length = 0; quiet(() => env.go());
   assert.equal(env.driveQueries.filter(q => /google-apps.document/.test(q)).length, 0);
-  assert.ok(env.gd.calls.length <= 2 && env.gd.calls.every(c => /^get (?:changes|files\/root)/.test(c)), env.gd.calls.join(' | '));
+  // Since Dec 26, 2026 one of the two is the list of the recordings of the last three days (Recorder.gs), never an older one once everything is read.
+  const recent = (c) => { const m = /^get files\?q=trashed = false and mimeType contains 'audio\/' and createdTime > '([^']+)'/.exec(decodeURIComponent(c)); return !!m && env.ctx.Date.now() - Date.parse(m[1]) < 3.2 * 86400000; };
+  assert.ok(env.gd.calls.length <= 2 && env.gd.calls.every(c => /^get (?:changes|files\/root)/.test(c) || recent(c)), env.gd.calls.join(' | '));
 });
 
 test('the run log has the seconds of every step, for the consolidator and once an hour for the voice runs', () => {

@@ -1766,6 +1766,8 @@ function nwcAgendaDay_(phrase, sourceDay) {
     if (fields[3]) year = +fields[3];
     var months = 'january february march april may june july august september october november december'.split(' ');
     month = months.findIndex(function (name) { return label === name || label === name.slice(0, 3) || (name === 'september' && label === 'sept'); });
+    // "January 1", said in December, is the one that comes, and "December 20", said in January, the one that has just passed (Dec 26, 2026).
+    if (!fields[3]) { var off = (Date.UTC(year, month, date) - +base) / 86400000; if (off < -90) year++; else if (off > 275) year--; }
   }
   var result = new Date(Date.UTC(year, month, date));
   if (result.getUTCFullYear() !== year || result.getUTCMonth() !== month || result.getUTCDate() !== date ||
@@ -5014,7 +5016,11 @@ function nwcBdScan_(doc, paras, emit) {
     if (chat && /^END OF (?:RECOVERED CONVERSATION|CONTINUATION(?: \d+)?)$/i.test(t)) { chat = null; return; }
     if (chat && (/^(?:Automatic draft —|(?:\(continued\) )?voice memo, )|\((voice|consolidator), \d{1,2}:\d{2} [AP]M[^)]*\)\s*$/i.test(t) || (!mark.origin && NWC_BD_STAMP.test(t)))) chat = null;
     var bare = chat && /^(?:MON|TUE|WED|THU|FRI|SAT|SUN)[A-Z]{0,6},? ([A-Z]{3,9}) (\d{1,2})$/.exec(t); // "TUE DEC 1": the year is the section's
-    if (bare) { chat.day = nwcChatDate_('Day, ' + bare[1] + ' ' + bare[2] + ', ' + String(chat.day || day || '').slice(0, 4)) || chat.day; chat.body = false; return; }
+    if (bare) { // a chat that goes on over New Year: the year is the one that puts the day after the last one
+      var was = String(chat.day || day || ''), next = nwcChatDate_('Day, ' + bare[1] + ' ' + bare[2] + ', ' + was.slice(0, 4));
+      if (next && was && nwcHandoffDays_(next, was) < -183) next = nwcChatDate_('Day, ' + bare[1] + ' ' + bare[2] + ', ' + (Number(was.slice(0, 4)) + 1)) || next;
+      chat.day = next || chat.day; chat.body = false; return;
+    }
     if (chat && /^[A-Z]+, [A-Z]{3,9} \d{1,2}, \d{4}/.test(t)) { chat.day = nwcChatDate_(t) || chat.day; chat.body = false; return; }
     // A heading of a logged chat opens it, and any other heading inside one ends it (asked only for lines that may be one).
     if (!mark.origin && t.length <= 220 && !NWC_BD_STAMP.test(t) && !NWC_SPEAKER.test(t) && (chat ? !/[.!?,;]$/.test(t) : NWC_CHAT_TITLE.test(t)) && nwcIsTitle_(paras, linesByIndex, i)) {
