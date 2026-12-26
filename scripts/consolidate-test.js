@@ -669,7 +669,7 @@ t('PD1. his Dec 11, 12:22 PM capture: the playbook is shortlisted by its words; 
   const full = user.split('\n').find(l => /^Practices that may fit \(id, name, when to use it, what to do\): /.test(l)) || '';
   const fl = full ? JSON.parse(full.slice(full.indexOf(': ') + 2)) : [];
   ok(fl.length > 0 && fl.length <= 25 && fl.some(x => x[0] === 'move-while-you-do' && /brushing teeth/.test(x[2])), 'the request has a shortlist in full, with "Move while you do it" and its "when" (brushing teeth) → ' + fl.map(x => x[0]).slice(0, 8).join(', '));
-  ok(/Other practices \(id, name\): /.test(user) && user.length < 40000, 'the rest by id and name; the request stays small (' + user.length + ')');
+  ok(/^All practices \(id, name\): /m.test(user) && user.length < 40000, 'all of them by id and name; the request stays small (' + user.length + ')');
   ok(repsOn(env, '2026_12_11', 'move-while-you-do').length === 0, 'no rep');
   const row = env.rows().find(r => r.Kind === 'rep');
   ok(row && row.Status === 'check' && /below the bar of 0.8/.test(row.Went_To), 'a check row → ' + (row && row.Status + ': ' + row.Went_To));

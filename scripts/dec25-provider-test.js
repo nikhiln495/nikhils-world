@@ -442,7 +442,8 @@ test('with "in": what others told him and his words about work are in it, what h
   const env = called({ talk: null, answer: (note) => ({ ...ANSWER(note), harder: [{ t: 'The survey is late and that weighs on me.', notes: [note(/teacher survey is late/)] }] }), set: { in: ['others', 'work', 'cant'] } }); fill(env);
   const led = env.ledger(), head = led[0], add = (o) => led.push(head.map(k => (k in o ? o[k] : '')));
   add({ Done: true, Domain: 'Work', Parent_Task: 'Write to the Oakfern school', Step_Action: 'Write to the Oakfern school', Completed_At: '2026-11-28 10:00' });
-  env.fsPut('notes_2026_11_29', { date: '2026-11-29', notes: [{ id: 'n1', at: AT(9), text: "I still can't talk about it, and I am tired of holding it" }] });
+  env.fsPut('notes_2026_11_29', { date: '2026-11-29', notes: [{ id: 'n1', at: AT(9), text: "I still can't talk about it, and I am tired of holding it" },
+    { id: 'n2', at: AT(9.5), text: '[quoting "the part you can\'t talk about stays out"] no, put all of it in' }] }); // what he answers to is not his (Dec 26, 2026)
   env.go();
   const t = env.text(), P = parts(t), user = env.asked[0].user;
   assert.equal(env.looked.length, 0, 'no second look that takes lines out'); assert.match(env.asked[0].system, /as something he was told \("Rae told me that …"\)/); assert.match(env.asked[0].system, /Never a name of a teacher, a student or a school/);

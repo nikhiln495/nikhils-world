@@ -29,11 +29,12 @@
 // (Dec 22, 2026). Kept by the script: NWC_JOURNAL, CONSOLIDATE_LOG_SHEET_ID, CONSOLIDATE_CUR_GMAIL,
 // CONSOLIDATE_USED, CONSOLIDATE_CALLS, CONSOLIDATE_CORRECTIONS_LIST (in pieces), CONSOLIDATE_RAN and CONSOLIDATE_WAITS, CONSOLIDATE_DRIVE_POS,
 // CONSOLIDATE_RECAP_SLOT and CONSOLIDATE_RECAP_FAILS (Dec 24, 2026; Drive.gs). CONSOLIDATE_DRIVE_SINCE: from when on Drive is read.
+// CONSOLIDATE_KEEP_LISTS (Dec 26, 2026; "true"): the part of the messages that is the same for a run is sent once (nwcKept_).
 // Run by hand in the editor: checkConsolidator(), setupConsolidator(), consolidateNow(). The hourly trigger runs runConsolidator().
 
 var NWC_DEFAULTS = {
   CONSOLIDATE_ENABLED: 'true', CONSOLIDATE_CALENDAR: 'false', CONSOLIDATE_SUGGESTIONS: 'false', CONSOLIDATE_DRAFTS: 'false', CONSOLIDATE_DRY_RUN: 'true', CONSOLIDATE_FROM: '2026-11-16', CONSOLIDATE_DAILY_MAX: '300',
-  CONSOLIDATE_BUDGET_MINUTES: '45', CONSOLIDATE_WORK_DOMAINS: 'alaska.edu', CONSOLIDATE_SCREENS: 'false', CONSOLIDATE_SCREENS_DAILY: '20'
+  CONSOLIDATE_BUDGET_MINUTES: '45', CONSOLIDATE_WORK_DOMAINS: 'alaska.edu', CONSOLIDATE_SCREENS: 'false', CONSOLIDATE_SCREENS_DAILY: '20', CONSOLIDATE_KEEP_LISTS: 'true'
 };
 // Verify the original Ledger without including its link in public code.
 var NWC_LEDGER_HASH = 'e6ec0176113b37ff9409ec10cdc79f9a1e5ba88ea6bc09411bf1eda8db14ddcf';
@@ -908,11 +909,15 @@ function nwcAsk_(parts, system, schema, room, temperature, late) {
     var w = new Error(NWC_CALLS_KEPT); w.retry = true; w.step = true; throw w;
   }
   calls[count] = (calls[count] || 0) + 1; nwcPut_('CONSOLIDATE_CALLS', JSON.stringify(calls));
-  var r = UrlFetchApp.fetch(nwcGeminiUrl_(), {
-    method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() },
-    payload: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: parts }],
-      generationConfig: { temperature: temperature, responseMimeType: 'application/json', responseSchema: schema, maxOutputTokens: room } })
-  });
+  var whole = parts.length === 1 ? String(parts[0].text || '') : '', cut = whole.indexOf(NWC_SPLIT), kept = cut < 0 ? '' : nwcKept_(system, whole.slice(0, cut));
+  var send = function (name) {
+    var body = { contents: [{ role: 'user', parts: cut < 0 ? parts : [{ text: (name ? '' : whole.slice(0, cut) + '\n') + whole.slice(cut + 1) }] }],
+      generationConfig: { temperature: temperature, responseMimeType: 'application/json', responseSchema: schema, maxOutputTokens: room } };
+    if (name) body.cachedContent = name; else body.systemInstruction = { parts: [{ text: system }] };
+    return UrlFetchApp.fetch(nwcGeminiUrl_(), { method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() }, payload: JSON.stringify(body) });
+  };
+  var r = send(kept);
+  if (kept && /^(?:400|403|404)$/.test(String(r.getResponseCode()))) { nwcKeptOff_('Google said ' + r.getResponseCode()); r = send(''); } // what was kept is gone: this message goes whole
   var code = r.getResponseCode();
   if (code === 429 || code >= 500) { var b = new Error('Gemini busy (' + code + '); tried again next run'); b.retry = true; throw b; }
   if (code >= 300) { var f = new Error('Gemini ' + code + ': ' + r.getContentText().slice(0, 200)); f.retry = true; f.bad = code === 400; throw f; } // bad: maybe this one file cannot be opened
@@ -946,9 +951,8 @@ function nwcPrompt_(u) {
   ].concat(content).join('\n');
   // Dec 24, 2026: every open task's name (until then the first 120 of 217, so the newest tasks were never seen: his finished things found no
   // task, and tasks that were there were added again), and the open steps only for the tasks this text may be about.
-  var L = nwcLedger_(), tasks = nwcOpenTasks_(L).slice(-NWC_OPEN_SHOWN).map(function (t) { return t.task; });
+  var L = nwcLedger_();
   var steps = nwcNear_(L, u.text, 25).map(function (x) { return [x.t.task, x.t.rows.slice(0, 10).map(function (r) { return nwcClip_(r.Step_Action, 120); })]; });
-  var lately = nwcDoneLately_(L, 14, 80).map(function (d) { return [d.task, d.at]; });
   var st = nwcLedgerStyle_(L);
   // Three that are alike at most (same day, source, sender, folder and correction), the last ones: 38 lines of one draft he took back were 38 of the 50 examples
   // the model got, as if all such words were wrong (Dec 25, 2026).
@@ -956,24 +960,67 @@ function nwcPrompt_(u) {
     .map(function (c) { var o = {}; Object.keys(c).forEach(function (k) { if (k !== 'src') o[k] = c[k]; }); return o; });
   var hints = NWC.rules.filter(function (r) { return r.type === 'hint'; }).map(function (r) { return r.text; });
   // Dec 25, 2026: what is the same for every text of a run stands first and in the same words, then what belongs to this text. Google charges a tenth for the start
-  // of a message it has just seen (implicit caching), and that start is more than half of each one. Nothing was taken out.
-  return [
+  // of a message it has just seen (implicit caching), and that start is more than half of each one. Nothing was taken out. Dec 26: that start is kept (nwcKept_).
+  // The practices: a short list goes there whole; of a big playbook every name goes there, and with the text only the ones that may fit it (with "when" and "now").
+  var fits = nwiPracticeLines_(ctx.practices, u.text), few = /^Practices \(/.test(fits[0]);
+  var same = nwcSameStart_(L, [
     nwcSuggestions_() ? 'High recall. Include plausible or uncertain items even in other people’s words. Report speaker_role (mine, to_me, other, uncertain) separately from about (me, shared, other, uncertain). Do not mistake the person being addressed for the speaker. Keep each assignment clause separate. Given "Mary has to contact Josh. Two weeks later I have to send the report", only the second task belongs to the writer. Mentioning another person does not disqualify a task, success or prediction. Include likely invitations, possible events, and implicit reminders with literal title and time when available. Mark ambiguity with a lower confidence. Never invent dates, commitments, ratings or actions.' : '',
     'The Ledger\'s Rules tab: ' + JSON.stringify(L.rules.slice(0, 40)),
     'His rules for every AI (follow them; a rule he states now may change one of these): ' + JSON.stringify(nwcRulesNow_()),
     'Learned rules: ' + JSON.stringify(hints.concat(nwcSuggestions_() ? nwcAgendaHints_().concat(Object.keys(NWC.attributionHints || {})) : [])),
     'Corrections (his last corrections of earlier items; follow them as examples): ' + JSON.stringify(corr),
     'Names he uses: ' + JSON.stringify(ctx.names) + '. His prediction tags: ' + JSON.stringify(ctx.tags),
-    'Allowed Priority_Labels: ' + JSON.stringify(st.priorities) + '. Allowed Domain names: ' + JSON.stringify(st.domains),
-    'Open Ledger tasks (exact names): ' + JSON.stringify(tasks),
-    'Finished in the last 14 days (name, when): ' + JSON.stringify(lately),
+    'Allowed Priority_Labels: ' + JSON.stringify(st.priorities) + '. Allowed Domain names: ' + JSON.stringify(st.domains)
+  ].concat(few ? fits : ['All practices (id, name): ' + JSON.stringify(ctx.practices.map(function (p) { return [p.id, p.name]; }))]).join('\n'));
+  return same.text + NWC_SPLIT + same.since.concat([
     'Source: ' + u.desc + '.' + (u.srcKey === 'app' ? ' Return only these additional categories: ' + u.appOrigin.categories.join(', ') + '.' : ''),
     'Now: ' + nwiFmt_(new Date(), 'EEEE, MMM d, yyyy, h:mm a') + '. The source is dated ' + nwiFmt_(u.when, 'EEEE, MMM d, yyyy, h:mm a') + '.',
     'Open steps of the tasks this text may be about (name, steps): ' + JSON.stringify(steps),
     'Open task lines in the Brain Dump (id, day, text): ' + JSON.stringify((u.openLines || []).map(function (l) { return [l.id, l.day, nwcClip_(l.text, 200)]; })),
     predictions
-  ].concat(nwcReplies_(u.text).length ? ['Replies to quoted lines in the content, in order ("Re the quote" 1, 2, …), each with the open Ledger rows its quoted words may name (Parent_Task, Step_Num, Step_Action, row id): ' +
-    JSON.stringify(nwcReplies_(u.text).slice(0, 12).map(function (r, i) { return [i + 1, nwcReplyRows_(L, r.quoted)]; }))] : []).concat(nwiPracticeLines_(ctx.practices, u.text), [''], content).join('\n'); // the practices (Dec 12): with "when" and "now"; a big playbook shortlisted (Sort.gs)
+  ]).concat(nwcReplies_(u.text).length ? ['Replies to quoted lines in the content, in order ("Re the quote" 1, 2, …), each with the open Ledger rows its quoted words may name (Parent_Task, Step_Num, Step_Action, row id): ' +
+    JSON.stringify(nwcReplies_(u.text).slice(0, 12).map(function (r, i) { return [i + 1, nwcReplyRows_(L, r.quoted)]; }))] : []).concat(few ? [] : [fits[0]], [''], content).join('\n');
+}
+// The start of every message of this run: the rules and examples, the open tasks and what was finished lately, as they were at the first message. What changed in the
+// Ledger since then is said in the message itself (since), so the start stays the same, word for word. Other rules or examples make a new start.
+function nwcSameStart_(L, fixed) {
+  var tasks = nwcOpenTasks_(L).slice(-NWC_OPEN_SHOWN).map(function (t) { return t.task; }), lately = nwcDoneLately_(L, 14, 80).map(function (d) { return [d.task, d.at]; });
+  var s = NWC.same, out = [], not = function (a, b) { var has = {}; b.forEach(function (x) { has[JSON.stringify(x)] = 1; }); return a.filter(function (x) { return !has[JSON.stringify(x)]; }); };
+  if (!s || s.fixed !== fixed) s = NWC.same = { fixed: fixed, tasks: tasks, lately: lately, text: [fixed, 'Open Ledger tasks (exact names): ' + JSON.stringify(tasks), 'Finished in the last 14 days (name, when): ' + JSON.stringify(lately)].join('\n').split(NWC_SPLIT).join(' ') };
+  var more = not(tasks, s.tasks), gone = not(s.tasks, tasks), ended = not(lately, s.lately);
+  if (more.length) out.push('Open Ledger tasks added since that list was made (exact names): ' + JSON.stringify(more));
+  if (gone.length) out.push('No longer open since then: ' + JSON.stringify(gone));
+  if (ended.length) out.push('Finished since then (name, when): ' + JSON.stringify(ended));
+  return { text: s.text, since: out };
+}
+// ── The start of the messages, kept for a run (Dec 26, 2026) ──
+// About four fifths of each message are the same for every text of a run. When it is told to, Google keeps such a start for some minutes (explicit context caching) and charges a
+// tenth for it in each message that names it. It should also notice by itself (implicit caching), but in the first night after the start was made the same that was so for 1 word in 50.
+// So before the second such message of a run the start is kept, and the messages from then on hold only what belongs to their own text. The model reads exactly the same words.
+// When it can't be kept, or is gone, a message goes whole, as before. It is deleted when the run ends. CONSOLIDATE_KEEP_LISTS "false" turns this off.
+var NWC_SPLIT = '\u0001', NWC_KEEP_MIN = 20000; // characters; below about 4,000 tokens Google keeps nothing
+function nwcKept_(system, start) {
+  var k = NWC.kept || (NWC.kept = { seen: {}, names: {}, off: false }), url = nwcGeminiUrl_(), id = nwcHash_([url, system, start].join('\n'), 16);
+  if (k.off || start.length < NWC_KEEP_MIN || nwcCfg_('CONSOLIDATE_KEEP_LISTS') === 'false') return '';
+  if (k.names[id]) return k.names[id];
+  if (!k.seen[id]) { k.seen[id] = 1; return ''; } // one message alone is cheaper whole
+  try {
+    var m = /^(https:\/\/[^/]+\/v1\/)(projects\/[^/]+\/locations\/[^/]+)(\/publishers\/google\/models\/[^:/]+):/.exec(url);
+    var r = UrlFetchApp.fetch(m[1] + m[2] + '/cachedContents', { method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() },
+      payload: JSON.stringify({ model: m[2] + m[3], displayName: 'NW Inbox: the lists of one run', systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: start }] }], ttl: '600s' }) });
+    if (r.getResponseCode() >= 300) throw new Error('Google said ' + r.getResponseCode());
+    var made = JSON.parse(r.getContentText()); if (!made.name) throw new Error('it has no name');
+    k.names[id] = made.name; k.host = m[1];
+    var use = (NWC.use = NWC.use || {})['the lists, kept'] = (NWC.use || {})['the lists, kept'] || [0, 0, 0, 0];
+    use[0]++; use[1] += Number((made.usageMetadata || {}).totalTokenCount) || 0;
+  } catch (e) { nwcKeptOff_(e.message); }
+  return k.names[id] || '';
+}
+function nwcKeptOff_(why) { NWC.kept.off = true; NWC.notes.push('the lists went with every message: they could not be kept (' + nwcClip_(why, 80) + ')'); }
+function nwcKeptEnd_() { // when the run ends; what is left would be gone after ten minutes anyway
+  var k = NWC && NWC.kept; if (!k) return;
+  Object.keys(k.names).forEach(function (id) { try { UrlFetchApp.fetch(k.host + k.names[id], { method: 'delete', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() } }); } catch (e) { /* it ends by itself */ } });
+  NWC.kept = null;
 }
 // A reply can arrive on a later preview run. Rebuild pending targets from the private
 // log's most recent plans. Check their evidence again and never store simulated entries in Firestore.
@@ -8779,6 +8826,7 @@ function nwcRun_(fromTrigger, maxMs) {
     if (nwcIsLive_() && !nwcOut_()) { try { timed('Brain Dump lines', nwiBdSendRun_); } catch (e) { NWC.notes.push('Brain Dump lines: ' + e.message); } }
   } catch (e) { note = ' error: ' + e.message; }
   finally {
+    try { nwcKeptEnd_(); } catch (e) { /* it ends by itself */ }
     var secs = (Date.now() - t0) / 1000;
     try { count(); nwcPutsFlush_(); } catch (e) { /* the log has the time */ }
     if (NWC && NWC.made !== undefined) nwcInboxLog_(Math.round(secs / 6) / 10, 'run: ' + (Math.round(secs * 10) / 10) + ' s; ' + NWC.made + ' log rows' + (nwcIsLive_() ? '' : ' (dry run)') + '; time: ' + nwiStepText_(times) + (NWC.use ? '; model calls: ' + nwcUseText_() : '') + (NWC.reads ? '; ' + NWC.reads + ' sheet reads' : '') + (NWC.notes.length ? '; ' + NWC.notes.join('; ') : '') + note);

@@ -438,6 +438,7 @@ and attribution corrections do not create those rules on their own.
 | `CONSOLIDATE_DRIVE_SINCE` | the first run | from when on Drive is read, as an ISO time |
 | `CONSOLIDATE_MODEL` | `SORT_MODEL` (the model `Sort.gs` uses) | the Gemini model |
 | `CONSOLIDATE_DAILY_MAX` | `300` | model calls a day for the timed runs, and the same number again for runs by hand (Dec 25, 2026). The older things (old mail, old Brain Dump days, dry-run rows) leave 8 for every hour still to come, so what is new is always read |
+| `CONSOLIDATE_KEEP_LISTS` | `true` | the part of the messages that is the same for a run (rules, lists) is sent once and kept for the run, so it costs a tenth in the messages after the first (Dec 26, 2026) |
 | `CONSOLIDATE_BUDGET_MINUTES` | `45` | minutes of consolidator run time a day before runs are skipped |
 | `CONSOLIDATE_REPLAY_BATCH` | `40` | older dry-run rows filed a run after the dry run is switched off (oldest first) |
 | `CONSOLIDATE_BD_WAIT_BEFORE` | unset | optional `YYYY-MM-DD`: Brain Dump lines of days before it wait, unseen, and are read in the first run after it is cleared |
@@ -1520,6 +1521,25 @@ task called "Complete action", and the call counted as "60% sure" because one "u
 
 Each of these rows keeps its plan, so `Correct_To` files it anyway.
 
+### His lists are sent once a run
+
+About four fifths of every message to the model are the same for each text of a run: the reading rules, the Ledger's Rules tab, his rules for every AI, the examples from his
+corrections, the names of the practices, the open tasks and what was finished lately. Google should notice by itself that a message starts with words it has just seen, and charge
+a tenth for them. In the first night after the messages were put in that order, it did so for 1 word in 50.
+
+So the start is kept for the run (Google calls it explicit context caching). The first message goes whole. Before the second one the start is stored for ten minutes at most, and every
+message after it holds only what belongs to its own text and names the stored part, which costs a tenth. The model reads the same words as before: nothing is left out or
+shortened. What changes in the Ledger while the run goes on is told in the messages after it ("Open Ledger tasks added since that list was made", "No longer open since then",
+"Finished since then"). When the run ends the stored part is deleted.
+
+When Google does not store it, or it is gone, messages go whole, as before, and the run's line says so once. The run's line shows what it brought: "(454k in, 330k of it at a tenth
+of the price, 2k out)", with "the lists, kept" for what storing them took. The Script Property `CONSOLIDATE_KEEP_LISTS` with `false` turns it off.
+
+### Two smaller things in the draft for the people who treat him
+
+What he answers to an assistant may quote it ("[quoting "what you can't talk about"] put all of it in"). Such words of the assistant no longer count as his under "What I said I
+can't talk about". When something in his history is named in "What to wait and watch for", what he says about it himself goes with it.
+
 ### Install steps (about 5 minutes)
 
-1. Replace Consolidate.gs and Talks.gs. Save once, when both are in.
+1. Replace Consolidate.gs, Provider.gs and Talks.gs. Save once, when all are in.
