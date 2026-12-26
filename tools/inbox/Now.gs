@@ -118,12 +118,13 @@ function nwyNotes_(k, now, first, most) { // first: how far back the first time;
   var from = k.to ? k.to - 2 * 86400000 : now.getTime() - (first || NWY_FIRST_MS), out = [], seen = {}, read = {}, all = {}, proof = !!k.proof;
   var put = function (at, src, kind, text, meta) {
     meta = meta || {};
-    if (!nwcEvidenceOk_(text) || !proof && (meta.work || nwcWorkText_(text))) return;
+    var work = !!meta.work || nwcWorkText_([text, meta.by, meta.question, meta.before].join('\n'));
+    if (!nwcEvidenceOk_(text) || !proof && work) return;
     var key = nwcNorm_(text).slice(0, 200);
     if (meta.question || meta.by) key += '|' + (meta.by || '') + '|' + nwcNorm_(meta.question || '') + '|' + nwcNorm_(meta.before || '');
     if (!key || seen[key] || !(at >= from) || at > now.getTime() + 60000) return; seen[key] = 1;
     var h = nwcHash_(src + '|' + key, 8); all[h] = 1;
-    if (!read[h]) out.push({ at: at, src: src, kind: kind, text: text, h: h, origin: meta.origin, by: meta.by, question: meta.question, before: meta.before, work: !!meta.work });
+    if (!read[h]) out.push({ at: at, src: src, kind: kind, text: text, h: h, origin: meta.origin, by: meta.by, question: meta.question, before: meta.before, work: work });
   };
   k.seen.forEach(function (h) { read[h] = 1; });
   nwyHeardList_().forEach(function (x) {
@@ -134,12 +135,13 @@ function nwyNotes_(k, now, first, most) { // first: how far back the first time;
   });
   // An automatic tick and the message that made it are a single source of proof.
   var ledger = nwcLedgerNow_(), marks = {};
-  if (proof) nwcMarks_().forEach(function (m) { if (m.src) m.k.forEach(function (key) { marks[key] = m; }); });
+  nwcMarks_().forEach(function (m) { if (!m.x && (m.src || m.w)) nwaArr_(m.k).forEach(function (key) { marks[key] = m; }); });
   ledger.rows.forEach(function (r) {
     var due = nwcIsDone_(r) && nwcHandoffDue_(r.Completed_At), name = [r.Parent_Task, r.Step_Action].filter(Boolean).join(': ');
     if (!due || !nwcEvidenceOk_(name) || nwcPrivateLine_([name, r.Comments].join('\n'))) return;
-    var mark = proof && marks[nwcKeyTag_(nwcRowKey_(ledger, r))];
-    put(nwcBdWhen_(due.day, due.time ? '(voice, ' + nwcHandoffClock_(due.time) + ')' : '').getTime(), 'his task list', 'finished', nwcClip_(nwcOffTag_(name), 160), { work: nwcWorkRow_(r), origin: mark && String(mark.at) === String(r.Completed_At) ? mark.src : '' });
+    var mark = marks[nwcKeyTag_(nwcRowKey_(ledger, r))];
+    if (mark && String(mark.at) !== String(r.Completed_At)) mark = null;
+    put(nwcBdWhen_(due.day, due.time ? '(voice, ' + nwcHandoffClock_(due.time) + ')' : '').getTime(), 'his task list', 'finished', nwcClip_(nwcOffTag_(name), 160), { work: nwcWorkRow_(r) || mark && mark.w, origin: mark && mark.src || '' });
   });
   var others = /^(?:email|Drive|WhatsApp|Screenshot|Siri recap)$/, his = /^(?:Brain Dump|Voice memo|Recorded talk|Nikhil's World)$/, day = nwcDay_(new Date(from - 86400000));
   var rows = NWC.logRows.filter(function (r) {
@@ -149,16 +151,19 @@ function nwyNotes_(k, now, first, most) { // first: how far back the first time;
       (proof || !nwcWorkText_(r.Quote)) && nwcEvidenceOk_(r.Quote) && !/quote not found|could not be read|tried to give instructions|check the source and privacy/i.test(r.Went_To) &&
       (own ? /your words/.test(r.Went_To) && !/^(?:taken out|dropped|asked in that chat|only )/.test(r.Went_To) : /^(?:filed|check)$/.test(r.Status));
   }).slice(-NWY_ROWS);
-  var wanted = !k.to ? rows : proof ? rows.filter(function (r) { return r.Source !== 'email' || !/^gmail:[0-9a-f]{16}:/.test(r.Item_Id || ''); }) : [];
-  for (var i = 0; i < wanted.length; i += NWC_PLANS_AT_ONCE) nwcPlansLoad_(wanted.slice(i, i + NWC_PLANS_AT_ONCE));
+  // A Gmail id gives the time but not the work flag set by the sender's domain.
+  // Keep the source flags even after the first pass and before clipping the quote.
+  for (var i = 0; i < rows.length; i += NWC_PLANS_AT_ONCE) nwcPlansLoad_(rows.slice(i, i + NWC_PLANS_AT_ONCE));
   rows.forEach(function (r) {
-    var ms, plan = r.Plan ? nwcParsePlan_(r) : null, unit = plan && plan.u, id = /^gmail:([0-9a-f]{11})[0-9a-f]{5}:/.exec(r.Item_Id || '');
+    var ms, plan = nwcParsePlan_(r), unit = plan && plan.u, id = /^gmail:([0-9a-f]{11})[0-9a-f]{5}:/.exec(r.Item_Id || '');
+    if (!plan) return;
     try { r.read = Utilities.parseDate(r.Time, nwiTz_(String(r.Time).slice(0, 10)), 'yyyy-MM-dd HH:mm:ss').getTime(); } catch (e) { return; }
     if (r.read < from || unit && (unit.speakerUncertain || unit.mixedChat || unit.question)) return;
     ms = id ? Math.min(parseInt(id[1], 16), r.read) : unit && Date.parse(unit.when) || r.read;
     var mine = unit ? unit.own : /your words/.test(r.Went_To), by = !mine && unit && unit.speaker || '';
     if (by && !nwcEvidenceOk_(by) || !proof && !mine && r.Source === 'WhatsApp') return;
-    put(ms, r.Source === 'email' ? 'his mail' : r.Source, (mine ? '' : 'not his words, ' + (by ? by + ', ' : '')) + r.Kind.replace('_', ' '), '“' + nwcClip_(r.Quote, 260) + '”', { by: by, work: unit && unit.work });
+    var work = nwcIsWork_(unit || {}, plan.it || {}) || nwcWorkText_(r.Quote);
+    put(ms, r.Source === 'email' ? 'his mail' : r.Source, (mine ? '' : 'not his words, ' + (by ? by + ', ' : '')) + r.Kind.replace('_', ' '), '“' + nwcClip_(r.Quote, 260) + '”', { by: by, work: work });
   });
   out.sort(function (a, b) { return a.at - b.at; });
   // What doesn't fit now is not read: it is no part of next, and cut says how much waits for the next look.

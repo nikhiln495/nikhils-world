@@ -201,6 +201,14 @@ function nwzProof_(s, o, note, quote, how, sure) {
     if (!named && !themselves || /\b(?:I|we) (?:paid|booked|sent|finished|did|fixed) (?:my|our)\b/i.test(sentence) && !themselves) return null;
   } else if (!own && !nwcAboutHim_(o.t, sentence, speaker, note.before)) return null;
   if (o.k !== 'prediction' && /\b(?:unsuccessful|failed|declined|not (?:been )?(?:successful|received|paid|processed|confirmed))\b/i.test(sentence)) return null;
+  // A plan or a failed attempt in his own voice is not proof either.
+  // Test the clause around the quote so a later plan cannot hide real progress.
+  if (own && !answer && o.k !== 'prediction' && (NWC_PROOF_NO_RE.test(sentence) || NWC_NOT_DONE_RE.test(sentence) || /\b(?:unpaid|unconfirmed|pending)\b/i.test(sentence))) {
+    if (!nwcFinishedPart_(sentence).some(function (part) {
+      return NWC_FINISHED_RE.test(part) && !NWC_PROOF_NO_RE.test(part) && !/\b(?:unpaid|unconfirmed|pending)\b/i.test(part) &&
+        nwcCover_(o.t, part) > 0 && (nwaHolds_(part, words) || nwaHolds_(words, part.trim()));
+    })) return null;
+  }
   if (!own && (/\?|\b(?:please|suggest|recommend|could you|did you|have you|you should|you can|will|might|would|planning to|going to|if|pending|not yet)\b/i.test(sentence) ||
       o.k !== 'prediction' && (NWC_PROOF_NO_RE.test(sentence) || NWC_NOT_DONE_RE.test(sentence)))) return null;
   var h = nwcHash_(norm + '|' + nwcNorm_(note.question || ''), 12);
@@ -263,7 +271,7 @@ function nwzTake_(s, c, now) {
   if (c.sure < nwzBar_(s, o.k)) {
     // A hint stays in the private log. An independent note can corroborate it in this run or a later one.
     if (!nwzHint_(s, o) || s.hints[o.i].sure < c.proof.sure) s.hints[o.i] = c.proof;
-    if (c.sure < NWZ_SURE || o.who || o.work || c.proof.work) return true;
+    if (c.sure < NWZ_SURE || o.who || o.work || c.proof.work || c.support && c.support.work) return true;
     // A challenge or something that went wrong is a record of that day, no open question: it closes when it is sure, and he is not asked about it.
     if (/^(?:challenge|went_wrong)$/.test(o.k) || s.ask.some(function (x) { return x.i === o.i; }) || s.no[o.i]) return false;
     var say = nwzSafe_(c.say), q = /not his words/.test(c.note.kind) ? '' : nwzSafe_(nwcClip_(c.words, 140)); if (!say && !q) return false;

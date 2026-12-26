@@ -3032,6 +3032,7 @@ function nwcReplyStep_(before) {
 }
 function nwcReplyShows_(before, answer) {
   var ask = nwcReplyStep_(nwcQuestion_(before, answer));
+  if (/\b(?:did you|have you|were you|are you) (?:fail(?:ed)?|forget|forgot(?:ten)?|unable|miss(?:ed)?|skip(?:ped)?|neglect(?:ed)?|struggle(?:d)?)\b/i.test(ask)) return false;
   return !!ask && (/\b(?:done|did|finished)\b/i.test(answer) ||
     /\b(?:did you|have you|were you able to)\b|\b(?:is|are)\b[^.?]*\b(?:done|finished|complete|paid|sent|confirmed)\b/i.test(ask) && !/\b(?:want|plan|intend|wish|decide|going to|agree|ready|consider(?:ed)?|not|never|like to)\b/i.test(ask));
 }
@@ -3040,11 +3041,15 @@ function nwcAboutHim_(names, text, speaker, before) {
   var t = nwcNoFiller_(text), who = nwcNorm_(speaker || '').split(' ')[0];
   if (/\b(?:my|mine|myself|their|his|her|our own)\b/i.test(t)) return false;
   if (/\b(?:i|we|he|she|they)\s+(?:have |just |already )*(?:paid|booked|sent|made|bought|finished|did|completed|submitted|registered)\b/i.test(t) && !/\b(?:your|yours|for you|for Nikhil)\b/i.test(t)) return false;
-  if (/^\W*[A-Z][a-z]+\s+(?:has |just |already )*(?:paid|booked|sent|bought|completed|submitted|registered)\s+(?:the|a|an)\b/.test(t) && !/^(?:You|Nikhil)\b/.test(t)) return false;
+  if (/^\W*[A-Z][a-z]+\s+(?:has |just |already )*(?:paid|booked|sent|bought|completed|submitted|registered)\s+\w/.test(t) && !/^(?:You|Nikhil)\b/.test(t) && !/\b(?:for you|your|for Nikhil)\b/i.test(t)) return false;
   if (/\b(?:you|your|yours|Nikhil)\b/i.test(t)) return true;
   if (/^\W*(?:i |we )?(?:got|received) (?:it|that|them)\b|^\W*(?:got it|received)[,!. ]+(?:thanks|thank you)/i.test(t)) {
-    return NWC_MESSAGE_RE.test(names) && (who && !/^(?:somebody|someone|speaker|unknown)$/.test(who) && (' ' + nwcNorm_(names) + ' ').indexOf(' ' + who + ' ') >= 0 ||
-      !!before && nwcEvidenceOk_(before) && !NWC_NOT_DONE_RE.test(before) && nwcCover_(names, before) > 0);
+    if (!NWC_MESSAGE_RE.test(names)) return false;
+    var recipient = /\b(?:to|[Ss]end|[Mm]essage|[Tt]ext|[Ee]mail|[Aa]sk)\s+([A-Z][a-z]+)\b/.exec(names);
+    if (recipient && who && !/^(?:somebody|someone|speaker|unknown)$/.test(who) && nwcNorm_(recipient[1]) !== who) return false;
+    if (before) return nwcEvidenceOk_(before) && !NWC_NOT_DONE_RE.test(before) && !NWC_PROOF_NO_RE.test(before) &&
+      !NWC_PROOF_WAIT_RE.test(before) && nwcCover_(names, before) > 0;
+    return !!who && !/^(?:somebody|someone|speaker|unknown)$/.test(who) && (' ' + nwcNorm_(names) + ' ').indexOf(' ' + who + ' ') >= 0;
   }
   return nwcCover_(names, t) > 0;
 }

@@ -104,6 +104,17 @@ const evidence = (env, quote, id = 'm1', at = '2026-11-29 12:40:00') =>
   env.gs[env.logId()].tabs.Log.push([at, 'email', '', 'done', quote, 'check: from someone else', '0.9', 'check', '', '', 'gmail:' + id + ':done:1', '']);
 const state = (env) => JSON.parse(inCtx(env, 'NWC = nwcFresh_(); JSON.stringify(nwzKeep_())'));
 const RENT = 'I am afraid the rent transfer will bounce';
+test('his own plans and unsuccessful payments do not settle a worry. A payment followed by a different plan can', () => {
+  const paid = quote => {
+    const env = world(); caps(env, cap('r', T0 - DAY, RENT));
+    type(env, quote + " (from Nikhil's World, 9:10 AM)");
+    env.answer = by(/rent transfer/, /rent/, { quote, how: 'settled' }); go(env);
+    return !!get(env, 'r').settled;
+  };
+  for (const text of ['I did not pay the rent.', 'My rent is unpaid.', 'I plan to pay the rent next week.']) assert.equal(paid(text), false, text);
+  assert.ok(paid('I paid the rent.'));
+  assert.ok(paid('I paid the rent and I will buy a bucket.'));
+});
 test('rent and a booking can be confirmed by the office. A different person, an unrelated note and an unsuccessful payment prove nothing', () => {
   const run = (quote, worry = RENT) => {
     const env = world(); caps(env, cap('r', T0 - DAY, worry)); evidence(env, quote);
@@ -133,6 +144,40 @@ test('work mail and finished work steps can settle a worry. Their text never joi
   const plan = JSON.parse(env.rows().find(r => r.Kind === 'closed').Plan);
   assert.equal(plan.was, null); assert.match(plan.proof[0].words, /ASMP/); assert.equal(plan.proof[0].src, 'his mail');
   tap(env, closed(env)[0].id, 'undo'); later(env, 1); assert.ok(get(env, 'w').settled[0].off);
+});
+test('later passes retain work flags even when a Gmail id gives the time and the words alone look personal', () => {
+  for (const flag of ['source', 'item', 'personal']) {
+    const env = world(), quote = 'Your rent payment arrived at Mori.', say = 'Mori received your payment';
+    caps(env, cap('r', T0 - DAY, RENT)); go(env);
+    const at = T0 + HOUR, id = at.toString(16) + '12345';
+    evidence(env, quote, id, '2026-11-29 14:40:00');
+    env.gs[env.logId()].tabs.Log.at(-1)[11] = JSON.stringify({ u: { own: false, work: flag === 'source', when: iso(at) }, it: { is_work: flag === 'item' } });
+    env.answer = by(/rent transfer/, /his mail/, { quote, how: 'settled', say }); later(env, 6);
+    const personal = flag === 'personal', mark = get(env, 'r').settled[0];
+    assert.equal(mark.say, personal ? say : 'settled');
+    assert.equal(closed(env)[0].q, personal ? say : undefined);
+    assert.equal(JSON.parse(env.rows().find(r => r.Kind === 'closed').Plan).proof[0].work, !personal);
+    const facts = inCtx(env, 'NWC=nwcFresh_(); nwcLoadLog_(); nwyNotes_({ to:Date.now(), seen:[] },new Date())');
+    assert.equal(facts.some(n => n.text.includes('Mori')), personal);
+  }
+});
+test('after two undos a work hint stays private even when a personal note supports it', () => {
+  for (const work of [true, false]) {
+    const env = world(), first = 'Your rent transfer arrived at Mori.', next = 'Your payment was received.';
+    caps(env, cap('r', T0 - DAY, RENT));
+    inCtx(env, 'NWC=nwcFresh_(); var s=nwzKeep_(); s.undone=[{k:"worry",at:Date.now()},{k:"worry",at:Date.now()}]; nwzSave_(s)');
+    evidence(env, first);
+    const log = env.gs[env.logId()].tabs.Log;
+    log.at(-1)[11] = JSON.stringify({ u: { own: false, work, when: iso(T0 - HOUR) } });
+    env.answer = by(/rent transfer/, /his mail/, { quote: first, sure: 0.6, how: 'settled' }); go(env);
+    assert.equal(Object.values(state(env).hints)[0].work, work);
+    log.push(['2026-11-29 14:40:00', 'WhatsApp', '', 'done', next, 'check: from someone else', '0.9', 'check', '', '', 'chat:x1:done:1',
+      JSON.stringify({ u: { own: false, speaker: 'Landlord', when: iso(T0 + HOUR) } })]);
+    env.answer = by(/rent transfer/, /WhatsApp/, { quote: next, sure: 0.6, how: 'settled', say: 'Mori received your payment' }); later(env, 6);
+    assert.match(env.checks.at(-1), /supporting note.*Mori/);
+    assert.equal(asks(env, 'Is this settled?').length, work ? 0 : 1);
+    if (work) assert.doesNotMatch(JSON.stringify(env.fsVal('brief_today')), /Mori/);
+  }
 });
 test('news of the owner of a worry counts, his own news does not. Even a confident model cannot share the owner’s details', () => {
   for (const [quote, done] of [['I paid my rent this morning', false], ['Jo paid the rent before noon', true]]) {
@@ -232,8 +277,11 @@ test('a friend acknowledges his file. The task closes with undo, the friend’s 
   inCtx(env, 'NWC = nwcFresh_(); nwcLoadLog_(); nwcReadLedger_(); nwcHandleUnit_(nwdUnit_({id:"f",name:"Talk",modifiedTime:new Date().toISOString()}, {label:"Recorded talk",labels:true,talk:true,chat:true}, turnsForTest)); nwcFlush_()'); assert.equal(env.ledgerObjs()[0].Done, false); assert.equal(env.ledgerObjs().length, 1);
   assert.ok(env.rows().some(r => /reopened this after the same words/.test(r.Went_To)));
   for (const veto of ['no', 'unsure', '']) assert.equal(chat(task, quote, veto).ledgerObjs()[0].Done, false);
+  assert.equal(chat('Send the atlas to Pat', quote).ledgerObjs()[0].Done, false, 'Jo cannot confirm a delivery to Pat');
   assert.equal(chat('Pay the rent', quote).ledgerObjs()[0].Done, false);
   assert.equal(chat('Send a map to Pat', quote, 'yes', 'How was your day?').ledgerObjs()[0].Done, false);
+  for (const before of ['I will send the atlas later.', 'Here is the unrelated recipe for rice.', 'I did not send the atlas.'])
+    assert.equal(chat(task, quote, 'yes', before).ledgerObjs()[0].Done, false, before);
 });
 test('the Ledger tick made from a chat cannot corroborate that same chat', () => {
   const env = chat('Send the atlas to Jo', 'Got it, thanks!');
@@ -243,12 +291,22 @@ test('the Ledger tick made from a chat cannot corroborate that same chat', () =>
   env.ctx.tick = tick;
   assert.equal(inCtx(env, 'nwzTogether_(tick, {src:"WhatsApp", h:"another", words:"Got it, thanks!"})'), false);
 });
+test('the work flag follows an automatic Ledger tick and the context of a short reply', () => {
+  const env = chat('Send the atlas to Jo', 'Got it, thanks!');
+  const read = proof => inCtx(env, 'nwyNotes_({ proof:' + proof + ', seen:[] }, new Date())');
+  const tick = proof => read(proof).find(x => x.src === 'his task list' && /atlas/.test(x.text));
+  assert.equal(tick(true).work, false); assert.ok(tick(false));
+  inCtx(env, 'nwcMarks_().find(function (m) { return m.src === "WhatsApp"; }).w = 1');
+  assert.equal(tick(true).work, true); assert.ok(!tick(false));
+  inCtx(env, 'NWC.nowKept = [{ a: Date.now(), s: "WhatsApp", t: "Got it, thanks!", turn: 1, by: "Jo", before: "Sent you the ASMP atlas." }]');
+  assert.equal(read(true).find(x => x.before && x.before.includes('ASMP')).work, true);
+});
 test('confirmation in chat proves payment. Even two optimistic models cannot turn a request, failed payment or another person’s rent into his payment', () => {
   const task = 'Pay the rent';
   for (const q of ['Your rent payment arrived', 'We received your rent payment', 'Rent payment confirmed']) {
     const env = chat(task, q); assert.equal(env.ledgerObjs()[0].Done, true, q + ': ' + JSON.stringify(env.rows())); assert.equal(env.taskCheck.length, 1);
   }
-  for (const q of ['I paid my rent', 'I paid my rent for you to see', 'You know I paid my rent', 'Have you paid the rent', 'Did you pay your rent?', 'Have you paid your rent?', 'Your payment was not successful', 'You should have paid the rent', 'Your payment will be confirmed tomorrow', 'Please mark your rent as paid']) {
+  for (const q of ['Sam paid rent', 'I paid my rent', 'I paid my rent for you to see', 'You know I paid my rent', 'Have you paid the rent', 'Did you pay your rent?', 'Have you paid your rent?', 'Your payment was not successful', 'You should have paid the rent', 'Your payment will be confirmed tomorrow', 'Please mark your rent as paid']) {
     const env = chat(task, q); assert.equal(env.ledgerObjs()[0].Done, false, q); assert.equal(env.ledgerObjs().length, 1);
   }
 });
@@ -263,7 +321,7 @@ test('an assistant’s list becomes context only for his direct answer, never an
     const env = run(q, a); assert.equal(env.ledgerObjs()[0].Done, true);
     assert.match(env.taskCheck[0], /He said this to: .*atlas/);
   }
-  for (const [q, a] of [[list, ''], ['Should I send the atlas to Jo?', 'yes'], ['Did you consider sending the atlas to Jo?', 'yes'], ['1. Check the mail. 2. Send the atlas to Jo.', 'done'], ['Did you wash the bike?', 'yes'], ['Water the plant', 'done']]) assert.equal(run(q, a).ledgerObjs()[0].Done, false, q);
+  for (const [q, a] of [[list, ''], ['Did you forget to send the atlas to Jo?', 'yes'], ['Did you fail to send the atlas to Jo?', 'yes'], ['Should I send the atlas to Jo?', 'yes'], ['Did you consider sending the atlas to Jo?', 'yes'], ['1. Check the mail. 2. Send the atlas to Jo.', 'done'], ['Did you wash the bike?', 'yes'], ['Water the plant', 'done']]) assert.equal(run(q, a).ledgerObjs()[0].Done, false, q);
 });
 test('a recorded conversation can prove an appointment, in its speaker’s words, even in a batch without his voice. Facts get only his words', () => {
   const task = 'Book the dentist appointment', quote = 'Your dentist appointment is confirmed', env = ledger(task, quote);
