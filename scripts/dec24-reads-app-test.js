@@ -27,6 +27,49 @@ const log = (day, entries) => ['practice_log_2026_11_' + day, { date: '2026-11-'
 const put = (env, id, v) => env.fsPut(id, v);
 const lines = (env, by) => all(env).split('\n').filter(l => l.startsWith(by));
 
+test('a missing items list or an invented quote gets one more look before the note is marked read', () => {
+  const real = 'I rebuilt the shelf under the stairs this morning.', ghost = 'I planted a row of apple trees.';
+  const win = quote => item({ kind: 'win', quote, what: quote });
+  for (const first of [{}, { items: null }, { items: [win(ghost)] }, { items: [win(real.replace('shelf', 'shelf and bench'))] }]) {
+    const env = world(), reply = env.gemReply;
+    put(env, 'notes_2026_11_29', { notes: [{ id: 'shelf', at: T('23:00'), text: real }] });
+    env.say(/shelf under/, [win(real)]);
+    let attempts = 0;
+    env.gemReply = req => {
+      const res = reply(req);
+      if (req.body.contents[0].parts[0].text.includes(real) && ++attempts === 1)
+        res.body.candidates[0].content.parts[0].text = JSON.stringify(first);
+      return res;
+    };
+    env.go(); env.go();
+    assert.equal(attempts, 2);
+    assert.deepEqual(joys(env).map(e => e.what), [real]);
+    assert.ok(!env.rows().some(r => r.Quote === ghost || r.Status === 'check'));
+  }
+});
+
+test('a mixed answer keeps the supported wins from both attempts, even if one is repeated', () => {
+  const env = world(), a = 'I mended the torn blue jacket.', b = 'I cleaned the glass on the clock.';
+  put(env, 'notes_2026_11_29', { notes: [a, b].map((text, i) => ({ id: 'm' + i, at: T('23:0' + i), text })) });
+  let n = 0;
+  env.say(/torn blue jacket/, () => (++n === 1 ? [a, 'I moved a very big boulder.'] : [b, b]).map(quote => item({ kind: 'win', quote, what: quote })));
+  env.go(); env.go();
+  assert.equal(n, 2);
+  assert.deepEqual(joys(env).map(e => e.what).sort(), [a, b].sort());
+});
+
+test('a real empty list is final. A broken list twice leaves the source in one check row and the next run moves on', () => {
+  for (const empty of [true, false]) {
+    const env = world(), text = 'The porch is quiet this morning.';
+    put(env, 'notes_2026_11_29', { notes: [{ id: 'quiet', at: T('23:00'), text }] });
+    env.say(/porch is quiet/, () => empty ? [] : undefined);
+    env.go(); env.go();
+    assert.equal(calls(env).length, empty ? 1 : 2);
+    assert.equal(rows(env).filter(r => r.Status === 'check' && r.Quote.includes(text)).length, empty ? 0 : 1);
+    assert.equal(joys(env).length, 0);
+  }
+});
+
 const stuck = (o) => ({ id: 'a1', at: T('23:10'), time: '14:10', kind: 'stuck', words: 'the garden gate has been waiting for me all week and I feel silly', prompt: 'x', text: '', tools: [{ name: 'choose_practices', input: { picks: [{ id: 'paper-boats', why: 'Fold one boat, then oil the hinge of the gate with the small can.' }] } }], ...o });
 
 // ── Exchanges ──

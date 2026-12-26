@@ -43,9 +43,15 @@ function env() {
       const fields = docs.get(docId);
       return { exists: fields !== undefined, data: () => clone(fields) };
     } }), timed: async promise => promise,
+    put: async (docId, fields) => {
+      assert.equal(state.txActive, false);
+      assert(!docs.has(docId) && fields.splitOf, 'only fresh pieces can be written separately');
+      put(docId, fields);
+    },
     del: docId => {
       assert.equal(state.txActive, false, 'old pieces may only be removed after commit');
-      assert(!((docs.get(id).split || {}).pieces || []).includes(docId), 'a current piece must never be removed');
+      const owner = docs.get(docId).splitOf;
+      assert(!((docs.get(owner)?.split || {}).pieces || []).includes(docId), 'a current piece must never be removed');
       deleted.push(docId); docs.delete(docId); versions.set(docId, (versions.get(docId) || 0) + 1);
     },
     dev: { setItem: (k, value) => cache.set(k, value) },
@@ -291,6 +297,82 @@ test('ordinary capture save failures propagate for offline queueing without unsa
   const bad = env(); bad.put(id, { key, value: '{broken' });
   await assert.rejects(bad.entriesWrite(key, id, JSON.stringify(bad.value()), FIXED_NOW), /could not be read/);
   assert.equal(bad.calls.filter(c => c.kind === 'set').length, 0); assert.equal(bad.cache.size, 0);
+});
+
+test('two offline form edits keep the newer entry and every alternate wording once, in either upload order', async () => {
+  for (const kind of ['joy', 'wrong']) for (const reversed of [false, true]) {
+    const e = env(), key = 'practice:' + kind + ':2026_12', id = key.replaceAll(':', '_');
+    const edit = (v, what, who, u) => ({ ...v, what, who, u, edits: [...(v.edits || []),
+      { at: new Date(u).toISOString(), from: { what: v.what, who: v.who } }] });
+    const shared = edit({ id: 'mug', what: 'A mug', who: [], bd: 'same-link' }, 'Blue mug', [], 10);
+    const older = edit(edit(shared, 'Tall mug', [], 20), 'Tall blue mug', ['Guest'], 30);
+    const newer = edit(shared, 'Small blue mug', [], 40);
+    const save = v => e.entriesWrite(key, id, JSON.stringify({ entries: [v] }), FIXED_NOW);
+    const read = () => JSON.parse(e.docs.get(id).value).entries;
+    for (const v of reversed ? [newer, older] : [older, newer]) await save(v);
+    const [row] = read();
+    assert.equal(read().length, 1);
+    assert.deepEqual({ ...row, edits: row.edits.filter(x => !x.conflict) }, newer);
+    assert.deepEqual(row.edits.filter(x => x.conflict).map(x => x.to), [
+      { what: 'Tall mug', who: [] }, { what: 'Tall blue mug', who: ['Guest'] }
+    ]);
+    // A later correction from a device still missing the other history must keep it through retries.
+    const correction = edit(newer, 'Medium blue mug', [], 50);
+    await save(correction); await save(older); await save(correction);
+    assert.equal(read()[0].what, correction.what);
+    assert.deepEqual(read()[0].edits.filter(x => x.conflict), row.edits.filter(x => x.conflict));
+    assert.deepEqual(read()[0].edits.filter(x => !x.conflict), correction.edits);
+    await save({ id: 'mug', deleted: true, u: 60 }); await save(older);
+    assert.deepEqual(read(), [{ id: 'mug', deleted: true, u: 60 }]);
+  }
+});
+test('a split joy month keeps both edits at the same instant, the local winner and cloud-only entries', async () => {
+  const e = env(), key = 'practice:joy:2026_12', id = 'practice_joy_2026_12';
+  const row = what => ({ id: 'bird', what, u: FIXED_NOW, edits: [{ at: new Date(FIXED_NOW).toISOString(), from: { what: 'A bird' } }] });
+  const sibling = { id: 'sibling', what: 'x'.repeat(910000) };
+  await e.entriesWrite(key, id, JSON.stringify({ entries: [row('A robin'), sibling] }), FIXED_NOW);
+  assert(e.docs.get(id).split);
+  await e.entriesWrite(key, id, JSON.stringify({ entries: [row('A sparrow')] }), FIXED_NOW + 1);
+  const saved = e.docs.get(id).split.pieces.map(p => e.docs.get(p).value).join('');
+  const [entry, kept] = JSON.parse(saved).entries;
+  assert.equal(entry.what, 'A sparrow');
+  assert.deepEqual(entry.edits.filter(x => x.conflict).map(x => x.to), [{ what: 'A robin' }]);
+  assert.deepEqual(kept, sibling);
+  assert.equal(e.cache.get(key), saved);
+});
+
+test('an oversized form month stages fresh pieces and publishes only over the version it merged', async () => {
+  const e = env(), key = 'practice:joy:2026_12', id = 'practice_joy_2026_12';
+  const text = JSON.stringify({ entries: [{ id: 'large', what: 'x'.repeat(8 * MB) }] });
+  const save = (n, value = text) => e.entriesWrite(key, id, value, FIXED_NOW + n);
+  const read = () => e.docs.get(id).split.pieces.map(p => e.docs.get(p).value).join('');
+  const first = await save(0);
+  assert.equal(read(), text);
+  assert.equal(e.cache.get(key), text);
+  assert.equal(e.commits.at(-1).length, 1, 'only the manifest changed in the final transaction');
+  const sibling = JSON.stringify({ entries: [{ id: 'small', what: 'A different one' }] });
+  e.state.afterAttempt = ({ writes }) => {
+    if (!writes.length) return;
+    e.state.afterAttempt = null;
+    e.put(id, { ...first, metadata: 'concurrent' });
+  };
+  await assert.rejects(save(1, sibling), /changed during upload/);
+  assert.equal(read(), text);
+  assert.equal(e.docs.size, first.split.count + 1, 'only the previous generation remains after contention');
+  await save(2, sibling);
+  assert.equal(e.docs.get(id).metadata, 'concurrent');
+  assert.deepEqual(JSON.parse(read()).entries.map(x => x.id), ['large', 'small']);
+  assert.equal(e.docs.size, e.docs.get(id).split.count + 1);
+  const run = e.context.db.runTransaction;
+  e.context.db.runTransaction = async callback => {
+    await run(callback);
+    if (e.commits.at(-1).length) throw new Error('Lost the reply after publishing');
+  };
+  await assert.rejects(save(3, JSON.stringify({ entries: [{ id: 'late', what: 'Another one' }] })), /Lost the reply/);
+  assert.deepEqual(JSON.parse(read()).entries.map(x => x.id), ['large', 'small', 'late']);
+  const day = env();
+  await assert.rejects(day.entriesWrite('practice:log:2026_12_19', 'practice_log_2026_12_19', text, FIXED_NOW), /too large for one delivery/);
+  assert.equal(day.docs.size, 0);
 });
 
 if (require.main !== module) module.exports = { env };

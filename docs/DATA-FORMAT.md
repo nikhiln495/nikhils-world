@@ -188,7 +188,8 @@ cloud couldn't be reached. The app shows a banner naming the copy and never read
 it with the main doc by hand. Backups keep it.
 
 The exception is **drafts, notes and practice entries docs** (`practice:drafts`, `drafts:<tab>`,
-`notes:<YYYY_MM_DD>`, `practice:log:<YYYY_MM_DD>`, `practice:asks:<YYYY_MM_DD>`): they never get a conflict
+`notes:<YYYY_MM_DD>`, `practice:log:<YYYY_MM_DD>`, `practice:asks:<YYYY_MM_DD>`,
+`practice:joy:<YYYY_MM>`, `practice:wrong:<YYYY_MM>`): they never get a conflict
 copy. Every save of them (online or uploaded later) is merged with the cloud copy first, as described next.
 (Before the practice entries docs were merged, a save from a device whose copy was behind the cloud was
 kept as `practice_asks_<day>__conflict_<time>` / `practice_log_<day>__conflict_<time>`. Those copies are
@@ -372,6 +373,15 @@ entry without both, or whose difference is no quarter of an hour, is shown on th
 `{ "month", "entries": [{ id, at (ISO), time (HH:MM), what, who: [names], approx?, seeded? }] }`. One doc per
 month, append-only, merged by `id` exactly like the practice log (same transaction, same `u` rule). Undo
 leaves `{ id, deleted: true, u }`. No ratings.
+
+When two devices edit one Joy, Win or Went wrong entry offline, the larger `u` still wins. On a tie
+the uploading device wins. The app keeps each alternate form edit once in the same entry's `edits`
+as `{ at, by: "device merge", conflict: true, from: {}, to: { what, who, … } }`. The `to` fields hold
+the alternate values for recovery from the saved entry or a backup. No field changed in the active
+version, so `from` is empty and Inbox skips it as a new edit. The same merge runs inside the
+transaction when a month has split into pieces. If the write would exceed 8 MiB, the app saves the new
+pieces first and switches the month to those pieces only if the previous version is still current.
+A concurrent edit leaves the local change queued for another merge.
 
 ### Wins, joys and challenges
 
@@ -1278,15 +1288,15 @@ the number of local calendar days since `start`, plus 1; after Day 21 the card s
 `Calendar.gs` writes private entries on his primary calendar, never with guests and never with a mail to anyone. Nothing of it is in Firestore. The brief says only how many there are.
 
 - **Entry:** `id` `ng` + 32 letters and digits (a hash of the title's words, the day and the hour, so the same thing never gets a second one), `summary` "<title> (from consolidator, 85% sure)" or
-  "… 85% sure it happened)" or "(moved? from consolidator, …)", `visibility: "private"`, `extendedProperties.private = { nwCal: "1", nwWhat, nwSig, nwLen }`. `nwWhat` is `plan`, `happened`,
-  `last_day`, `arrives`, `birthday` or `reminder`. `nwSig` (a hash of title, start and end) and `nwLen` (the length of the description) tell whether he has changed it since: then it is his.
+  "… 85% sure it happened)" or "(moved? from consolidator, …)", `visibility: "private"`, `extendedProperties.private = { nwCal: "1", nwWhat, nwSig, nwLen, nwLoc }`. `nwWhat` is `plan`, `happened`,
+  `last_day`, `arrives`, `birthday` or `reminder`. `nwSig` (a hash of title, start and end), `nwLen` (the length of the description) and `nwLoc` (the location hash) tell whether he has changed it since: then it is his.
 - **Log → Plan:** `u.around` (the words around the quote) and `u.subject`; once it is in the calendar, `where.cal = { ids: [...] }`.
 - **Log → Went_To:** "goes to this run's calendar step" (waits), "Calendar: Wed, Dec 2, 4:00 PM, 95% sure", "Calendar: moved to …", "Calendar: taken out, it is off (…)", "already in his calendar: …",
   "not for the calendar: <why>".
 - **Script Properties:** `CALENDAR_POS` (the last log row it read), `CALENDAR_BACK` and `CALENDAR_BACK_TO` (the rows from before; `CALENDAR_BACK_V` `2`: gone through a second time), `CALENDAR_LOOKED` (the day it last looked for deleted ones), `NWG_NOT`
   (names of entries he deleted), `NWG_TOOK` (ids it took out itself), `NWG_TELL` (entries of his that a message calls off).
 - `NWC_HEALTH` (Watch.gs) = `{ "<step>": { since, last, why } }`: only the steps of a run that fail.
-- **When to leave:** an entry of five minutes, `nwWhat` `leave`. `NWG_LEAVE` = `{ "<entry id>": { at, id, by, min } }`; `CALENDAR_NEXT` = `{ day, at, n }`, the first thing with a time tomorrow. Where he
+- **When to leave:** an entry of five minutes, `nwWhat` `leave`. `NWG_LEAVE` = `{ "<entry id>": { at, loc, id, by, min } }`, where `loc` is the destination hash used to refresh the route after a move. `CALENDAR_NEXT` = `{ day, at, n }`, the first thing with a time tomorrow. Where he
   stays is in the private log only: State row `place:home` = `[{ from: "yyyy-MM-dd", at: "address" }]`, the newest `from` that has begun counts.
 
 ### What is learned from him, and what is true now (NW Inbox, since Dec 26, 2026)
@@ -1323,8 +1333,9 @@ In the private log (sheet `State`, the text in column Hashes) and in two Docs of
 - `settings:recordings` = `{ by: "elevenlabs" | "gemini", at }` in the app: who writes his recordings down (the switch on the System tab). Missing: `elevenlabs`. The script reads it before each voice run; Script Property
   `VOICE_TEXT_BY` holds the last value for when the app's data can't be read.
 - In the transcript Doc a memo that the recorder wrote down has "Automatic draft — written down by the recorder (ElevenLabs), …" as its second line. Everything else about its shape is the same as the worker's.
-- In the private log, sheet `State`: `voice:<hash>` with Hashes `here,done,<n>` is a recording that Recorder.gs has read; `rec:open` = `{ from, bad: { "<recording>": { n, why, at, end } }, k, hint }`: up to when everything is
+- In the private log, sheet `State`: `voice:<hash>` with Hashes `here,done,<n>` is a recording that Recorder.gs has read; `rec:open` = `{ from, bad: { "<recording>": { n, why, at, end, waiting? } }, k, hint }`: up to when everything is
   settled, what did not work and how often, how far a long memo has been read, and his answers to "Who spoke first?" (`first`, `other`).
+  `waiting` is the last check for missing text in epoch milliseconds. Only a second field of `done` in a voice receipt signals completion. A numeric position is progress.
 - In `brief:today` the line "Not read yet" has the item `rec:<hash>`; its answers are `I did`, `somebody else`, `skip it`, `try again`.
 
 ### Private Calendar actions from NW Inbox (the older rules, `CONSOLIDATE_CALENDAR_ALL=false`)

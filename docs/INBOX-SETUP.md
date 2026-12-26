@@ -27,6 +27,7 @@ Project Settings → **Script Properties** → **Add script property**. Names mu
 | `FIREFLIES_API_KEY` | For Fireflies | Make it in Fireflies: **Settings → Developer Settings → API key**. Copy it straight into this box. Never paste it in a chat or the repo. |
 | `FIREFLIES_DOC_NAME` | Optional | Name template for new Fireflies docs. `{date}` = meeting date `YYYY-MM-DD`, `{context}` = "Session with Dr. Shobha" or the Fireflies title. Default: `Fireflies Transcript {date} {context}`. To change it, edit this value; it only affects docs made afterwards. Old docs are never renamed. |
 | `TIME_ZONE` | Optional | Default `America/Anchorage`. Used when `TZ_SCHEDULE` is not set or has no entry yet. |
+| `TZ_WINDOWS` | Optional | Short stops within a travel day. For example, `[{"from":"2027-03-05T06:30:00Z","until":"2027-03-05T08:30:00Z","tz":"Europe/Berlin"}]`. Give each end as an ISO timestamp with Z or a numeric offset. The start counts, the end does not. The latest matching start wins. Outside those hours the usual schedule applies. An appointment with an explicit zone keeps that zone. |
 | `TZ_SCHEDULE` | Optional | Time zone by date, e.g. `[{"from":"2026-12-16","tz":"Asia/Kolkata"},{"from":"2027-03-06","tz":"America/Anchorage"}]`. The latest entry whose date is not after today is used, and a line, memo or mail from another day gets the zone of its own day (Dec 22, 2026), so nothing needs changing by hand on the day. |
 | `VERTEX_MODEL` | Optional | Default `gemini-3.5-flash-lite` (takes audio), for the transcription, the sorter and the consolidator. `SORT_MODEL` and `CONSOLIDATE_MODEL` can name another one for their step. |
 | `VERTEX_REGION` | Optional | Default `us-central1`. `global` also works. |
@@ -782,6 +783,7 @@ Shapes: `docs/DATA-FORMAT.md` ("Dec 14, 2026: the consolidator, conservative rul
 - **A near match is a `check` row.** Words that are the same once normalized (also an edited paragraph whose quote is unchanged) are
   still skipped. Words that only contain each other, or share 80% of their words, are no longer skipped: for a joy, win, Went wrong,
   prediction or rep the row is `check` ("nearly the same words"), nothing is filed, and an earlier joy is never marked a win by it. The
+  exception is two wins in his own words that identify different objects by number. "I finished panel number 4" and "I finished panel number 40" each file once. The
   timing rules for practice reps (one per practice within 60 minutes, one waking ladder a morning) are separate and still skip.
 
 **The 23 wrong-task rows: yes, fill `ignore` on them first.** They are old plans, so they can no longer be filed anyway (no whole key:
@@ -1024,6 +1026,11 @@ replies are his. A pasted chat headed `<Weekday>, <Mon> <d>, <yyyy>, Claude chat
 - An answer from Gemini that is cut off is asked for once more. If that one cannot be read either, that part is one row in the check list
   and the run goes on (one such answer used to stop the whole run).
 
+The same retry applies when the answer omits its list or quotes words missing from the source.
+Only items supported by the source go on to the filing checks. There is no second call for an empty list
+or when the supported quotes already cover every eligible line. If time or model calls run out before the
+second look, the source waits for another run.
+
 **One recording, filed once (Dec 22, 2026).** Each memo is transcribed and sorted once, by its file. These copies are left out too:
 - the same file saved by hand and through Recly (same checksum; `VOICE_PRINTS`): the second is marked "already transcribed";
 - the same memo in another file or format: its words are compared with the last 120 memos of 25 words or more (`VOICE_WORDS` keeps
@@ -1113,7 +1120,9 @@ leaves a note (`CONSOLIDATE_WAITS`), and the voice run does its work as soon as 
 are now read right after the new part, before the older backlog.
 
 **The handoff Doc** is written before the older things and again after them when something was filed, so a run that Google stops at 6 minutes has
-written it. The day's seconds are saved as the run goes on.
+written it. Each timer reserves six minutes in the day's count before its first step. At the end it gives back the unused seconds.
+If Google stops the run without warning, the six minutes still count. An hourly run that takes its turn inside a voice run reserves only
+the time left in that same execution.
 
 **Reads.** The Ledger is read in full once a run and its copy is kept up to date with what the run writes; right before each write the target rows
 (or, for new rows, the whole sheet) are still read again. Sheets allows 60 reads a minute.
@@ -1598,6 +1607,10 @@ model (`CALENDAR_MODEL`) looks at them a second time with his calendar next to t
 **What is checked in the code, whatever the model says.** "Tomorrow" and "on Friday" are counted again from the day the words were written. An hour that is not in the words makes it 60%
 sure at most; so does a recording where nobody knows who spoke. A recap by Siri makes it 80% at most. Under 30% nothing goes in. At most 40 entries in one run.
 
+A single clear date in the source takes precedence over a different date in the model reply. A clock time skipped by the spring
+change of clocks cannot be used as a start or end. When a message moves a visit to another room, the entry and its departure alert
+follow the change. A move that only changes the time keeps the old location.
+
 **What never happens.** No guests, no mail to anyone (`sendUpdates=none`), only his own primary calendar, every entry private. Nothing twice: the same thing at about the same time is left
 alone, whoever put it there. Work stays out, and Gemini sees his work entries as "Work event, busy". Sign-ins, codes, adverts and statements never get to the second look.
 
@@ -1702,10 +1715,14 @@ had written down it was not known which voice is his. Once an hour `nwtAll_` lay
 there, the newest first, at most three a run.
 
 - **Its text** is the recorder's, or else what the transcript Doc has of it. A memo that begins with "work" or "private" stays out, as always.
+- Progress on a long recording leaves it open. A worker transcript needs every known part and section before the recording can be marked read. A completed silent part counts.
 - **Which lines are his** is asked line by line when the labels don't tell. The model has to name words that show it. Not sure enough: nobody is taken for him, and the brief asks "Who spoke first?".
 - **What was filed already** from a memo by the voice sorter (joys, predictions, outcomes, what went wrong, practices) is not looked for again.
 - **Old recordings:** a joy, a win or a worry goes on its own day. No new task comes of words older than a week; one that is still open and was finished by them is ticked off.
 - After three tries without success the brief names the recording ("Not read yet"), with "try again" and "skip it". Nothing of what was said in it is shown there.
+
+If the text was missing or incomplete, the hourly reader checks one of those waiting recordings again per run, starting with the one
+that has waited longest since its last check. It continues while the alert can appear (14 days). When any reader finishes, the alert clears.
 
 `recordingsShow()` counts what was read and lists what was not. `recordingsNow()` reads what is open for as long as Google lets it run (about 5 minutes); run it again until it says 0.
 

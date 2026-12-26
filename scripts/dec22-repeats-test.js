@@ -72,6 +72,21 @@ test('an answer that cannot be read twice leaves one check row, and everything a
   assert.equal(env.gemCalls.length, n, 'nothing is asked for again');
 });
 
+test('wins on separately numbered objects are filed, repeated mail is skipped, an uncertain edit waits', () => {
+  const env = cEnv().setup(), now = Date.parse('2026-11-29T22:00:00Z');
+  const words = ['I finished the border of panel number 4.', 'I finished the border of panel number 40.'];
+  [...words, words[0], 'I finished the border of panel number 4 yesterday.'].forEach((quote, i) => {
+    env.addMail({ id: 'border' + i, from: 'me@x.com', body: quote, internalDate: now + i * 1000 });
+    env.say(new RegExp(quote.replace('.', '\\.')), [item({ kind: 'win', quote, what: quote })]);
+  });
+  env.go(); env.go();
+  const filed = env.fsVal('practice_joy_2026_11').entries.filter(e => e.win && !e.deleted);
+  assert.deepEqual(filed.map(e => e.what).sort(), words.sort());
+  const rows = env.rows().filter(r => r.Source === 'email' && r.Kind === 'win');
+  assert.equal(rows.filter(r => r.Status === 'check').length, 1);
+  assert.equal(rows.filter(r => r.Status === 'ignored').length, 1);
+});
+
 // ── The same recording, twice ──
 const voice = (opts) => { const env = sortEnv(opts || {}); env.sortAnswer = { joys: [], predictions: [], outcomes: [], wrong: [], reps: [] }; return env; };
 const md5s = (env, map) => {

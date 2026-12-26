@@ -323,6 +323,41 @@ test('the Ledger is read in full once for a run of updates, and what the run wro
   assert.equal(p.Done, true); assert.match(p.Completed_At, /^2026-11-29 \d\d:\d\d$/);
 });
 
+test('both timers reserve the full six minutes before the first step, then keep only elapsed time', () => {
+  for (const voice of [false, true]) {
+    const env = world({ old: 0 }), key = voice ? 'NWI_VOICE_SECONDS' : 'CONSOLIDATE_USED';
+    const first = voice ? 'nwiSortRun_' : 'nwcLoadLog_', old = env.ctx[first], snapshots = [];
+    const read = () => JSON.parse(env.props[key]);
+    env.props[key] = JSON.stringify({ day: '2026-11-29', seconds: 81, hour: '00', inHour: 3 });
+    env.ctx[first] = function (...args) {
+      snapshots.push(read());
+      return old(...args);
+    };
+    const start = clock(env);
+    quiet(() => inCtx(env, voice ? "runVoiceInbox({ triggerUid: 'clock' })" : 'runConsolidator()'));
+    assert.ok(snapshots.length && snapshots.every(v => v.seconds === 441));
+    if (voice) assert.equal(snapshots[0].inHour, 363);
+    const elapsed = (clock(env) - start) / 1000;
+    assert.ok(Math.abs(read().seconds - 81 - elapsed) < 0.25, key + ' charged ' + read().seconds);
+    if (voice) assert.ok(Math.abs(read().inHour - 3 - elapsed) < 0.25);
+  }
+});
+
+test('a turn after two minutes of voice work reserves only four more minutes. No negative refunds after midnight', () => {
+  const env = world({ old: 0 }), old = env.ctx.nwcLoadLog_;
+  env.props.CONSOLIDATE_WAITS = '1';
+  let during;
+  env.ctx.nwcLoadLog_ = function () { during = JSON.parse(env.props.CONSOLIDATE_USED).seconds; return old(); };
+  quiet(() => inCtx(env, 'nwiConsolidatorTurn_(Date.now() - 120000)'));
+  assert.ok(Math.abs(during - 240) < 0.2);
+  assert.ok(JSON.parse(env.props.CONSOLIDATE_USED).seconds < 240);
+  env.advance(D);
+  inCtx(env, 'nwiAddVoiceSeconds_(15, 360); nwcAddUsed_(9, 360)');
+  assert.equal(JSON.parse(env.props.NWI_VOICE_SECONDS).seconds, 15);
+  assert.equal(JSON.parse(env.props.NWI_VOICE_SECONDS).inHour, 15);
+  assert.equal(JSON.parse(env.props.CONSOLIDATE_USED).seconds, 9);
+});
+
 test('a run Google stops at 6 minutes in the older backlog has written the handoff Doc and counted its time', () => {
   const env = world({ old: 0 });
   lrow(env, { Bucket: '2. 🔥 THIS WEEK', Domain: 'Home', Parent_Task: 'TEST water the ferns', Step_Num: 'Step 1', Step_Action: 'Fill the can', Deadline: '2026-11-29' });

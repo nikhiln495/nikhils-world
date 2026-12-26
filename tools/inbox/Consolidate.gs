@@ -878,12 +878,12 @@ function nwcGeminiUrl_() {
 // the second try found no time left. It gets twice the room, but no more than the time that is left allows (about 120 of them come in a second), and its second try thinks less: a third of the time.
 var NWC_LATE_MS = 35000;
 function nwcRoom_() { return !NWC.model ? 8192 : Math.max(4096, Math.min(16384, NWC_DEADLINE ? Math.round((NWC_DEADLINE - Date.now() + 15000) * 0.12) : 16384)); }
-function nwcCall_(parts, system, schema, late) {
+function nwcCall_(parts, system, schema, late, accept) {
   var first = nwcAsk_(parts, system, schema, nwcRoom_(), 0, late), think = NWC.think, again;
-  if (first.ok) return first.value;
+  if (first.ok && (!accept || accept(first.value))) return first.value;
   if (!NWC.model) again = nwcAsk_(parts, system, schema, 32768, 0.3, late);
   else try { NWC.think = 'LOW'; try { again = nwcAsk_(parts, system, schema, 32768, 0.3, true); } catch (e) { if (!/^Gemini 400/.test(e.message)) throw e; NWC.think = ''; again = nwcAsk_(parts, system, schema, 32768, 0.3, true); } } finally { NWC.think = think; }
-  if (again.ok) return again.value;
+  if (again.ok && (!accept || accept(again.value))) return again.value;
   var g = new Error('Gemini\'s answer could not be read (twice)'); g.garbled = true; throw g;
 }
 // The day's model calls (CONSOLIDATE_DAILY_MAX). Dec 25, 2026: the older things (a pile of old Brain Dump lines, old mail, dry-run rows) leave this many for every hour
@@ -3639,7 +3639,13 @@ function nwcEntryTexts_(e) { return [e.prediction, e.what, e.voice && e.voice.qu
 // 'fuzzy' (the words sit inside the other's, or share 80% of their words, from 5 words up). A fuzzy match is never a skip, never a
 // duplicate and never a change to an earlier entry: it is a check row. Until then it skipped (Nov 30, 2026), and a joy with similar words
 // was marked a win.
-function nwcDupKind_(entries, quote) {
+// "I finished panel number 14" and "... number 15" identify separate wins. A
+// quantity, date or typo in otherwise similar wording still needs a check.
+function nwcDifferentNumbers_(a, b) {
+  var ref = /\bnumber (\d+)\b/, x = ref.exec(a), y = ref.exec(b);
+  return x && y && Number(x[1]) !== Number(y[1]) && a.replace(ref, '#') === b.replace(ref, '#');
+}
+function nwcDupKind_(entries, quote, ownWin) {
   var q = nwcNorm_(quote), qn = q.split(' ').length, kind = '';
   entries.forEach(function (e) {
     if (!e || e.deleted || kind === 'exact') return;
@@ -3647,6 +3653,7 @@ function nwcDupKind_(entries, quote) {
       var n = nwcNorm_(t), nn = n.split(' ').length;
       if (!n) return;
       if (n === q) kind = 'exact';
+      else if (ownWin && e.win && nwcDifferentNumbers_(n, q)) return;
       // Dec 25, 2026: an entry a chat saved for him keeps the passage of his it came from; the same passage read again in the Brain Dump is that entry.
       else if (e.source === 'chat' && qn >= 4 && (' ' + n + ' ').indexOf(' ' + q + ' ') >= 0) kind = 'exact';
       else if (!kind && ((qn >= 5 && n.indexOf(q) >= 0) || (nn >= 5 && q.indexOf(n) >= 0) || (qn >= 5 && nn >= 5 && nwcSameWords_(n, q) >= 0.8))) kind = 'fuzzy';
@@ -3993,7 +4000,8 @@ function nwcApp_(u, it, live) {
     if (!twins.length && u.voiceOrigin) twins = existing.filter(function (e) {
       return e && !e.deleted && e.voice && u.voiceOrigin.ids.indexOf(e.voice.file) >= 0 && nwiSeenBefore_([e], quote);
     });
-    var bare = nwcOffTag_(quote), dup = function (list) { var a = nwcDupKind_(list, quote), b = a !== 'exact' && bare !== quote ? nwcDupKind_(list, bare) : ''; return b === 'exact' ? b : a || b; }; // "joy: I juggled" says "I juggled"
+    var bare = nwcOffTag_(quote), ownWin = win && u.own;
+    var dup = function (list) { var a = nwcDupKind_(list, quote, ownWin), b = a !== 'exact' && bare !== quote ? nwcDupKind_(list, bare, ownWin) : ''; return b === 'exact' ? b : a || b; }; // "joy: I juggled" says "I juggled"
     if (!twins.length && !originEntry) twins = existing.filter(function (e) { return e && !e.deleted && dup([e]) === 'exact'; });
     if (twins.length === 1 && captureId && !originEntry && typeof nweOwn_ === 'function' && nweOwn_(key, twins[0], u)) return NWE_OWN_DONE;
     if (twins.length > 1 || (!twins.length && (originEntry || dup(existing) === 'fuzzy')))
@@ -4487,6 +4495,47 @@ function nwcReplyRows_(L, quoted) {
     return [x.r.Parent_Task, String(x.r.Step_Num || ''), nwcClip_(x.r.Step_Action, 120), x.r.row];
   });
 }
+// A missing list is not an empty list. Give an unsupported quote the same single retry
+// as a cut-off answer, before an app block or a mail cursor can be marked read.
+function nwcReadItems_(u, rules) {
+  if (u.given) return u.given.map(nwcNormItem_);
+  var kept = [], bad = [], prior = {};
+  var accept = function (answer) {
+    if (!answer || !Array.isArray(answer.items)) return false;
+    var next = {}, complete = true;
+    answer.items.forEach(function (raw) {
+      var it = nwcNormItem_(raw);
+      if (!it.kind) { complete = false; return; }
+      var literal = /^(?:win|joy|challenge|prediction|outcome|worry)$/.test(it.kind);
+      if (it.kind !== 'no_action' && !(literal ? nwcSourceSpan_(u.text, it.quote) : nwaHolds_(u.text, it.quote))) {
+        bad.push(it); complete = false; return;
+      }
+      // Keep every supported item from a mixed answer, once across both attempts.
+      // Two actions in one sentence can share both their kind and quote.
+      var id = it.kind + ':' + nwiSortWords_(it.quote);
+      if (it.kind === 'done') id += ':' + nwcNorm_(it.what || it.title || it.summary);
+      if (it.kind === 'outcome') id += ':' + it.prediction_ids.join(); // let competing targets reach the check below
+      if (!prior[id]) kept.push(it);
+      next[id] = true;
+    });
+    prior = next;
+    // A stray suggestion is no reason to read again when the supported quotes
+    // already cover every source line (e.g. a file with just one line of his).
+    return complete || !!(u.paras && u.paras.length && u.paras.every(function (p) {
+      return p.text && kept.some(function (it) { return it.kind !== 'no_action' && it.quote.indexOf(p.text) >= 0; });
+    }));
+  };
+  try { nwcCall_([{ text: nwcPrompt_(u) }], rules, NWC_SCHEMA, false, accept); }
+  catch (e) {
+    if (!e.garbled) throw e; // busy, out of time or at the cap: leave the source pending
+    bad.forEach(function (it) {
+      var id = nwcItemId_(u, it);
+      if (!NWC.ids[id]) nwcLogRow_(u, it, { status: 'ignored', went: 'dropped', note: 'quote not found in the source text; nothing filed', id: id });
+    });
+    if (!kept.length) throw e;
+  }
+  return kept;
+}
 function nwcHandleUnit_(u) {
   u.writes = u.mailWrites || 0; u.marks = u.mailMarks || 0; u.jobs = u.mailJobs || {};
   var hit = nwcRuleHit_(u);
@@ -4498,7 +4547,7 @@ function nwcHandleUnit_(u) {
   u.inject = !!u.inject || NWC_INJECT_RE.test(u.text);
   if (typeof nwyHeard_ === 'function') nwyHeard_(u); // for the list of what is true now (Now.gs)
   if (NWC.timing) console.log('Batch at ' + (Date.now()-NWC.timing) + ' ms');
-  var raw;
+  var items;
   var rules = NWC_RULES;
   if (nwcSuggestions_() && !u.predictionsOnly) rules = rules.replace('a definite commitment or confirmed appointment for him', 'a possible or definite appointment, invitation or event relevant to him')
     .replace('No offers, cancellations, optional invitations, guesses or messages addressed to someone else.', 'Include uncertain plans and invitations, including someone else’s words to him. Exclude cancellations.')
@@ -4511,17 +4560,16 @@ function nwcHandleUnit_(u) {
     if (e.retry) { NWC.stop = true; NWC.notes.push('stopped: ' + e.message); return true; }
     return false;
   };
-  try { raw = u.given ? { items: u.given } : nwcCall_([{ text: nwcPrompt_(u) }], rules, NWC_SCHEMA); }
+  try { items = nwcReadItems_(u, rules); }
   catch (e) {
     if (stopped(e)) return false;
     if (e.garbled) {
-      nwcLogRow_(u, null, { kind: 'note', quote: nwcClip_(u.text, 300), status: 'check', went: '', note: 'check: this part could not be read (twice). Read it yourself, or paste it in the Brain Dump again.', id: u.idBase + ':unread' });
+      if (!NWC.ids[u.idBase + ':unread']) nwcLogRow_(u, null, { kind: 'note', quote: nwcClip_(u.text, 300), status: 'check', went: '', note: 'check: this part could not be read (twice). Read it yourself, or paste it in the Brain Dump again.', id: u.idBase + ':unread' });
       NWC.notes.push('one part could not be read; it is in the check list');
       return true;
     }
     throw e;
   }
-  var items = (Array.isArray(raw && raw.items) ? raw.items : []).map(nwcNormItem_);
   // The model saw something private that the word lists did not: nothing made of those words goes on.
   var hushed = items.filter(function (it) { return it.kind === 'no_action' && /^private\b/i.test(it.what); }).map(function (it) { return nwcNorm_(it.quote); }).filter(Boolean);
   if (hushed.length) items = items.filter(function (it) { var q = nwcNorm_(it.quote); return !hushed.some(function (h) { return h.indexOf(q) >= 0 || q.indexOf(h) >= 0; }); });
@@ -8862,10 +8910,10 @@ function nwcBudgetLeft_(used, day) {
   var voice = 0; try { voice = nwiVoiceSecondsToday_(); } catch (e) { voice = 0; } // voice runs count too: one daily trigger time for the project
   return Number(nwcCfg_('CONSOLIDATE_BUDGET_MINUTES')) * 60 - (used.day === day ? Number(used.seconds) || 0 : 0) - voice;
 }
-function nwcAddUsed_(seconds) {
+function nwcAddUsed_(seconds, reserved) {
   var used = nwcGetJson_('CONSOLIDATE_USED', {}), day = nwcDay_(new Date());
-  if (used.day !== day) used = { day: day, seconds: 0 };
-  used.seconds = Math.round((Number(used.seconds) + seconds) * 10) / 10;
+  if (used.day !== day) { used = { day: day, seconds: 0 }; reserved = 0; }
+  used.seconds = Math.round((Number(used.seconds) + seconds - (reserved || 0)) * 10) / 10;
   nwcPut_('CONSOLIDATE_USED', JSON.stringify(used));
 }
 // The hourly trigger. consolidateNow() is the same run by hand (it ignores the on/off switch and the day's time budget).
@@ -8889,15 +8937,13 @@ function nwcKeptForNew_() { var n = nwcHoursLeft_(); return nwiKept_(n, n); }
 // Dec 24, 2026: a run that found another one going (a long voice run) was lost, and on Dec 23 that was six afternoon hours in a row. It
 // now leaves a note (CONSOLIDATE_WAITS), and the voice run does this one's work when it is through (nwiConsolidatorTurn_, Code.gs).
 // maxMs: the time that is left of Google's 6 minutes then.
-function nwcRun_(fromTrigger, maxMs) {
+function nwcRun_(fromTrigger, maxMs, executionStart) {
+  var started = Date.now();
   if (fromTrigger && nwcCfg_('CONSOLIDATE_ENABLED') === 'false') return;
   var lock = LockService.getScriptLock();
   if (!lock.tryLock(10000)) { if (fromTrigger) { try { PropertiesService.getScriptProperties().setProperty(NWI_CONS_WAITS, String(Date.now())); } catch (e) { /* the next hourly run comes by itself */ } } return; }
-  var t0 = Date.now(), note = '', counted = 0, times = {};
+  var t0 = Date.now(), note = '', reserved = 0, times = {};
   NWC = nwcFresh_(); NWC.timing = t0; NWC.byHand = !fromTrigger; NWC_STEP_DEADLINE = 0;
-  // The day's seconds are saved as the run goes on, not only at its end: a run Google stops at 6 minutes still counts (Dec 24, 2026). A run by hand
-  // does not count (Dec 25, 2026): Google's 90 minutes a day are for runs a timer starts, and three runs by hand had left the later hours too little.
-  var count = function () { var s = (Date.now() - t0) / 1000; if (fromTrigger) nwcAddUsed_(s - counted); counted = s; };
   var timed = function (name, fn) { var at = Date.now(), was = NWC.step; NWC.step = name; try { return fn(); } finally { NWC.step = was; times[name] = (times[name] || 0) + (Date.now() - at) / 1000; } };
   try { nwiPropsHold_(true); } catch (e) { nwiPropsHold_(false); } // read one by one when the store cannot be read at once
   try {
@@ -8911,6 +8957,13 @@ function nwcRun_(fromTrigger, maxMs) {
     var limit = Math.min(NWC_RUN_MS, maxMs || NWC_RUN_MS), budget = fromTrigger ? nwcBudgetLeft_() : Infinity, hours = nwcHoursLeft_() + 1;
     var mine = fromTrigger ? Math.max(NWI_KEEP_NEW_S * nwiPartSize_(budget, hours), budget - nwcKeptForNew_()) : Infinity;
     NWC_DEADLINE = t0 + Math.max(0, Math.min(limit, mine * 1000));
+    // A hard stop runs no cleanup. Keep the full possible cost until the last step,
+    // including only the remainder of a voice execution when it gave us this turn.
+    if (fromTrigger) {
+      reserved = Math.max(0, NWI_HARD_STOP_MS - (started - (executionStart || started))) / 1000;
+      nwcAddUsed_(reserved);
+      nwcPutsFlush_(); // the dry run keeps its counter in the log's State tab
+    }
     // What the older things may take, from now on: one hour's share of the spare time, the new things of this run taken off.
     var olderRoom = function () {
       var left = Math.max(0, NWC_DEADLINE - Date.now());
@@ -8976,9 +9029,9 @@ function nwcRun_(fromTrigger, maxMs) {
     if (typeof nwzRun_ === 'function') runStep(['open things', nwzRun_], false, true); // worries, predictions and other open things that are dealt with (Close.gs)
     // Dec 24, 2026: the handoff Doc is written here, before the older things, so a run that is stopped in them has written it.
     handoff();
-    var made = NWC.made; try { nwcFlush_(); count(); } catch (e) { NWC.notes.push('log: ' + e.message); }
+    var made = NWC.made; try { nwcFlush_(); } catch (e) { NWC.notes.push('log: ' + e.message); }
     // Dec 25, 2026: the draft for the people who treat him (Provider.gs), once a day and before a session. The brief is written again after it.
-    if (typeof nwpRun_ === 'function') { var wrote = NWC.made; safely('provider update', nwpRun_); if (NWC.made !== wrote) handoff(); made = NWC.made; try { nwcFlush_(); count(); } catch (e) { NWC.notes.push('log: ' + e.message); } }
+    if (typeof nwpRun_ === 'function') { var wrote = NWC.made; safely('provider update', nwpRun_); if (NWC.made !== wrote) handoff(); made = NWC.made; try { nwcFlush_(); } catch (e) { NWC.notes.push('log: ' + e.message); } }
     room = olderRoom();
     if (room >= enough) {
       var olderEnd = Date.now() + room;
@@ -8998,8 +9051,9 @@ function nwcRun_(fromTrigger, maxMs) {
   finally {
     try { nwcKeptEnd_(); } catch (e) { /* it ends by itself */ }
     var secs = (Date.now() - t0) / 1000;
-    try { if (typeof nwhSave_ === 'function') nwhSave_(); count(); nwcPutsFlush_(); } catch (e) { /* the log has the time */ }
+    try { if (typeof nwhSave_ === 'function') nwhSave_(); nwcPutsFlush_(); } catch (e) { /* the log has the time */ }
     if (NWC && NWC.made !== undefined) nwcInboxLog_(Math.round(secs / 6) / 10, 'run: ' + (Math.round(secs * 10) / 10) + ' s; ' + NWC.made + ' log rows' + (nwcIsLive_() ? '' : ' (dry run)') + '; time: ' + nwiStepText_(times) + (NWC.use ? '; model calls: ' + nwcUseText_() : '') + (NWC.reads ? '; ' + NWC.reads + ' sheet reads' : '') + (NWC.notes.length ? '; ' + NWC.notes.join('; ') : '') + note);
+    try { if (fromTrigger) { nwcAddUsed_((Date.now() - started) / 1000, reserved); nwcPutsFlush_(); } } catch (e) { /* keep the reservation */ }
     NWC_STEP_DEADLINE = 0; nwiPropsHold_(false);
     lock.releaseLock();
   }

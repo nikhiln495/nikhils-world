@@ -202,7 +202,10 @@ function trips(o = {}) {
     const id = u.pathname === B ? '' : u.pathname.slice(B.length + 1), q = u.searchParams;
     if (!id && c.method === 'post') { if (env.cal.has(c.body.id)) return { code: 409, body: {} }; env.cal.set(c.body.id, { status: 'confirmed', ...c.body }); return { code: 200, body: c.body }; }
     if (!id) return { code: 200, body: { kind: 'calendar#events', items: [...env.cal.values()].filter(e => e.status !== 'cancelled' && (!q.get('timeMin') || Date.parse(e.end.dateTime) > Date.parse(q.get('timeMin')) && Date.parse(e.start.dateTime) < Date.parse(q.get('timeMax')))) } };
-    const e = env.cal.get(id); if (!e) return { code: 404, body: {} }; if (c.method === 'delete') { e.status = 'cancelled'; return { code: 204, body: '' }; } return { code: 200, body: e };
+    const e = env.cal.get(id); if (!e) return { code: 404, body: {} };
+    if (c.method === 'delete') { e.status = 'cancelled'; return { code: 204, body: '' }; }
+    if (c.method === 'patch') Object.assign(e, c.body);
+    return { code: 200, body: e };
   };
   const way = { setOrigin: (x) => { env.ways.push([x]); return way; }, setDestination: (x) => { env.ways[env.ways.length - 1].push(x); return way; }, setMode: () => way, setDepart: () => way, getDirections: () => (o.far === 0 ? { routes: [] } : { routes: [{ legs: [{ duration: { value: (o.far || 20) * 60 } }] }] }) };
   env.ctx.Maps = { newDirectionFinder: () => way, DirectionFinder: { Mode: { DRIVING: 'driving' } } };
@@ -218,6 +221,34 @@ test('something at an address gets an entry for when to be out of the door, with
   later(env); assert.equal(env.ways.length, 1, 'asked once'); assert.equal(leave(env).length, 1);
   env.cal.get('own').start.dateTime = '2026-11-30T03:00:00Z'; env.cal.get('own').end.dateTime = '2026-11-30T04:00:00Z'; later(env); assert.deepEqual(leave(env).map(x => x.summary.slice(0, 16)), ['Leave by 5:20 PM']);
   env.cal.get('own').status = 'cancelled'; later(env); assert.equal(leave(env).length, 0);
+});
+test('back from an online appointment to an address restores only a departure the script cancelled', () => {
+  for (const removed of [false, true]) {
+    const env = trips(); env.put('own', '2026-11-30T03:00:00Z'); go(env);
+    const [first] = leave(env);
+    if (removed) first.status = 'cancelled';
+    env.cal.get('own').location = 'Online meeting'; later(env);
+    assert.equal(leave(env).length, 0);
+    env.cal.get('own').location = 'New studio'; later(env); later(env);
+    assert.equal(leave(env).length, removed ? 0 : 1);
+    assert.equal(env.fsVal('brief_today').lines.some(x => x.k === 'Leave by'), !removed);
+    if (!removed) assert.match(leave(env)[0].description, /New studio/);
+  }
+});
+test('a changed address at the same time updates the departure once, unless he edited it', () => {
+  const options = { far: 20 }, env = trips(options);
+  env.put('own', '2026-11-30T03:00:00Z'); go(env);
+  const [first] = leave(env), before = first.start.dateTime;
+  env.cal.get('own').location = '17 River Road'; options.far = 30;
+  later(env); later(env);
+  assert.equal(env.ways.length, 2);
+  assert.deepEqual(leave(env).map(e => e.id), [first.id]);
+  assert.match(first.description, /17 River Road/);
+  assert.ok(first.start.dateTime < before);
+  first.summary = 'Leave by my own clock';
+  env.cal.get('own').location = '22 Dock Road'; later(env);
+  assert.deepEqual(leave(env).map(e => e.summary), ['Leave by my own clock']);
+  assert.match(first.description, /17 River Road/);
 });
 test('no entry for a video call, for something near, for work, without an address of his, or when he turned it off; one he changed stays', () => {
   const none = (o, more) => { const env = trips(o); env.put('own', '2026-11-30T01:00:00Z', more); go(env); assert.equal(leave(env).length, 0); return env; };
