@@ -8734,9 +8734,10 @@ function nwcReplay_(opts) {
 // figure out the fix"), or, for his own experiences, words addressed to "you" with no "I" or "my" of his (a pasted reply or a note
 // someone wrote him). A task from them is not his; a win, joy, challenge, went wrong, worry or prediction from them is not his.
 function nwcAddressedToHim_(it) {
-  var q = String((it && it.quote) || '');
+  var q = String((it && it.quote) || ''), mine = /\b(?:I|I['’](?:m|ve|d|ll)|my|me|mine|myself)\b/, you = (q.match(/\byou(?:r|rs|rself)?\b/gi) || []).length, me = mine.test(q);
+  // Dec 26, 2026: a line that starts with his own tag and says "I" or "my" is his, also with "later I can figure out the rest" in it; and "you know that feeling when you …" is how he tells it.
+  if (/^\s*(?:wins?|joys?|worr(?:y|ies)|challenges?|went wrong|predict(?:ion|ed)?s?)\s*:/i.test(q) && me && !you || /^["“'‘]?(?:[a-z]+:\s*)?(?:do )?you know (?:that|the|this|how|when)\b/i.test(q)) return false;
   if (/\b(?:I['’]ll|I will|I can|I could|let me|want me to|happy to)\b[^.!?\n]{0,60}\b(?:figure out|draft|help you|walk you|write (?:it|you|up)|pin down|look (?:it |that )?up|put together|send you|make you)\b/i.test(q)) return true;
-  var mine = /\b(?:I|I['’](?:m|ve|d|ll)|my|me|mine|myself)\b/, you = (q.match(/\byou(?:r|rs|rself)?\b/gi) || []).length, me = mine.test(q);
   if (!/^(win|joy|challenge|went_wrong|worry|prediction)$/.test((it && it.kind) || '')) return false;
   if (you >= 2 && !me) return true;
   // Dec 26, 2026: also "You found the mistake in a draft I wrote. You explained why it matters …": sentence after sentence tells what "you" did, or the first one does without him in it.

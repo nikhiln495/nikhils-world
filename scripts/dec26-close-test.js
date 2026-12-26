@@ -118,6 +118,18 @@ test('"Is this yours?": a line that waited because it can be a pasted answer; hi
   tap(env, mine.find(x => /glue/.test(x.t)).id, 'yes'); tap(env, mine.find(x => /lamp/.test(x.t)).id, 'no'); later(env, 1); assert.deepEqual(said(env), ['saved', 'left out']); assert.equal(asks(env, 'Is this yours?').length, 0);
   assert.ok(((env.fsVal('practice_joy_2026_11') || {}).entries || []).some(e => e.what === L1 && !e.deleted), 'the win is filed'); assert.ok(!JSON.stringify(env.fsVal('dump_captures_2026_11') || {}).includes('lamp is too heavy'));
 });
+test('"Is this yours?" brings back nothing old that was hard, and nothing that stands in the app already', () => {
+  const { item } = require('./consolidate-test'), env = world(), NEW = "You're worried that the lamp is too heavy for you", OLD = "You're worried that the boat has a hole and you can't swim", WON = 'you kept your cool when the glue ran out', HAS = 'you fixed the kite and you flew it';
+  env.fsPut('practice_joy_2026_11', { month: '2026_11', entries: [{ id: 'joy_9', at: iso(T0 - 9 * DAY), what: HAS, win: true, u: 1 }] });
+  env.setBd([{ h: TODAY }, NEW, { h: 'Friday, Nov 20, 2026' }, OLD, WON, HAS]); env.bd.title = 'Brain Dump Nov 2026';
+  env.say(/lamp is too heavy|boat has a hole|glue ran out|flew it/, [item({ kind: 'worry', quote: NEW, what: NEW }), item({ kind: 'worry', quote: OLD, what: OLD }), item({ kind: 'win', quote: WON, what: WON }), item({ kind: 'win', quote: HAS, what: HAS })]); for (let i = 0; i < 4; i++) later(env, 1);
+  const kinds = env.rows().filter(r => r.Status === 'check' && /someone talking to you/.test(r.Note + r.Went_To)).map(r => r.Quote); assert.ok([NEW, OLD, WON, HAS].every(q => kinds.includes(q)), 'all four wait in the log: ' + JSON.stringify(env.rows().map(r => [r.Kind, r.Status, r.Note, r.Quote])));
+  assert.deepEqual(asks(env, 'Is this yours?').map(x => x.t).sort(), ['“' + WON + '” Is that a win of yours?', '“' + NEW + '” Is that a worry of yours?'].sort());
+});
+test('a line with his own tag is his, also when it says "I can figure out the rest later"; "you know that feeling when" is how he tells it', () => {
+  const env = world(), it = (kind, quote) => inCtx(env, 'nwcAddressedToHim_(' + JSON.stringify({ kind, quote }) + ')');
+  assert.deepEqual([it('win', 'wins: saw that I could put the tent in the small bag. later I can figure out what goes into the big one'), it('joy', 'you know that feeling when you open the oven and your bread has risen? that was today'), it('joy', 'joy: you know how you wait for the first snow'), it('win', 'win: you kept your cool when your glue ran out'), it('win', 'Send me the plan and I can figure out the rest'), it('worry', "You're worried that you can't swim")], [false, false, false, true, true, true]);
+});
 
 console.log('\n[The other things that stay open]');
 test('a challenge and what went wrong close when he says that it is solved; an item for the session when he brought it up there', () => {

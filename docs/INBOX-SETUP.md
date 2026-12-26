@@ -1775,6 +1775,8 @@ week-old request as a new task.
 | "you better never …", "you should …" as a prediction | no prediction: it says what one should do, not what he expects |
 | "New rule for your AIs?" with a long text | the brief keeps the short form; "The whole line" shows all his words (`more` on the line), and Claude gets them too when he comments on it. A question goes away when its row in the log says corrected or ignored |
 | a line the script itself puts into the Brain Dump (`nwiBdsLine_`) | the stamp goes before the done mark, whatever the mark looks like, so "paint the shed (done)" is read as done |
+| "Is this yours?" about lines from older Brain Dump days, which are still being read | asked about a worry, a challenge or a prediction only when the words are from the last three days, about a win or a joy for two weeks, and never about what stands in the app already |
+| "wins: … later I can figure out the rest", "you know that feeling when …" | his own: a line that starts with his tag and says "I", and the way he tells things. They were taken for a pasted answer |
 | in a chat with an assistant: a request older than two days (`NWC_OLD_CHAT_DAYS`) | no new task: it was dealt with there. What he typed himself still becomes one for a week, a request in a mail for three weeks |
 
 The better model (`CALENDAR_MODEL`: calendar, what is true now, learning, what closes) thinks before it answers, and its thinking counts as answer. At 8,192 it was cut off in the

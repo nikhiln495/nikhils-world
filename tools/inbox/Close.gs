@@ -250,12 +250,21 @@ function nwzMarked_(from, only) {
 var NWZ_YOURS = { win: 'a win of yours', joy: 'a joy of yours', challenge: 'something that was hard for you', worry: 'a worry of yours', prediction: 'something you expect or expected', went_wrong: 'something that went wrong for you' };
 var NWZ_UNSURE = /read as someone talking to you|check the original words|check the concern|belongs to him/i;
 function nwzMineRows_() { // the newest first
-  var from = Date.now() - 14 * 86400000, seen = {};
-  return NWC.logRows.filter(function (r) {
+  var now = Date.now(), from = now - 14 * 86400000, seen = {}, rows = NWC.logRows.filter(function (r) {
     var q = String(r.Quote || '').trim(); if (r.Status !== 'check' || r.Correct_To || !NWZ_YOURS[r.Kind] || !/^(?:Brain Dump|Nikhil's World)/.test(String(r.Source)) || !NWZ_UNSURE.test(r.Went_To + ' ' + r.Note)) return false;
     var at = nwaMs_(r.Time); if (at && at < from || q.length < 12 || q.length > 400 || !nwyOk_(q) || nwcPrivateLine_(q) || seen[nwcNorm_(q)]) return false;
     return (seen[nwcNorm_(q)] = 1);
-  }).reverse().slice(0, 8);
+  }).reverse().slice(0, 60), out = [];
+  // Dec 26, 2026: older Brain Dump days are still being read, so the words can be weeks older than their row. What was hard then is not brought back: only wins and joys may be older than three days.
+  if (rows.length) try { nwcPlansLoad_(rows); } catch (e) { return []; }
+  rows.forEach(function (r) {
+    var plan = r.Plan ? nwcParsePlan_(r) : null, said = plan && plan.u && Date.parse(plan.u.when) || nwaMs_(r.Time) || 0, good = /^(?:win|joy)$/.test(r.Kind);
+    if (out.length > 7 || said < (good ? from : now - 3 * 86400000)) return;
+    // What stands among his wins and joys already is not asked about.
+    if (good && nwaLive_((nwcFsGet_('practice:joy:' + nwiFmt_(new Date(said), 'yyyy_MM')) || {}).entries).some(function (e) { return nwcSim_(e.what, r.Quote) >= 0.6 || nwcSourceSpan_(String(e.what || ''), String(r.Quote).replace(/^\s*[a-z]+:\s*/i, '').trim()); })) return;
+    out.push(r);
+  });
+  return out;
 }
 function nwzAsks_(now) {
   if (!nwzOn_()) return [];
