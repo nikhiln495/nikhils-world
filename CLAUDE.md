@@ -123,6 +123,8 @@ The app opens and saves without internet (`sw.js`, registered at the end of `ind
    Since Dec 25, 2026 its `Talks.gs` tells who was in a recording from the recorder's own transcript, minutes after it ends, reads his words in it, and knows when he last spoke with one of them.
    Since Dec 26, 2026 only what is his own is filed as his: another person's life, a question to an assistant and how something is right now are no struggle or prediction of his (`nwcNotAhead_`, `nwcNoFiller_`).
    Since Dec 26, 2026 the card with people to call and the line about it in that draft count only what he says himself (`nwkWhose_`), and the draft dates a note by when its words were written (`nwpWritten_`).
+   Since Dec 26, 2026 its `Calendar.gs` puts what has a day into his calendar by itself, from every source: private, no guests, how sure it is in the title, nothing twice. Only an entry it made
+   and he has not touched may be moved or taken out. `Watch.gs` says in the brief when a source stopped coming in.
    Since Dec 26, 2026 the part of its messages to the model that is the same for a run (rules and lists) is sent once (`nwcSameStart_`, `nwcKept_`): put what is the same for every text before `NWC_SPLIT`, what belongs to one text after it.
    **A new key or field the app saves goes into `NWA_FIELDS`** in `tools/inbox/Consolidate.gs`, with what the consolidator does with it (read as his
    words, context, read elsewhere, or skipped and why). `scripts/dec24-coverage-test.js` runs last in the harness, sees what every page test saved,
@@ -197,10 +199,10 @@ Every entry the app records can be edited later, including the date and time it 
   `index.html` ever sends a forced tool choice.
 - **The web app's Google Calendar access is read only and device only** (`__nw_cal_token`, `__nw_cal_cache`; titles can hold other people's names).
   Calendar items are givens: the day's three are chosen around them, and Claude is told they are fixed. Work events go to
-  Claude as "Work event, busy" with times only. The separate NW Inbox Apps Script has an opt-in Calendar writer.
-  Limit it to private entries on the owner's primary calendar. Only an explicit owner correction may retract an
-  unmodified entry created by Inbox, after verification and backup. Never invite guests, notify others, edit existing
-  events or copy Calendar data to app storage. Gmail writes are limited to creating unsent drafts when enabled.
+  Claude as "Work event, busy" with times only. The separate NW Inbox Apps Script has a Calendar writer (`CONSOLIDATE_CALENDAR`).
+  Limit it to private entries on the owner's primary calendar. Only an entry that Inbox made itself and he has not changed may be
+  moved or taken out: when a later message says so, or he corrects it. Never invite guests, notify others, edit an entry
+  of his or copy Calendar data to app storage. Gmail writes are limited to creating unsent drafts when enabled.
   Never send mail from these automations. See docs/INBOX-SETUP.md.
 - **Today's three** (`practice:three:<YYYY_MM>`, `practice:three-start`; shape in `docs/DATA-FORMAT.md`). Every other tab that
   adds to the one-line context for Claude does it through `pContextLine`, which now includes the three (a Ledger step is not

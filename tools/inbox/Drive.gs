@@ -752,6 +752,7 @@ function nwdSift_(u, o, it) {
     return false;
   };
   if (it.kind === 'no_action' || v.notHis) return true;
+  if (typeof nwgOn_ === 'function' && NWG_KIND.test(it.kind) && nwgOn_()) return true; // the calendar step looks at the day, whose it is and what is there already (Dec 26, 2026)
   if (!v.own && NWD_OTHER_KINDS.indexOf(it.kind) < 0) return drop("someone else's words: kept in this log only");
   if ((v.dated || o.recap) && Date.now() - v.when.getTime() > NWD_OLD_MS && !/^(?:prediction|outcome)$/.test(it.kind)) return drop((o.recap ? 'saved ' : 'said ') + nwiFmt_(v.when, 'MMM d') + ', more than a week before it was read: kept in this log only');
   var twin = (o.made || []).filter(function (x) { return x.kind === it.kind && nwcNorm_(x.quote) !== nwcNorm_(it.quote) && nwcSameSaying_(x.quote, it.quote); })[0];

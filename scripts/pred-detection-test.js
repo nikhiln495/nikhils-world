@@ -55,7 +55,7 @@ test('a later quoted reply in his chat completes a hand-entered prediction, with
   assert.equal(row.result, "didn't");
   assert.equal(row.wentBetter, 'Thanks for sharing it.');
   assert.equal(row.outcomeAt, '2026-11-29T18:09:00.000Z');
-  assert.ok(row.outcomeBd);
+  assert.ok(!row.outcomeBd, 'its words stand in the Brain Dump already: no second line (Dec 26, 2026)');
   assert.equal(row.outcomeConsolidator.quote, reply);
   assert.doesNotMatch(sent(env), /Probably everyone|Tell the club|Summary:/);
   assert.match(prompts(env)[0], /existing.*music.*Sam/);

@@ -43,7 +43,7 @@ test('labels he chose himself stay as he left them, and nothing is held for him'
   assert.deepEqual(env.rows().filter(r => r.Kind === 'joy').map(r => r.Status), ['ignored']);
 });
 test('an event with no date and no time is logged as ignored; one with a clock time is still held for a look', () => {
-  const env = start({ props: { CONSOLIDATE_CALENDAR: 'true' } });
+  const env = start({ props: { CONSOLIDATE_CALENDAR: 'true', CONSOLIDATE_CALENDAR_ALL: 'false' } });
   env.say(/picnic/, [item({ kind: 'event', confidence: 0.6, quote: 'maybe we do the picnic after the reset', title: 'picnic' }), item({ kind: 'event', confidence: 0.6, quote: 'the choir thing is at 7:30 somewhere', title: 'choir thing' })]);
   dump(env, ['TEST maybe we do the picnic after the reset. the choir thing is at 7:30 somewhere']);
   const rows = env.rows().filter(r => r.Kind === 'event');

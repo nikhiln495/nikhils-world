@@ -178,7 +178,10 @@ test('preview predicts and links the later reply in the same batch, then replays
   const doc = env.fsVal(key);
   assert.equal(doc.entries.length, 1);
   assert.equal(doc.entries[0].outcome, said);
-  assert.equal(lines(env).length, 1);
+  assert.equal(lines(env).length, 0, 'read from the Brain Dump, so no line goes back into it (Dec 26, 2026)');
+  env.go();
+  assert.equal(lines(env).length, 0, 'nor by the review of his predictions');
+  assert.ok(!env.fsVal(key).entries[0].outcomeBd);
 });
 
 test('the same quote offered to two targets or framed as a hypothetical leaves both open', () => {

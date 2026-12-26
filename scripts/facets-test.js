@@ -300,7 +300,7 @@ test('a private marker, a work indication or an instruction outside the first ch
 
 const book = 'Remind me to bring my book tomorrow at 3pm';
 function reminderMail(body, subject = 'Concert') {
-  const env = cEnv({ dry: true, props: { CONSOLIDATE_CALENDAR: 'true' } }).setup();
+  const env = cEnv({ dry: true, props: { CONSOLIDATE_CALENDAR: 'true', CONSOLIDATE_CALENDAR_ALL: 'false' } }).setup();
   const base = env.route, saves = [];
   env.route = call => {
     const response = base(call);

@@ -292,7 +292,7 @@ test('manual category edits during a dry run prevent stale labels from being add
 });
 
 test('reminder replay restores and checks the full context for a quoted request', () => {
-  const env = afterActivation({ dry: true, props: { CONSOLIDATE_CALENDAR: 'true' } });
+  const env = afterActivation({ dry: true, props: { CONSOLIDATE_CALENDAR: 'true', CONSOLIDATE_CALENDAR_ALL: 'false' } });
   const quote = 'Remind me to bring my book tomorrow at 3pm', text = 'I have a meeting. ' + quote + '.';
   env.fsPut('notes_2026_11_29', { notes: [note('book', text, { at: later })] });
   env.say(/bring my book/, [item({ kind: 'reminder', title: 'bring my book', when: 'tomorrow at 3pm', quote })]);

@@ -290,9 +290,9 @@ There is a limit of five Ledger changes per source unit. Other labels do not con
 | `joy`, `win`, `challenge`, `prediction`, `outcome`, `went_wrong`, `rep` | Nikhil's World with source attribution. **Work items never go to Firestore**; they stay in the log (work wins go to the log's `Wins` tab) |
 | `note` | one line in the Brain Dump under today's heading, newest first: `email: <summary> — <link> (consolidator, 1:30 PM)` |
 | `worry` | editable Brain Dump worry in the original words, unless already tagged |
-| `event`, `reminder` | private Google Calendar entry when enabled and verified. Otherwise a check row |
-| `calendar_correction` | checks a clear correction against a single verified Inbox entry on Calendar |
-| `follow_up` | dated plan in the private log. When due, it can trigger a Calendar reminder and an unsent Gmail draft |
+| `event`, `reminder` | his Google Calendar, by itself, from every source (since Dec 26, 2026: "What has a day goes into his calendar by itself", at the end of this page) |
+| `calendar_correction` | goes to the same calendar step, which sees his calendar and what was moved or called off |
+| `follow_up` | when a reply is waited for: a dated plan in the private log that, when due, can add a Calendar reminder and an unsent Gmail draft. A plain "remind me" goes to the calendar step |
 | `no_action` | the log only |
 
 The original Brain Dump line stays intact. A new concern can get a separate tagged capture.
@@ -319,7 +319,10 @@ entry. They cannot mark a task done, change an existing task or resolve a predic
 Review the words and attribution during preview. The Ledger is shared by link and the app's data is publicly
 readable. Keep sensitive material out of these sources and only enable the additional inputs you want.
 
-### Private Calendar events and reminders
+### Private Calendar events and reminders (the older, stricter rules)
+
+**Since Dec 26, 2026 these rules are used only with `CONSOLIDATE_CALENDAR_ALL=false`.** They held every appointment back for him to check. What happens now is under "What has a day goes
+into his calendar by itself", at the end of this page.
 
 The web app's Calendar view stays read-only. NW Inbox uses its own Google authorization. Enable the Calendar API
 in the linked Google Cloud project and set `CONSOLIDATE_CALENDAR=true` while still in dry run. Verify the time zone
@@ -429,7 +432,9 @@ and attribution corrections do not create those rules on their own.
 | `CONSOLIDATE_DRY_RUN` | `true` | `false` lets it write. Set it after you have read the first log |
 | `CONSOLIDATE_SUGGESTIONS` | `false` | add plausible personal items, including words said to you, and enable follow-ups. Existing installs stay opted out until enabled |
 | `CONSOLIDATE_CALENDAR` | `false` | enable primary Calendar events and reminders. Together with suggestions, allow tentative entries, due reminders and verified corrections |
-| `CONSOLIDATE_CALENDAR_SENDERS` | unset | comma-separated exact email addresses approved for confirmed incoming bookings |
+| `CONSOLIDATE_CALENDAR_ALL` | `true` | since Dec 26, 2026: with `CONSOLIDATE_CALENDAR`, what has a day goes into his calendar by itself, from every source (Calendar.gs). `false` goes back to the older rules |
+| `CALENDAR_MODEL` | `gemini-3.8-flash` | the model for the second look at what was found. When Google doesn't have it, the usual one is asked |
+| `CONSOLIDATE_CALENDAR_SENDERS` | unset | older rules only: comma-separated exact email addresses approved for confirmed incoming bookings |
 | `CONSOLIDATE_DRAFTS` | `false` | with suggestions enabled, prepare unsent Gmail drafts for eligible due follow-ups |
 | `CONSOLIDATE_FIREFLIES_SPEAKER` | unset | exact transcript name starting with Nikhil, in the configured Fireflies folder |
 | `CONSOLIDATE_SHEET_INPUTS` | unset | private notes only, e.g. `[{"id":"YOUR_FILE_ID","tab":"Notes","column":"B"}]` |
@@ -1561,3 +1566,52 @@ The card in the app, and the line about it in the draft for the people who treat
 ### Install steps (about 5 minutes)
 
 1. Replace Sort.gs, Consolidate.gs, Provider.gs and Talks.gs. Save once, when all are in.
+
+## Dec 26, 2026: what has a day goes into his calendar by itself (Calendar.gs), and what stopped coming in is said (Watch.gs)
+
+### What has a day goes into his calendar by itself
+
+His words: "it should take from all inputs", and "i'd rather have it overfill". Until then the rules held every appointment back, and none ever reached his calendar.
+
+**From where.** Everything the consolidator reads: mail, screenshots, chats with every AI, the Brain Dump and its pastes, Drive, the app, voice memos, recordings and their summaries,
+WhatsApp exports. The first look finds what has a day in it and puts it in the private log, with the words around it. Once a run, `nwgRun_` takes the new ones together, and a better
+model (`CALENDAR_MODEL`) looks at them a second time with his calendar next to them: what it is, the day, the hour, the place, how sure, and whether it is something that is in there.
+
+| What it is | How it goes in |
+|---|---|
+| a plan, booking, class, visit, call, meal, show, trip | at its time; without an hour, for the whole day and as free time. From 80% sure it gets his calendar's own alerts, a looser one the day before and an hour before |
+| something that is over | the same, in grey, "(from consolidator, 85% sure it happened)", without an alert. Nothing from before October 2026 |
+| the last day before something costs him money or closes (a trial, a bill, a return window, a claim) | the whole day, as free time, alerts at 10 AM two days before and the day before |
+| a parcel | the whole day, no alert |
+| a birthday of someone he writes about | every year, alerts a week and a day before |
+| "remind me …" | at its time, one alert then |
+
+**What is checked in the code, whatever the model says.** "Tomorrow" and "on Friday" are counted again from the day the words were written. An hour that is not in the words makes it 60%
+sure at most; so does a recording where nobody knows who spoke. A recap by Siri makes it 80% at most. Under 30% nothing goes in. At most 40 entries in one run.
+
+**What never happens.** No guests, no mail to anyone (`sendUpdates=none`), only his own primary calendar, every entry private. Nothing twice: the same thing at about the same time is left
+alone, whoever put it there. Work stays out, and Gemini sees his work entries as "Work event, busy". Sign-ins, codes, adverts and statements never get to the second look.
+
+**His word wins.** An entry he changed or deleted is left as it is: it is not written again, moved or taken out. What he deletes is shown to the model as an example of what he doesn't want
+there. When a later message moves or cancels something, only an entry this script made, and he has not touched, follows it. For one of his own a line in the brief asks him to look, with the
+day and the time and no name. In the private log, `Correct_To` `ignore`, `not mine` or `cancelled` takes the entry out again, and `event` puts one in that was left out.
+
+**What was held back before** (rows with "check" or "old words") is looked at once, the oldest first, in the time kept for older things. By hand in the editor: `calendarPreview()` writes what
+it would do with the last 84 rows to the tab "Calendar_Preview" of the private log and nothing else; `calendarNow()` does it, the older ones too.
+
+An outcome of a prediction that was read from the Brain Dump no longer sends a second line back into it.
+
+### What stopped coming in
+
+On Dec 25, 2026 nothing from Drive was read for seven hours and nothing said so. `Watch.gs` puts a line at the top of the brief, only while something is wrong:
+
+- a source (mail, Drive, the Brain Dump, the app, voice memos …) that failed in every run for three hours, with why in plain words;
+- a source that brings something nearly every day and brought nothing that was read for 30 hours. That also shows a learned rule that leaves everything out;
+- a recording of the last three days whose transcript is stuck.
+
+The line never holds a file name, a sender or the text of an error, because the brief is saved in the app.
+
+### Install steps (about 5 minutes)
+
+1. Add the files `Calendar` and `Watch` with `tools/inbox/Calendar.gs` and `tools/inbox/Watch.gs`. Replace Consolidate.gs and Drive.gs. Save once, when all are in.
+2. Run `calendarPreview` and read the tab "Calendar_Preview" of the private log. Then run `calendarNow`.
