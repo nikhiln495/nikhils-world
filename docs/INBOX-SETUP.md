@@ -28,7 +28,7 @@ Project Settings → **Script Properties** → **Add script property**. Names mu
 | `FIREFLIES_DOC_NAME` | Optional | Name template for new Fireflies docs. `{date}` = meeting date `YYYY-MM-DD`, `{context}` = "Session with Dr. Shobha" or the Fireflies title. Default: `Fireflies Transcript {date} {context}`. To change it, edit this value; it only affects docs made afterwards. Old docs are never renamed. |
 | `TIME_ZONE` | Optional | Default `America/Anchorage`. Used when `TZ_SCHEDULE` is not set or has no entry yet. |
 | `TZ_SCHEDULE` | Optional | Time zone by date, e.g. `[{"from":"2026-12-16","tz":"Asia/Kolkata"},{"from":"2027-03-06","tz":"America/Anchorage"}]`. The latest entry whose date is not after today is used, and a line, memo or mail from another day gets the zone of its own day (Dec 22, 2026), so nothing needs changing by hand on the day. |
-| `VERTEX_MODEL` | Optional | Default `gemini-2.5-flash` (Flash tier, takes audio). Newer Flash ids (for example `gemini-3.5-flash`) can be put here. |
+| `VERTEX_MODEL` | Optional | Default `gemini-3.5-flash-lite` (takes audio), for the transcription, the sorter and the consolidator. `SORT_MODEL` and `CONSOLIDATE_MODEL` can name another one for their step. |
 | `VERTEX_REGION` | Optional | Default `us-central1`. `global` also works. |
 | `GCP_PROJECT` | Optional | Use the project selected in step 2. Keep the existing value on upgrades. |
 | `DAILY_CAP_MINUTES` | Optional | Audio minutes per day, default 180. |
@@ -386,7 +386,10 @@ shared by link). Keep it out of shared folders: a file in a shared folder is sha
   (`filed`, `check`, `ignored`, `dry-run`, `corrected`), **Correct_To** (a dropdown: you fill it), **Note** (yours, the script never
   writes it), Item_Id, Plan. **Rows with Status `check` are the check list.**
 - **Learned_Rules**: Date, Rule, Why. You can delete any row. Rules look like `ignore sender: x@y.com`, `ignore domain: y.com`,
-  `ignore folder: <name>`, `ignore topic: union`. The first row is the standing union rule.
+  `ignore folder: <name>`, `ignore topic: union`. The first row is the standing union rule. Three corrections to `ignore` that share a sender or a
+  domain, out of three different mails, make such a rule by themselves. Since Dec 25, 2026 never for a colleague, somebody with a personal
+  mailbox or a folder: those are left out only by a row you write. A folder with three corrected files gets a hint for the model, and
+  everything in it is still read. `ignore folder: my drive` is never used, because every file is under it (one had made itself that day).
 - **Wins**: work wins (Time, Source, Quote, Link).
 - **State**: what it has already read (do not edit).
 - **Files** (since Dec 24, 2026): one line for each file in Google Drive that landed or changed: read whole, read partly (which part) or left out
@@ -1471,7 +1474,8 @@ is read in the next hourly run.
 | who is who | one model call: which voice is his, who the others are, a call or in the same room. Each answer comes with words that have to stand in the text; without them it counts for little. His calendar at that time, the recorder's summary, the people of `provider:set` with their `role`, and the names in his joys help |
 | not sure | when it may have been one of the people who treat him, the brief asks once: "Who was it?" with "It was" and "It was not" |
 | his words | his lines are read as his, the others as said to him: something done although it was hard is a win, what drained him is a challenge, what he agreed to do is a task. The log says "Recorded talk"; entries in the app carry no link to the recording |
-| nothing twice | the transcription that comes later (Voice.gs) still goes into the transcript Doc, and nothing is filed from it a second time. When that one was read first, this one files nothing |
+| nothing twice | the transcription that comes later (Voice.gs) still goes into the transcript Doc, and nothing is filed from it a second time: neither by the voice sorter (it writes "not sorted into Nikhil's World: read from the recorder's own transcript") nor by the hourly run. When that one was read first, this one files nothing |
+| what stays in the log | intimate words (sex, abuse, a disorder) and stories from years ago. Anybody can read the app's data, and an old story would be filed as a moment of today. `Correct_To` files it anyway |
 | when they last spoke | a talk with one of the people who treat him is when they last spoke, and so are WhatsApp messages (an exported chat in Drive, or messages pasted the way WhatsApp copies them). The brief says so for a day ("Heard"), with "Not this" when it was somebody else |
 
 **Without the recorder's transcript** (its allowance was used up, or it wrote nothing) the project's own transcription is asked who was in it, when it is there. Its speakers
@@ -1487,6 +1491,7 @@ words, the app's card is not shown for them.
 | `State` row `talk:queue` | recordings that wait: file id, since when, tries |
 | `State` row `talk:log` | the last 120 talks: when, whose voice is whose, how sure, a call or not |
 | `State` row `talk:met` | the time of the last messages with each of the people who treat him |
+| Script Property `TALKS_HERE` | the recordings that are read here, for the voice sorter, which runs apart |
 
 It takes one short model call for each talk, and one for every few pages of it.
 

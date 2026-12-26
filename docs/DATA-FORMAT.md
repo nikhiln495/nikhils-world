@@ -981,7 +981,7 @@ quoted words name, and its comment ends `(re: "<quoted words, 140 characters at 
   `ident`, `uncertain` and `corr` (see "Dec 14, 2026: the consolidator, conservative rules"); `where.ledger.keys` are `{ task, step, action }` and a
   new task's `where.ledger` has `comment`.
 - `Learned_Rules`: `Date, Rule, Why`. A rule is `ignore sender: <address>`, `ignore domain: <domain>`, `ignore folder: <name>`, `ignore topic: <word>`;
-  any other text is given to the model as a hint.
+  any other text is given to the model as a hint. Only the first two are ever made by the script, from three corrections about three different mails.
 - `Wins`: `Time, Source, Quote, Link` (work wins). `State`: `Key, Name, Updated, Count, Hashes` (the paragraph hashes seen per doc or file; a PDF
   holds `pdf:<size>:<modified ms>`, or `pdf-partial` while it is read part way; these two kinds of file rows are from before Dec 24, 2026). Since Nov 30, 2026 also `prop:<name>` rows (in the dry run:
   the values below, instead of Script Properties), `run:last` (the dry run's run line, instead of "NW Inbox log") and `plan:…` rows.

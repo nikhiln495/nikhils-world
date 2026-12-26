@@ -3,7 +3,7 @@
 // Run: NODE_PATH=$(npm root -g) node scripts/dec25-talks-test.js
 // Every Google service is mocked (scripts/consolidate-test.js, scripts/inbox-test.js, scripts/drive-fake.js). Invented people and talks only.
 const assert = require('node:assert/strict');
-const { item, taskItem } = require('./consolidate-test');
+const { cEnv, item, taskItem } = require('./consolidate-test');
 const D = require('./dec24-drive-test'), { inCtx } = D;
 let passed = 0, failed = 0;
 const quiet = (fn) => { const log = console.log; console.log = () => {}; try { return fn(); } finally { console.log = log; } };
@@ -66,6 +66,19 @@ test('the same talk is not read a second time from the other transcript', () => 
   const e2 = world(); e2.props.VOICE_HIM = JSON.stringify({ ['a_' + BASE]: 'Speaker 1' }); state(e2, inCtx(e2, `nwiVoiceSource_({ ids: ['a_${BASE}'] })`), 'h9,done,1');
   e2.record(CALL); tell(e2, win); e2.go(); assert.deepEqual([log(e2)[0].st, log(e2)[0].me, joys(e2).length], ['seen', 'S1', 0]);
 });
+test('the voice sorter leaves a talk that is read here: its joys and predictions are not filed twice', () => {
+  // The hourly run keeps the list for it …
+  const env = world(); env.record(CALL); tell(env, win); env.go(); assert.deepEqual(JSON.parse(env.props.TALKS_HERE), [log(env)[0].g]);
+  // … and the sorter, which has no State, asks it. The same recording with and without it, through the project's own transcription.
+  const run = (here) => {
+    const e = cEnv().setup(); e.go(); e.advance(3 * 60000); const base = '20261129T223100Z_watch_05VOICE';
+    if (here) e.props.TALKS_HERE = JSON.stringify([e.run(`(function () { return nwiSortHash_('${base}'); })`)]);
+    const was = e.gemCalls.length; e.addAudio(base + '_p001_mono.m4a', 'Speaker 1: The soup is on the stove.\nSpeaker 2: I am glad you called about the boat.', 60); e.twoRuns(); e.run('sortVoiceNow');
+    const doc = Object.values(e.docs).map(d => (d.children || []).map(x => x.text).join('\n')).join('\n');
+    return [e.gemCalls.length - was > 0, /read from the recorder's own transcript/.test(doc), Object.keys(JSON.parse(e.props.SORT_QUEUE || '{}')).length];
+  };
+  assert.deepEqual(run(false), [true, false, 0]); assert.deepEqual(run(true), [false, true, 0]);
+});
 test('a memo with one voice, a silent recording and something he only listens to make no talk of his', () => {
   const env = world(), alone = '[00:00:01] S1: I have to call the baker about the bread for Sunday.\n[00:00:20] S2: Hm.'; tell(env, win, desk);
   env.record(alone); env.go(); assert.deepEqual([log(env).length, env.talkAsks.length, said(env).length], [0, 0, 0]);
@@ -112,6 +125,17 @@ test('private words, work and words that call for the card are not read; the one
     assert.ok(!/key|alive|VINE/.test(D.calls(env).join())); assert.equal(((env.fsVal('brief_today') || {}).first || []).length, name === 'Kristy' ? 1 : 0, name);
     assert.equal(JSON.parse(env.props.NWP_CARE || '[]').length, 1);
   }
+});
+test('a talk with a friend: what he did today is filed; intimate words and what he tells about years ago stay in the private log', () => {
+  const env = world({ who: () => ({ ...WHO, me_proof: 'I baked the bread by myself today', people: [{ label: 'S2', name: '', sure: 0.2, proof: 'x' }], how: 'together' }) });
+  env.record(['[00:00:01] S1: I baked the bread by myself today and it is so good.', '[00:00:08] S2: It smells great. How is the choir going these days?', '[00:00:12] S1: When I was little the choir master scared me.', '[00:00:18] S2: Really? You never told me that.',
+    '[00:00:22] S1: I was on a dating app for a week and it made me feel small.', '[00:00:30] S2: Oh, I know what you mean. It is hard out there.', '[00:00:36] S1: I have to return the big pan on Monday.'].join('\n'));
+  tell(env, item({ kind: 'win', quote: 'I baked the bread by myself today', what: 'x' }), item({ kind: 'worry', quote: 'When I was little the choir master scared me', what: 'x' }), item({ kind: 'challenge', quote: 'I was on a dating app for a week and it made me feel small', what: 'x' }),
+    taskItem({ title: 'Return the big pan', quote: 'I have to return the big pan on Monday', steps: [{ action: 'Return the pan', first: '' }] }));
+  env.go(); assert.deepEqual(joys(env).map(e => e.what), ['I baked the bread by myself today'], JSON.stringify(said(env)));
+  const went = (re) => said(env).find(r => re.test(r.Quote)); assert.equal(went(/choir master/).Status, 'ignored'); assert.match(went(/choir master/).Went_To, /^something from years ago, told in a talk: kept in this log only/);
+  assert.equal(went(/dating/).Status, 'ignored'); assert.match(went(/dating/).Went_To, /^intimate words from a talk: kept in this log only/);
+  assert.ok(env.ledgerObjs().some(x => x.Parent_Task === 'Return the big pan')); assert.ok(!/choir master|dating/.test(JSON.stringify(env.fs)));
 });
 
 console.log('\n[When they last spoke]');

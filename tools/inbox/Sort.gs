@@ -654,6 +654,11 @@ function nwiSortOne_(key, it, manual, strict) {
     skip = nwiIsWorkMemo_(opening) ? 'work' : nwiSpokenTag_(opening) === 'private' ? 'private' : '';
   }
   if (skip) { note('(not sorted into Nikhil\'s World: ' + skip + ' memo)'); nwiLog_(key, '', '', '', 'sort: not sorted (' + skip + ' memo)'); return { done: true, found: got }; }
+  // Dec 25, 2026: his words in a talk are read from the recorder's own transcript, where the voices are known (Talks.gs), and not from this one too.
+  if (typeof nwkHere_ === 'function' && nwkHere_(key)) {
+    note('(not sorted into Nikhil\'s World: read from the recorder\'s own transcript)'); nwiLog_(key, '', '', '', 'sort: not sorted here: read from the recorder\'s own transcript');
+    return { done: true, found: got };
+  }
   // Dec 22, 2026: the same recording can come twice in different files (by hand and through Recly). The second one is not filed again.
   var whole = text, twin = late.length ? '' : nwiSortTwin_(key, whole);
   if (twin) {
@@ -1478,6 +1483,11 @@ function nwiPredReported_(text, quote) {
   return /\b(?:replied|wrote back|told me|their reply|(?:he|she|they) (?:said|wrote|texted))(?:\s+(?:was|that))?\s*[:,—-]?\s*["'“‘]?\s*$/i.test(lead) ||
     /^(?:(?:he|she|they) (?:said|wrote|replied|texted)|(?:her|his|their) reply)\b/i.test(quote);
 }
+// "Could I borrow a pump next door?" is what to do about it, not what happened (Dec 25, 2026).
+function nwiPredIdea_(quote) {
+  return /\b(?:(?:we|i|you)(?: can| could| should|['’]ll|['’]d)|(?:can|could|should) (?:we|i|you))\b[^.!?\n]*\?/i.test(quote) &&
+    !/\b(?:was|were|had|did(?:n['’]t)?|got|went|came|said|told|made|took|gave|found|felt|kept|left|lost|won|saw|sent|ate|ran|met|paid|held|fell|broke|froze|stuck|forgot|knew|thought|heard|spoke|wrote|slept|woke|stood|sat|\p{L}{3,}ed)\b/iu.test(quote);
+}
 function nwiPredHypothetical_(text, quote) {
   var at = String(text || '').indexOf(quote);
   var lead = at > 0 ? text.slice(Math.max(0, at - 120), at).split(/[.!?\n]/).pop() : '';
@@ -1827,7 +1837,7 @@ function nwiSortFile_(out, text, when, ctx, key, firstId) {
     var said = nwiPredWords_(o.outcome, { quote: quote, text: text });
     var result = /^(came true|partly|didn't)$/.test(o.result || '') ? o.result : '';
     if (claims[nwiSortWords_(quote)] !== w.id || w.result && w.result !== result ||
-        nwiPredHypothetical_(text, said) || quote.indexOf(said) < 0 ||
+        nwiPredHypothetical_(text, said) || nwiPredIdea_(quote) || quote.indexOf(said) < 0 ||
         nwiSortWords_(said) === nwiSortWords_(w.text)) { filed.left++; return; }
     outcomes.push({ w: w, said: said, external: nwiPredReported_(text, said), result: result, after: nwiSortScore_(o.after),
       cons: String(o.consequence || '').trim(), bad: nwiSortScore_(o.consequence_bad), quote: quote,

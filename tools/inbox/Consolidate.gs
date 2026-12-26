@@ -320,11 +320,13 @@ function nwcLoadLog_() {
   });
   NWC.logRows.forEach(function (r) { if (r.Item_Id) NWC.ids[r.Item_Id] = r; });
 }
+var NWC_WHOLE_DRIVE_RE = /^my drive$/i;
 function nwcLoadRules_() {
   var out = [];
   try {
     nwcValues_(nwcLogId_(), 'Learned_Rules!A2:C').forEach(function (r) {
       var m = /^\s*ignore (sender|domain|folder|topic):\s*(.+?)\s*$/i.exec(String(r[1] || ''));
+      if (m && /^folder$/i.test(m[1]) && NWC_WHOLE_DRIVE_RE.test(m[2])) return NWC.notes.push('Learned_Rules: "' + r[1] + '" is not used: it would leave out every file');
       if (m) out.push({ type: m[1].toLowerCase(), value: m[2].toLowerCase(), text: String(r[1]) });
       else if (r[1]) out.push({ type: 'hint', value: '', text: String(r[1]) });
     });
@@ -808,7 +810,7 @@ var NWC_RULES = [
   'What changed: when he says that he himself or something in his life is different from before, or since something happened ("I\'m way more …", "since the trip I …", "it\'s harder to …", "not there yet, but further along"), also fill "change" on that win, joy or challenge: "easier", "harder", or "both" (better, and some of it still hard). Copy with it, word for word and only when he says it: "since" (what he ties it to), "why" (what he thinks is behind it), "still" (what is still hard, or not there yet). Better and still hard in one passage is ONE item with "both" and "still", never only the good half. When it only got harder the kind is challenge. One good or bad moment by itself is no change.',
   '- prediction: look for every fear or expectation about how something will go, including casual or indirect wording, an imagined reaction, or something he did despite feeling scared. Check EACH entry independently, even inside a win, joy, note, worry, chat or longer story. Emit a separate prediction alongside any other kind that applies. Example: "I sent the demo even though it scares me that everyone can hear it" is both a win and a prediction. A plan alone does not imply a fear. Keep his own label (e.g. "fantasy") in "label".',
   'Copy the fear or expectation verbatim in "prediction" and "quote", keeping enough surrounding words to identify the situation. Use "who" for people involved and up to two "tags" from his list when possible. "before" is his explicit 0-10 fear score, otherwise null. Do not make another prediction from a later retelling of a waiting one.',
-  '- outcome: compare later evidence to the waiting predictions by the situation, people and tags. His update, an actual reply he quotes in a chat, or a message he received may answer a prediction without repeating its words. Copy the actual words of the reply or update in "outcome" and a continuous supporting "quote". Keep punctuation and emoji. A reply is evidence of what happened, never his own prediction. No hypothetical replies, assistant suggestions, mere passage of time or guesses about what happened.',
+  '- outcome: compare later evidence to the waiting predictions by the situation, people and tags. His update, an actual reply he quotes in a chat, or a message he received may answer a prediction without repeating its words. Copy the actual words of the reply or update in "outcome" and a continuous supporting "quote". Keep punctuation and emoji. A reply is evidence of what happened, never his own prediction. No hypothetical replies, assistant suggestions, ideas of what to do about it, mere passage of time or guesses about what happened.',
   'Use exactly one "prediction_ids" value from the waiting list for a clear match. If uncertain include all plausible ids or none and lower confidence. Judge "result" against the original expectation: "came true", "partly" or "didn\'t". Leave out outcomes with no clear result. For "wentBetter" copy the exact words showing what went better when available. "after" is a 0-10 distress number only if he stated it ("two or three" is 2), otherwise null.',
   '- Later news on a prediction that already has an outcome (the "Open predictions with an outcome" list): still return kind outcome with its id in "prediction_ids". "outcome": what happened since, in his words or the reply he quotes. "after": his fear now, 0 to 10, only if he states it. "consequences": each thing that happened because of it, with "severity" (how bad, 0 to 10) only if he states it. "correct_field" and "correct_value": only when he explicitly corrects an earlier number (for example "that was a 3, not a 0"). Fear is how scared or anxious he is; severity is how bad a consequence was. A number someone else gives is never his.',
   '- went_wrong: something he did wrong, that went wrong, or that he wishes he had done differently. "what", "did", "who".',
@@ -948,7 +950,10 @@ function nwcPrompt_(u) {
   var steps = nwcNear_(L, u.text, 25).map(function (x) { return [x.t.task, x.t.rows.slice(0, 10).map(function (r) { return nwcClip_(r.Step_Action, 120); })]; });
   var lately = nwcDoneLately_(L, 14, 80).map(function (d) { return [d.task, d.at]; });
   var st = nwcLedgerStyle_(L);
-  var corr = nwcCorrections_().slice(-50);
+  // Three that are alike at most (same day, source, sender, folder and correction), the last ones: 38 lines of one draft he took back were 38 of the 50 examples
+  // the model got, as if all such words were wrong (Dec 25, 2026).
+  var alike = {}, corr = nwcCorrections_().slice(-50).reverse().filter(function (c) { var k = [c.at, c.to, c.source, c.from, c.folder].join('|'); return (alike[k] = (alike[k] || 0) + 1) <= 3; }).reverse()
+    .map(function (c) { var o = {}; Object.keys(c).forEach(function (k) { if (k !== 'src') o[k] = c[k]; }); return o; });
   var hints = NWC.rules.filter(function (r) { return r.type === 'hint'; }).map(function (r) { return r.text; });
   // Dec 25, 2026: what is the same for every text of a run stands first and in the same words, then what belongs to this text. Google charges a tenth for the start
   // of a message it has just seen (implicit caching), and that start is more than half of each one. Nothing was taken out.
@@ -1233,6 +1238,7 @@ function nwcPredictionCheck_(u, it) {
     return null;
   }
   delete it.update; // decided again on every run and replay (Dec 21, 2026)
+  if (nwiPredIdea_(quote)) return { status: 'ignored', went: 'an idea of what to do, not what happened' };
   var ids = it.prediction_ids.filter(function (x, i, a) { return a.indexOf(x) === i; });
   if (ids.length !== 1 || it.competing) return check('the outcome needs a single waiting prediction');
   var matches = nwcWaiting_(u.when).filter(function (w) { return w.id === ids[0]; });
@@ -1445,7 +1451,7 @@ function nwcDecide_(u, it, mode) {
     if (kind === 'follow_up') return nwcFollowupPlan_(u,it,live,mode);
     if (kind === 'rule') return nwcRule_(u, it, live, mode);
     if (u.reviewOnly && !it.suggested && it.kind !== 'outcome') return { status:'check', went:'', note:'Check whose words and action these are' };
-    var talk = nwcVoiceTalk_(u, it);
+    var talk = nwcVoiceTalk_(u, it) || (u.talk && typeof nwkKeep_ === 'function' ? nwkKeep_(it) : '');
     if (talk) return { status: 'ignored', went: talk, note: 'Correct_To "' + (/^(?:task|event|reminder)$/.test(kind) ? kind : 'my words') + '" files it' };
     var issue = it.suggested && nwcSuggestionGuard_(u,it);
     if (issue) return { status:'check', went:'', note:issue };
@@ -4102,7 +4108,7 @@ function nwcUnitPlan_(v) {
   return { speakerChecked: !!v.paras, mixedChat: !!v.mixedChat, label: v.label, from_label: v.from_label, srcKey: v.srcKey, link: v.link, idBase: v.idBase, from: v.from || '', domain: v.domain || '', folder: v.folder || '', folderId: v.folderId || '',
     work: !!v.work, own: !!v.own, automated: !!v.automated, proven: !!v.proven, chatTurn: !!v.chatTurn, srcId: v.srcId || '', appOrigin: v.appOrigin, voiceOrigin: v.voiceOrigin,
     speaker: v.speaker, speakerUncertain: v.speakerUncertain, otherChat: v.otherChat, reviewOnly: !!v.reviewOnly, pasted: !!v.pasted,
-    threadId: v.threadId, sheetOrigin: v.sheetOrigin, ffOrigin: v.ffOrigin, recap: v.recap || undefined, hisDone: v.hisDone || undefined, chat: v.chat || undefined, saved: v.saved || undefined, dated: v.dated || undefined, mailPart: v.mailPart, said: v.said || undefined, undated: !!v.undated, ticked: !!v.ticked, when: v.when.toISOString(), text: nwcClip_(v.text, 600) };
+    threadId: v.threadId, sheetOrigin: v.sheetOrigin, ffOrigin: v.ffOrigin, recap: v.recap || undefined, talk: v.talk || undefined, hisDone: v.hisDone || undefined, chat: v.chat || undefined, saved: v.saved || undefined, dated: v.dated || undefined, mailPart: v.mailPart, said: v.said || undefined, undated: !!v.undated, ticked: !!v.ticked, when: v.when.toISOString(), text: nwcClip_(v.text, 600) };
 }
 function nwcUnitFromPlan_(p) {
   var u = {}; Object.keys(p).forEach(function (k) { u[k] = p[k]; });
@@ -7866,6 +7872,7 @@ function nwcRunSheetInputs_() {
 // Until Nov 30, 2026 it was one Script Property of up to 200 corrections: one value holds 9 KB, so about the 22nd correction made
 // the save throw, which stopped every run at the same row.
 var NWC_CORRECTIONS_KEEP = 50;
+var NWC_MAILBOX_RE = /^(?:gmail|googlemail|outlook|hotmail|live|msn|yahoo|ymail|rocketmail|icloud|me|mac|aol|proton|protonmail|pm|zoho|gmx|rediffmail)\.[a-z.]{2,8}$/;
 function nwcCorrections_() {
   var text = nwcGet_(NWC_LIST_PROP);
   try { return JSON.parse(text || nwiProp_('CONSOLIDATE_CORRECTIONS') || '[]'); } catch (e) { return []; }
@@ -7874,12 +7881,16 @@ function nwcCorrectionKind_(v) { return /^(ignore|not mine|someone else|cancelle
 function nwcAddCorrection_(row, value, plan) {
   if (typeof nweNotLearned_ === 'function' && nweNotLearned_(row, value)) return; // he took the words out later: it was right when it was filed
   var list = nwcCorrections_(), u = (plan && plan.u) || {};
-  list.push({ at: nwcDay_(new Date()), kind: row.Kind, to: value, was: nwcClip_(row.Went_To, 100), quote: nwcClip_(row.Quote, 120), from: u.from || '', domain: u.domain || '', folder: u.folder || '', source: row.Source });
+  list.push({ at: nwcDay_(new Date()), kind: row.Kind, to: value, was: nwcClip_(row.Went_To, 100), quote: nwcClip_(row.Quote, 120), from: u.from || '', domain: u.domain || '', folder: u.folder || '', source: row.Source,
+    src: String(u.srcId || row.Item_Id || '').split(':').slice(0, 2).join(':') });
   list = list.slice(-NWC_CORRECTIONS_KEEP);
   nwcPut_(NWC_LIST_PROP, JSON.stringify(list));
   if (nwcIsLive_()) nwiPropDrop_('CONSOLIDATE_CORRECTIONS');
   // Three corrections that share a sender, a sender domain or a Drive folder and point the same way become a rule.
   // Attribution applies to this item only. Three unrelated events don't turn a sender into an ignore rule.
+  // Dec 25, 2026: corrections of one draft had made "ignore folder: my drive", and from that run on every file of his was left out without a word. So the three
+  // are about three different mails or files. A folder, a colleague and somebody with a personal mailbox are left out only by a rule he writes himself: for a
+  // folder the model gets a hint, and everything in it is still read.
   function itemOnly(to, kind) {
     return /^(not mine|someone else|my words|said to me|cancelled)$/.test(to) || /^(event|reminder|follow_up|calendar_correction|done|rule)$/.test(kind);
   }
@@ -7890,13 +7901,16 @@ function nwcAddCorrection_(row, value, plan) {
     if (added || !val) return;
     var same = list.filter(function (c) { return !itemOnly(c.to,c.kind) && String(c[pair[1]] || '').toLowerCase() === val && nwcCorrectionKind_(c.to) === dir; });
     if (same.length < 3) return;
-    var senders = {}; same.forEach(function (c) { senders[c.from] = 1; });
+    var senders = {}, places = {}; same.forEach(function (c) { senders[c.from] = 1; places[c.src || ''] = 1; });
+    if (Object.keys(places).length < 3) return;
     if (pair[0] === 'domain' && Object.keys(senders).length < 2) return; // one sender repeated is the sender's rule
-    var text = dir === 'ignore' ? 'ignore ' + pair[0] + ': ' + val : 'prefer ' + dir + ' for ' + pair[0] + ': ' + val;
+    var folder = pair[0] === 'folder', mail = folder ? '' : val.split('@').pop();
+    if (folder ? NWC_WHOLE_DRIVE_RE.test(val) : dir === 'ignore' && (nwcWorkDomain_(mail) || NWC_MAILBOX_RE.test(mail))) return;
+    var text = dir !== 'ignore' ? 'prefer ' + dir + ' for ' + pair[0] + ': ' + val : folder ? 'from the folder "' + val + '" file only what is plainly his and new' : 'ignore ' + pair[0] + ': ' + val;
     var have = NWC.rules.some(function (r) { return r.text.toLowerCase() === text.toLowerCase(); });
     if (!have) {
       nwcAppend_(nwcLogId_(), 'Learned_Rules', [[nwcDay_(new Date()), text, text.replace(/^ignore /, 'ignore ') + ': corrected to ' + dir + ' ' + same.length + ' times']]);
-      NWC.rules.push({ type: dir === 'ignore' ? pair[0] : 'hint', value: val, text: text });
+      NWC.rules.push({ type: dir === 'ignore' && !folder ? pair[0] : 'hint', value: val, text: text });
     }
     added = true;
   });

@@ -164,7 +164,8 @@ function nwdPlace_(f) {
   // The title of a Siri recap names everything it is about, so its lines are looked at one by one instead.
   var title = /[\n•]/.test(f.name) ? '' : f.name, names = chain.map(function (x) { return x.name; }).concat([title, drive]), mails = (f.owners || []).map(function (o) { return o.emailAddress; }), ids = chain.map(function (x) { return 'f/' + x.id; }).concat(f.driveId ? ['d/' + f.driveId] : []);
   if (nwdNamed_(D.set.union, names, mails, ids)) return { why: 'a union document: left out for now' };
-  if (NWC.rules.some(function (r) { return r.type === 'folder' && chain.some(function (x) { return x.name.toLowerCase() === r.value || x.id.toLowerCase() === r.value; }); })) return { why: 'ignored: a learned rule for its folder' };
+  // Never the top of a drive (its id starts with 0A): every file is under it.
+  if (NWC.rules.some(function (r) { return r.type === 'folder' && chain.some(function (x) { return !/^0A[\w-]{15,20}$/.test(x.id) && (x.name.toLowerCase() === r.value || x.id.toLowerCase() === r.value); }); })) return { why: 'ignored: his rule for its folder (Learned_Rules)' };
   if (nwdNamed_(D.set.work, names, mails, ids) || names.some(function (n) { return NWC_WORK_RE.test(n); }) || (mails.some(function (m) { return nwcWorkDomain_(String(m || '').split('@')[1]) && !nwdMyMail_(m); }) && !NWD_CLASS_RE.test(f.name)))
     return { why: 'a work file: it can name teachers or hold unpublished work, so no model reads it here' };
   return nwdKind_(f);
@@ -714,6 +715,7 @@ function nwdUnit_(f, o, segs) {
   var title = nwcClip_(f.name.split('\n')[0].replace(/\.\w{2,5}$/, ''), 100), mine = segs.filter(function (g) { return g.by === 'me'; }), text = 'File name: ' + title + '\n\n' + segs.map(line).join('\n');
   var u = { label: o.label || 'Drive', from_label: o.label || 'Drive', srcKey: 'drive', srcId: 'drive:' + f.id, idBase: o.idBase || 'drive:' + f.id, link: f.webViewLink || '', folder: f.folder || '', folderId: f.folderId || '', from: '', domain: '', subject: title, head: '',
     desc: o.desc, text: text, when: o.when || new Date(f.modifiedTime), undated: true, own: !!mine.length, saved: nwdHis_(f), work: false, kept: true, logEmpty: false, openLines: [], recap: !!o.recap, hisDone: mine.length > 0, kinds: o.recap ? NWD_RECAP_KINDS : mine.length ? nwdHisKinds_() : NWD_OTHER_KINDS };
+  if (o.talk) u.talk = true; // a talk his watch recorded (Talks.gs)
   if (o.unsure) { u.speakerUncertain = true; u.reviewOnly = true; }
   u.noRecall = !mine.length || !!o.recap || !!o.chat; // the second look for missed dates is for his own notes
   u.paras = segs.filter(function (g) { return g.t && (g.by === 'me' || g.by === 'other'); }).map(function (g) { return { text: g.t, h: (g.h || [])[0] }; });

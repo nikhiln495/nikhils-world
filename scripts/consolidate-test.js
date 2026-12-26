@@ -839,6 +839,19 @@ t('B3. an outcome fills the one matching waiting prediction; two candidates, or 
   ok(!e2.fsVal('practice_log_2026_11_28').entries[0].outcome && e2.rows()[0].Status === 'check', 'an outcome at 0.75 is below its bar of 0.8: check');
 });
 
+t('B3c. an idea of what to do about it is not what happened; the same question with what came of it is (Dec 25, 2026)', () => {
+  const run = (line, quote) => {
+    const env = cEnv().setup();
+    env.fsPut('practice_log_2026_11_28', { date: '2026-11-28', entries: [{ id: 'e_pond', time: '09:00', practiceId: 'prediction-log', prediction: 'the pond will not freeze in time' }] });
+    env.setBd([{ h: TODAY }, line + " (from Nikhil's World, 12:00 PM)"]);
+    env.say(/pond|heater/, [item({ kind: 'outcome', confidence: 0.9, quote, summary: 's', prediction_ids: ['e_pond'], outcome: quote, result: "didn't" })]);
+    env.go(); return [env.fsVal('practice_log_2026_11_28').entries[0].outcome || '', env.rows()[0].Status, env.rows()[0].Went_To];
+  };
+  eq(run('the heater is loud. could I turn it away from the water?', 'could I turn it away from the water?'), ['', 'ignored', 'an idea of what to do, not what happened'], 'an idea is not filed as an outcome');
+  const real = run('we could skate on the pond, can you believe it? it froze on Friday', 'we could skate on the pond, can you believe it? it froze on Friday');
+  ok(real[1] === 'filed' || /froze on Friday/.test(real[0]), 'what came of it is: ' + JSON.stringify(real));
+});
+
 t('B3b. an outcome that was set while the run was working is not overwritten', () => {
   const env = cEnv().setup();
   env.fsPut('practice_log_2026_11_28', { date: '2026-11-28', entries: [{ id: 'e_race', time: '09:00', practiceId: 'prediction-log', prediction: 'I will probably get a parking ticket' }] });
@@ -1034,6 +1047,37 @@ t('L1. a correction is applied to a filed Ledger row and goes into the prompt as
   ok(/Corrected by Nikhil|ignore/.test(last) && /dealer@junk\.example/.test(last.split('Corrections')[1] || ''), 'the corrections go into the prompt as examples');
   ok(!env.gemCalls.some(c => /offer 9/.test(JSON.stringify(c.body.contents))) && env.rows().find(r => /k9/.test(r.Item_Id)).Went_To === 'ignored: newsletter', 'the learned rule is applied before the model: that sender never reaches it');
   ok(before === 3, 'the correction run itself made no model call');
+});
+
+t('L1b. three corrections make a rule only when they are about three different mails, and never for a colleague or somebody with a personal mailbox (Dec 25, 2026)', () => {
+  const run = (from, mails) => {
+    const env = cEnv().setup(); env.bucketList = [SPARK, INBOX_BUCKET, DROPPED_BUCKET];
+    mails.forEach((words, i) => {
+      env.addMail({ id: 'm' + i, from, subject: 'Hello ' + i, body: words.map(w => 'Please ' + w + '.').join(' '), internalDate: Date.parse(NOW) - (9 - i) * 60000 });
+      env.say(new RegExp(words[0]), words.map(w => taskItem({ title: w, steps: [{ action: w }], quote: w })));
+    });
+    env.go(); const lg = env.gs[env.logId()].tabs.Log, ci = LOG_HEAD.indexOf('Correct_To');
+    lg.slice(1).forEach(r => { r[ci] = 'ignore'; }); env.go();
+    ok(env.rows().filter(r => r.Status === 'corrected').length === 3, 'three corrections: ' + JSON.stringify(env.rows().map(r => [r.Kind, r.Status])));
+    return env.tab('Learned_Rules').map(r => r.Rule).filter(r => /sender|domain/.test(r));
+  };
+  const three = [['call the roofer'], ['pack the lamp'], ['bring the ladder']];
+  eq(run('Dealer <dealer@junk.example>', [[].concat(...three)]), [], 'three things out of one mail are one mail');
+  eq(run('Dealer <dealer@junk.example>', three), ['ignore sender: dealer@junk.example'], 'three mails make the rule');
+  eq(run('Kim <kim@gmail.com>', three), [], 'a person with a personal mailbox is never left out by itself');
+  eq(run('Robin <robin@alaska.edu>', three), [], 'neither is a colleague');
+});
+
+t('L1c. many corrections of one mail are three examples for the model, not all of them (Dec 25, 2026)', () => {
+  const env = cEnv().setup(); env.bucketList = [SPARK, INBOX_BUCKET, DROPPED_BUCKET];
+  const words = ['call the roofer', 'pack the lamp', 'bring the ladder', 'wash the rug', 'order the nails'];
+  env.addMail({ id: 'm1', from: 'Dealer <dealer@junk.example>', subject: 'List', body: words.map(w => 'Please ' + w + '.').join(' '), internalDate: Date.parse(NOW) - 60000 });
+  env.say(/roofer/, words.map(w => taskItem({ title: w, steps: [{ action: w }], quote: w })));
+  env.go(); const lg = env.gs[env.logId()].tabs.Log, ci = LOG_HEAD.indexOf('Correct_To'); lg.slice(1).forEach(r => { r[ci] = 'ignore'; }); env.go();
+  ok(JSON.parse(env.run('(function () { return JSON.stringify(nwcCorrections_()); })')).length === 5, 'all five are kept');
+  env.addMail({ id: 'm2', from: 'Pat <pat@friend.example>', subject: 'x', body: 'Could you water the plants?', internalDate: Date.parse(NOW) - 20000 }); env.go();
+  const corr = JSON.parse(/Corrections \(his last corrections[^\n]*?\): (\[.*\])/.exec(env.gemCalls.pop().body.contents[0].parts[0].text)[1]);
+  eq(corr.map(c => c.quote), words.slice(2), 'the last three go into the prompt'); ok(corr.every(c => !('src' in c)), 'without what is only for the script');
 });
 
 t('L2. a correction on a check row files it as corrected; one on a voice-style app item marks it through the same writer', () => {
