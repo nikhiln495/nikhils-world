@@ -233,7 +233,8 @@ function nwdDrives_(pos) { // the shared drives he is in, by id: their names, an
 }
 function nwdFollow_(pos, drive) { // true when this list is read to its end
   var s = pos.at[drive], D = NWC.drive, of = (drive ? '&driveId=' + encodeURIComponent(drive) : '') + '&includeItemsFromAllDrives=true', r;
-  var save = function () { nwdQueueSave_(); nwcPut_('CONSOLIDATE_DRIVE_POS', JSON.stringify(pos)); };
+  // What was found is kept before the place in the list moves on, the recordings' own queue too: a run that Google stops in between finds them again (Dec 26, 2026).
+  var save = function () { nwdQueueSave_(); if (typeof nwkQueueSave_ === 'function') nwkQueueSave_(); nwcPut_('CONSOLIDATE_DRIVE_POS', JSON.stringify(pos)); };
   var room = function () { return !nwcOut_() && D.queue.length < NWD_QUEUE_MAX; };
   // Where the changes start is asked before the first list is made, so nothing falls between the two.
   if (!s.next && room()) { s.next = nwdGet_('changes/startPageToken?fields=startPageToken' + (drive ? '&driveId=' + encodeURIComponent(drive) : '')).startPageToken; save(); }
@@ -623,9 +624,10 @@ function nwdVoices_(lines) {
 }
 // What he is quoted with in a text somebody else or an AI wrote: You said: "…".
 var NWD_QUOTED_RE = /\b(?:Nikhil|you|he|his words|your words|his message|your message)\b([^.!?\n"“”]{0,70})["“]([^"”\n]{6,700})["”]/gi;
-function nwdQuoted_(t) {
+// strict: in what another person wrote only what is said to be his ("you said …", "Nikhil wrote …"); "Ben said he paid" is Ben's (Dec 26, 2026).
+function nwdQuoted_(t, strict) {
   var out = [], m; NWD_QUOTED_RE.lastIndex = 0;
-  while ((m = NWD_QUOTED_RE.exec(t))) if (/\b(?:said|says|wrote|writes|typed|told|asked|words?|messages?|texted|quoted?|answered|replied|mentioned|called)\b|:\s*$/i.test(m[0].slice(0, m[0].length - m[2].length - 2)) && nwiSortWords_(m[2]).split(' ').length >= 3) out.push(m[2]);
+  while ((m = NWD_QUOTED_RE.exec(t))) if ((!strict || /\b(?:you|your|yours|nikhil(?:['’]s)?)\b/i.test(m[0].slice(0, m[0].length - m[2].length - 2))) && /\b(?:said|says|wrote|writes|typed|told|asked|words?|messages?|texted|quoted?|answered|replied|mentioned|called)\b|:\s*$/i.test(m[0].slice(0, m[0].length - m[2].length - 2)) && nwiSortWords_(m[2]).split(' ').length >= 3) out.push(m[2]);
   return out;
 }
 function nwdCount_(t, re) { return (t.match(re) || []).length; }
@@ -655,7 +657,8 @@ function nwdAskWho_(f, kind, lines) {
 function nwdWhose_(f, kind, m, lines) {
   // Two speakers or more who each speak twice, and enough of its lines are theirs: a chat or a call that is written out.
   var v = nwdVoices_(lines), twice = Object.keys(v.turns).filter(function (k) { return v.turns[k] >= 2; }).length, n = v.mine + v.ai + v.others, all = lines.filter(function (l) { return l.t && !l.comment; }).length;
-  if ((twice >= 2 || (v.mine && v.ai && n >= 3)) && (n >= all * 0.08 || n >= 12)) return { who: v.ai && v.ai >= v.others ? 'a' : 't', segs: v.segs, labels: true };
+  // Dec 26, 2026: a short one too, when his name and an assistant's stand in front of the words: "Nikhil: Ok. Claude: I …" had been read as his own from end to end.
+  if ((twice >= 2 || (v.mine && v.ai && n >= 3)) && (n >= all * 0.08 || n >= 12) || v.mine && v.ai && n >= all * 0.5) return { who: v.ai && v.ai >= v.others ? 'a' : 't', segs: v.segs, labels: true };
   var code = m.w || '', about = '';
   if (!code && !nwdHis_(f)) code = 'o';
   if (!code) code = nwdSigns_(f, lines);
@@ -664,7 +667,7 @@ function nwdWhose_(f, kind, m, lines) {
   var by = code === 'h' ? 'me' : code === 'a' ? 'ai' : 'other', segs = [];
   lines.forEach(function (l) {
     segs.push(l.tab || l.by ? l : Object.assign({}, l, { by: by }));
-    if (by !== 'me' && l.t) nwdQuoted_(l.t).forEach(function (q) { segs.push({ t: q, by: 'me', quoted: true, h: l.h, fresh: l.fresh }); });
+    if (by !== 'me' && l.t) nwdQuoted_(l.t, by !== 'ai').forEach(function (q) { segs.push({ t: q, by: 'me', quoted: true, h: l.h, fresh: l.fresh }); });
   });
   return { who: code, segs: segs, about: about };
 }
@@ -887,7 +890,7 @@ function nwdRecap_(f, text) {
       'It mixes him with other people and with what he only heard: a task or an event is his only when the recap says that he has to, wants to or will do it. Something is done only when the recap says it happened and that he did it' + (note ? '. His own note on this recap: "' + nwcClip_(note.trim(), 300) + '". When it says this was a video, a show, a film or other people talking, nothing in it is his: return no_action' : '') };
   var ok = !clean.segs.some(function (g) { return g.t; }) || nwdHandle_(f, o, clean.segs);
   if (ok) nwcStateWrite_('drive:recaps', 'Siri recaps that were read', st.list.concat([key]).slice(-4500));
-  return { done: ok, how: 'read whole', what: 'Siri recap: ' + nwcClip_(body.trim().split('\n')[0], 90) + (nwdLeftOut_(clean) ? '; ' + nwdLeftOut_(clean) : ''), whose: "Siri's summary" + (note ? ', with his note' : '') };
+  return { done: ok, how: 'read whole', what: 'Siri recap: ' + nwcClip_(body.trim().split('\n').filter(function (l) { return l.trim() && !nwcPrivateLine_(l) && !nwiCantSay_(l) && !nwiCare_(l); })[0] || '', 90) + (nwdLeftOut_(clean) ? '; ' + nwdLeftOut_(clean) : ''), whose: "Siri's summary" + (note ? ', with his note' : '') };
 }
 
 // ── PDFs and pictures: the model copies the words out first ──
@@ -1027,7 +1030,7 @@ function nwdMemo_(lines) {
   if (typeof nwiMemoWords_ !== 'function' || !lines.length) return 0;
   var memos = NWC.memoWords || (NWC.memoWords = nwiBigJson_('VOICE_WORDS', [])), n = 0, block = [];
   if (!memos.length) return 0;
-  var is = function (list) { return nwiMemoWords_(list.map(function (l) { return l.t; }).join(' ').slice(0, 20000), memos); }, mark = function (list) { list.forEach(function (l) { if (!l.memo) { l.memo = true; n++; } }); };
+  var is = function (list) { return nwiMemoWords_(list.map(function (l) { return l.t; }).join(' ').slice(0, 20000), memos); }, mark = function (list) { list.forEach(function (l) { if (!l.memo && !(list.length > 1 && nwiNotInMemo_(l.t, memos))) { l.memo = true; n++; } }); }; // a line he added below a memo is his new line (Dec 26, 2026)
   var close = function () { if (block.length > 1 && !block.every(function (l) { return l.memo; }) && is(block)) mark(block); block = []; };
   lines.forEach(function (l) { if (l.gap) close(); if (is([l])) mark([l]); block.push(l); }); close();
   if (!n && is(lines)) mark(lines);
@@ -1077,7 +1080,9 @@ function nwdWords_(f, kind, m, fresh) {
   if (!news.length) return { done: true, how: 'read whole', what: first ? '' : 'nothing new in it', whose: NWD_WHO[m.w] || '', same: !first };
   if (!yes) { var most = nwdMostly_(all); if (most) return nwdMostlyOut_(f, m, most, 'x', ''); }
   var ms = Date.parse(f.modifiedTime), r = nwdRead_(f, kind, m, news, { all: all, first: first, save: function () { nwdSeenSave_(f, m); } }), out = nwdLeftOut_(r.clean);
-  var say = [r.about || (kind === 'text' || kind === 'doc' ? nwcClip_((news[0].t || '').replace(/^[#*\s]+/, ''), 80) : NWD_KIND_NAMES[kind] + (got.tabs ? ': ' + nwcClip_(got.tabs.map(function (t) { return t.title; }).filter(Boolean).join(', '), 90) : '')), first ? '' : news.length + ' new line' + (news.length > 1 ? 's' : ''), part, note, out, r.who === 'a' ? (r.quoted ? r.quoted + ' line' + (r.quoted > 1 ? 's' : '') + ' of his quoted in it' : 'it quotes nothing of his') : '', r.who === 'd' ? 'a table of data: nothing to file' : ''];
+  // The list of files names a text by its first line: never by a private one, one he can't talk about, or one about dying.
+  var head = (news.filter(function (l) { return l.t && l.t.trim() && !nwcPrivateLine_(l.t) && !nwiCantSay_(l.t) && !nwiCare_(l.t); })[0] || {}).t || '';
+  var say = [r.about || (kind === 'text' || kind === 'doc' ? nwcClip_(head.replace(/^[#*\s]+/, ''), 80) || NWD_KIND_NAMES[kind] : NWD_KIND_NAMES[kind] + (got.tabs ? ': ' + nwcClip_(got.tabs.map(function (t) { return t.title; }).filter(Boolean).join(', '), 90) : '')), first ? '' : news.length + ' new line' + (news.length > 1 ? 's' : ''), part, note, out, r.who === 'a' ? (r.quoted ? r.quoted + ' line' + (r.quoted > 1 ? 's' : '') + ' of his quoted in it' : 'it quotes nothing of his') : '', r.who === 'd' ? 'a table of data: nothing to file' : ''];
   return { done: r.done, how: part || out ? 'read partly' : 'read whole', what: say.filter(Boolean).join('; '), whose: NWD_WHO[r.who] || '' };
 }
 

@@ -163,5 +163,13 @@ test('his comments are read like his other words: once they are quiet for half a
   assert.equal((L(env)[0].Comments.match(/he has it now/g) || []).length, 1, 'his words are on the task once'); assert.notEqual(L(env)[0].Done, true, 'the tap does the marking, not the reading');
   later(env, 3600000); assert.equal(calls().length, 1, 'read once');
 });
+// ── From a review of the whole code (Codex, Dec 26, 2026): each of these had gone wrong with made-up entries ──
+test("review 32.1: a comment made on December 31 that arrives on January 8 is read", () => {
+  const e=world()
+  say(e,[me(e,'After the bike class','Call Pat')])
+  later(e,10*86400000)
+  assert.match(L(e)[0].Comments,/Call Pat/)
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exitCode = failed ? 1 : 0;

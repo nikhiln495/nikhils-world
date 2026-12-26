@@ -1740,7 +1740,7 @@ A worry about who he is or about losing somebody is not closed by one thing he d
 
 **Half sure:** the brief asks "Is this settled?". The same list has "How did it go?" for a prediction whose day is over ("don't know yet" counts as an answer: it comes back after four days, three times at most)
 and "Is this yours?" for a typed line that waited in the log because it can be a pasted answer (his tap is the same as `Correct_To`). The script sends all of them (`asks` in `brief:today`). The app shows one at a
-time, the next one right after his tap, five a day; all the others wait behind "Catch up", so none is lost and none nags. Nothing closes because time went by.
+time, the next one right after his tap, two a day; all the others wait behind "Catch up", so none is lost and none nags. Nothing closes because time went by.
 
 **Undo lasts.** The same proof never closes it again; something newer can. After one undo that kind needs 92% for two weeks, after two it only asks (`nwzBar_`).
 
@@ -1789,3 +1789,35 @@ closed only when that is sure; the brief doesn't ask about it, because it is a r
 
 1. Replace Consolidate.gs, BdSend.gs, Calendar.gs, Now.gs and Close.gs. Save once, when all are in.
 2. Run `closeTry` and read what it would close, then `closeNow`, until it says that no notes wait.
+
+## Dec 26, 2026: a review of the whole code (Codex), and what it changed
+
+Codex read everything live and found 46 places where a made-up entry went wrong, each with a test. His standard for the fixes: the wrong thing is refused, the right thing still happens by
+itself, and nothing new asks him. So every check here has a test for both sides ("review <number>" and "both sides" in the test files).
+
+| Before | Now |
+|---|---|
+| a task's first step, a tip or a quoted mail with work or private words in it stood in the brief, which anyone can open | every field is looked at once more right before it goes there (`nwcOpenLine_`): work becomes "a work task", private words are left out. "The whole line" (`more`) may hold work words: he decided that |
+| "your payment was not successful" counted as proof | one sentence has to say that it happened, and none may say that it did not (`nwcProof_`). "We have received your payment" counts |
+| "paid the rent" on Dec 31 finished January 3 and January 10 | the next one is finished, with undo; "all of it" finishes them all |
+| Google stopped a run between "done" and the next date of a repeating task: the old date stayed | the next date is set first (`NWC_ROUND`), the next run finishes the rest |
+| a recording with one voice named Pat was filed as his | nothing in it is his; "Speaker 1" alone, or his own name, is his memo as before |
+| what he tells somebody new about his past was filed as things of that day | a second look (`nwkWhen_`): that day or lately is filed; his past and what he is like in general stay in the log, marked "kept for the history page"; small talk is no task |
+| "who spoke first?" for every unclear recording | only for one of the last three days that is longer than two minutes, one at a time. The others stay open quietly (`recordingsShow` counts them) |
+| five questions a day in the brief | two; the rest wait behind "Catch up" |
+| a copied or opened message was told to the learning step as sent | "he copied it or opened it; whether it was sent is not known" |
+| words he changed while a Brain Dump line was being written were called sent; a line claimed on December 31 was written into January's Doc again | the claim keeps the Doc (`sendTo`) and the words are looked at again; his new words go into the same line |
+| a calendar entry he added a guest to or gave another place could be moved or deleted | it counts as his own (`nwLoc`, guests). A visit he deleted doesn't come back under a slightly other name; half an hour later is a move; an entry Google saved although its answer was lost is found again (`NWG_TRY`) |
+| private and work titles of his calendar went to the model and into the handoff | "Busy" and "Work event, busy" |
+| his sentence in Hindi in the draft for the people who treat him was written over | every letter counts as his change (`nwpSig_`) |
+| a December line nothing had read by January 6, or a comment that came late from a device, was passed over | the Doc and the comments of the month before are looked at once a day, until the 20th and all month |
+| dates over New Year and on the day he flies home | counted in days of the calendar, not in 24 hours |
+| a long list did not fit into its cell; many cells at once made an address too long; a big value saved after a stopped run could end in old text; a recording could be skipped when Google stopped the Drive step | the oldest go first (`nwcStateWrite_`), 60 cells at a time, the last piece is dropped first (`nwiSetText_`), its queue is saved before the place in Drive |
+| "nothing came in" went away after four days although nothing came | it stays until something comes in, two weeks at most (`NWC_QUIET`) |
+
+Known and not changed here: the handoff Doc is also written in a dry run; the place in Drive would not fit its property with about a hundred shared drives; a Pastes Doc has no "part 2" yet.
+
+### Install steps (about 10 minutes)
+
+1. Replace Code.gs, Voice.gs, Sort.gs, BdSend.gs, Consolidate.gs, Calendar.gs, Close.gs, Drive.gs, Learn.gs, Now.gs, Provider.gs, Recorder.gs, Talks.gs and Watch.gs. Save once, when all are in.
+2. Old recordings are read from the day in the State row `rec:open` on. To read them all, set its `from` back to 2026-12-01.

@@ -103,39 +103,60 @@ function nwiBdsLine_(c) {
 
 // Claims, writes and marks one capture. Returns true when it is now in the Brain Dump and marked sent.
 function nwiBdsSendOne_(key, c, para, doc) {
-  var mine = false;
+  // Dec 26, 2026: the claim keeps the Doc the line goes to (a run stopped on December 31 wrote it into January's Doc again), and the words are looked at again before it is called sent: what he
+  // changed in between waits for the next run, which puts his new words into that same line.
+  var mine = false, to = null, at = '', same = function (hit) { return !hit || hit.text === undefined || c.text === undefined || String(hit.text) === String(c.text) && String(hit.tag || '') === String(c.tag || ''); };
   nwiFsUpdate_(key, null, function (v) {
     var hit = ((v && v.entries) || []).filter(function (x) { return x && x.id === c.id; })[0];
-    mine = false;
-    if (!hit || hit.deleted || hit.status !== 'device' || hit.madeOn || hit.delivery || (hit.dev && hit.dev !== NWI_BDS_DEV)) return 0;
+    mine = false; to = (hit && hit.sendTo) || null;
+    if (!hit || hit.deleted || hit.status !== 'device' || hit.madeOn || hit.delivery || (hit.dev && hit.dev !== NWI_BDS_DEV) || !same(hit)) return 0;
     mine = true;
     if (hit.dev === NWI_BDS_DEV) return 0; // claimed in an earlier run: nothing to write; the steps below finish it
-    hit.dev = NWI_BDS_DEV; hit.claimedAt = new Date().toISOString(); hit.u = Date.now();
+    hit.dev = NWI_BDS_DEV; hit.claimedAt = new Date().toISOString(); hit.u = Date.now(); to = hit.sendTo = { id: doc.getId(), title: doc.getName() };
     return 1;
   });
   if (!mine) return false;
   // A Doc handle is closed by its own save, so each line gets a fresh one (Dec 22, 2026: a second waiting line failed as "Document is closed").
-  try { nwiBdsWrite_(DocumentApp.openById(doc.getId()), c, para); }
+  at = (to && to.id) || doc.getId();
+  try { nwiBdsWrite_(DocumentApp.openById(at), c, para); }
   catch (e) {
     // Give the claim back, so the app (or the next run) can send it.
-    try { nwiFsUpdate_(key, null, function (v) { var hit = ((v && v.entries) || []).filter(function (x) { return x && x.id === c.id; })[0]; if (!hit || hit.dev !== NWI_BDS_DEV || hit.status !== 'device') return 0; delete hit.dev; delete hit.claimedAt; hit.u = Date.now(); return 1; }); } catch (x) { /* it stays claimed; the next run finishes it */ }
+    try { nwiFsUpdate_(key, null, function (v) { var hit = ((v && v.entries) || []).filter(function (x) { return x && x.id === c.id; })[0]; if (!hit || hit.dev !== NWI_BDS_DEV || hit.status !== 'device') return 0; delete hit.dev; delete hit.claimedAt; if (at === doc.getId()) delete hit.sendTo; hit.u = Date.now(); return 1; }); } catch (x) { /* it stays claimed; the next run finishes it */ }
     throw e;
   }
   nwiFsUpdate_(key, null, function (v) {
     var hit = ((v && v.entries) || []).filter(function (x) { return x && x.id === c.id; })[0];
     if (!hit || hit.status === 'sent') return 0;
-    hit.status = 'sent'; hit.sentAt = new Date().toISOString(); hit.sentParas = [para]; hit.sentDoc = { id: doc.getId(), title: doc.getName() }; hit.u = Date.now();
+    if (!same(hit)) { mine = false; return 0; }
+    hit.status = 'sent'; hit.sentAt = new Date().toISOString(); hit.sentParas = [para]; hit.sentDoc = { id: at, title: (to && to.title) || doc.getName() }; delete hit.sendTo; hit.u = Date.now();
     return 1;
   });
-  return true;
+  return mine;
 }
 
+// The line is there from a run that was stopped, and he changed the words since: his new words go into it. True when something was written.
+function nwiBdsPara_(range) { var el = range.getRange().getRangeElements()[0].getElement(); return el.getType && el.getType() === DocumentApp.ElementType.TEXT ? el.getParent() : el; }
+// How many lines with these words have a mark, of the app or of this script.
+function nwiBdsTwins_(doc, para) {
+  try { return doc.getNamedRanges().filter(function (r) { try { return /^nw-(?:app|cap):/.test(r.getName()) && nwiBdsPara_(r).getText() === para; } catch (e) { return false; } }).length; } catch (e) { return 0; }
+}
+function nwiBdsAgain_(range, para) {
+  try {
+    var p = nwiBdsPara_(range);
+    if (!p || !p.getText || p.getText() === para || !p.setText) return false;
+    p.setText(para); return true;
+  } catch (e) { return false; }
+}
 // The line under its day's heading (else under today's heading at the top, made if missing), as nwDumpPlan in index.html does.
 function nwiBdsWrite_(doc, c, para) {
   var mark = 'nw-cap:' + c.id;
-  try { if (doc.getNamedRanges(mark).length) return; } catch (e) { /* no named ranges: the text check below */ }
+  // It is there when its own mark is there. The same words of another entry, with a mark of its own, are no proof (Dec 26, 2026: such a line was called sent and never written). The same words
+  // without any mark are this line: a device wrote it at the same moment.
+  var marks = null; try { marks = doc.getNamedRanges(mark); } catch (e) { marks = null; }
+  if (marks && marks.length) { if (nwiBdsAgain_(marks[0], para)) doc.saveAndClose(); return; }
   var body = doc.getBody(), paras = body.getParagraphs();
-  if (paras.some(function (p) { return p.getText() === para; })) return; // a device wrote it at the same moment: not twice
+  var same = paras.filter(function (p) { return p.getText() === para; }).length;
+  if (same && same > nwiBdsTwins_(doc, para)) return;
   var isHead = function (p) { return String(p.getHeading()).indexOf('HEADING') === 0; };
   var dayHead = c.day ? Utilities.formatDate(new Date(c.day + 'T12:00:00Z'), 'UTC', 'EEEE, MMM d, yyyy') : '';
   var todayHead = nwiFmt_(new Date(), 'EEEE, MMM d, yyyy'), at = -1, i;
@@ -325,7 +346,7 @@ function nwiBdsAppWrite_(key, id, delivery, now) {
 // This month's Pastes doc, made on first use in the Brain Dump's folder (as nwDumpPasteDoc does).
 function nwiBdsPasteDoc_(now, tz, mainFile) {
   var name = 'Brain Dump Pastes ' + Utilities.formatDate(now, tz, 'MMM yyyy'), it = DriveApp.getFilesByName(name);
-  while (it.hasNext()) { var f = it.next(); if (f.getMimeType() === 'application/vnd.google-apps.document' && !f.isTrashed()) return f; }
+  while (it.hasNext()) { var f = it.next(); if (f.getMimeType() === 'application/vnd.google-apps.document' && !f.isTrashed() && (!f.getOwner() || f.getOwner().getEmail() === Session.getEffectiveUser().getEmail())) return f; } // only his own
   var made = DriveApp.getFileById(DocumentApp.create(name).getId());
   try { var ps = mainFile.getParents(); if (ps.hasNext()) made.moveTo(ps.next()); } catch (e) { /* stays in My Drive */ }
   nwiLog_('brain dump lines', '', '', '', 'made "' + name + '"');

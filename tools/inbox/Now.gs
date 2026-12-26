@@ -97,7 +97,8 @@ function nwyNotes_(k, now, first, most) { // first: how far back the first time;
     put(ms, r.Source === 'email' ? 'his mail' : r.Source, (/your words/.test(r.Went_To) ? '' : 'not his words, ') + r.Kind.replace('_', ' '), '“' + nwcClip_(r.Quote, 260) + '”');
   });
   out.sort(function (a, b) { return a.at - b.at; });
-  var size = 0; out = out.reverse().filter(function (x) { size += x.text.length + 40; return size < (most || 70000); }).reverse();
+  // What doesn't fit now is not read: it is no part of next, and cut says how much waits for the next look.
+  var size = 0, whole = out.length; out = out.reverse().filter(function (x) { size += x.text.length + 40; if (size < (most || 70000)) return true; delete all[x.h]; return false; }).reverse(); k.cut = whole - out.length;
   out.forEach(function (x, i) { x.n = i + 1; }); k.next = Object.keys(all);
   return out;
 }
@@ -126,8 +127,8 @@ function nwyRun_(asked) {
   // Nothing at all from a first look at many notes is no answer: they are not marked as read.
   var none = !n && !k.list.length && notes.length > 30, off = {}; (none ? notes : left).forEach(function (x) { off[x.h] = 1; });
   if (none) NWC.notes.push('what is true now: nothing came out of ' + notes.length + ' notes; they are read again');
-  k.seen = k.next.filter(function (h) { return !off[h]; }); k.at = now.getTime(); if (!none && !left.length) k.to = now.getTime();
-  if (left.length) k.at = now.getTime() - NWY_GAP_MS + 3000000; // the rest in the next run
+  k.seen = k.next.filter(function (h) { return !off[h]; }); k.at = now.getTime(); if (!none && !left.length && !k.cut) k.to = now.getTime();
+  if (left.length || k.cut) k.at = now.getTime() - NWY_GAP_MS + 3000000; // the rest in the next run
   nwySave_(k);
   // The words stay for two days, because Close.gs looks at them too; what was read once is not read again (seen).
   var kept = nwyHeardList_().filter(function (x) { return now.getTime() - x.a < 2 * 86400000; }); if (kept.length !== nwyHeardList_().length) nwyHeardSave_(kept);
@@ -155,9 +156,10 @@ function nwyApply_(k, ans, notes, now) {
   }
   list.forEach(function (c) {
     var f = by[c.id];
-    if (c.what === 'end') { if (f) { k.list = k.list.filter(function (x) { return x !== f; }); k.ended.push({ t: f.t, at: today, why: c.why }); delete by[f.i]; done++; } return; }
+    // Dec 26, 2026: an older note can't end what a newer one says, and what ended can be true again when a newer note says so.
+    if (c.what === 'end') { if (f && !(f.by && f.by > c.last)) { k.list = k.list.filter(function (x) { return x !== f; }); k.ended.push({ t: f.t, at: today, why: c.why, by: c.last }); delete by[f.i]; done++; } return; }
     if (!f) f = k.list.filter(function (x) { return nwcSim_(x.t, c.t) >= 0.75; })[0]; // the same thing in other words
-    if (!f && k.ended.some(function (x) { return nwcNorm_(x.t) === nwcNorm_(c.t); })) return;
+    if (!f && k.ended.some(function (x) { return nwcNorm_(x.t) === nwcNorm_(c.t) && !(x.by && c.last > x.by); })) return;
     if (f) { if (nwcNorm_(f.t) === nwcNorm_(c.t)) return; if (f.by && f.by > c.last) return; f.t = c.t; f.since = c.since; f.by = c.last; if (c.k !== 'Other') f.k = c.k; done++; return; }
     f = { i: 'f' + (++k.n), k: c.k, t: c.t, since: c.since, by: c.last }; k.list.push(f); by[f.i] = f; done++;
   });

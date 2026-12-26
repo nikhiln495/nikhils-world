@@ -10,7 +10,7 @@
 //   sure: it closes by itself. The proof stays next to it, and "undo" is behind the one quiet line of the brief for what was marked done (never the old worry on the Home screen: seeing it
 //     again can bring it back), and as "Open again" under the entry itself. Undo lasts: the same proof never closes it again. One undo raises the bar for that kind for two weeks, a second
 //     one and it only asks (nwzBar_).
-//   half sure: the brief asks (about a worry, a prediction or a point for a session). One question at a time, the next one right after his tap, five a day; all the others wait behind "Catch up" (nwzAsks_), so none is lost and none nags.
+//   half sure: the brief asks (about a worry, a prediction or a point for a session). One question at a time, the next one right after his tap, two a day; all the others wait behind "Catch up" (nwzAsks_), so none is lost and none nags.
 //   Working on a worry is enough to count as addressed (his words). It says nothing about how things turned out: a prediction from the same moment waits for its own proof. Nothing closes
 //   because time went by. A prediction whose day is over gets one question, "How did it go?", and "don't know yet" counts as an answer. When a worry comes back it is a new one.
 //
@@ -136,7 +136,7 @@ function nwzRun_(asked) {
   // Saved after every portion (Dec 26, 2026): what closed keeps its "undo" also when the time is over in the middle, or Google is busy.
   var kept = function (left) {
     var off = {}; left.forEach(function (x) { off[x.h] = 1; });
-    s.seen = nwaArr_(k.next).filter(function (h) { return !off[h]; }); s.at = left.length ? now.getTime() - NWZ_GAP_MS + 3000000 : now.getTime(); if (!left.length) s.to = now.getTime(); // the rest in the next run
+    s.seen = nwaArr_(k.next).filter(function (h) { return !off[h]; }); s.at = left.length || k.cut ? now.getTime() - NWZ_GAP_MS + 3000000 : now.getTime(); if (!left.length && !k.cut) s.to = now.getTime(); // the rest in the next run
     nwzSave_(s);
   };
   var end = open.length ? nwzEach_(notes, function () { return open.filter(function (o) { return !gone[o.i]; }); }, s, now, function (ans) {

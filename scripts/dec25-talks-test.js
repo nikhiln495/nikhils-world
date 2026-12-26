@@ -171,7 +171,7 @@ test('a talk with a friend: what he did today is filed; intimate words and what 
   tell(env, item({ kind: 'win', quote: 'I baked the bread by myself today', what: 'x' }), item({ kind: 'worry', quote: 'When I was little the choir master scared me', what: 'x' }), item({ kind: 'challenge', quote: 'I was on a dating app for a week and it made me feel small', what: 'x' }),
     taskItem({ title: 'Return the big pan', quote: 'I have to return the big pan on Monday', steps: [{ action: 'Return the pan', first: '' }] }));
   env.go(); assert.deepEqual(joys(env).map(e => e.what), ['I baked the bread by myself today'], JSON.stringify(said(env)));
-  const went = (re) => said(env).find(r => re.test(r.Quote)); assert.equal(went(/choir master/).Status, 'ignored'); assert.match(went(/choir master/).Went_To, /^something from years ago, told in a talk: kept in this log only/);
+  const went = (re) => said(env).find(r => re.test(r.Quote)); assert.equal(went(/choir master/).Status, 'ignored'); assert.match(went(/choir master/).Went_To, /^something from years ago, told in a talk: kept for the history page/);
   assert.equal(went(/dating/).Status, 'ignored'); assert.match(went(/dating/).Went_To, /^intimate words from a talk: kept in this log only/);
   assert.ok(env.ledgerObjs().some(x => x.Parent_Task === 'Return the big pan')); assert.ok(!/choir master|dating/.test(JSON.stringify(env.fs)));
 });
@@ -216,6 +216,23 @@ test('what is the same for every text of a run stands first in each call, word f
   const all = env.gemCalls.map(c => c.body.contents[0].parts[0].text).filter(t => /^Open Ledger tasks/m.test(t)), start = (t) => t.slice(0, t.search(/^Source: /m)); assert.ok(all.length >= 2);
   assert.equal(new Set(all.map(start)).size, 1); assert.match(start(all[0]), /^High recall\.[\s\S]*\nCorrections[\s\S]*\nOpen Ledger tasks \(exact names\): \[[\s\S]*\nFinished in the last 14 days/);
   for (const t of all) assert.match(t.slice(start(t).length), /^Source: [^\n]+\nNow: [^\n]+\nOpen steps[^\n]+\nOpen task lines[^\n]+\nWaiting predictions[\s\S]*<<<CONTENT/);
+});
+
+test('a first talk with somebody new: how he has been lately is filed on that day; his past and what he is like in general wait for the history page; a question at the table is no task', () => {
+  const env = world({ who: () => ({ ...WHO, me_proof: 'lately I wake up at four every night', people: [{ label: 'S2', name: '', sure: 0.2, proof: 'x' }], how: 'call' }) }), asks = [], before = env.gemReply;
+  env.gemReply = (c) => {
+    if (!/A program took sentences of Nikhil's out of a recorded talk/.test(JSON.stringify(c.body.systemInstruction || {}))) return before(c);
+    const text = c.body.contents[0].parts[0].text; asks.push(text); env.gemCalls.pop();
+    const is = (l) => /broke my arm/.test(l) ? { is: 'past', then: 'in school' } : /always been hard/.test(l) ? { is: 'general' } : /Do you want some tea/.test(l) ? { is: 'nothing' } : { is: 'now' };
+    return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ items: text.split('\n').filter(l => /^\d+ \| /.test(l)).map(l => ({ n: Number(l.split(' | ')[0]), ...is(l.split(' | ')[2]) })) }) }] } }], usageMetadata: {} } };
+  };
+  env.record(['[00:00:01] S2: Tell me a little about yourself.', '[00:00:04] S1: I broke my arm in school and it healed slowly.', '[00:00:12] S1: Starting things has always been hard for me.', '[00:00:18] S1: lately I wake up at four every night and lie there.', '[00:00:26] S1: This week I cooked twice by myself.',
+    '[00:00:30] S1: Do you want some tea?', '[00:00:33] S1: I have to send you the sleep diary tomorrow.', '[00:00:38] S2: Good, thank you.'].join('\n'));
+  tell(env, item({ kind: 'challenge', quote: 'I broke my arm in school and it healed slowly', what: 'x' }), item({ kind: 'challenge', quote: 'Starting things has always been hard for me', what: 'x' }), item({ kind: 'challenge', quote: 'lately I wake up at four every night and lie there', what: 'x' }), item({ kind: 'win', quote: 'This week I cooked twice by myself', what: 'x' }),
+    taskItem({ title: 'Ask about tea', quote: 'Do you want some tea?', steps: [{ action: 'Ask', first: '' }] }), taskItem({ title: 'Send the sleep diary', quote: 'I have to send you the sleep diary tomorrow', steps: [{ action: 'Send it', first: '' }] }));
+  env.go(); assert.equal(asks.length, 1); assert.deepEqual(joys(env).map(e => e.what).sort(), ['This week I cooked twice by myself', 'lately I wake up at four every night and lie there']);
+  const went = (re) => said(env).find(r => re.test(r.Quote)).Went_To; assert.match(went(/broke my arm/), /^history \(in school\), told in a talk: kept for the history page/); assert.match(went(/always been hard/), /^about himself in general, told in a talk: kept for the history page/); assert.match(went(/Do you want some tea/), /no task: kept in this log only/);
+  const tasks = env.ledgerObjs().map(x => x.Parent_Task); assert.ok(tasks.includes('Send the sleep diary')); assert.ok(!tasks.includes('Ask about tea')); assert.ok(!/broke my arm|always been hard/.test(JSON.stringify(env.fs)));
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

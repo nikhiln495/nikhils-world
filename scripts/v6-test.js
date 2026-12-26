@@ -114,13 +114,30 @@ async function part2() {
   ok(conf && conf.paras.some(p => /^confidential: Teacher T-104 said the mentor never came\u000bCheck the consent list \(from Nikhil's World/.test(p.text)), 'it is written to "Brain Dump Confidential Nov 2026" → ' + JSON.stringify(conf && conf.paras));
   ok(!fake.doc.paras.some(p => /T-104|consent list|confidential/.test(p.text)), 'nothing, not even a pointer, in the main Brain Dump');
   const create = fake.writes.find(w => w.kind === 'create');
-  ok(create && create.parents.includes('FAKE_BRAIN_DUMP_FOLDER'), "the doc is made in the Brain Dump's folder");
+  ok(create && create.parents.length === 0, "the doc is made at the top of his Drive, not in the Brain Dump's folder, which can be opened with a link");
   const all = await page.evaluate(() => JSON.stringify([...window.__fakeDocs.entries()]));
   ok(!all.includes('T-104'), 'the text never reaches the database');
   const dev = await page.evaluate(() => String(window.__nwDevStore.getItem('__nw_dump_queue')));
   ok(/T-104/.test(dev) && /"status":"sent"/.test(dev), 'kept on this device, marked sent');
   ok(proxied === 0, 'nothing is sent to Claude');
   await finish(ctx, 'confidential');
+  // Dec 26, 2026: one that others can open, his own or somebody else's, never gets the line; it waits here, the screen says why, and the other lines still go.
+  for (const [who, more] of [['his own, shared', { shared: true }], ["somebody else's", { shared: true, ownedByMe: false }]]) {
+    const g = G.makeGoogle({ doc: BD }); g.driveFiles.push({ id: 'FAKE_OPEN_DOC', name: 'Brain Dump Confidential Nov 2026', modifiedTime: '2026-11-20T10:00:00Z', parents: [], ...more });
+    const c = await open({ google: g.handler, proxy: async () => textReply({}) }), p = c.page;
+    const dump = async (text, tag) => {
+      if (!await p.locator('[data-nw-dump]').count()) { await p.locator('[data-nw-quick="dump"]').click(); await p.waitForSelector('[data-nw-dump]'); await wait(p, 600); }
+      await p.locator('textarea[aria-label="Brain Dump text"]').fill(text); if (tag) await p.locator('[data-nw-dump]').getByRole('button', { name: tag, exact: true }).click();
+      await p.locator('[data-nw-dump]').getByRole('button', { name: 'Send', exact: true }).click(); await wait(p, 1500);
+    };
+    await dump('Teacher T-105 is away', 'confidential:'); await dump('the kettle is blue');
+    ok(!g.writes.some(w => JSON.stringify(w).includes('T-105') && /FAKE_OPEN_DOC/.test(JSON.stringify(w))), who + ': nothing is written there');
+    ok(g.doc.paras.some(x => /the kettle is blue/.test(x.text)) && !g.doc.paras.some(x => /T-105/.test(x.text)), who + ': the ordinary line after it is sent');
+    const kept = await p.evaluate(() => String(window.__nwDevStore.getItem('__nw_dump_queue')));
+    if (more.ownedByMe === false) ok(!!g.docByTitle('Brain Dump Confidential Nov 2026') && /T-105/.test(kept), who + ': one of his own is made instead');
+    else ok(/T-105/.test(kept) && !/"status":"sent"/.test(kept), who + ': the line waits on this device');
+    await c.browser.close();
+  }
 }
 
 (async () => {

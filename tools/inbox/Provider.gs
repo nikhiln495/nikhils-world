@@ -100,9 +100,15 @@ function nwpWords_(t, max) {
   t = String(t || '').trim();
   if (!t || nwcPrivateLine_(t) || NWA_MARK_RE.test(t)) return '';
   var k = nwiKeepOut_(t); if (k.care) NWP.care++;
-  if (k.cant && NWP['in'].cant && NWP.at) nwpCant_(t);
+  if (k.cant && NWP['in'].cant && NWP.at) nwpCant_(nwpMine_(t));
   var w = NWP['in'].work ? { text: k.text, out: [] } : nwaWithout_(k.text, nwcWorkText_); if (w.out.length) NWP.work += w.out.length;
   return nwcClip_(w.text.replace(/\s*\n\s*/g, ' / ').trim(), max || 700);
+}
+// Of a text with names in front of the lines ("Nikhil: …", "Pat: …") only his lines: what somebody else says they can't talk about is not his (Dec 26, 2026).
+function nwpMine_(t) {
+  var lines = String(t).split(/\n+/), who = lines.map(function (l) { var m = /^\s*(?:\[[^\]]{4,40}\]\s*)?([A-Z][\p{L}.'’ -]{0,30}|S\d+|HIS WORDS|HIS COMMENT):\s/u.exec(l); return m ? /^(?:nikhil|his words|his comment|me|i)\b/i.test(m[1]) ? 'me' : 'other' : ''; });
+  if (who.indexOf('me') < 0 || who.indexOf('other') < 0) return t;
+  var on = 'other'; return lines.filter(function (l, i) { if (who[i]) on = who[i]; return on === 'me'; }).join('\n');
 }
 // What he said he can't talk about: his words as they stand, with their time. Of a long text the sentence and the ones beside it, the same part that is
 // taken out before Gemini reads the rest (nwiKeepOut_). NWP.at: when he said it; 0 for older texts and for what was said to them already.
@@ -161,8 +167,9 @@ function nwpApp_(from, now, put) {
       var tag = String(e.tag || '').toLowerCase();
       if (e.status === 'removed') return;
       NWP.at = nwpFrom_(at(e, e.day || nwaDayOf_(m) + '-01'), from);
-      var mine = sure(e) || e.attribution === 'mine', study = (/class|geog|stagecraft/.exec(tag) || [])[0];
-      if (!mine && !NWP['in'].others || /predict|joy|win|wrong|task|done|feedback|email|link/.test(tag) || (study && !NWP['in'].work) || /^https?:\S+$/.test(String(e.text || '').trim())) return;
+      if (/\b(?:private|confidential):/.test(tag)) return; // the tag stands next to the words, not in them
+      var by = String(e.words || ''), mine = (sure(e) || e.attribution === 'mine') && (!by || by === 'mine' || /(?:^|, )Nikhil(?:,|$)/.test(by)), study = (/class|geog|stagecraft/.exec(tag) || [])[0];
+      if (!mine && !NWP['in'].others || /\bwork:/.test(tag) && !NWP['in'].work || by === 'ai' || /predict|joy|win|wrong|task|done|feedback|email|link/.test(tag) || (study && !NWP['in'].work) || /^https?:\S+$/.test(String(e.text || '').trim())) return;
       var worry = /worry/.test(tag), w = nwpWords_(e.text); if (w) put(at(e, e.day || nwaDayOf_(m) + '-01'), worry ? 'app' : 'Brain Dump', (worry ? 'worry' : /waking/.test(tag) ? 'waking up' : study ? 'note for ' + study.replace('class', 'a class') : 'note') + (mine ? '' : unsure), mine && (worry ? nwpWorryOpen_(e) : nwpLow_(w)), false, quote(w) + (worry ? nwpWorryDone_(e) : ''));
     });
   });
@@ -495,7 +502,8 @@ function nwpCheck_(out, notes, last, con) {
   d.agreed = nwaArr_(out.agreed).filter(function (x) {
     if (!ok(x, ['t'])) return false;
     var is = x.notes.filter(function (n) { return by[n]; }).map(function (n) { return by[n]; });
-    x.then = is.some(function (n) { return n.was; }); if (x.state === 'done' && is.every(function (n) { return n.was; })) x.state = 'not known';
+    x.then = is.some(function (n) { return n.was; }); // Done needs a note of this time that says so: a plan ("I will pay the rent tomorrow") is none (Dec 26, 2026).
+    if (x.state === 'done' && !is.some(function (n) { return !n.was && (n.kind === 'finished' || nwcSaysDone_(n.text)); })) x.state = 'not known';
     return true;
   });
   d.ask = nwaArr_(out.ask).filter(function (x) { return ok(x, ['who', 't']); });
@@ -611,7 +619,7 @@ function nwpWrite_(set, ses, parts, now) {
   var id = set.doc, doc = null;
   if (id) { try { doc = DocumentApp.openById(id); } catch (e) { doc = null; } }
   if (!doc) { doc = DocumentApp.create(NWP_DOC); set.doc = doc.getId(); set.sig = ''; try { nwcStateText_('drive:own', nwcStateRead_('drive:own').list.concat([set.doc]).join(',')); } catch (e) { /* the Drive reader leaves out this project's Docs by name too */ } }
-  var body = doc.getBody(), was = body.getText(), sig = function (t) { return nwcHash_(nwcNorm_(t), 24); }, edited = !!was.trim() && !!set.sig && sig(was.slice(0, Math.max(0, was.length - (set.kept || 0)))) !== set.sig, moved = !!was.trim() && !!set.sig && set.period !== ses.period;
+  var body = doc.getBody(), was = body.getText(), sig = nwpSig_, edited = !!was.trim() && !!set.sig && !nwpSame_(was.slice(0, Math.max(0, was.length - (set.kept || 0))), set.sig), moved = !!was.trim() && !!set.sig && set.period !== ses.period;
   var keep = was.trim() && (edited || moved || !set.sig);
   if (keep) set.kept = was.length + 1;
   else if (set.kept) { // only the newest version is replaced; what was kept under it stays
@@ -630,10 +638,14 @@ function nwpWrite_(set, ses, parts, now) {
   var full = DocumentApp.openById(set.doc).getBody().getText(), cut = full.search(/(?:^|\n)Kept: /);
   set.kept = cut < 0 ? 0 : full.length - cut; set.sig = sig(cut < 0 ? full : full.slice(0, cut)); set.period = ses.period; set.at = now.getTime();
 }
+// The fingerprint of the text as it stands: every letter of every script, every number and sign (Dec 26, 2026: it was made from the words as a search sees them, so a sentence he added in
+// Hindi was no change, and the next version wrote over it). "2:" marks it; one from before is compared the old way once.
+function nwpSig_(t) { return '2:' + nwcHash_(String(t || '').replace(/\s+/g, ' ').trim(), 24); }
+function nwpSame_(t, sig) { return /^2:/.test(String(sig)) ? nwpSig_(t) === sig : nwcHash_(nwcNorm_(t), 24) === sig && !/[^\u0000-\u024f\u2000-\u2bff\ufe0f\u{1f000}-\u{1faff}]/u.test(String(t)); }
 // True when he typed in the version on top.
 function nwpEdited_(set) {
   if (!set.doc || !set.sig) return false;
-  try { var t = DocumentApp.openById(set.doc).getBody().getText(); return !!t.trim() && nwcHash_(nwcNorm_(t.slice(0, Math.max(0, t.length - (set.kept || 0)))), 24) !== set.sig; } catch (e) { return false; }
+  try { var t = DocumentApp.openById(set.doc).getBody().getText(); return !!t.trim() && !nwpSame_(t.slice(0, Math.max(0, t.length - (set.kept || 0))), set.sig); } catch (e) { return false; }
 }
 function nwpDue_(set, ses, now) {
   var last = Number(set.at) || 0, ago = now.getTime() - last, soon = ses.next ? ses.next.at - now.getTime() : Infinity, today = nwcDay_(now);
