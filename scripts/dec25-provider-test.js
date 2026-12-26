@@ -131,13 +131,19 @@ function clinic(o = {}) {
     return base(c);
   };
   const reply = env.gemReply;
-  env.looked = [];
+  env.looked = []; env.heard = [];
   env.gemReply = (c) => {
     // The second look: which lines pass on something private about someone else.
     if (/^These numbered lines are from a draft update/.test(c.body.systemInstruction.parts[0].text)) {
       const lines = c.body.contents[0].parts[0].text.split('\n'); env.looked.push({ lines, url: c.url, system: c.body.systemInstruction.parts[0].text });
       if (o.lookFails) return { code: 503, body: {} };
       return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ others: lines.filter(l => o.others && o.others.test(l)).map(l => Number(/^\[(\d+)\]/.exec(l)[1])) }) }] } }], usageMetadata: {} } };
+    }
+    // What was said in the talk: which of the lines came up in it.
+    if (/^The numbered lines are from a draft update/.test(c.body.systemInstruction.parts[0].text)) {
+      const text = c.body.contents[0].parts[0].text, lines = text.split('\n\nThe talk:\n')[0].split('\n'); env.heard.push({ lines, talk: text.split('\n\nThe talk:\n')[1] || '' });
+      if (o.heardFails) return { code: 500, body: {} };
+      return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ told: lines.filter(l => o.told && o.told.test(l)).map(l => Number(/^\[(\d+)\]/.exec(l)[1])) }) }] } }], usageMetadata: {} } };
     }
     if (!/You write a draft update/.test(c.body.systemInstruction.parts[0].text)) return reply(c);
     const user = c.body.contents[0].parts[0].text; env.asked.push({ user, system: c.body.systemInstruction.parts[0].text, url: c.url });
@@ -345,6 +351,12 @@ test('such words in the last session: the draft asks to come back to them, also 
   assert.match(t, /Please start with this\. In our last session, on Mon, Nov 30, I said something that touched on not wanting to live\. My words are not copied here\. My notes have nothing about it since\. Please ask me about it, also when I seem better\./);
   assert.ok(!/strength left in me/.test(t + env.asked[0].user) && /one quilt square a day/.test(env.asked[0].user), 'the rest of the session is read');
 });
+test('only his side of a talk counts for that: what the other one asks or tells there does not', () => {
+  const env = world(), his = (t) => inCtx(env, `nwpHisSide_(${JSON.stringify(t)})`), dark = 'some days I want to die'; // invented
+  assert.equal(his(`[00:01 - 00:09] Nikhil N.: I baked bread. [00:10 - 00:12] Dr. Marigold: A friend told me ${dark}. [00:13 - 00:15] Nikhil N.: Oh no.`).includes('die'), false, 'many in one line');
+  assert.equal(his(`Nikhil: I baked bread\nDr. Marigold: ${dark}\nand that was hard to hear\nNikhil: I see`), 'Nikhil: I baked bread\nNikhil: I see');
+  assert.ok(his(`[00:01 - 00:09] Dr. Marigold: How are you? [00:10 - 00:12] Nikhil N.: ${dark}`).includes(dark)); assert.ok(his(`Speaker 1: ${dark}\nSpeaker 2: I hear you`).includes(dark), 'without names all of it counts');
+});
 test('the brief: the draft two days before a session with its buttons, and the one thing most in the way until he says it is not', () => {
   const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env); env.run('setupHandoff'); env.go(); env.go();
   const b = env.fsVal('brief_today'), up = b.lines.find(x => /^provider:/.test(x.id)), way = b.lines.find(x => /^way:/.test(x.id));
@@ -416,6 +428,26 @@ test('after a call the draft begins with what is new since then, then what was n
   assert.match(env.asked[0].system, /After the last session Dr\. Marigold and he were in touch again: a phone call that ended Nov 28, 5:20 PM\./);
   assert.ok(!/in touch again/.test((() => { const e = clinic({ memos: MEMOS, answer: ANSWER }); fill(e); e.go(); return e.asked[0].system; })()), 'without one nothing is said about it');
 });
+test('what stands under "not said in it" is held against the talk once more; without that look the heading does not claim it', () => {
+  const answer = (note) => ({ ...ANSWER(note), happened: [{ t: 'On November 28 I “flew the red kite with Fig”.', notes: [note(/red kite with Fig/)] }], well: [{ t: 'Laughed the whole time with Fig.', notes: [note(/red kite with Fig/)] }] }); // the note of the call is not named
+  const env = called({ answer, told: /red kite/ }); fill(env); env.go(); const P = parts(env.text());
+  assert.equal(env.heard.length, 1); assert.deepEqual(env.heard[0].lines, ['[1] On November 28 I “flew the red kite with Fig”.', '[2] Laughed the whole time with Fig.'], 'only those lines'); assert.match(env.heard[0].talk, /Nikhil: I flew the red kite this morning\./);
+  assert.deepEqual(P['From before that, and not said in it'], ['Went well: Laughed the whole time with Fig.'], env.text()); assert.deepEqual(P['What happened'], ['On November 28 I “flew the red kite with Fig”.']);
+  const no = called({ answer, told: /red kite/, heardFails: true }); fill(no); no.go(); assert.ok(parts(no.text())['From before that'].length === 2 && !/not said in it/.test(no.text()), no.text());
+});
+test('new is what has nothing from before they spoke in it, a day without a clock time never decides alone; nearly the same line stands once, and nothing hard goes', () => {
+  // He wrote about the kite of 11:00 AM again after the call; the soup is only from after it.
+  const answer = (note) => ({ ...ANSWER(note), easier: [], behind: [], harder: [{ t: 'The soup was too salty and I cried.', notes: [note(/soup was too salty/)] }, { t: 'The soup was too salty again.', notes: [note(/soup was too salty/)] }],
+    well: [{ t: 'I flew the red kite with Fig and we laughed.', notes: [note(/red kite with Fig/), note(/kite again/)] }], happened: [{ t: 'On November 28 I flew the red kite with Fig.', notes: [note(/red kite with Fig/)] }, { t: 'I ate the salty soup.', notes: [note(/soup was too salty/)] }] });
+  const env = called({ answer }); fill(env);
+  env.fsPut('practice_joy_2026_11', { month: '2026_11', entries: ENTRIES.practice_joy_2026_11.entries.concat([{ id: 'n1', at: '2026-11-29T18:40:00.000Z', time: '09:40', what: 'I keep thinking of that kite again', who: [], win: true }, { id: 'n2', at: '2026-11-29T18:45:00.000Z', time: '09:45', what: 'the soup was too salty and I cried', who: [], kind: 'challenge', facets: ['challenge'] }]) });
+  env.go(); const P = parts(env.text());
+  assert.deepEqual(P['New since we last spoke (Sat, Nov 28, 5:20 PM, on the phone)'], ['Hard: The soup was too salty and I cried.', 'Hard: The soup was too salty again.', 'Body: The new tablet gives me a stomach ache. I slept two hours in the afternoon.'], env.text());
+  assert.deepEqual(P['From before that, and not said in it'], ['Went well: I flew the red kite with Fig and we laughed.'], 'the same kite is not in "happened" again');
+  const place = (notes) => inCtx(env, `nwpPlace_(${JSON.stringify(notes)}, { end: ${Date.parse('2026-11-29T02:20:00Z')} })`), t = (iso, more) => ({ at: Date.parse(iso), src: 'app', ...more });
+  assert.equal(place([t('2026-11-29T03:00:00Z')]), 'new'); assert.equal(place([t('2026-11-29T03:00:00Z'), t('2026-11-29T01:00:00Z')]), 'untold'); assert.equal(place([t('2026-11-29T03:00:00Z'), t('2026-11-28T21:00:00Z', { src: 'his task list' })]), 'new');
+  assert.equal(place([t('2026-11-29T21:00:00Z', { src: 'his task list' })]), 'new'); assert.equal(place([t('2026-11-28T21:00:00Z', { day: true })]), 'untold'); assert.equal(place([t('2026-11-29T01:00:00Z'), t('2026-11-29T02:00:00Z', { told: true })]), 'known'); assert.equal(place([t('2026-11-27T02:00:00Z', { was: true })]), 'untold');
+});
 test('a call whose voices nobody told apart: what the memo Doc has of it was told too', () => {
   const memos = [MEMOS.split('\nFri, Nov 20')[0], 'Sat, Nov 28, 2026', '(voice memo, 5:00 PM, 20 min 0 s, automatic draft, speakers as heard)', 'Speaker 1: the quilt is still on the table and I have not touched it', 'Speaker 2: bring one square on Monday', '(voice memo, 6:30 PM, 20 s, automatic draft, speakers as heard)', 'Speaker 1: the soup was too salty', 'Fri, Nov 20, 2026'].join('\n');
   const env = called({ memos, talks: [{ ...CALLED, id: '', me: '', st: 'seen' }], answer: (note) => ({ ...ANSWER(note), harder: [{ t: 'The quilt is still on the table.', notes: [note(/the quilt is still on the table/)] }, { t: 'The soup was too salty.', notes: [note(/the soup was too salty/)] }] }) }); fill(env); env.go();
@@ -442,7 +474,8 @@ test('with "in": what others told him and his words about work are in it, what h
   const env = called({ talk: null, answer: (note) => ({ ...ANSWER(note), harder: [{ t: 'The survey is late and that weighs on me.', notes: [note(/teacher survey is late/)] }] }), set: { in: ['others', 'work', 'cant'] } }); fill(env);
   const led = env.ledger(), head = led[0], add = (o) => led.push(head.map(k => (k in o ? o[k] : '')));
   add({ Done: true, Domain: 'Work', Parent_Task: 'Write to the Oakfern school', Step_Action: 'Write to the Oakfern school', Completed_At: '2026-11-28 10:00' });
-  env.fsPut('notes_2026_11_29', { date: '2026-11-29', notes: [{ id: 'n1', at: AT(9), text: "I still can't talk about it, and I am tired of holding it" }] });
+  env.fsPut('notes_2026_11_29', { date: '2026-11-29', notes: [{ id: 'n1', at: AT(9), text: "I still can't talk about it, and I am tired of holding it" },
+    { id: 'n2', at: AT(9.5), text: '[quoting "the part you can\'t talk about stays out"] no, put all of it in' }] }); // what he answers to is not his (Dec 26, 2026)
   env.go();
   const t = env.text(), P = parts(t), user = env.asked[0].user;
   assert.equal(env.looked.length, 0, 'no second look that takes lines out'); assert.match(env.asked[0].system, /as something he was told \("Rae told me that …"\)/); assert.match(env.asked[0].system, /Never a name of a teacher, a student or a school/);
@@ -461,12 +494,17 @@ test('his typed lines of the Brain Dump, his calendar and what was filed from hi
   row({ Time: '2026-11-28 12:00:00', Source: 'WhatsApp', Kind: 'worry', Quote: 'I am afraid the string will snap', Went_To: 'Brain Dump: worry · your words', Status: 'filed', Item_Id: 'w1' });
   row({ Time: '2026-11-28 12:01:00', Source: 'email', Kind: 'event', Quote: 'Your table for two is booked', Went_To: 'Calendar', Status: 'filed', Item_Id: 'w2' });
   row({ Time: '2026-11-28 12:02:00', Source: 'WhatsApp', Kind: 'worry', Quote: 'she is afraid of the dark', Went_To: 'suggested', Status: 'filed', Item_Id: 'w3' });
+  // Older mail is read at night: the time in the log says when, the plan (or the id of the mail) when it was written.
+  const old = { Kind: 'win', Went_To: 'Wins tab · your words', Status: 'filed', Source: 'email' }, plan = (iso) => JSON.stringify({ it: {}, u: { when: iso } }), gmail = (iso) => 'gmail:' + Math.floor(Date.parse(iso)).toString(16).padStart(11, '0') + 'abcde:win:1';
+  row({ ...old, Time: '2026-11-28 23:10:00', Quote: 'the ladder is finally mended', Item_Id: 'm1', Plan: plan('2026-10-02T18:00:00Z') }); row({ ...old, Time: '2026-11-28 23:11:00', Quote: 'the gutter is clean at last', Item_Id: gmail('2026-10-03T18:00:00Z') });
+  row({ ...old, Time: '2026-11-28 23:12:00', Quote: 'my poster won a ribbon', Item_Id: 'm3', Plan: plan('2026-11-28T18:00:00Z') });
   row({ Time: '2026-11-28 12:03:00', Source: 'WhatsApp', Kind: 'win', Quote: 'this one was not mine at all', Went_To: 'joy · your words', Status: 'corrected', Correct_To: 'not mine', Item_Id: 'w4' });
   env.go(); const user = env.asked[0].user;
   assert.match(user, /Nov 29, 9:05 AM · typed in the Brain Dump · note · “I keep comparing my kite with everybody else and it wears me out”/); assert.match(user, /typed in the Brain Dump · note · “my knees hurt after the stairs again”/);
   assert.ok(!/You could rest|\(verbatim\)|typed in the Brain Dump[^\n]*the band|long before the last session/.test(user), "an assistant's lines, the title of a chat, what the app put there and older days are not: " + user);
   assert.match(user, /· his calendar · was planned \(that it took place is not sure\) · Kite fair, Sat, Nov 28, 10:00 AM/); assert.match(user, /\] now · his calendar · coming up · Dentist, Wed, Dec 2, 10:00 AM/); assert.ok(!/VINE|Cancelled tea/.test(user));
   assert.match(user, /· WhatsApp · worry · “I am afraid the string will snap”/); assert.match(user, /· his mail · said to him, event · “Your table for two is booked”/); assert.ok(!/afraid of the dark|not mine at all/.test(user), user);
+  assert.ok(!/ladder is finally|gutter is clean/.test(user), 'mail of October is not of these days: ' + user); assert.match(user, /Nov 28, 9:00 AM · his mail · win · “my poster won a ribbon”/);
 });
 test('every page he writes on in the app is in it: homework, what he wants to bring up, his three, Play as something he made; with "in", also entries that may be somebody else\'s, marked so', () => {
   const run = (set) => {

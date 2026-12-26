@@ -29,11 +29,12 @@
 // (Dec 22, 2026). Kept by the script: NWC_JOURNAL, CONSOLIDATE_LOG_SHEET_ID, CONSOLIDATE_CUR_GMAIL,
 // CONSOLIDATE_USED, CONSOLIDATE_CALLS, CONSOLIDATE_CORRECTIONS_LIST (in pieces), CONSOLIDATE_RAN and CONSOLIDATE_WAITS, CONSOLIDATE_DRIVE_POS,
 // CONSOLIDATE_RECAP_SLOT and CONSOLIDATE_RECAP_FAILS (Dec 24, 2026; Drive.gs). CONSOLIDATE_DRIVE_SINCE: from when on Drive is read.
+// CONSOLIDATE_KEEP_LISTS (Dec 26, 2026; "true"): the part of the messages that is the same for a run is sent once (nwcKept_).
 // Run by hand in the editor: checkConsolidator(), setupConsolidator(), consolidateNow(). The hourly trigger runs runConsolidator().
 
 var NWC_DEFAULTS = {
   CONSOLIDATE_ENABLED: 'true', CONSOLIDATE_CALENDAR: 'false', CONSOLIDATE_SUGGESTIONS: 'false', CONSOLIDATE_DRAFTS: 'false', CONSOLIDATE_DRY_RUN: 'true', CONSOLIDATE_FROM: '2026-11-16', CONSOLIDATE_DAILY_MAX: '300',
-  CONSOLIDATE_BUDGET_MINUTES: '45', CONSOLIDATE_WORK_DOMAINS: 'alaska.edu', CONSOLIDATE_SCREENS: 'false', CONSOLIDATE_SCREENS_DAILY: '20'
+  CONSOLIDATE_BUDGET_MINUTES: '45', CONSOLIDATE_WORK_DOMAINS: 'alaska.edu', CONSOLIDATE_SCREENS: 'false', CONSOLIDATE_SCREENS_DAILY: '20', CONSOLIDATE_KEEP_LISTS: 'true'
 };
 // Verify the original Ledger without including its link in public code.
 var NWC_LEDGER_HASH = 'e6ec0176113b37ff9409ec10cdc79f9a1e5ba88ea6bc09411bf1eda8db14ddcf';
@@ -795,7 +796,7 @@ var NWC_RULES = [
   'Return zero or more items. These categories overlap. Independently check EVERY moment, paragraph and email for ALL applicable kinds. Return one item per kind per moment. The same exact quote can support multiple items. A tag describes one aspect only. Never stop at a first or primary category. Use no_action only if nothing applies.',
   'Example: "I struggled to play, finished my song anyway and loved the applause" is a challenge, win and joy. Give these items the SAME quote for the shared moment. Keep unrelated moments separate. Also look for a task, worry, prediction, update, outcome, practice, event or reminder in the same text.',
   'Check the open tasks for the same goal under a different name. Supporting details or an attachment for an existing task belong with it. Do not create another task. An email can contain both personal news about him and a request or a confirmed appointment.',
-  '- challenge: a difficulty, obstacle or struggle he experienced, including one he overcame. It need not be a mistake. A separate went_wrong requires actual evidence of something going wrong. A struggle can also be a win and a joy.',
+  '- challenge: a difficulty, obstacle or struggle he experienced, including one he overcame. It need not be a mistake. A separate went_wrong requires actual evidence of something going wrong. A struggle can also be a win and a joy. A question to an assistant ("how do I add a line?") is no challenge.',
   '- worry: his concrete concern or fear, even inside a longer note or a win. Copy his words. If it concerns how something will go, also emit a prediction. A concern by itself does not create a task.',
   'Kinds:',
   '- task: a new thing he needs or promised to do. "title" (the Parent_Task, a plain short name), "steps" (1 to 5, each "action" one small step; "first": the first physical movement that starts it, under 12 words, starting with a verb and different from "action", for example "Pick up the teacups"; "minutes": hands-on minutes, your best guess when he does not say; "waiting" only if a wait is named). Small chores he lists together (the same room, errand or person) are ONE task with a step for each, never a task for each. "deadline" (YYYY-MM-DD) and "deadline_quote" (the words that state it) ONLY if the source states one; never invent a date. "domain" and "priority" only from the allowed lists given. If it clearly matches an open Ledger task, put that task\'s exact Parent_Task in "match_tasks" (never make a duplicate: the Rules tab says so). If two open tasks could match, list both.',
@@ -808,7 +809,7 @@ var NWC_RULES = [
   'For a win, joy or challenge also fill "moment_tags" with what clearly fits, else leave it out: "humor" (a joke, banter, laughing, something funny, silly or playful), "improvement" (he does something better than he used to, or he made something work better: a habit, a skill, a way of doing things).',
   // Dec 25, 2026 (his "build gaps … to capture something like this"): what is different for him since something, with his theory and what is still hard.
   'What changed: when he says that he himself or something in his life is different from before, or since something happened ("I\'m way more …", "since the trip I …", "it\'s harder to …", "not there yet, but further along"), also fill "change" on that win, joy or challenge: "easier", "harder", or "both" (better, and some of it still hard). Copy with it, word for word and only when he says it: "since" (what he ties it to), "why" (what he thinks is behind it), "still" (what is still hard, or not there yet). Better and still hard in one passage is ONE item with "both" and "still", never only the good half. When it only got harder the kind is challenge. One good or bad moment by itself is no change.',
-  '- prediction: look for every fear or expectation about how something will go, including casual or indirect wording, an imagined reaction, or something he did despite feeling scared. Check EACH entry independently, even inside a win, joy, note, worry, chat or longer story. Emit a separate prediction alongside any other kind that applies. Example: "I sent the demo even though it scares me that everyone can hear it" is both a win and a prediction. A plan alone does not imply a fear. Keep his own label (e.g. "fantasy") in "label".',
+  '- prediction: look for every fear or expectation about how something will go, including casual or indirect wording, an imagined reaction, or something he did despite feeling scared. Check EACH entry independently, even inside a win, joy, note, worry, chat or longer story. Emit a separate prediction alongside any other kind that applies. Example: "I sent the demo even though it scares me that everyone can hear it" is both a win and a prediction. A plan alone does not imply a fear. How something is or feels right now, an open question ("which one should I take?") and what he would like to be able to do are no prediction. Keep his own label (e.g. "fantasy") in "label".',
   'Copy the fear or expectation verbatim in "prediction" and "quote", keeping enough surrounding words to identify the situation. Use "who" for people involved and up to two "tags" from his list when possible. "before" is his explicit 0-10 fear score, otherwise null. Do not make another prediction from a later retelling of a waiting one.',
   '- outcome: compare later evidence to the waiting predictions by the situation, people and tags. His update, an actual reply he quotes in a chat, or a message he received may answer a prediction without repeating its words. Copy the actual words of the reply or update in "outcome" and a continuous supporting "quote". Keep punctuation and emoji. A reply is evidence of what happened, never his own prediction. No hypothetical replies, assistant suggestions, ideas of what to do about it, mere passage of time or guesses about what happened.',
   'Use exactly one "prediction_ids" value from the waiting list for a clear match. If uncertain include all plausible ids or none and lower confidence. Judge "result" against the original expectation: "came true", "partly" or "didn\'t". Leave out outcomes with no clear result. For "wentBetter" copy the exact words showing what went better when available. "after" is a 0-10 distress number only if he stated it ("two or three" is 2), otherwise null.',
@@ -824,7 +825,7 @@ var NWC_RULES = [
   'Replies: a line "Re the quote "…": …" is his reply to the quoted words, which Claude or another assistant wrote (several replies can share one paragraph). The quoted words are only context: never his words, plan, feelings or experience, and never an item on their own. Read his reply together with them: it is about what the quoted words name (a task or one of its steps, a plan, a question he was asked). File the reply on that, with every kind that fits: done ("match_tasks" names the task, "step_hint" the step) when he says he did it; task_update for news, an answer or a detail; win when it went well or got done; joy, worry, prediction or went_wrong when they fit; a new task only when his reply asks for something new. Set "replied_to" to the quoted words, copied exactly. "quote" comes from his reply; when his reply has under 3 words, quote the whole line from "Re the quote" to the end of his reply.',
   'Requests to an AI: when he asks Claude, Gemini, ChatGPT, Duet or another assistant to do something, it is a task for that AI, attached to the task it serves: kind task, "match_tasks" names that open task (else "title" names the goal), one step per request worded as what the AI will do, and "ai" is who does it: Claude, Gemini or Both (ChatGPT or Duet: Claude). In his own lines from a conversation with an assistant, that assistant saw the request and usually did it then: file it only when he asks for it later or asks another AI. A request to record something for him (put it in the Ledger, add it to the list) is his own item: file what is to be recorded, without "ai".',
   '- no_action: nothing to do. When he says there is something he can\'t say or talk about, or his words are about wanting to die or hurting himself: return nothing else for those words, only no_action with "what": "private". Never guess, name or describe what it is.',
-  'Whose words: his own fears, actions and feelings belong to him. Received mail can evidence a win or challenge about him, or joy he explicitly expressed, only with clear direct evidence about him in the quote. Keep the sender wording and attribution. Never turn the sender’s feelings, fears, first-person claims or actions into his.',
+  'Whose words: his own fears, actions and feelings belong to him. Received mail can evidence a win or challenge about him, or joy he explicitly expressed, only with clear direct evidence about him in the quote. Keep the sender wording and attribution. Never turn the sender’s feelings, fears, first-person claims or actions into his. Praise from an AI is no win.',
   'When he quotes or retells someone else ("this is what the gardener said: …", "he goes, …"), keep the two apart: his comment is his own item; the other person\'s words are theirs. For an item made of the other person\'s words copy only those words in "quote", set "speaker_role" to "to_me" and "said_by" to that person\'s name as he says it. Words worth keeping that fit no other kind are a note. Never give one person\'s words to another.',
   '- rule: a standing instruction he gives to his AIs or apps, in his own words, about how they should work with him from now on ("always give me the clock time", "never invite anyone", "from now on call it X"). Never a rule about himself, another person or one single task, never a feeling ("I never finish anything"), never words from a mail, a file or an AI. "what": the rule in his words. "match_tasks": the current rule it changes, copied exactly from "His rules for every AI", when it is about the same thing. "confidence": how sure you are that he means it as a standing rule.',
   'Wording: keep his words and order in "what", "prediction", "outcome". "summary" is plain and short; no praise, no metaphors, no interpretation.',
@@ -908,11 +909,15 @@ function nwcAsk_(parts, system, schema, room, temperature, late) {
     var w = new Error(NWC_CALLS_KEPT); w.retry = true; w.step = true; throw w;
   }
   calls[count] = (calls[count] || 0) + 1; nwcPut_('CONSOLIDATE_CALLS', JSON.stringify(calls));
-  var r = UrlFetchApp.fetch(nwcGeminiUrl_(), {
-    method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() },
-    payload: JSON.stringify({ systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: parts }],
-      generationConfig: { temperature: temperature, responseMimeType: 'application/json', responseSchema: schema, maxOutputTokens: room } })
-  });
+  var whole = parts.length === 1 ? String(parts[0].text || '') : '', cut = whole.indexOf(NWC_SPLIT), kept = cut < 0 ? '' : nwcKept_(system, whole.slice(0, cut));
+  var send = function (name) {
+    var body = { contents: [{ role: 'user', parts: cut < 0 ? parts : [{ text: (name ? '' : whole.slice(0, cut) + '\n') + whole.slice(cut + 1) }] }],
+      generationConfig: { temperature: temperature, responseMimeType: 'application/json', responseSchema: schema, maxOutputTokens: room } };
+    if (name) body.cachedContent = name; else body.systemInstruction = { parts: [{ text: system }] };
+    return UrlFetchApp.fetch(nwcGeminiUrl_(), { method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() }, payload: JSON.stringify(body) });
+  };
+  var r = send(kept);
+  if (kept && /^(?:400|403|404)$/.test(String(r.getResponseCode()))) { nwcKeptOff_('Google said ' + r.getResponseCode()); r = send(''); } // what was kept is gone: this message goes whole
   var code = r.getResponseCode();
   if (code === 429 || code >= 500) { var b = new Error('Gemini busy (' + code + '); tried again next run'); b.retry = true; throw b; }
   if (code >= 300) { var f = new Error('Gemini ' + code + ': ' + r.getContentText().slice(0, 200)); f.retry = true; f.bad = code === 400; throw f; } // bad: maybe this one file cannot be opened
@@ -946,9 +951,8 @@ function nwcPrompt_(u) {
   ].concat(content).join('\n');
   // Dec 24, 2026: every open task's name (until then the first 120 of 217, so the newest tasks were never seen: his finished things found no
   // task, and tasks that were there were added again), and the open steps only for the tasks this text may be about.
-  var L = nwcLedger_(), tasks = nwcOpenTasks_(L).slice(-NWC_OPEN_SHOWN).map(function (t) { return t.task; });
+  var L = nwcLedger_();
   var steps = nwcNear_(L, u.text, 25).map(function (x) { return [x.t.task, x.t.rows.slice(0, 10).map(function (r) { return nwcClip_(r.Step_Action, 120); })]; });
-  var lately = nwcDoneLately_(L, 14, 80).map(function (d) { return [d.task, d.at]; });
   var st = nwcLedgerStyle_(L);
   // Three that are alike at most (same day, source, sender, folder and correction), the last ones: 38 lines of one draft he took back were 38 of the 50 examples
   // the model got, as if all such words were wrong (Dec 25, 2026).
@@ -956,24 +960,67 @@ function nwcPrompt_(u) {
     .map(function (c) { var o = {}; Object.keys(c).forEach(function (k) { if (k !== 'src') o[k] = c[k]; }); return o; });
   var hints = NWC.rules.filter(function (r) { return r.type === 'hint'; }).map(function (r) { return r.text; });
   // Dec 25, 2026: what is the same for every text of a run stands first and in the same words, then what belongs to this text. Google charges a tenth for the start
-  // of a message it has just seen (implicit caching), and that start is more than half of each one. Nothing was taken out.
-  return [
+  // of a message it has just seen (implicit caching), and that start is more than half of each one. Nothing was taken out. Dec 26: that start is kept (nwcKept_).
+  // The practices: a short list goes there whole; of a big playbook every name goes there, and with the text only the ones that may fit it (with "when" and "now").
+  var fits = nwiPracticeLines_(ctx.practices, u.text), few = /^Practices \(/.test(fits[0]);
+  var same = nwcSameStart_(L, [
     nwcSuggestions_() ? 'High recall. Include plausible or uncertain items even in other people’s words. Report speaker_role (mine, to_me, other, uncertain) separately from about (me, shared, other, uncertain). Do not mistake the person being addressed for the speaker. Keep each assignment clause separate. Given "Mary has to contact Josh. Two weeks later I have to send the report", only the second task belongs to the writer. Mentioning another person does not disqualify a task, success or prediction. Include likely invitations, possible events, and implicit reminders with literal title and time when available. Mark ambiguity with a lower confidence. Never invent dates, commitments, ratings or actions.' : '',
     'The Ledger\'s Rules tab: ' + JSON.stringify(L.rules.slice(0, 40)),
     'His rules for every AI (follow them; a rule he states now may change one of these): ' + JSON.stringify(nwcRulesNow_()),
     'Learned rules: ' + JSON.stringify(hints.concat(nwcSuggestions_() ? nwcAgendaHints_().concat(Object.keys(NWC.attributionHints || {})) : [])),
     'Corrections (his last corrections of earlier items; follow them as examples): ' + JSON.stringify(corr),
     'Names he uses: ' + JSON.stringify(ctx.names) + '. His prediction tags: ' + JSON.stringify(ctx.tags),
-    'Allowed Priority_Labels: ' + JSON.stringify(st.priorities) + '. Allowed Domain names: ' + JSON.stringify(st.domains),
-    'Open Ledger tasks (exact names): ' + JSON.stringify(tasks),
-    'Finished in the last 14 days (name, when): ' + JSON.stringify(lately),
+    'Allowed Priority_Labels: ' + JSON.stringify(st.priorities) + '. Allowed Domain names: ' + JSON.stringify(st.domains)
+  ].concat(few ? fits : ['All practices (id, name): ' + JSON.stringify(ctx.practices.map(function (p) { return [p.id, p.name]; }))]).join('\n'));
+  return same.text + NWC_SPLIT + same.since.concat([
     'Source: ' + u.desc + '.' + (u.srcKey === 'app' ? ' Return only these additional categories: ' + u.appOrigin.categories.join(', ') + '.' : ''),
     'Now: ' + nwiFmt_(new Date(), 'EEEE, MMM d, yyyy, h:mm a') + '. The source is dated ' + nwiFmt_(u.when, 'EEEE, MMM d, yyyy, h:mm a') + '.',
     'Open steps of the tasks this text may be about (name, steps): ' + JSON.stringify(steps),
     'Open task lines in the Brain Dump (id, day, text): ' + JSON.stringify((u.openLines || []).map(function (l) { return [l.id, l.day, nwcClip_(l.text, 200)]; })),
     predictions
-  ].concat(nwcReplies_(u.text).length ? ['Replies to quoted lines in the content, in order ("Re the quote" 1, 2, …), each with the open Ledger rows its quoted words may name (Parent_Task, Step_Num, Step_Action, row id): ' +
-    JSON.stringify(nwcReplies_(u.text).slice(0, 12).map(function (r, i) { return [i + 1, nwcReplyRows_(L, r.quoted)]; }))] : []).concat(nwiPracticeLines_(ctx.practices, u.text), [''], content).join('\n'); // the practices (Dec 12): with "when" and "now"; a big playbook shortlisted (Sort.gs)
+  ]).concat(nwcReplies_(u.text).length ? ['Replies to quoted lines in the content, in order ("Re the quote" 1, 2, …), each with the open Ledger rows its quoted words may name (Parent_Task, Step_Num, Step_Action, row id): ' +
+    JSON.stringify(nwcReplies_(u.text).slice(0, 12).map(function (r, i) { return [i + 1, nwcReplyRows_(L, r.quoted)]; }))] : []).concat(few ? [] : [fits[0]], [''], content).join('\n');
+}
+// The start of every message of this run: the rules and examples, the open tasks and what was finished lately, as they were at the first message. What changed in the
+// Ledger since then is said in the message itself (since), so the start stays the same, word for word. Other rules or examples make a new start.
+function nwcSameStart_(L, fixed) {
+  var tasks = nwcOpenTasks_(L).slice(-NWC_OPEN_SHOWN).map(function (t) { return t.task; }), lately = nwcDoneLately_(L, 14, 80).map(function (d) { return [d.task, d.at]; });
+  var s = NWC.same, out = [], not = function (a, b) { var has = {}; b.forEach(function (x) { has[JSON.stringify(x)] = 1; }); return a.filter(function (x) { return !has[JSON.stringify(x)]; }); };
+  if (!s || s.fixed !== fixed) s = NWC.same = { fixed: fixed, tasks: tasks, lately: lately, text: [fixed, 'Open Ledger tasks (exact names): ' + JSON.stringify(tasks), 'Finished in the last 14 days (name, when): ' + JSON.stringify(lately)].join('\n').split(NWC_SPLIT).join(' ') };
+  var more = not(tasks, s.tasks), gone = not(s.tasks, tasks), ended = not(lately, s.lately);
+  if (more.length) out.push('Open Ledger tasks added since that list was made (exact names): ' + JSON.stringify(more));
+  if (gone.length) out.push('No longer open since then: ' + JSON.stringify(gone));
+  if (ended.length) out.push('Finished since then (name, when): ' + JSON.stringify(ended));
+  return { text: s.text, since: out };
+}
+// ── The start of the messages, kept for a run (Dec 26, 2026) ──
+// About four fifths of each message are the same for every text of a run. When it is told to, Google keeps such a start for some minutes (explicit context caching) and charges a
+// tenth for it in each message that names it. It should also notice by itself (implicit caching), but in the first night after the start was made the same that was so for 1 word in 50.
+// So before the second such message of a run the start is kept, and the messages from then on hold only what belongs to their own text. The model reads exactly the same words.
+// When it can't be kept, or is gone, a message goes whole, as before. It is deleted when the run ends. CONSOLIDATE_KEEP_LISTS "false" turns this off.
+var NWC_SPLIT = '\u0001', NWC_KEEP_MIN = 20000; // characters; below about 4,000 tokens Google keeps nothing
+function nwcKept_(system, start) {
+  var k = NWC.kept || (NWC.kept = { seen: {}, names: {}, off: false }), url = nwcGeminiUrl_(), id = nwcHash_([url, system, start].join('\n'), 16);
+  if (k.off || start.length < NWC_KEEP_MIN || nwcCfg_('CONSOLIDATE_KEEP_LISTS') === 'false') return '';
+  if (k.names[id]) return k.names[id];
+  if (!k.seen[id]) { k.seen[id] = 1; return ''; } // one message alone is cheaper whole
+  try {
+    var m = /^(https:\/\/[^/]+\/v1\/)(projects\/[^/]+\/locations\/[^/]+)(\/publishers\/google\/models\/[^:/]+):/.exec(url);
+    var r = UrlFetchApp.fetch(m[1] + m[2] + '/cachedContents', { method: 'post', contentType: 'application/json', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() },
+      payload: JSON.stringify({ model: m[2] + m[3], displayName: 'NW Inbox: the lists of one run', systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: start }] }], ttl: '600s' }) });
+    if (r.getResponseCode() >= 300) throw new Error('Google said ' + r.getResponseCode());
+    var made = JSON.parse(r.getContentText()); if (!made.name) throw new Error('it has no name');
+    k.names[id] = made.name; k.host = m[1];
+    var use = (NWC.use = NWC.use || {})['the lists, kept'] = (NWC.use || {})['the lists, kept'] || [0, 0, 0, 0];
+    use[0]++; use[1] += Number((made.usageMetadata || {}).totalTokenCount) || 0;
+  } catch (e) { nwcKeptOff_(e.message); }
+  return k.names[id] || '';
+}
+function nwcKeptOff_(why) { NWC.kept.off = true; NWC.notes.push('the lists went with every message: they could not be kept (' + nwcClip_(why, 80) + ')'); }
+function nwcKeptEnd_() { // when the run ends; what is left would be gone after ten minutes anyway
+  var k = NWC && NWC.kept; if (!k) return;
+  Object.keys(k.names).forEach(function (id) { try { UrlFetchApp.fetch(k.host + k.names[id], { method: 'delete', muteHttpExceptions: true, headers: { Authorization: 'Bearer ' + nwiToken_() } }); } catch (e) { /* it ends by itself */ } });
+  NWC.kept = null;
 }
 // A reply can arrive on a later preview run. Rebuild pending targets from the private
 // log's most recent plans. Check their evidence again and never store simulated entries in Firestore.
@@ -1107,10 +1154,22 @@ function nwcSourceSpan_(text, words) {
   if (!words || typeof words !== 'string') return '';
   text = String(text || '');
   if (text.indexOf(words) >= 0) return words;
-  var re = words.replace(/[.*+?^{}$()|[\]\\]/g, '\\$&').replace(/['‘’]/g, "['‘’]").replace(/\s+/g, '\\s+');
-  var m = new RegExp(re, 'i').exec(text);
-  return m ? m[0] : '';
+  var find = function (w, from) { return new RegExp(w.replace(/[.*+?^{}$()|[\]\\]/g, '\\$&').replace(/['‘’]/g, "['‘’]").replace(/\s+/g, '\\s+'), 'i').exec(from ? text.slice(from) : text); };
+  var m = find(words, 0);
+  if (m) return m[0];
+  // Dec 26, 2026: a long quote with its middle left out ("the hall was so loud ... and then I lay down"): every part has to stand in the text, in that order
+  // and close together. The parts are given back as they stand there, with "…" between them.
+  var parts = words.split(/\s*(?:\.{3,}|…)\s*/).filter(Boolean), out = [], at = 0;
+  if (parts.length < 2 || parts.length > 5 || parts.some(function (x) { return x.split(/\s+/).length < 4; })) return '';
+  for (var i = 0; i < parts.length; i++) {
+    m = find(parts[i], at);
+    if (!m || (i && m.index > 1500)) return '';
+    out.push(m[0]); at += m.index + m[0].length;
+  }
+  return out.join(' … ');
 }
+// "You know", "I mean" and his name at the end of a sentence say nothing about whom the words are.
+function nwcNoFiller_(q) { return String(q || '').replace(/\b(?:you|u) (?:know|see)(?: what i mean)?\b,?/gi, ' ').replace(/\bi mean\b,?/gi, ' ').replace(/,\s*Nikhil\b/g, ''); }
 // "showered", "lights off", "buy bread": fewer than three words are enough when they are his own and stand in the text as they are (Dec 24,
 // 2026; 18 such lines were dropped until then). One word counts only for what he did or liked, and only as a part of the line by itself.
 function nwcShortOwn_(it, text) {
@@ -1195,6 +1254,12 @@ function nwcAttribution_(u, it) {
   var forced = nwcClearOwner_(u, it, q);
   if (forced) it.about = forced;
   if (u.own && /\b(?:I|we) (?:have to|need to|will|must|should)\b/i.test(q) && forced !== 'other') it.about='me';
+  // Dec 26, 2026: what another person tells about their own life is theirs, also when it says "you know" or ends with his name ("…, you know, Nikhil"): two such
+  // lines of a recorded talk had become struggles of his. It stays in this log.
+  if (!u.own && !u.speakerUncertain && !u.otherChat && /^(?:joy|win|challenge|worry|prediction|went_wrong|rep)$/.test(it.kind)) {
+    var bare = nwcNoFiller_(q);
+    if (/\b(?:I|[Mm]e|[Mm]y|[Mm]ine|[Mm]yself)\b/.test(bare) && !/\b(?:you|your|yours|yourself|Nikhil|we|us|our)\b/i.test(bare)) { it.otherOnly = true; return; }
+  }
   // Dec 22, 2026: in words someone else wrote, "I" and "my" are the writer, so only you, your, his name (or we, us, our, when a person
   // wrote them) can make them about him. A forum digest's "Hi, I am starting a new job" was filed as his prediction before.
   var him = u.own ? /\b(I|my|we|us|you|your|our|me|Nikhil)\b/i : u.automated ? /\b(you|your|Nikhil)\b/i : /\b(you|your|we|us|our|Nikhil)\b/i;
@@ -1347,6 +1412,27 @@ function nwcOnlyHope_(u, quote) {
   var rest = String(quote).replace(/\b(?:i(?:['’]?m| am)? (?:just |really |still )?)?hop(?:e|es|ing)\b[^.!?;\n]*?(?=\b(?:but|because|although|though|since|and i)\b|[.!?;\n]|$)/ig, ' ');
   return !NWC_SAYS_WHAT.test(rest) && !NWC_WORRY_WORD.test(rest);
 }
+// Dec 26, 2026: "how do I add a second line?" and "which one, the hill or the lake?" ask something. They are no struggle and no expectation of his ("why can't I just start?"
+// is one). A prediction says what he thinks will happen: how something is now ("this side feels smoother"), an open question ("no idea if it closed already") and
+// what he would like to be able to do are none. With a fear in it, or with what others think or do, it stays one, and so does anything under his own tag.
+var NWC_HARD_ASK = /\b(?:why (?:can['’]?t|do|does|did|am|is|was) (?:i|it|my|this)|wrong with me|(?:how|when) (?:do|can|will|am) i (?:ever|even|still|supposed)|what if|can['’]?t|cannot|hard|struggl\w*|stuck|tired|exhaust\w*|drain\w*|overwhelm\w*|scared|afraid|anxious|nervous|worr\w*|frustrat\w*|annoy\w*|hate|hurts?|pain\w*|ugh|alone|fail\w*|crash\w*)\b|[😭😩😫😞😢😔😣🙄]/iu;
+var NWC_NOT_KNOWN = /^\W*(?:(?:i|so|but|and|yeah|well|just|really|still)\b[,\s]*)*(?:don['’]?t know|idk|dunno|no idea|not sure) (?:when|where|which(?: one)?|who)\W*$/i;
+var NWC_OTHERS_RE = /\b(?:they|them|their|he|him|his|she|her|every(?:one|body)|people|no(?: one|body)|some(?:one|body)|any(?:one|body))\b/i;
+var NWC_NOW_FIRST = /^\W*(?:(?:so|and|but|like|well|yeah|ok|okay|um|uh|now|also)\b[,\s]*)*(?:(?:i|it) (?:just |kind of |kinda )?feels? like )?(?:there(?:['’]s| is| are)|it['’]?s|it is)\b/i;
+var NWC_LATER_WORD = /\b(?:will|won['’]?t|gonna|going to|would(?:n['’]?t)?|never|probably|likely|bet|expect\w*|predict\w*|afraid|scared|worried|what if|tomorrow|tonight|soon|next)\b|['’]ll\b/i;
+// Does the line that holds his words begin with this tag of his ("predict: …", "challenge: …")?
+function nwcUnderTag_(u, quote, tag) {
+  var t = String(u.text || ''), at = Math.max(0, t.indexOf(quote)), from = Math.max(t.lastIndexOf('\n', at), t.lastIndexOf('\r', at), t.lastIndexOf('\v', at)) + 1;
+  return new RegExp('^\\W*(?:(?:edit|note|life|private):\\s*)*' + tag, 'i').test(t.slice(from));
+}
+function nwcNotAhead_(u, quote) { // why his own words are no prediction, or ''
+  if (nwcUnderTag_(u, quote, 'predict')) return '';
+  var q = nwcNoFiller_(quote);
+  if (NWC_WORRY_WORD.test(q)) return NWC_SAYS_WHAT.test(q) ? '' : 'a worry, with no word of what will happen';
+  if (/\b(?:what if|no way|too late|doomed|pointless|no use|waste of|can['’]?t (?:do|make|finish|pass|win|face|handle|manage))\b/i.test(q) || NWC_OTHERS_RE.test(q)) return '';
+  if (nwcOnlyAsks_(q)) return 'a question, not what he thinks will happen';
+  return !NWC_SAYS_WHAT.test(q) || NWC_NOW_FIRST.test(q) && !NWC_LATER_WORD.test(q) ? 'how it is, not what he thinks will happen' : '';
+}
 // Recorded talk where nobody is told apart (Dec 25, 2026: an evening among friends gave him "Go pee" and "Drink water" as tasks, and their jokes and hunger as
 // wins, fears and predictions of his). Feelings of an unknown voice stay in the log. A plan that can be his stays a suggestion, as before; in a long talk
 // (more than six such sentences) only one with a time that comes later, or a "remind me". What somebody does right then is never a task.
@@ -1414,8 +1500,10 @@ function nwcDecide_(u, it, mode) {
     if (u.own && /^(prediction|worry)$/.test(kind) && NWC_ORDER_FIRST.test(it.quote) && !NWC_EXPECTS.test(it.quote))
       return { status: 'ignored', went: 'an instruction, not a fear or an expectation' };
     if (kind === 'prediction' && nwcOnlyHope_(u, it.quote)) return { status: 'ignored', went: 'a hope, not a prediction' };
-    if (u.own && kind === 'prediction' && NWC_WORRY_WORD.test(it.quote) && !NWC_SAYS_WHAT.test(it.quote))
-      return { status: 'ignored', went: 'a worry, with no word of what will happen' };
+    var now = u.own && kind === 'prediction' && nwcNotAhead_(u, it.quote);
+    if (now) return { status: 'ignored', went: now, note: 'Correct_To "prediction" files it' };
+    if (u.own && kind === 'challenge' && !NWC_HARD_ASK.test(it.quote) && (nwcOnlyAsks_(it.quote) || NWC_NOT_KNOWN.test(it.quote)) && !nwcUnderTag_(u, it.quote, 'challenge'))
+      return { status: 'ignored', went: NWC_NOT_KNOWN.test(it.quote) ? 'an answer, not something that was hard' : 'a question, not something that was hard', note: 'Correct_To "challenge" files it' };
     if (u.own && (u.srcKey === 'email' || u.srcKey === 'drive' && u.pasted) && /^(prediction|worry)$/.test(kind) && !NWC_FEARS_IT.test(it.quote))
       return { status: 'ignored', went: 'what he wrote to someone, not a fear or an expectation' };
     // Later on Dec 24, 2026: an advert is no task or event of his, and an advert with his name in it is not what came of a prediction. Automated
@@ -3097,7 +3185,7 @@ function nwcFreeName_(L, name, at) { // a task name no row has: the name, with t
   var day = nwcDay_(at), withDay = name + ', ' + nwcHandoffLabel_(day);
   return taken(withDay) ? withDay + ', ' + nwcHandoffClock_(nwiFmt_(at, 'HH:mm')) : withDay;
 }
-var NWC_NAMES_NOTHING = /\b(?:i|i['’]?m|we|my|me|it|its|that|this|these|those|them|the|a|an|of|on|in|to|for|with|and|or|do|did|done|doing|does|finish(?:ed|ing)?|complete[d]?|completing|get|got|getting|everything|anything|something|all|most|stuff|things?|tasks?|work|items?|what|whatever|rest|left|possible|can|could|able|now|today|tonight|yesterday|so|far|just|some|more|lots?|much|today['’]?s)\b/g;
+var NWC_NAMES_NOTHING = /\b(?:i|i['’]?m|we|my|me|it|its|that|this|these|those|them|the|a|an|of|on|in|to|for|with|and|or|do|did|done|doing|does|finish(?:ed|ing)?|complete[d]?|completing|get|got|getting|everything|anything|something|all|most|stuff|things?|tasks?|work|items?|what|whatever|actions?|steps?|parts?|rest|left|possible|can|could|able|now|today|tonight|yesterday|so|far|just|some|more|lots?|much|today['’]?s)\b/g;
 function nwcDoneNew_(L, u, it, live, o) {
   var check = function (note, more) { return Object.assign({ status: 'check', went: '', note: note }, more || {}); }, same = it.same || {};
   var line = o.lines[0], what = nwcDoneName_(it.what || (line && nwcLineTitle_(line.text)) || it.title || it.summary), job = nwcDoneName_(it.title || what);
@@ -4089,15 +4177,17 @@ function nwcKeepPrivate_(u) {
   if (!u.text && !NWC.ids[id]) nwcLogRow_({ label: u.label, link: '' }, null, { kind: 'no_action', quote: '', status: 'ignored', went: 'left where it is', id: id });
   return !!u.text;
 }
-// The times the card is for: [{ at (ISO), id }], the last week's, five at most, one for the same moment read from two places.
+// The times the card is for: [{ at (ISO), id, several? }], the last week's, five at most, one for the same moment read from two places. several: see nwcFirstAdd_.
 function nwcFirst_() { var from = Date.now() - 7 * 86400000; return nwiBigJson_('NWC_FIRST', []).filter(function (x) { return x && Date.parse(x.at) >= from; }).slice(-5); }
 function nwcFirstAdd_(u, when, id) {
   if (!NWC) NWC = nwcFresh_(); // called by the voice sorter too
   if (u.srcKey === 'fireflies' || !nwcIsLive_()) return; // a session with his therapist: she heard it
-  var at = when && isFinite(+when) ? +when : +u.when, list = nwcFirst_(), key = nwcHash_('first|' + id, 10);
-  if (typeof nwpCareAt_ === 'function') nwpCareAt_(at); // Provider.gs: the time only, for his own draft to the people who treat him
-  if (!(at > Date.now() - 7 * 86400000) || list.some(function (x) { return x.id === key || Math.abs(Date.parse(x.at) - at) < 10 * 60000; }) || nwiBigJson_('NWC_FIRST_SEEN', []).indexOf(key) >= 0) return;
-  list.push({ at: new Date(at).toISOString(), id: key });
+  var at = when && isFinite(+when) ? +when : +u.when, all = nwcFirst_(), list = all, key = nwcHash_('first|' + id, 10), near = function (x) { return Math.abs(Date.parse(x.at) - at) < 10 * 60000; };
+  // several: a recording with more than one voice in it, and which one is his is not known (Dec 26, 2026). The card comes, and the draft for the people who treat him
+  // does not say that it was him. Once it is known, his own mark takes its place, or it goes (nwkWhose_ in Talks.gs). It stays in this project: the app gets the time.
+  if (!u.several) { if (typeof nwpCareAt_ === 'function') nwpCareAt_(at); list = all.filter(function (x) { return !(x.several && near(x)); }); } // Provider.gs keeps the time only
+  if (at > Date.now() - 7 * 86400000 && !list.some(function (x) { return x.id === key || near(x); }) && nwiBigJson_('NWC_FIRST_SEEN', []).indexOf(key) < 0) list = list.concat([Object.assign({ at: new Date(at).toISOString(), id: key }, u.several ? { several: 1 } : {})]);
+  else if (list.length === all.length) return;
   nwiSetBigJson_('NWC_FIRST', list);
   try { nwiFsUpdate_('brief:today', { lines: [] }, function (v) { v.first = list.map(function (x) { return { at: x.at, id: x.id }; }); v.u = Date.now(); return 1; }); nwcFsDrop_('brief:today'); } catch (e) { NWC.notes.push('the card in the app waits for the next run'); }
 }
@@ -8547,8 +8637,12 @@ function nwcReplay_(opts) {
 function nwcAddressedToHim_(it) {
   var q = String((it && it.quote) || '');
   if (/\b(?:I['’]ll|I will|I can|I could|let me|want me to|happy to)\b[^.!?\n]{0,60}\b(?:figure out|draft|help you|walk you|write (?:it|you|up)|pin down|look (?:it |that )?up|put together|send you|make you)\b/i.test(q)) return true;
-  var you = (q.match(/\byou(?:r|rs|rself)?\b/gi) || []).length, me = /\b(?:I|I['’](?:m|ve|d|ll)|my|me|mine|myself)\b/.test(q);
-  return /^(win|joy|challenge|went_wrong|worry|prediction)$/.test((it && it.kind) || '') && you >= 2 && !me;
+  var mine = /\b(?:I|I['’](?:m|ve|d|ll)|my|me|mine|myself)\b/, you = (q.match(/\byou(?:r|rs|rself)?\b/gi) || []).length, me = mine.test(q);
+  if (!/^(win|joy|challenge|went_wrong|worry|prediction)$/.test((it && it.kind) || '')) return false;
+  if (you >= 2 && !me) return true;
+  // Dec 26, 2026: also "You found the mistake in a draft I wrote. You explained why it matters …": sentence after sentence tells what "you" did, or the first one does without him in it.
+  var told = q.split(/(?<=[.!?])\s+/).filter(function (x) { return /^["“'‘]?You(?:['’](?:re|ve|d))? (?!know\b|guys\b|can\b|could\b|should\b|see\b)[a-z]/.test(x); });
+  return told.length >= 2 || told.length === 1 && /^["“'‘]?You/.test(q) && you >= 2 && !mine.test(told[0]);
 }
 // By hand, in the editor, before switching the dry run off: what the next live runs would do with every dry-run row of the backlog,
 // decided now against the sources and destinations as they are, with nothing written anywhere (no Ledger, Firestore, Brain Dump,
@@ -8734,6 +8828,7 @@ function nwcRun_(fromTrigger, maxMs) {
     if (nwcIsLive_() && !nwcOut_()) { try { timed('Brain Dump lines', nwiBdSendRun_); } catch (e) { NWC.notes.push('Brain Dump lines: ' + e.message); } }
   } catch (e) { note = ' error: ' + e.message; }
   finally {
+    try { nwcKeptEnd_(); } catch (e) { /* it ends by itself */ }
     var secs = (Date.now() - t0) / 1000;
     try { count(); nwcPutsFlush_(); } catch (e) { /* the log has the time */ }
     if (NWC && NWC.made !== undefined) nwcInboxLog_(Math.round(secs / 6) / 10, 'run: ' + (Math.round(secs * 10) / 10) + ' s; ' + NWC.made + ' log rows' + (nwcIsLive_() ? '' : ' (dry run)') + '; time: ' + nwiStepText_(times) + (NWC.use ? '; model calls: ' + nwcUseText_() : '') + (NWC.reads ? '; ' + NWC.reads + ' sheet reads' : '') + (NWC.notes.length ? '; ' + NWC.notes.join('; ') : '') + note);

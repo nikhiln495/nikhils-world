@@ -114,7 +114,7 @@ function nwkWho_(t, turns, sum, plan) {
     'In his calendar at that time: ' + (plan.map(function (e) { return '"' + nwcClip_(e.name, 80) + '"'; }).join(', ') || 'nothing'), sum ? 'The recorder\'s own title and summary: ' + [sum.title, sum.text].filter(Boolean).join('\n') : '', 'Transcript:', nwcContentSafe_(some)].filter(Boolean).join('\n');
   var got = nwcAsk_([{ text: ask }], NWK_RULES, NWK_SCHEMA, 2048, 0), a = (got && got.ok && got.value) || null, voices = nwkVoices_(turns);
   if (!a) { var e = new Error('who was in a recorded talk could not be read; tried again next run'); e.retry = true; throw e; }
-  var proof = function (text, q) { return nwiSortWords_(q).split(' ').filter(Boolean).length >= 3 && nwaHolds_(text, q); };
+  var proof = nwkProof_;
   t.how = Number(a.how_sure) >= 0.6 && a.how !== 'not clear' ? a.how : '';
   t.me = voices[a.me] && Number(a.me_sure) >= NWK_HIM && proof(nwkSaid_(turns, a.me), a.me_proof) && !nwkCallsHim_(nwkSaid_(turns, a.me)) ? a.me : '';
   t.ps = nwaArr_(a.people).filter(function (p) { return p && voices[p.label] && p.label !== t.me; }).slice(0, 8).map(function (p) {
@@ -128,6 +128,12 @@ function nwkWho_(t, turns, sum, plan) {
   if (t.how === 'played') return t;
   t.ps.forEach(function (p) { if (p.p >= 0 && p.s < NWK_WHO && p.s >= NWK_MAYBE && Date.now() - t.end < NWK_OLD_MS) t.ask = 1; });
   return t;
+}
+// Do the words it gives as proof stand in the text? It can put the voice in front of them, leave a middle out, or drop an "uh" (Dec 26, 2026: for that a call with
+// one of the people who treat him was only "60% sure", so their update did not start from it).
+function nwkProof_(text, q) {
+  var bare = function (x) { return (' ' + nwiSortWords_(x) + ' ').replace(/ (?:uh|um|er|like|you know|i mean)(?= )/g, '').trim(); }, all = ' ' + bare(text) + ' ';
+  return String(q || '').replace(/^\s*(?:S\d+|Speaker \d+)\s*:\s*/i, '').split(/\.{3,}|…|\s\/\s|\n/).some(function (x) { return bare(x).split(' ').filter(Boolean).length >= 3 && (all.indexOf(' ' + bare(x) + ' ') >= 0 || nwaHolds_(text, x)); });
 }
 // A voice that says his name to somebody, more than once, is not him ("this is Nikhil" is no such line).
 function nwkCallsHim_(said) { return (said.replace(/\b(?:this is|it['’]?s|i['’]?m|i am|name is)\s+Nikhil\b|\bNikhil(?: here| speaking)\b/gi, '').match(/,\s*Nikhil\b(?=[,.!?]|$)|(?:^|[.!?]\s+)Nikhil,/gim) || []).length > 1; }
@@ -147,7 +153,7 @@ function nwkRead_(t, turns) {
   else if (typeof nwpCareAt_ === 'function') clean.now.forEach(function (g) { nwpCareAt_(+g.at); });
   var f = { id: t.id, name: (t.how === 'call' ? 'Phone call with ' : 'Talk with ') + nwkWith_(t), modifiedTime: new Date(t.end).toISOString(), folder: '', folderId: '', ownedByMe: true, webViewLink: '' };
   var o = { label: 'Recorded talk', labels: true, chat: true, talk: true, desc: 'his own ' + nwkWhat_(t) + ' with ' + nwkWith_(t) + ', recorded by his watch. A machine wrote it down, so a word here and there is wrong. HIS WORDS: what he said. Every other line was said to him by the person named in it' +
-    '. When he tells how his day was, take it like a diary: something he got done or dared although it was hard for him is a win, something he enjoyed is a joy, what drained him, stopped him or takes hours of his day is a challenge, what he is afraid of is a worry. What he did before the talk is done; a plan for later is a task only when he says he will do it, or agrees when the other asks him to. What the other told him about somebody else, what he tells about years ago or about the private life of somebody else, and how a talk goes ("okay", "let me ask you"), gives no item' };
+    '. When he tells how his day was, take it like a diary: something he got done or dared although it was hard for him, also a small one (he fetched what he needed, ate, rested, went back to the others), and something that got easier are a win, something he enjoyed is a joy, what drained him, stopped him or takes hours of his day is a challenge, what he is afraid of is a worry. What he did before the talk is done, also when he tells it as steps ("first I\'m going to water the plants, then …") up to where the talk came in between; a plan for later is a task only when he says he will do it, or agrees when the other asks him to. What the other told him about somebody else, what he tells about years ago or about the private life of somebody else, and how a talk goes ("okay", "let me ask you"), gives no item' };
   for (var i = Number(t.k) || 0; i < groups.length; i++) {
     if (NWC.stop || nwcOut_() || !nwcHandleUnit_(nwdUnit_(f, o, groups[i]))) return false;
     t.k = i + 1; nwcFlush_(); nwkLogSave_();
@@ -218,6 +224,25 @@ function nwkElsewhere_(t, f) {
 }
 // Asked by nwiConsolidateVoice_ about a recording: '' not known here, 'wait' its reading is under way, 'read' his words in it were read here.
 function nwkHas_(group) { var t = nwkLog_().filter(function (x) { return x.g === group; })[0]; return !t || t.st === 'seen' ? '' : t.st === 'read' ? 'read' : t.me && t.how !== 'played' ? 'wait' : ''; }
+// The card with people to call, and the line about it in the draft for the people who treat him, are for what he says himself. Until the voices of a recording are
+// known, the voice sorter (Sort.gs) goes by "Speaker 1", and that is who speaks first. Once they are known, the mark it made for that recording is looked at again:
+// when he said no such thing in it, it is taken back. The sorter's mark has the second the recording began, so a note he typed meanwhile is never touched. Each
+// recording is looked at once.
+function nwkWhose_() {
+  if (!nwcIsLive_()) return;
+  var first = nwcFirst_(), care = nwiBigJson_('NWP_CARE', []), done = nwiBigJson_('NWK_WHOSE', []), n = done.length, off = 0;
+  nwkLog_().forEach(function (t) {
+    var its = function (ms) { return Math.abs(ms - t.at) < 3000; };
+    if (!t.id || !t.me || done.indexOf(t.g) >= 0 || !(first.some(function (x) { return its(Date.parse(x.at)); }) || care.some(its)) || nwcOut_()) return;
+    var his = nwdClean_(nwkSegs_(t, nwkTurns_(nwdText_(nwdMedia_(t.id))))).now.length;
+    done.push(t.g);
+    if (his) return;
+    off++; first = first.filter(function (x) { return !its(Date.parse(x.at)); }); care = care.filter(function (ms) { return !its(ms); });
+  });
+  if (done.length === n) return;
+  if (off) { nwiSetBigJson_('NWC_FIRST', first); nwiSetBigJson_('NWP_CARE', care); }
+  nwiSetBigJson_('NWK_WHOSE', done.slice(-60));
+}
 // The step of a run (nwdRun_, after Drive said what is new).
 function nwkRun_() {
   var list = nwkQueue_().slice().sort(function (a, b) { return a.tries - b.tries || a.at - b.at; });
@@ -235,6 +260,7 @@ function nwkRun_() {
       else if (r && r.done === false) break; // the time is up: it goes on from there
     }
   } finally { nwkQueueSave_(); }
+  try { nwkWhose_(); } catch (e) { NWC.notes.push('whose words brought up the card is looked at in the next run (' + nwcClip_(e.message, 80) + ')'); }
 }
 
 // ── When they last spoke ──

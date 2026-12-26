@@ -438,6 +438,7 @@ and attribution corrections do not create those rules on their own.
 | `CONSOLIDATE_DRIVE_SINCE` | the first run | from when on Drive is read, as an ISO time |
 | `CONSOLIDATE_MODEL` | `SORT_MODEL` (the model `Sort.gs` uses) | the Gemini model |
 | `CONSOLIDATE_DAILY_MAX` | `300` | model calls a day for the timed runs, and the same number again for runs by hand (Dec 25, 2026). The older things (old mail, old Brain Dump days, dry-run rows) leave 8 for every hour still to come, so what is new is always read |
+| `CONSOLIDATE_KEEP_LISTS` | `true` | the part of the messages that is the same for a run (rules, lists) is sent once and kept for the run, so it costs a tenth in the messages after the first (Dec 26, 2026) |
 | `CONSOLIDATE_BUDGET_MINUTES` | `45` | minutes of consolidator run time a day before runs are skipped |
 | `CONSOLIDATE_REPLAY_BATCH` | `40` | older dry-run rows filed a run after the dry run is switched off (oldest first) |
 | `CONSOLIDATE_BD_WAIT_BEFORE` | unset | optional `YYYY-MM-DD`: Brain Dump lines of days before it wait, unseen, and are read in the first run after it is cleared |
@@ -1034,7 +1035,8 @@ everyone else's. A screenshot can give a task, an update, a done mark, an event,
 a win, a worry, a prediction or a practice rep. At most `CONSOLIDATE_SCREENS_DAILY` (20) a day are read, newest first; the rest wait for the
 next day. The log's Source is "Screenshot", with a link to the picture.
 Getting them there: IFTTT's applet "Save new iPhone screenshots to Google Drive" with the folder path `NW Screenshots`, or the share sheet
-(Drive, that folder). Google Photos cannot be used: since 2025 its API shows an app only the photos that app added.
+(Drive, that folder). IFTTT's own help says that its iPhone app can stop looking for new pictures when it isn't opened for a day or two. It was switched on
+on Dec 26, 2026. Google Photos cannot be used: since 2025 its API shows an app only the photos that app added.
 
 **Daily handoff (Dec 22, 2026).** One private Google Doc, "NW Daily handoff (for any AI)", that Gemini, ChatGPT, Claude or any other assistant
 with access to his Drive can read to remind him. It is off until `setupHandoff()` is run once by hand; that makes the Doc, writes it and says
@@ -1500,3 +1502,62 @@ It takes one short model call for each talk, and one for every few pages of it.
 1. Add the file `Talks` with `tools/inbox/Talks.gs`. Replace Sort.gs, Drive.gs, Consolidate.gs and Provider.gs. Save once, when all are in.
 2. In the `State` tab, add `role` and, if he wants them in, `in` to the row `provider:set`.
 3. To have older recordings read too, put them in a row `talk:queue`, separated by commas: `<id of the .transcript.txt file>|0|0`.
+
+## Dec 26, 2026: only what is his own is filed as his
+
+Two sentences another person said about their own life had become struggles of his, a question to an assistant ("how do I add a second line?") too, and "this side feels
+smoother" a prediction. The first recorded call also showed three smaller things: a long quote with its middle left out was held back, "all of it is done" had become a finished
+task called "Complete action", and the call counted as "60% sure" because one "uh" was missing in the proof.
+
+| What it reads | What happens now |
+|---|---|
+| another person tells about their own life ("I had to wait for an hour, you know, Nikhil") | stays in the log ("Someone else only"), for a win, joy, struggle, worry, prediction, something that went wrong and a practice. What they say about him ("You carried it all by yourself!") is still suggested |
+| a question to an assistant, or "no idea where" as an answer | no struggle and no prediction. "Why can't I just start?" and anything with a word for how hard it is stay struggles |
+| how something is right now, an open question, what he would like to be able to do | no prediction. A fear, what he thinks others think or do, and anything under his own `predict:` tag stay predictions |
+| a pasted answer that tells what "you" did, sentence after sentence | a check row, as before for shorter ones: `Correct_To` with `my words` files it |
+| a quote with "…" in the middle | counts when every part (at least 4 words each) stands in the text, in that order and close together; it is filed with the "…" |
+| "all of it is done", also when the reader calls it "Complete action" | stays in the log: the words do not say what was finished |
+| the words that prove who was in a talk | may have the voice in front ("S2: …"), a middle left out, or an "uh" missing |
+
+Each of these rows keeps its plan, so `Correct_To` files it anyway.
+
+### His lists are sent once a run
+
+About four fifths of every message to the model are the same for each text of a run: the reading rules, the Ledger's Rules tab, his rules for every AI, the examples from his
+corrections, the names of the practices, the open tasks and what was finished lately. Google should notice by itself that a message starts with words it has just seen, and charge
+a tenth for them. In the first night after the messages were put in that order, it did so for 1 word in 50.
+
+So the start is kept for the run (Google calls it explicit context caching). The first message goes whole. Before the second one the start is stored for ten minutes at most, and every
+message after it holds only what belongs to its own text and names the stored part, which costs a tenth. The model reads the same words as before: nothing is left out or
+shortened. What changes in the Ledger while the run goes on is told in the messages after it ("Open Ledger tasks added since that list was made", "No longer open since then",
+"Finished since then"). When the run ends the stored part is deleted.
+
+When Google does not store it, or it is gone, messages go whole, as before, and the run's line says so once. The run's line shows what it brought: "(454k in, 330k of it at a tenth
+of the price, 2k out)", with "the lists, kept" for what storing them took. The Script Property `CONSOLIDATE_KEEP_LISTS` with `false` turns it off.
+
+### Whose words bring up the card with people to call
+
+The card in the app, and the line about it in the draft for the people who treat him, are for what he says himself. In a recording with several people the voice sorter goes by
+"Speaker 1", and that is who speaks first, which need not be him.
+
+| The recording | What happens now |
+|---|---|
+| one voice, or the line has his name | as before: the card, and one line in the draft (the day and the time, never the words) |
+| several voices, his is known from the recorder's own transcript (Talks.gs) | only his lines count. A mark the voice sorter made before that is looked at again in the next hourly run (`nwkWhose_`), and taken back when he said no such thing |
+| several voices, his is not known | the card comes, and it says that he can just close it when it was somebody else. The draft says nothing |
+| the last session | only his side counts, not what the other one asks or tells |
+
+### What the draft for the people who treat him gets right now
+
+- **The day the words were written.** Older mail is read at night. Its lines stood in the draft as if they were from that night; now their own date counts (from the row's plan,
+  or from the id of the mail).
+- **"New since we last spoke"** holds only what has nothing from before that talk in it.
+- **"Not said in it"** is held against the talk once more (one short call). When that call fails, the heading says only "From before that".
+- **One thing stands once**: what was good or hard goes there, with what happened in it, and not under "What happened" again. Nothing hard is ever taken out for that.
+- What was agreed says where: in the session, or in the talk after it. "Done" needs a note that says so.
+- What he answers to an assistant may quote it ("[quoting "what you can't talk about"] put all of it in"). Such words of the assistant no longer count as his under "What I said
+  I can't talk about". When something in his history is named in "What to wait and watch for", what he says about it himself goes with it.
+
+### Install steps (about 5 minutes)
+
+1. Replace Sort.gs, Consolidate.gs, Provider.gs and Talks.gs. Save once, when all are in.

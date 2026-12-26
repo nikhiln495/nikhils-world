@@ -20933,7 +20933,7 @@ function NwCareCard() {
     <div data-nw-care role="dialog" aria-modal="true" aria-label="People to call" style={{ position: 'fixed', inset: 0, zIndex: 10050, background: '#0f1117', color: '#e4e4e7', overflowY: 'auto', padding: 'calc(24px + env(safe-area-inset-top)) 20px calc(24px + env(safe-area-inset-bottom))', fontFamily: "'DM Sans', system-ui, sans-serif" }}>
       <div style={{ maxWidth: 440, margin: '0 auto' }}>
         <h2 style={{ fontSize: 26, lineHeight: 1.25, margin: '0 0 8px' }}>Are you safe right now?</h2>
-        <p data-nw-care-when style={{ fontSize: 16, lineHeight: 1.5, color: '#d1d5db', margin: '0 0 18px' }}>This is about {new Date(last.at).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}, {nwbTime(last.at)}. Your words are where you left them.</p>
+        <p data-nw-care-when style={{ fontSize: 16, lineHeight: 1.5, color: '#d1d5db', margin: '0 0 18px' }}>This is about {new Date(last.at).toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' })}, {nwbTime(last.at)}. Your words are where you left them.{last.here ? '' : ' If it was somebody else in a recording, just close this.'}</p>
         {person && !adding && <a href={`tel:${nwCareTel(person.phone)}`} style={call}>Call {person.name}</a>}
         {us ? [lineUs, lineIn] : [lineIn, lineUs]}
         {!india && !us && <a href="https://findahelpline.com" target="_blank" rel="noreferrer" style={other}>A helpline where you are: findahelpline.com</a>}
