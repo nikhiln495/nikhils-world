@@ -1278,7 +1278,7 @@ the number of local calendar days since `start`, plus 1; after Day 21 the card s
 - **Log → Plan:** `u.around` (the words around the quote) and `u.subject`; once it is in the calendar, `where.cal = { ids: [...] }`.
 - **Log → Went_To:** "goes to this run's calendar step" (waits), "Calendar: Wed, Dec 2, 4:00 PM, 95% sure", "Calendar: moved to …", "Calendar: taken out, it is off (…)", "already in his calendar: …",
   "not for the calendar: <why>".
-- **Script Properties:** `CALENDAR_POS` (the last log row it read), `CALENDAR_BACK` and `CALENDAR_BACK_TO` (the rows from before), `CALENDAR_LOOKED` (the day it last looked for deleted ones), `NWG_NOT`
+- **Script Properties:** `CALENDAR_POS` (the last log row it read), `CALENDAR_BACK` and `CALENDAR_BACK_TO` (the rows from before; `CALENDAR_BACK_V` `2`: gone through a second time), `CALENDAR_LOOKED` (the day it last looked for deleted ones), `NWG_NOT`
   (names of entries he deleted), `NWG_TOOK` (ids it took out itself), `NWG_TELL` (entries of his that a message calls off).
 - `NWC_HEALTH` (Watch.gs) = `{ "<step>": { since, last, why } }`: only the steps of a run that fail.
 - **When to leave:** an entry of five minutes, `nwWhat` `leave`. `NWG_LEAVE` = `{ "<entry id>": { at, id, by, min } }`; `CALENDAR_NEXT` = `{ day, at, n }`, the first thing with a time tomorrow. Where he

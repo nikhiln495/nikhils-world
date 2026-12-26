@@ -232,6 +232,16 @@ test('what was held back before this step was there is looked at too, the oldest
   go(env);
   assert.equal(list(env).length, 1); assert.equal(rowOf(env, /kite/).Status, 'filed'); assert.match(rowOf(env, /boat tour/).Went_To, /^corrected: ignore/);
   const n = env.looks.length; go(env); assert.equal(env.looks.length, n, 'they are looked at once');
+  // Rows of its first hour that got no answer, with no reason, are gone through once more; the others are left as they are.
+  const r = env.gs[env.logId()].tabs.Log.find(x => /boat tour/.test(x[4])), H = ['Time', 'Source', 'Source_Link', 'Kind', 'Quote', 'Went_To', 'Confidence', 'Status', 'Correct_To'];
+  r[H.indexOf('Correct_To')] = ''; r[H.indexOf('Status')] = 'ignored'; r[H.indexOf('Went_To')] = 'nothing for the calendar'; delete env.props.CALENDAR_BACK_V; env.advance(3600000);
+  env.look = (u) => { assert.ok(!/kite/.test(u.split('<<<CONTENT')[1])); return [{ n: 1, what: 'plan', title: 'Boat tour', day: '2026-12-04', sure: 55 }]; }; go(env); assert.equal(list(env).length, 2); const m = env.looks.length; go(env); assert.equal(env.looks.length, m);
+});
+test('a few old words without the ones around them are at most half sure', () => {
+  const env = world({ props: { CONSOLIDATE_CALENDAR_ALL: 'false' } }); mail(env, { from: 'Nikhil <me@example.org>', own: true, body: 'tomorrow\'s beginner juggling' }, [event({ quote: 'tomorrow\'s beginner juggling', title: 'juggling' })]); go(env);
+  const L = env.gs[env.logId()].tabs.Log, r = L.find(x => /juggling/.test(x[4])); if (!r) return; const p = JSON.parse(r[11]); delete p.u.around; p.u.when = '2026-11-20T20:00:00.000Z'; r[11] = JSON.stringify(p); r[7] = 'check'; r[5] = 'check: held back';
+  env.props.CONSOLIDATE_CALENDAR_ALL = 'true'; env.advance(3600000); env.look = () => [{ n: 1, what: 'happened', title: 'Beginner juggling', day: '2026-11-21', sure: 80 }]; go(env);
+  assert.deepEqual(list(env).map(e => e.summary), ['Beginner juggling (from consolidator, 50% sure it happened)']);
 });
 test('a run that has no time or no calls left leaves them for the next one, and an answer that cannot be read is said once', () => {
   const env = world(); type(env, 'the kite festival is on Saturday at 2 pm', [event({ quote: 'the kite festival is on Saturday at 2 pm' })]);
@@ -251,6 +261,32 @@ test('a Calendar that answers with an error once: the row waits, and the next ru
   env.look = () => [{ n: 1, what: 'plan', title: 'Kite festival', day: '2026-12-05', time: '14:00', sure: 85 }];
   env.calBreak = (c) => (c.method === 'post' ? { code: 503, body: {} } : null); go(env); assert.equal(list(env).length, 0); assert.equal(rowOf(env, /kite/).Status, 'check');
   env.calBreak = null; env.advance(3600000); go(env); assert.equal(list(env).length, 1); go(env); assert.equal(list(env).length, 1);
+});
+test('Google does not let the script write there: the row waits, nothing is passed over, and it goes in once he has said yes', () => {
+  const env = world({ brief: true }); type(env, 'the kite festival is on Saturday at 2 pm', [event({ quote: 'the kite festival is on Saturday at 2 pm' })]);
+  env.look = () => [{ n: 1, what: 'plan', title: 'Kite festival', day: '2026-12-05', time: '14:00', sure: 85 }];
+  env.calBreak = (c) => (c.method === 'post' ? { code: 403, body: { error: { message: 'Request had insufficient authentication scopes.' } } } : null); go(env);
+  assert.equal(list(env).length, 0); assert.equal(rowOf(env, /kite/).Status, 'check'); assert.match(rowOf(env, /kite/).Went_To, /goes to this run's calendar step/);
+  env.calBreak = null; env.advance(3600000); go(env); assert.equal(list(env).length, 1); assert.equal(rowOf(env, /kite/).Status, 'filed');
+});
+test('a text that got no answer is asked about once more, by itself, and sees what was just put in', () => {
+  const env = world(); type(env, 'the kite festival is on Saturday at 2 pm', null); type(env, 'pottery with Sam on Monday at 5 pm', null); type(env, 'the ferns like the shade on Sunday', null);
+  env.say(/./, [event({ quote: 'the kite festival is on Saturday at 2 pm' }), event({ quote: 'pottery with Sam on Monday at 5 pm' }), event({ quote: 'the ferns like the shade on Sunday' })]);
+  env.look = (u) => (env.looks.length === 1 ? [{ n: nr(u, /kite/), what: 'plan', title: 'Kite festival', day: '2026-12-05', time: '14:00', sure: 85 }] : [{ n: nr(u, /pottery/), what: 'plan', title: 'Pottery with Sam', day: '2026-11-30', time: '17:00', sure: 85 }]); go(env);
+  assert.equal(env.looks.length, 2, 'once more, and no third time'); assert.ok(!/words: the kite festival/.test(env.looks[1].user)); assert.match(env.looks[1].user, /"2026-12-05 14:00[^"]*","15:00","Kite festival"\]/);
+  assert.deepEqual(list(env).map(e => e.summary).sort(), ['Kite festival (from consolidator, 85% sure)', 'Pottery with Sam (from consolidator, 85% sure)']); assert.equal(rowOf(env, /ferns/).Went_To, 'nothing for the calendar');
+});
+test('an answer that only names the entry it is about takes the day from there', () => {
+  const env = world(); his(env, 'own1', { summary: 'dr rook', start: { dateTime: '2026-12-03T01:00:00Z' }, end: { dateTime: '2026-12-03T01:30:00Z' } });
+  mail(env, { body: CLINIC }, [event({ quote: CLINIC, title: 'visit' })]); env.look = () => [{ n: 1, what: 'plan', title: 'Visit with Dr. Rook', sure: 95, same: 1, change: 'same' }]; go(env);
+  assert.equal(list(env).length, 1); assert.equal(rowOf(env, /Dr\. Rook/).Went_To, 'already in his calendar: Wed, Dec 2, 4:00 PM');
+});
+test('a visit that moved to a time he has put in himself: the entry of the old time goes', () => {
+  const env = world(); mail(env, { body: CLINIC }, [event({ quote: CLINIC, title: 'visit' })]); env.look = () => [clinic()]; go(env); assert.equal(list(env).length, 1);
+  his(env, 'own1', { summary: 'Dr. Rook visit', start: { dateTime: '2026-12-05T00:00:00Z' }, end: { dateTime: '2026-12-05T01:00:00Z' } });
+  const NEW = 'Your visit with Dr. Rook is now on Friday, Dec 4 at 3:00 PM.'; env.advance(3600000); mail(env, { body: NEW }, [event({ quote: NEW, title: 'visit' })]);
+  env.look = () => [clinic({ day: '2026-12-04', time: '15:00', same: 1, change: 'moved' })]; go(env);
+  assert.deepEqual(list(env).map(e => e.id), ['own1']); assert.match(rowOf(env, /now on Friday/).Went_To, /^Calendar: taken out, it moved and the new time is in there already \(Fri, Dec 4, 3:00 PM\)/);
 });
 test('the preview writes to its own tab and nowhere else', () => {
   const env = world({ props: { CONSOLIDATE_CALENDAR_ALL: 'false' } });

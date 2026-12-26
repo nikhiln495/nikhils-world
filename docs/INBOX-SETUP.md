@@ -1657,8 +1657,15 @@ For something at an address in the next 36 hours, whoever put it in, `nwgLeave_`
 and one half an hour before. The way is counted with Google Maps from where he stays (State row `place:home` in the private log), with room for traffic by day and ten minutes to park and walk. It
 follows the visit when that moves or goes, unless he changed it. Not for video calls, work, or anything under 12 minutes away. From 6 PM the brief says when tomorrow begins.
 
+### When Google has not given a permission (Access.gs)
+
+Google's permission page has a box for each permission, and one that is left empty stops nothing until it is needed. From Dec 21 to 26, 2026 the calendar entries and the mail drafts were switched on
+without their permission, and nothing said so. `accessShow()` lists what is missing. `accessNow()` opens Google's page for it (tick every box), then tries the calendar with an entry it takes out
+again at once. When something that is switched on lacks its permission, the brief says it: "Needs your yes". A calendar entry that Google refuses waits and goes in later.
+
 ### Install steps (about 5 minutes)
 
+0. Add the file `Access` with `tools/inbox/Access.gs`, replace Watch.gs, and run `accessShow`. When it says that something is missing, run `accessNow` and tick every box.
 1. Add the files `Learn` and `Now` with `tools/inbox/Learn.gs` and `tools/inbox/Now.gs`. Replace Calendar.gs and Consolidate.gs. Save once, when all are in.
 2. For the times to leave: in the private log, sheet State, a row with Key `place:home` and in Hashes `[{"from":"2026-01-01","at":"your address"}]`.
 3. Run `learnNow`, then `factsNow`. The first asks for nothing; both show what they wrote.
