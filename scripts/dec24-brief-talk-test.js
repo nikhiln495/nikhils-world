@@ -288,8 +288,6 @@ const parts = {
     const old = (await talkDoc(p2)).find(e => e.id === 'bt_x1'); ok(r.moved && old.moved === true && old.deleted === true && !/green words/.test(JSON.stringify(old)), 'an edit that makes it private takes the words out of the database; they stay on this device');
     ok(r.mine === 301, 'his own old words on this device are never dropped to make room'); ok(r.one === 'new words,other words' && r.two === 'other words', 'a comment that waits for the Ledger goes there as it is after an edit, and not at all after an undo');
     await finish(c2, 'quiet, the other side');
-    const c3 = await open({}, { proxy: claude(() => ({ answer: 'OK', message: null, changes: [{ do: 'done', value: '', asked: true }] })) });
-    await btn(line(c3.page, 'After the bike class'), 'Write it').click(); await wait(c3.page, 1800); ok((await answers(c3.page)).length === 0, '"Write it" asks for a text and never ticks anything off'); await c3.browser.close();
   },
   async offline() {
     console.log('\n[7. No internet]');

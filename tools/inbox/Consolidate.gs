@@ -6172,7 +6172,7 @@ var NWA_FIELDS = {
     ['read', 'entries[]', 'who t day happenedAt changes[].do changes[].value changes[].done'],
     ['else', 'entries[]', 'msg', 'a message Claude wrote for him to send, and the words he sent: Learn.gs lays the two next to each other'],
     ['use', '', 'month'],
-    ['use', 'entries[]', 'id at item row to u device deleted deletedAt restoredAt edits[] quiet led changes[].asked changes[].go changes[].ans', 'which line it is on, and what this script has carried out (nwcTalk_)'],
+    ['use', 'entries[]', 'id at item row to u device deleted deletedAt restoredAt edits[] quiet moved led changes[].asked changes[].go changes[].ans', 'which line it is on, and what this script has carried out (nwcTalk_)'],
   ],
   'brief:days:<month>': [['skip', '', 'month entries[]', 'made by this script: the brief of each day, kept']],
   'gatekeeper-name': [['skip', '', '', 'the name he gave the inner critic: a setting']],

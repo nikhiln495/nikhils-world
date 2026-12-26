@@ -51,6 +51,8 @@ const parts = {
     await finish(ctx, 'write');
     const none = await open({ proxy: claude(() => ({ answer: 'It is not clear who it is for.', changes: [], message: null })) }), q = line(none.page, 'Tell the club'); await btn(q, 'Write it').click(); await wait(none.page, 1800);
     ok(/not clear who it is for/.test(await q.innerText()) && await q.locator('[data-nw-brief-message]').count() === 0 && await btn(q, 'Write it').count() === 1, 'without a message it says why, and the button stays'); await finish(none, 'no message');
+    const sly = await open({ proxy: claude(() => ({ answer: 'OK', message: null, changes: [{ do: 'done', value: '', asked: true }] })) }); await btn(line(sly.page, 'Tell the club'), 'Write it').click(); await wait(sly.page, 1800);
+    ok(await sly.page.evaluate(() => { const d = window.__fakeDocs.get('brief_answers'); return d ? JSON.parse(d.value).entries.filter(e => !e.deleted).length : 0; }) === 0, '"Write it" asks for a text and never ticks anything off'); await sly.browser.close();
   },
   async send() {
     console.log('\n[2. One tap opens it there; what he changed is kept]');
