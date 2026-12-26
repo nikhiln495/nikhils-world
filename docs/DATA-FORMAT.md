@@ -188,7 +188,8 @@ cloud couldn't be reached. The app shows a banner naming the copy and never read
 it with the main doc by hand. Backups keep it.
 
 The exception is **drafts, notes and practice entries docs** (`practice:drafts`, `drafts:<tab>`,
-`notes:<YYYY_MM_DD>`, `practice:log:<YYYY_MM_DD>`, `practice:asks:<YYYY_MM_DD>`): they never get a conflict
+`notes:<YYYY_MM_DD>`, `practice:log:<YYYY_MM_DD>`, `practice:asks:<YYYY_MM_DD>`,
+`practice:joy:<YYYY_MM>`, `practice:wrong:<YYYY_MM>`): they never get a conflict
 copy. Every save of them (online or uploaded later) is merged with the cloud copy first, as described next.
 (Before the practice entries docs were merged, a save from a device whose copy was behind the cloud was
 kept as `practice_asks_<day>__conflict_<time>` / `practice_log_<day>__conflict_<time>`. Those copies are
@@ -372,6 +373,13 @@ entry without both, or whose difference is no quarter of an hour, is shown on th
 `{ "month", "entries": [{ id, at (ISO), time (HH:MM), what, who: [names], approx?, seeded? }] }`. One doc per
 month, append-only, merged by `id` exactly like the practice log (same transaction, same `u` rule). Undo
 leaves `{ id, deleted: true, u }`. No ratings.
+
+When two devices edit one Joy, Win or Went wrong entry offline, the larger `u` still wins. On a tie
+the uploading device wins. The app keeps each alternate form edit once in the same entry's `edits`
+as `{ at, by: "device merge", conflict: true, from: {}, to: { what, who, … } }`. The `to` fields hold
+the alternate values for recovery from the saved entry or a backup. No field changed in the active
+version, so `from` is empty and Inbox skips it as a new edit. The same merge runs inside the
+transaction when a month has split into pieces.
 
 ### Wins, joys and challenges
 

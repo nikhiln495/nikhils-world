@@ -314,6 +314,36 @@
         if (entryU(local) > entryU(remote) && local.u) out.u = local.u;
         return out;
       };
+      // Joy, Win and Went wrong forms save the previous values together in "from". Walk back to recover
+      // what each edit produced, including several edits on one device before it reconnected.
+      const formEdits = entry => {
+        const values = Object.assign(Object.create(null), entry), versions = [];
+        const edits = Array.isArray(entry.edits) ? entry.edits : [];
+        for (let i = edits.length - 1; i >= 0; i--) {
+          const x = edits[i];
+          if (!x || x.undone) continue;
+          if (x.conflict) { versions.push(x); continue; }
+          if (x.field) { values[x.field] = x.from; continue; }
+          if (!x.from || typeof x.from !== 'object' || Array.isArray(x.from)) continue;
+          const to = Object.fromEntries(Object.keys(x.from).map(k => [k, values[k] ?? null]));
+          Object.assign(values, x.from);
+          // Inbox uses "by" and "from" to decide which edits changed his words. No live field changed here.
+          if (x.at && !x.by) versions.push({ at: x.at, by: 'device merge', conflict: true, from: {}, to });
+        }
+        return versions.reverse();
+      };
+      const mergeForm = (remote, local) => {
+        const [winner, other] = entryU(local) >= entryU(remote) ? [local, remote] : [remote, local];
+        if (!other.edits?.length || (winner.deleted && !winner.deletedAt)) return winner;
+        const signature = x => JSON.stringify([x.at, x.to]);
+        const seen = new Set(formEdits(winner).map(signature));
+        const edits = Array.isArray(winner.edits) ? winner.edits.slice() : [];
+        for (const edit of formEdits(other)) {
+          const id = signature(edit);
+          if (!seen.has(id)) { edits.push(edit); seen.add(id); }
+        }
+        return edits.length ? { ...winner, edits } : winner;
+      };
       const mergeEntries = (a, b, key = '') => {
         const by = new Map();
         const add = (e) => {
@@ -321,6 +351,8 @@
           const id = entryIdOf(e), item = hasId(e) ? e : Object.assign({ id }, e), cur = by.get(id);
           if (key.startsWith('practice:log:') && predictionRecord(cur) && predictionRecord(item)) {
             by.set(id, mergePrediction(cur, item));
+          } else if (cur && /^practice:(joy|wrong):/.test(key)) {
+            by.set(id, mergeForm(cur, item));
           } else if (!cur || entryU(item) >= entryU(cur)) by.set(id, item);
         };
         const A = parseObj(a), B = parseObj(b);
@@ -1295,23 +1327,26 @@
       // Practice logs and answers: read the cloud doc, merge this device's entries into it (mergeEntries) and
       // write it back in one Firestore transaction. The write only goes through if the doc is still the version
       // that was read (Firestore's own check, the same as an updateTime precondition); if the other device wrote
-      // in between, the SDK reads again and runs this again. Practice days and capture lists keep this guarantee
+      // in between, the SDK reads again and runs this again. Practice days, joys, Went wrong and capture lists keep this guarantee
       // even when split. Other lists can return null to use cloudWrite's regular read-merge-write fallback.
       const entriesWrite = async (key, id, value, at) => {
-        if (/^(dump:captures:\d{4}_\d\d|practice:log:\d{4}_\d\d_\d\d)$/.test(key)) {
+        const formList = /^practice:(joy|wrong):\d{4}_\d\d$/.test(key);
+        if (formList || /^(dump:captures:\d{4}_\d\d|practice:log:\d{4}_\d\d_\d\d)$/.test(key)) {
           // Ordinary edits still use setInChain's device copy/upload queue on failure. Never fall back to an unconditional
           // cloud write here: it could erase a delivery claim or write over an unbacked version of a prediction.
           if (!db || typeof db.runTransaction !== 'function') throw new Error('The entry is waiting for its cloud save.');
           let merged = value, written = null, previousSplit = null, attempt = 0, verify = false;
           await timed(db.runTransaction(async tx => {
-            written = null; previousSplit = null;
+            written = null; previousSplit = null; verify = false;
             const snap = await tx.get(ref(id)), current = snap.exists ? (snap.data() || {}) : null;
+            if (formList && (current?.folding || current?.parts?.length)) return; // legacy parts still go through foldBack
             const source = await readCaptureValue(tx, id, current);
             merged = mergeEntries(source, value, key);
-            verify = await backupPrediction(id, current, source, merged);
+            if (!formList) verify = await backupPrediction(id, current, source, merged);
             written = await writeCaptureValue(tx, key, id, current, merged, at, ++attempt);
             previousSplit = current && current.split;
           }).then(() => verify && verifyPrediction(key, id, merged)), id);
+          if (!written) return null;
           cleanCapturePieces(previousSplit, written);
           dev.setItem(key, merged); metaCache.set(id, metaOf(written)); seenSet(id, at, 0);
           measure(id, written); measureKey(key, merged);
