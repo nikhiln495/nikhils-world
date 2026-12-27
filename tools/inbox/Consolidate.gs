@@ -8253,6 +8253,13 @@ function nwcAnswers_() {
     if (!undo || undo.answer !== 'undo' || !next || next.answer !== 'yes' || next.at < undo.at) return;
     var row = NWC.ids[undo.item];
     if (!row || !row.row || row.Kind !== 'done') return; // a missing old receipt cannot block an independent tap
+    // Undo may already have reached the Ledger before its acknowledgement
+    // failed. Confirm the recorded correction and validate the fresh tap normally.
+    if (row.Status === 'corrected' && row.Correct_To === 'ignore' && nwcCorrectionSame_(row)) {
+      took[undo.id] = 'undone';
+      waiting[undo.id] = true;
+      return;
+    }
     waiting[undo.id] = waiting[next.id] = true;
     try {
       var replacement = { item: old.item, group: /^all:/.test(next.value) ? next.value.slice(4) : null };

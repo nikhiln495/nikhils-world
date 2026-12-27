@@ -252,6 +252,22 @@ test('a changed scope cannot undo a later Ledger edit or write in a dry run', ()
   assert.deepEqual(L(env).map(r => r.Done), [true, true, false, false]);
   assert.equal(L(env)[1].Completed_At, '2026-11-29 14:15');
 });
+test('a lost Undo acknowledgement does not swallow the next Done on a step or a group', () => {
+  for (const group of [false, true]) {
+    const env = world(), item = lineOf(env, 'After the bike class').id, all = 'all:' + bikeGroup(env);
+    const at = () => new Date(env.ctx.Date.now()).toISOString();
+    const answers = () => appOf(env, 'brief_answers').entries;
+    put(env, 'brief_answers', { entries: [{ id: 'one', at: at(), item, answer: 'yes' }] }); later(env);
+    const undo = { id: 'back', at: at(), item: 'tap:one', answer: 'undo' };
+    put(env, 'brief_answers', { entries: [answers()[0], undo] }); later(env);
+    assert.ok(L(env).every(r => !r.Done));
+    // The correction reached the Ledger. A failed sync left the Undo pending in the app.
+    put(env, 'brief_answers', { entries: [answers()[0], undo, { id: 'again', item, at: at(), answer: 'yes', value: group ? all : '' }] });
+    later(env); later(env);
+    assert.deepEqual(L(env).map(r => r.Done), [true, group, false, false]);
+    assert.deepEqual(answers().map(e => e.result), ['marked done', 'undone', 'marked done']);
+  }
+});
 test('an anonymous replacement waits for the old receipt, even when both arrive in one sync', () => {
   const env = world(), item = lineOf(env, 'After the bike class').id, all = 'all:' + bikeGroup(env);
   const tap = (id, old, value) => ({ id, item: old ? 'tap:' + old : item, at: new Date(env.ctx.Date.now()).toISOString(), answer: old ? 'undo' : 'yes', value });
