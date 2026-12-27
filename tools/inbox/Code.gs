@@ -294,6 +294,26 @@ function nwiSetList_(name, arr) { nwiSetText_(name, arr.join(',')); }
 // 500 KB that every Script Property of the project shares). The backfill of Nov 16 to 28 found far fewer recordings, and a Brain Dump
 // line also has its own marker in the doc (Voice.gs, nwiBdMarked_), so an id that drops off the list is not written twice.
 var NWI_LIST_KEEP = 1000;
+// A stop shorter than a day overrides the schedule for that interval only.
+// Both ends are instants (ISO with Z or an offset). A calendar wall clock can
+// also ask which stop it falls in by trying the clock in each stop's zone.
+function nwiZoneWindow_(instant) {
+  var windows = nwiJson_('TZ_WINDOWS', null), best = -Infinity, zone = '';
+  var stamp = /^\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:\d\d)$/;
+  if (Array.isArray(windows)) windows.forEach(function (w) {
+    if (!w || !w.tz || !stamp.test(w.from) || !stamp.test(w.until)) return;
+    var from = Date.parse(w.from), until = Date.parse(w.until);
+    if (!(from < until && from >= best)) return;
+    try {
+      var ms = typeof instant === 'function' ? instant(w.tz) : instant;
+      if (ms >= from && ms < until) {
+        Utilities.formatDate(new Date(ms), w.tz, 'HH:mm');
+        best = from; zone = w.tz;
+      }
+    } catch (e) { /* an unknown zone leaves the schedule in effect */ }
+  });
+  return zone;
+}
 // Time zone by date (Nov 15): Script Property TZ_SCHEDULE, e.g.
 // [{"from":"2026-12-16","tz":"Asia/Kolkata"},{"from":"2027-03-06","tz":"America/Anchorage"}].
 // The latest entry whose date is not after today wins; with none (or an unreadable list) it is TIME_ZONE.
@@ -301,11 +321,12 @@ var NWI_LIST_KEEP = 1000;
 // India keeps its Alaska time, and a memo recorded in India is never stamped with an Alaska day. An entry starts at midnight in its
 // own zone. Without `at` it is now.
 function nwiTz_(at) {
-  var base = nwiCfg_('TIME_ZONE');
-  var sched = nwiJson_('TZ_SCHEDULE', null);
-  if (!sched || !sched.length) return base;
   var day = /^\d{4}-\d{2}-\d{2}$/.test(String(at || '')) ? String(at) : '';
   var ms = day ? NaN : at && isFinite(+new Date(at)) ? +new Date(at) : Date.now(), pick = null;
+  var stop = !day && nwiZoneWindow_(ms);
+  if (stop) return stop;
+  var base = nwiCfg_('TIME_ZONE'), sched = nwiJson_('TZ_SCHEDULE', null);
+  if (!Array.isArray(sched) || !sched.length) return base;
   sched.forEach(function (s) {
     if (!s || !s.tz || !/^\d{4}-\d{2}-\d{2}$/.test(s.from || '') || (pick && s.from < pick.from)) return;
     try { if (day ? s.from <= day : Utilities.parseDate(s.from + ' 00:00:00', s.tz, 'yyyy-MM-dd HH:mm:ss').getTime() <= ms) pick = s; } catch (e) { /* an unknown zone name is skipped */ }
@@ -314,12 +335,16 @@ function nwiTz_(at) {
 }
 // Seconds the voice runs used today (Script Property NWI_VOICE_SECONDS = { day, seconds }), so the consolidator's daily budget counts the
 // whole project's trigger time, not only its own (Nov 30, 2026).
-function nwiAddVoiceSeconds_(seconds) {
+// Google can stop an execution without running finally. Charge the limit first, then return
+// the unused seconds under the same lock. A turn handed to the consolidator shares that limit.
+var NWI_HARD_STOP_MS = 360000;
+function nwiAddVoiceSeconds_(seconds, reserved) {
   var now = new Date(), day = Utilities.formatDate(now, nwiTz_(), 'yyyy-MM-dd'), hour = Utilities.formatDate(now, nwiTz_(), 'HH'), used = nwiJson_('NWI_VOICE_SECONDS', {});
+  var refund = used.day === day ? reserved || 0 : 0;
   if (used.day !== day) used = { day: day, seconds: 0 };
-  if (used.hour !== hour) { used.hour = hour; used.inHour = 0; }
-  used.seconds = Math.round((Number(used.seconds) + seconds) * 10) / 10;
-  used.inHour = Math.round((Number(used.inHour) + seconds) * 10) / 10;
+  used.seconds = Math.round((Number(used.seconds) + seconds - refund) * 10) / 10;
+  used.inHour = Math.round(((used.hour === hour ? (Number(used.inHour) || 0) - refund : 0) + seconds) * 10) / 10;
+  used.hour = hour;
   nwiSet_('NWI_VOICE_SECONDS', JSON.stringify(used));
 }
 function nwiVoiceSecondsToday_() {
@@ -360,7 +385,7 @@ function nwiConsolidatorTurn_(runStart) {
   var left = NWI_EXEC_MS - (Date.now() - runStart);
   if (left < NWI_TURN_MIN_MS) return false;
   NWI_DEADLINE = 0;
-  nwcRun_(true, left - 60000); // a step can go a little past its end
+  nwcRun_(true, left - 60000, runStart); // a step can go a little past its end
   return true;
 }
 // Dec 24, 2026 (asked for on Dec 7: run it whenever he wants). "Check everything now" in the app adds an entry { item: 'run' } to

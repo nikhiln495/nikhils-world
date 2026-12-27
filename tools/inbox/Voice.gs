@@ -58,6 +58,7 @@ function runVoiceInbox(e) {
   if (nwiVoicePaused_()) { Logger.log('Paused (pauseVoiceInbox). Run resumeVoiceInbox to start again.'); return; }
   if (!lock.tryLock(10000)) { nwiLog_('', '', '', '', 'voice run skipped: another run is going (the consolidator or an earlier voice run)'); return; }
   var step = function (name, fn) { var at = Date.now(); try { return fn(); } finally { steps[name] = (steps[name] || 0) + Date.now() - at; } };
+  var reserved = 0;
   NWI_RUN_CAP_MS = Infinity;
   try {
     // Dec 24, 2026: every setting is read once for the whole run (about 40 ms each when read one by one, nwiPropsHold_).
@@ -72,6 +73,8 @@ function runVoiceInbox(e) {
         nwiSet_('NWI_VOICE_LIGHT_AT', String(runStart));
       }
       NWI_RUN_CAP_MS = room.s * 1000;
+      nwiAddVoiceSeconds_(NWI_HARD_STOP_MS / 1000);
+      reserved = NWI_HARD_STOP_MS / 1000;
     }
     // Check the import before looking up waiting groups or consuming worker results.
     nwiRecMode_();
@@ -103,8 +106,8 @@ function runVoiceInbox(e) {
     }
   } finally {
     var took = Date.now() - runStart;
-    try { nwiAddVoiceSeconds_(took / 1000); } catch (e) { /* the consolidator's budget just misses this run */ }
     if (Object.keys(steps).length) { try { nwiVoiceSteps_(steps, took); } catch (e) { Logger.log('step times not kept: ' + e.message); } }
+    try { nwiAddVoiceSeconds_((Date.now() - runStart) / 1000, reserved); } catch (e) { /* a timed run keeps its reservation */ }
     NWI_RUN_CAP_MS = Infinity; nwiPropsHold_(false);
     lock.releaseLock();
     if (askOnly) { try { nwiConsolidatorTurn_(runStart); } catch (e) { nwiLog_('consolidator', '', '', '', 'the run asked for in the app stopped: ' + e.message); } }

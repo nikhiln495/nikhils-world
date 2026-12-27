@@ -153,6 +153,76 @@ test('when that is not clear either, nobody is taken for him and the brief asks 
   say(env, 'somebody else'); assert.equal(joys(env).length, 1); assert.match(r.mark(), /^here,done,/); D.next(env); assert.equal(line(env), undefined);
   const two = start(); say(two.env, 'skip it'); assert.equal(joys(two.env).length, 0); assert.match(two.r.mark(), /^here,done,/); D.next(two.env); assert.equal(line(two.env), undefined); assert.equal(two.env.asksMine.length, 1);
 });
+test('a worker stops at 16 of 36 parts, then delivers the last sentence after the usual three tries', () => {
+  const env = world(), quote = 'I finished binding the last book for the fair.', parts = Array.from({ length: 36 }, (_, i) => i + 1);
+  const blocks = parts.map(n => 'Speaker 1: The box of old books on table ' + n + ' has a blue cover. '.repeat(80) + (n === 36 ? quote : ''));
+  const r = env.rec(T0 - 30 * HOUR, null, { parts, blocks }), doc = env.docs[inCtx(env, 'nwiTranscriptIds_()')[0]];
+  const later = doc.children.splice(-20);
+  env.settled(); tell(env, win(quote)); env.go(); D.next(env); D.next(env);
+  assert.equal(r.mark(), '', 'no receipt for a prefix');
+  assert.ok(!D.calls(env).some(t => t.includes('box of old books')));
+  const unread = () => env.fsVal('brief_today').lines.some(l => l.k === 'Not read yet');
+  assert.ok(unread());
+  doc.children.push(...later);
+  D.next(env); D.next(env);
+  assert.match(r.mark(), /^here,done,36$/);
+  assert.deepEqual(joys(env).map(e => e.what), [quote]);
+  assert.equal(D.calls(env).filter(t => t.includes(quote)).length, 1);
+  assert.ok(!unread());
+});
+test('an incomplete section waits, a fully recorded silent part counts, and a full recorder transcript can stand in for absent drafts', () => {
+  const q = 'I made a wooden chair from the old oak boards.', first = 'Speaker 1: ' + q;
+  for (const missing of ['[Section 1/2 · 00:00:00–00:02:00]\nSpeaker 1: The window is open.', '[Section 1/1]\n[transcription failed]']) {
+    const env = world(), r = env.rec(T0 - 30 * HOUR, null, { parts: [1, 2], blocks: [first, missing] });
+    env.settled(); tell(env, win(q)); env.go();
+    assert.equal(r.mark(), ''); assert.equal(joys(env).length, 0);
+    const last = env.docs[inCtx(env, 'nwiTranscriptIds_()')[0]].children.at(-1);
+    last.text = last.text.replace(missing, '[Section 1/1]\n[No intelligible speech]');
+    D.next(env); assert.match(r.mark(), /^here,done,/); assert.deepEqual(joys(env).map(e => e.what), [q]);
+  }
+  const env = world(), r = env.rec(T0 - 30 * HOUR, '[00:00:01] S1: ' + q, { parts: [1, 2] });
+  env.settled(); tell(env, win(q)); env.go();
+  assert.match(r.mark(), /^here,done,/); assert.deepEqual(joys(env).map(e => e.what), [q]);
+});
+test('a section heading alone is not a transcript, even with a source link and a sort note after it', () => {
+  const q = 'I made the final wooden lantern for the festival.';
+  for (const body of ['[No intelligible speech]', 'Speaker 1: The lantern is hanging on the wall.']) {
+    const env = world(), draft = '[Section 1/2]\nSpeaker 1: ' + q + '\n[Section 2/2]';
+    const r = env.rec(T0 - 30 * HOUR, null, { blocks: [draft + "\n(sorted into Nikhil's World: nothing to file)"] });
+    env.settled(); tell(env, win(q)); env.go();
+    assert.equal(r.mark(), ''); assert.equal(joys(env).length, 0);
+    const p = env.docs[inCtx(env, 'nwiTranscriptIds_()')[0]].children.at(-1);
+    p.text = p.text.replace(draft, draft + '\n' + body);
+    D.next(env); D.next(env);
+    assert.match(r.mark(), /^here,done,/); assert.deepEqual(joys(env).map(e => e.what), [q]);
+  }
+});
+test('a finalized manifest can know about the next part before Drive shows its sound or the first draft names it', () => {
+  const env = world(), q = 'I painted the new wooden door for the porch.';
+  const r = env.rec(T0 - 30 * HOUR, null, { parts: [1, 2], blocks: ['Speaker 1: I took the old hinges off the porch door.', 'Speaker 1: ' + q] });
+  const doc = env.docs[inCtx(env, 'nwiTranscriptIds_()')[0]], second = doc.children.pop();
+  doc.children.at(-1).text = doc.children.at(-1).text.replace(', part 1 of 2', '');
+  env.gd.files[r.ids[1]].trashed = true;
+  env.gd.put({ id: 'meta', parent: 'fo_' + r.b, name: r.b + '.meta.json', mime: 'application/json', text: JSON.stringify({ status: 'finalized', parts: [{ part: 1 }, { part: 2 }] }) });
+  env.settled(); tell(env, win(q)); env.go();
+  assert.equal(r.mark(), ''); assert.ok(!D.calls(env).some(t => t.includes('old hinges')));
+  env.gd.files[r.ids[1]].trashed = false; doc.children.push(second);
+  D.next(env); D.next(env);
+  assert.match(r.mark(), /^here,done,2$/); assert.deepEqual(joys(env).map(e => e.what), [q]);
+});
+test('the ordinary voice reader clears an old alert after the last piece, never after a progress receipt', () => {
+  const env = world(), r = env.rec(T0 - 5 * 24 * HOUR, null), id = env.ctx.nwtMark_(r.ids[0]);
+  const unread = () => env.fsVal('brief_today').lines.some(l => l.k === 'Not read yet');
+  env.settled(); env.go(); D.next(env); D.next(env);
+  const saved = () => JSON.parse(state(env, 'rec:open'));
+  assert.ok(unread()); assert.ok(Date.parse(saved().from) > saved().bad[r.b].at);
+  const receipt = [id, 'Voice memo', '', 3, 'draft,1,0'];
+  env.gs[env.logId()].tabs.State.push(receipt);
+  D.next(env); assert.ok(unread()); assert.match(quiet(() => env.run('recordingsShow')), /not read: 1/);
+  receipt[4] = 'draft,done,1';
+  D.next(env); assert.ok(!unread()); assert.equal(saved().bad[r.b], undefined);
+  assert.match(quiet(() => env.run('recordingsShow')), /not read: 0/);
+});
 test('a recording without any text is tried three times, then the brief names it; "try again" starts over', () => {
   const env = world(); env.rec(T0 - 30 * HOUR, null); env.settled(); env.go(); D.next(env); const line = () => (env.fsVal('brief_today').lines || []).find(l => l.k === 'Not read yet'); assert.equal(line(), undefined); D.next(env);
   assert.match(line().t, /It didn't work 3 times: there is no text of it yet$/); assert.deepEqual(line().taps, ['try again', 'skip it']); const bad = () => Object.values(JSON.parse(state(env, 'rec:open')).bad)[0].n; assert.equal(bad(), 3); D.next(env); assert.equal(bad(), 3);

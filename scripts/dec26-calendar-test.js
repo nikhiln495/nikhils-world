@@ -137,6 +137,57 @@ test('"tomorrow" and "on Friday" are counted again from the day the words were w
   const day = run('pottery with Sam on Friday', { day: '2026-12-04' });
   assert.deepEqual([day.start, day.end], [{ date: '2026-12-04' }, { date: '2026-12-05' }]); assert.equal(day.transparency, 'transparent');
 });
+// A second calendar reading can disagree with the original sentence. Use a clock
+// independent of the mail fixtures and the Google date parser's idea of a day.
+function planAt(now, quote, answer, props = {}) {
+  const env = cEnv({ now, rows: [], props: { CONSOLIDATE_CALENDAR: 'true', ...props } });
+  installCalendar(env); quiet(() => env.setup());
+  const c = env.ctx;
+  c.NWC = c.nwcFresh_();
+  const candidate = c.nwgCandidate_({ it: { kind: 'event', quote }, u: { srcKey: 'app', when: c.Date.now(), text: quote } });
+  env.say(/./, [{ n: 1, what: 'plan', sure: 95, title: 'Drawing class', ...answer }]);
+  c.nwgDo_([candidate], {});
+  return list(env)[0];
+}
+test('a single written date wins over a wrong answer, also across New Year, but two dates stay distinct', () => {
+  const day = (quote, day, now = '2026-12-31T19:00:00Z') => planAt(now, quote, { day }).start.date;
+  assert.equal(day('Drawing class on Jan 4', '2027-01-05'), '2027-01-04');
+  assert.equal(day('Drawing class on Jan 4, 2027', null), '2027-01-04');
+  assert.equal(day('Drawing class on 4th of January', '2026-01-04'), '2027-01-04');
+  assert.equal(day('Drawing class on 2027-01-04', '2027-01-05'), '2027-01-04');
+  assert.equal(day('Drawing class on Dec 31', '2027-12-31', '2027-01-02T19:00:00Z'), '2026-12-31');
+  assert.equal(day('Drawing class on Jan 4 and Jan 7', '2027-01-07'), '2027-01-07');
+  assert.equal(day('Drawing class on Jan 4 and 7', '2027-01-07'), '2027-01-07');
+  assert.equal(day('Drawing class on 4–7 January', '2027-01-04'), '2027-01-04');
+  assert.equal(day('Drawing class 4 to 7 January', '2027-01-04'), '2027-01-04');
+  assert.equal(day('Drawing class moved from Jan 4 to Friday', '2027-01-08'), '2027-01-08');
+  assert.equal(day('Drawing class on Jan 4 moved to Friday', '2027-01-08'), '2027-01-08');
+  assert.equal(day('Drawing class is on Friday instead of Jan 4', '2027-01-08'), '2027-01-08');
+});
+test('a clock in the missing hour is never moved to another time, for either end of an appointment', () => {
+  const at = (time, end) => planAt('2027-03-13T20:00:00Z', 'Drawing class tomorrow at ' + time + (end ? ' to ' + end : ''), { day: '2027-03-14', time, end });
+  assert.equal(at('01:30').start.dateTime, '2027-03-14T10:30:00.000Z');
+  assert.equal(at('02:30'), undefined);
+  assert.equal(at('01:30', '02:30'), undefined);
+  assert.equal(at('03:30').start.dateTime, '2027-03-14T11:30:00.000Z');
+});
+test('two stops in a day get their own clocks, leaving date-only and explicitly zoned times alone', () => {
+  const props = { TIME_ZONE: 'Asia/Kolkata', TZ_SCHEDULE: JSON.stringify([{ from: '2027-03-05', tz: 'America/Anchorage' }]),
+    TZ_WINDOWS: JSON.stringify([{ from: '2027-03-05T06:30Z', until: '2027-03-05T08:30Z', tz: 'Europe/Berlin' },
+      { from: '2027-03-05T12:00-08:00', until: '2027-03-05T14:00-08:00', tz: 'America/Los_Angeles' },
+      { from: '2027-03-05', until: '2027-03-06', tz: 'Asia/Tokyo' }, null]) };
+  const c = world({ props }).ctx;
+  const stamp = utc => c.nwiFmt_(new Date(utc), 'yyyy-MM-dd HH:mm');
+  assert.equal(stamp('2027-03-04T20:40Z'), '2027-03-05 02:10');
+  assert.equal(stamp('2027-03-05T06:30Z'), '2027-03-05 07:30');
+  assert.equal(stamp('2027-03-05T08:30Z'), '2027-03-05 14:00');
+  assert.equal(stamp('2027-03-05T21:15Z'), '2027-03-05 13:15');
+  assert.equal(stamp('2027-03-06T04:30Z'), '2027-03-05 19:30');
+  assert.equal(c.nwiTz_('2027-03-05'), 'America/Anchorage');
+  const at = zone => planAt('2027-03-04T12:00Z', 'Drawing class on Mar 5 at 08:30 ' + (zone || ''), { day: '2027-03-05', time: '08:30', zone }, props).start;
+  assert.equal(at().dateTime, '2027-03-05T07:30:00.000Z');
+  assert.equal(at('Asia/Kolkata').dateTime, '2027-03-05T03:00:00.000Z');
+});
 test('what is over goes in as something that happened, with no alert; a last day gets two, and a parcel none', () => {
   const env = world(), had = 'yesterday at 10 am I had the first pottery class', trial = 'Your free trial of Lantern ends on December 6 and then costs $7 a month.', box = 'Your parcel with the lamp arrives on Tuesday, Dec 1.';
   type(env, had, [event({ quote: had, title: 'pottery class' })]);
@@ -190,6 +241,148 @@ test('moved: its own entry goes to the new time; one he changed stays, and the n
   const mine = booked(); list(mine)[0].summary = 'Dr. Rook!! (bring the letter)';
   mail(mine, { body: MOVE }, [event({ quote: MOVE, title: 'visit' })]); mine.look = () => [clinic({ day: '2026-12-03', time: '11:00', same: 1, change: 'moved', sure: 93 })]; go(mine);
   assert.deepEqual(list(mine).map(e => e.summary).sort(), ['Dr. Rook!! (bring the letter)', 'Visit with Dr. Rook (moved? from consolidator, 93% sure)']);
+});
+test('a room change keeps the booked time in its own zone even across midnight at home', () => {
+  for (const [zone, time, day, at] of [
+    ['Europe/Berlin', '10:00', null, '2026-12-02T09:00:00.000Z'],
+    ['America/Los_Angeles', '20:00', '2026-12-02', '2026-12-03T04:00:00.000Z']
+  ]) {
+    const env = world({ props: { TIME_ZONE: 'Asia/Kolkata' } });
+    update(env, 'Your visit is booked on Dec 2 at ' + time + ' in Lower studio, ' + zone, { time, zone, minutes: 45, place: 'Lower studio' });
+    env.advance(3600000); env.model.length = 0;
+    update(env, 'Your visit on Dec 2 moved to Upper studio.', { day, time: null, same: 1, change: 'moved', place: 'Upper studio' });
+    assert.equal(list(env).length, 1);
+    const [visit] = list(env);
+    assert.deepEqual(visit.start, { dateTime: at, timeZone: zone });
+    assert.equal(Date.parse(visit.end.dateTime) - Date.parse(at), 45 * 60000);
+    assert.equal(visit.location, 'Upper studio');
+  }
+});
+test('a room notice that repeats the clock keeps the booked zone unless it explicitly changes', () => {
+  for (const zone of ['', 'Asia/Tokyo']) {
+    const env = world({ props: { TIME_ZONE: 'Asia/Kolkata' } });
+    update(env, 'Your visit is booked Dec 2 at 20:00 Los Angeles time in Lower studio.',
+      { time: '20:00', zone: 'America/Los_Angeles', minutes: 45, place: 'Lower studio' });
+    env.advance(3600000); env.model.length = 0;
+    update(env, 'Your Dec 2 visit at 20:00' + (zone ? ' Tokyo time' : '') + ' moved to Upper studio.',
+      { time: '20:00', zone, same: 1, change: 'moved', place: 'Upper studio' });
+    const [visit] = list(env);
+    assert.equal(list(env).length, 1);
+    assert.equal(visit.location, 'Upper studio');
+    assert.equal(visit.start.timeZone, zone || 'America/Los_Angeles');
+    assert.equal(visit.start.dateTime, zone ? '2026-12-02T11:00:00.000Z' : '2026-12-03T04:00:00.000Z');
+  }
+});
+test('the new room follows a move, a time change alone keeps it and a room he edits is left alone', () => {
+  const env = booked(), first = list(env)[0];
+  const move = (time, place, guess = place) => {
+    env.advance(3600000); env.model.length = 0;
+    update(env, 'Your visit with Dr. Rook moved to Dec 2' + (time ? ' at ' + time : '') + (place ? ' in ' + place : ''), { time, same: 1, change: 'moved', place: guess });
+    assert.equal(list(env).length, 1);
+    assert.equal(list(env)[0].id, first.id);
+  };
+  move('16:30', 'North room');
+  assert.equal(first.location, 'North room');
+  move(null, 'South room');
+  assert.equal(first.location, 'South room');
+  assert.equal(first.start.dateTime, '2026-12-03T01:30:00.000Z');
+  move('16:45', null, 'Invented room');
+  assert.equal(first.location, 'South room');
+  move('17:00', null);
+  assert.equal(first.location, 'South room');
+  assert.equal(first.start.dateTime, '2026-12-03T02:00:00.000Z');
+  first.location = 'A different room';
+  move('17:00', 'West room');
+  assert.equal(first.location, 'A different room');
+});
+
+// Run the departure step against the same fake calendar. Keep the route deterministic.
+function departure() {
+  const env = world(), c = env.ctx, at = c.Date.now() + 120 * 60000;
+  c.NWC = c.nwcFresh_();
+  c.nwgHome_ = () => '5 Test Lane';
+  c.nwgWay_ = (_, place) => place === 'Gate 1' ? 15 : 20;
+  his(env, 'visit', { summary: 'Drawing class', location: 'Gate 1',
+    start: { dateTime: new Date(at).toISOString() }, end: { dateTime: new Date(at + 3600000).toISOString() } });
+  const run = () => c.nwgLeave_();
+  const saved = () => c.nwiBigJson_('NWG_LEAVE', {}).visit;
+  const drives = () => list(env).filter(x => x.id !== 'visit');
+  run();
+  const [drive] = drives();
+  assert.match(drive.description, /Gate 1/);
+  drive.etag = '"v1"';
+  return { env, run, saved, drives, drive, visit: env.cal.get('visit') };
+}
+test('a switch to video retires a drive even with the same address or just 40 minutes left', () => {
+  for (const patch of [{ summary: 'Zoom visit' }, { location: 'https://video.example/test' }, { location: '' }, {}]) {
+    const { env, visit, run, drives, saved } = departure();
+    Object.assign(visit, patch);
+    if (!patch.summary) env.advance(80 * 60000);
+    run(); run();
+    const active = !Object.keys(patch).length;
+    assert.equal(drives().length, active ? 1 : 0);
+    assert.equal(!!saved()?.by, active);
+    assert.equal(env.calls.filter(x => x.method === 'delete').length, active ? 0 : 1);
+  }
+});
+test('a retry after POST reconciles the actual route before saving the brief, without rewriting a matching reminder', () => {
+  for (const moved of [true, false]) {
+    const { env, visit, drive, drives, run, saved } = departure();
+    env.ctx.nwiSetBigJson_('NWG_LEAVE', {}); // the prior POST succeeded, then the run stopped
+    if (moved) visit.location = 'Gate 3';
+    run(); run();
+    assert.equal(drives().length, 1);
+    assert.equal(env.calls.filter(x => x.method === 'post').length, 2);
+    const patches = env.calls.filter(x => x.method === 'patch');
+    assert.equal(patches.length, moved ? 1 : 0);
+    if (moved) assert.equal(patches[0].headers['If-Match'], '"v1"');
+    assert.ok(drive.description.includes(visit.location));
+    assert.equal(saved().by, Date.parse(drive.start.dateTime));
+    assert.equal(saved().min, moved ? 20 : 15);
+  }
+});
+test('a same-length edit or a changed alert makes a departure his, also on retry and when the visit goes online', () => {
+  for (const retry of [false, true]) {
+    const { env, drive, visit, run, drives, saved } = departure();
+    if (retry) env.ctx.nwiSetBigJson_('NWG_LEAVE', {});
+    drive.description = drive.description.replace('Gate 1', 'Gate 2');
+    visit.location = 'Gate 3'; run();
+    assert.match(drive.description, /Gate 2/);
+    assert.equal(saved()?.by, undefined);
+    assert.equal(env.calls.filter(x => x.method === 'patch').length, 0);
+    visit.summary = 'Zoom visit'; run();
+    assert.equal(drives().length, 1);
+  }
+  const { drive, visit, run, drives } = departure();
+  drive.reminders.overrides[0].minutes = 15;
+  visit.location = ''; run();
+  assert.equal(drives().length, 1);
+});
+test('old departure text must still match before upgrading it to the exact description check', () => {
+  for (const edited of [false, true]) {
+    const { env, drive, visit, run } = departure();
+    delete drive.extendedProperties.private.nwText;
+    if (edited) drive.description = drive.description.replace('Gate 1', 'Gate 2');
+    env.ctx.nwiSetBigJson_('NWG_LEAVE', { visit: { id: drive.id, at: Date.parse(visit.start.dateTime) } });
+    run();
+    assert.equal(!!drive.extendedProperties.private.nwText, !edited);
+    visit.location = 'Gate 3'; run();
+    assert.match(drive.description, edited ? /Gate 2/ : /Gate 3/);
+  }
+});
+test('a move between the ownership read and the patch cannot overwrite a new owner edit', () => {
+  const { env, visit, drive, run, saved } = departure();
+  visit.location = 'Gate 3';
+  env.calBreak = c => {
+    if (c.method !== 'patch') return;
+    drive.etag = '"v2"'; drive.description = 'TEST owner edit';
+    if (c.headers['If-Match'] === '"v1"') return { code: 412, body: {} };
+  };
+  assert.throws(run, /412/);
+  assert.equal(saved().min, 15);
+  env.calBreak = null; run();
+  assert.equal(drive.description, 'TEST owner edit');
+  assert.equal(saved()?.by, undefined);
 });
 test('off: an entry of his own stays, and the brief asks him to look, with the day and the time and no name', () => {
   const env = world({ brief: true }); his(env, 'own1', { summary: 'Rook, teeth', start: { dateTime: '2026-12-03T01:00:00Z' }, end: { dateTime: '2026-12-03T01:30:00Z' } });
