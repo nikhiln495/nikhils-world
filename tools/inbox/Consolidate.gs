@@ -3657,9 +3657,10 @@ function nwcSameSaying_(a, b) { // the same words, one inside the other, or 80% 
   var na = a.split(' ').length, nb = b.split(' ').length;
   return !!a && (a === b || (nb >= 3 && a.indexOf(b) >= 0) || (na >= 3 && b.indexOf(a) >= 0) || (na >= 4 && nb >= 4 && nwcSameWords_(a, b) >= 0.8));
 }
-function nwcUndoneBefore_(it, keys, name) {
+function nwcUndoneBefore_(it, keys, name, replaced) {
   var tags = keys.map(nwcKeyTag_);
   return nwiBigJson_('NWC_UNDONE', []).some(function (x) {
+    if (replaced && replaced.indexOf(x.i) >= 0) return false; // Undo of an edit may restore a previous scope of this very comment.
     return nwcSameSaying_(x.w, it.quote) && ((x.k || []).some(function (k) { return tags.indexOf(k) >= 0; }) || (!!name && !!x.a && nwcCover_(x.a, name) >= 0.5));
   });
 }
@@ -8242,8 +8243,32 @@ function nwcAnswers_() {
   if (!list.length) return;
   var last = {}; // the newest answer about a thing is the one that counts
   list.sort(function (a, b) { return String(a.at) < String(b.at) ? -1 : 1; }).forEach(function (e) { if (last[e.item]) took[last[e.item].id] = 'a later answer counts'; last[e.item] = e; });
+  // A work comment stays on the device. Editing its scope produces an Undo of
+  // its exact applied tap and another yes on that same row. Finish the first
+  // before the second checks Done, even when both arrived in one sync.
+  var waiting = {};
+  doc.entries.forEach(function (old) {
+    if (!old || !old.applied || old.result !== 'marked done' || !/^row:/.test(old.item)) return;
+    var undo = last['tap:' + old.id], next = last[old.item];
+    if (!undo || undo.answer !== 'undo' || !next || next.answer !== 'yes' || next.at < undo.at) return;
+    var row = NWC.ids[undo.item];
+    if (!row || !row.row || row.Kind !== 'done') return; // a missing old receipt cannot block an independent tap
+    waiting[undo.id] = waiting[next.id] = true;
+    try {
+      var replacement = { item: old.item, group: /^all:/.test(next.value) ? next.value.slice(4) : null };
+      var outcome = nwcWithdrawReply_(row, old.item, replacement);
+      if (outcome === 'undone') {
+        took[undo.id] = outcome;
+        delete waiting[next.id];
+      } else if (outcome !== 'wait') took[undo.id] = took[next.id] = 'a later change was kept';
+    } catch (x) {
+      if (x.retry) throw x;
+      NWC.notes.push('a replacement completion waits: ' + x.message);
+    }
+  });
   Object.keys(last).forEach(function (item) {
     var e = last[item];
+    if (waiting[e.id]) return;
     if (item === 'run') { if (Date.parse(e.at) <= (NWC.timing || Date.now()) + 1000) took[e.id] = 'checked'; return; } // "Check everything now": this is that run
     try { took[e.id] = nwcAnswer_(item, String(e.answer || ''), String(e.value || ''), e) || 'nothing to change'; } catch (x) { if (x.retry) throw x; NWC.notes.push('an answer from the app waits: ' + x.message); }
   });
@@ -8452,7 +8477,8 @@ function nwcAnswerRow_(tag, answer, value, e) {
 // His "Done" on a line of the brief takes the same path as a finished thing he wrote: a repeating task closes this round only, Completed_At
 // is when he tapped, and it has a row in the log, so it can be undone.
 var NWC_TAP_WORDS = 'Done, tapped in the brief';
-function nwcTapDone_(L, r, e, comment, whole) {
+function nwcTapDone_(L, r, e, comment, whole, replaced) {
+  if (!nwcIsLive_()) return 'dry run';
   var words = comment ? e.text.trim() : NWC_TAP_WORDS;
   var id = (comment ? 'reply:' : 'tap:') + e.id, t = Date.parse(comment && e.happenedAt || e.at), at = new Date(t > 0 && t < Date.now() ? t : Date.now());
   if (NWC.ids[id]) return 'marked done';
@@ -8466,7 +8492,7 @@ function nwcTapDone_(L, r, e, comment, whole) {
     if (!keys.length || keys.some(function (k) { return !nwcFindByKey_(L, k); })) return 'the steps changed';
     if (e.group != null && e.group !== keys.map(nwcKeyTag_).sort().join(',')) return 'the steps changed';
   }
-  if (comment && nwcUndoneBefore_(it, keys, '')) return 'left open';
+  if (comment && nwcUndoneBefore_(it, keys, '', replaced)) return 'left open';
   it.asked = true;
   var plan = { it: it, u: nwcUnitPlan_(u), where: null, ident: { keys: keys, added: false, task: r.Parent_Task } }, res;
   if (comment) plan.briefProof = true;
@@ -8617,21 +8643,52 @@ function nwcSendStep_(r) {
   return /^(?:please |i (?:need|have) to )?(?:ask|send|mail|email|text|message|contact|reply|answer|request|write to|reach out|follow up)\b/.test(step) &&
     !/\b(?:if|unless|wait|then|and (?:get|confirm|check|call|book|pay|receive|collect))\b/.test(step);
 }
+// Request the normal guarded correction. Only a withdrawal caused by an edit
+// can be followed by a replacement. A hand correction or separate Undo wins.
+function nwcWithdrawReply_(row, item, replacement) {
+  if (!nwcIsLive_() || !row || !row.row || !/^row:/.test(item)) return false;
+  var plan = nwcParsePlan_(row);
+  if (!plan) throw new Error('the receipt for the old completion could not be read');
+  if (!plan.briefProof && !/^tap:/.test(row.Item_Id)) return false;
+  var keys = (plan.ident || {}).keys || [];
+  if (!keys.some(function (k) { return 'row:' + nwcKeyTag_(k) === item; })) return false;
+  if (row.Status === 'filed' && !row.Correct_To && !nwcFreshCorrect_(row)) {
+    var wl = (plan.where || {}).ledger;
+    if (replacement) {
+      var L = nwcLedgerNow_(), marked = keys.map(function (k) { return nwcFindByKey_(L, k); });
+      if (!wl || !wl.done || !marked.every(function (r) { return r && nwcIsDone_(r) && String(r.Completed_At || '') === wl.done.stamp; })) return false;
+      var target = marked.filter(function (r) { return 'row:' + nwcKeyTag_(nwcRowKey_(L, r)) === item; });
+      if (target.length !== 1 || replacement.row && target[0].row !== Number(replacement.row)) return false;
+      if (replacement.group != null) {
+        // Check the group as it will be after the withdrawal, before touching the old cells.
+        var group = nwcTaskOf_(L, target[0]), open = group.rows.filter(function (r) { return !/stale|dropped|done log/i.test(r.Bucket); });
+        if (group.all.some(function (r) { return r.Parent_Task !== target[0].Parent_Task; }) ||
+            replacement.group !== open.concat(marked).map(function (r) { return nwcKeyTag_(nwcRowKey_(L, r)); }).sort().join(',')) return false;
+      }
+    }
+    plan.replyWithdrawn = true;
+    var cell = nwcPlanCell_(row.Item_Id, plan);
+    nwcSetLogCells_(row, { Correct_To: 'ignore', Plan: cell });
+    row.Correct_To = 'ignore'; row.Plan = cell;
+  }
+  if (!replacement || !plan.replyWithdrawn || row.Correct_To !== 'ignore') return false;
+  if (row.Status !== 'corrected') nwcCorrectItem_(row, true);
+  if (row.Status !== 'corrected') return 'wait';
+  return nwcCorrectionSame_(row) ? 'undone' : false;
+}
 function nwcTalkReply_(e, entries) {
   var reply = nwcBriefReply_(e);
+  // One immutable proof per applied version. On retries locate the latest
+  // receipt by comment id, independent of message ordering and client clocks.
+  var base = 'reply:' + e.id, key = base, previousIds = [], prior;
+  while (NWC.ids[key]) { prior = NWC.ids[key]; previousIds.push(key); key = base + ':' + previousIds.length; }
   if (e.deleted || e.quiet || !reply || reply === 'decision') {
     // An acknowledged reply can be withdrawn after it has already changed
     // the row or picked a voice. Match only the receipt for this comment.
     if (e.led === 'answered' && /^rec:/.test(e.item) && typeof nwtAnswer_ === 'function') {
       return nwtAnswer_(e.item, 'undo', e, e.voiceTap || e.id) === 'undone' ? 'withdrawn' : undefined;
     }
-    var r0 = NWC.ids['reply:' + e.id];
-    if (r0 && r0.Status === 'filed' && !r0.Correct_To && !nwcFreshCorrect_(r0)) {
-      var p0 = nwcParsePlan_(r0);
-      if (p0 && p0.briefProof && !e.quiet && /^row:/.test(e.item) && p0.ident && (p0.ident.keys || []).some(function (k) { return 'row:' + nwcKeyTag_(k) === e.item; })) {
-        nwcSetLogCells_(r0, { Correct_To:'ignore' }); r0.Correct_To = 'ignore';
-      }
-    }
+    if (prior && prior.Status === 'filed' && (!e.quiet || e.moved && e.deleted)) nwcWithdrawReply_(prior, e.item, false);
     return;
   }
   if (nwcTalkQuiet_(e.text) || nwcUnionHit_(e.text)) return;
@@ -8655,12 +8712,17 @@ function nwcTalkReply_(e, entries) {
     }
     return;
   }
-  if (NWC.ids['reply:' + e.id]) return; // his decision stays in Comments
   if (entries.some(function (x) { return x && !x.deleted && x.item === e.item && x.to === e.id && nwaArr_(x.changes).some(function (c) { return (c.go || c.ans) && /^(done|not_done|drop|time)$/.test(c.do); }); })) return;
+  if (prior) {
+    if (!nwaArr_(e.edits).length && !e.restoredAt) return;
+    var before = nwcBriefReply_({ item: e.item, text: prior.Quote });
+    if (prior.Status === 'filed' && (before === 'all') === (reply === 'all')) return;
+    if (nwcWithdrawReply_(prior, e.item, { row: e.row, group: reply === 'all' ? e.group : null }) !== 'undone') return;
+  }
   var L = nwcLedgerNow_(), r = nwcBriefStep_(L, e);
   if (!r) return;
   if (reply === 'sent' && !nwcSendStep_(r)) return;
-  nwcTapDone_(L, r, e, true, reply === 'all');
+  nwcTapDone_(L, r, prior ? Object.assign({}, e, { id: key.slice(6) }) : e, true, reply === 'all', previousIds);
 }
 function nwcTalk_() {
   if (!nwcIsLive_()) return;

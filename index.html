@@ -3030,10 +3030,24 @@ function nwRestoreNote(key, id) {
     try { return await window.storage.set(key, JSON.stringify(Object.assign({}, doc, { notes }))); } catch (_) { return false; }
   });
 }
-function nwEditNote(key, id, patch) {
+// Save and undo only the fields the user changed. Re-read and compare those fields
+// before applying either direction so a label cannot overwrite a newer note.
+function nwFieldsMatch(entry, expected) {
+  return !expected || Object.keys(expected).every(k => JSON.stringify(entry[k]) === JSON.stringify(expected[k]));
+}
+function nwFieldEdit(entry, values) {
+  const before = {}, after = {};
+  for (const k of Object.keys(values)) {
+    if (JSON.stringify(entry[k]) === JSON.stringify(values[k])) continue;
+    before[k] = entry[k]; after[k] = values[k];
+  }
+  return { before, after };
+}
+Object.assign(window, { nwFieldsMatch, nwFieldEdit });
+function nwEditNote(key, id, patch, expected) {
   return nwSerial(key, async () => {
     const doc = await nwReadNotes(key);
-    if (!doc?.notes?.some(n => n?.id === id && !n.deleted)) return false;
+    if (!doc?.notes?.some(n => n?.id === id && !n.deleted && nwFieldsMatch(n, expected))) return false;
     const notes = doc.notes.map(n => n?.id === id ? { ...n, ...patch, u: Date.now() } : n);
     let where = false;
     try { where = await window.storage.set(key, JSON.stringify({ ...doc, notes })); } catch (_) { return false; }
@@ -3042,7 +3056,8 @@ function nwEditNote(key, id, patch) {
   });
 }
 window.nwEditNote = nwEditNote;
-function NwNoteEdit({ note, tab, onClose, onChanged }) {
+function NwNoteEdit({ note: liveNote, tab, onClose, onChanged }) {
+  const note = React.useMemo(() => liveNote, [liveNote.id]);
   const start = window.nwEditStart(note.happenedAt || note.at, String(note.key || '').replace(/^notes:/, '').replace(/_/g, '-'));
   const [form, setForm, clear] = useDraft(tab, `edit-note:${note.id}`, { text: note.text, when: start });
   const [busy, wrap] = useBusy();
@@ -3050,9 +3065,11 @@ function NwNoteEdit({ note, tab, onClose, onChanged }) {
   const f = form || {};
   const save = wrap(async () => {
     const moved = window.nwWhenChanged(f.when, start);
-    const where = await nwEditNote(note.key, note.id, { text: f.text.trim(), ...(f.tags ? { tags: f.tags } : {}), ...(moved ? { happenedAt: new Date(f.when).toISOString() } : {}) });
+    const { before, after } = nwFieldEdit(note, { ...(f.text !== note.text ? { text: f.text.trim() } : {}),
+      ...(f.tags ? { tags: f.tags } : {}), ...(moved ? { happenedAt: new Date(f.when).toISOString() } : {}) });
+    const where = await nwEditNote(note.key, note.id, after, before);
     window.nwShowBar({ tab, mode: 'saved', what: 'Note edited', where, undo: async () => {
-      const restored = await nwEditNote(note.key, note.id, { text: note.text, ...(f.tags ? { tags: note.tags } : {}), ...(moved ? { happenedAt: note.happenedAt } : {}) });
+      const restored = await nwEditNote(note.key, note.id, before, after);
       if (restored) onChanged();
       return restored;
     } });
@@ -17065,9 +17082,20 @@ async function nwCapDocEditFinish(c, d, result) {
 }
 // Saves an edit of a capture (its words, tags, whose words, date and time). For a sent one, the Doc edit waits on the capture
 // and is sent at once when online and signed in. Returns what nwCapMark returns ('cloud' | 'device-only'); throws if not stored.
-async function nwCapEdit(c0, next) {
+async function nwCapEdit(c0, next, expected) {
   if (nwDumpSending) await nwDumpSending.catch(() => {});
   const c = nwCaptures().find(x => x.id === c0.id) || c0;
+  let patch;
+  const where = await nwCapMark(c, current => {
+    if (current.deleted || !nwFieldsMatch(current, expected)) throw new Error('The capture changed. Reopen it to see the latest version.');
+    patch = nwCapEditPatch(c.onlyHere ? { ...current, onlyHere: true } : current, next);
+    return patch;
+  });
+  if (patch.docEdit && patch.docEdit.status === 'waiting' && nwGoogleOnline() && window.nwGoogle && window.nwGoogle.token()) await nwDumpSendWaiting().catch(() => {});
+  return where;
+}
+// Build the Doc edit and its proof from the same version that will receive the patch.
+function nwCapEditPatch(c, next) {
   const at = new Date().toISOString();
   const before = { text: c.text, tag: c.tag || '', words: c.words || '', ...(c.taskSplit ? { taskSplit: c.taskSplit } : {}), ...(c.happenedAt ? { happenedAt: c.happenedAt } : {}), ...(c.day ? { day: c.day } : {}) };
   const patch = { ...next, edits: [...(c.edits || []), { at, from: before }] };
@@ -17088,9 +17116,7 @@ async function nwCapEdit(c0, next) {
       patch.docEdit = JSON.stringify(from) === JSON.stringify(to) ? { at, from, to, status: 'same' } : { at, from, to, dev: nwCapMe(), status: 'waiting' };
     }
   }
-  const where = await nwCapMark(c, patch);
-  if (patch.docEdit && patch.docEdit.status === 'waiting' && nwGoogleOnline() && window.nwGoogle && window.nwGoogle.token()) await nwDumpSendWaiting().catch(() => {});
-  return where;
+  return patch;
 }
 // What the screen says about the Doc copy of an edited capture ('' when there is nothing to say).
 function nwDocEditLine(c) {
@@ -17393,7 +17419,8 @@ function useSeveral(tab, id, text, start = 'lines') {
 }
 // "Joy: walked home in the rain" for one, "3 joys" for several: what the Saved bar says.
 const nwSeveralWhat = (sev, one, many) => { const t = sev.items[0] || ''; return sev.many ? `${sev.items.length} ${many}` : `${one}: ${t.slice(0, 40)}${t.length > 40 ? '…' : ''}`; };
-function DumpEdit({ capture, tab, onClose }) {
+function DumpEdit({ capture: liveCapture, tab, onClose }) {
+  const capture = React.useMemo(() => liveCapture, [liveCapture.id]);
   const start = pEditStart(capture.happenedAt || capture.at, capture.day);
   const [form, setForm, clear] = useDeviceDraft(`dump-edit:${capture.id}`, {
     text: capture.text, tag: capture.tag || '', words: capture.words || '', when: start, taskSplit: capture.taskSplit || '',
@@ -17410,10 +17437,13 @@ function DumpEdit({ capture, tab, onClose }) {
       return;
     }
     try {
-      const where = await nwCapEdit(capture, next);
-      window.nwShowBar({ tab, mode: 'saved', what: 'Brain Dump capture edited', where, undo: () => nwCapEdit(capture, {
-        text: capture.text, tag: capture.tag || '', words: capture.words || '', ...(splitChanged ? { taskSplit: capture.taskSplit || '' } : {}), ...(moved ? { happenedAt: capture.happenedAt, day: capture.day } : {}),
-      }) });
+      if (f.text === capture.text) delete next.text;
+      if (f.tag === (capture.tag || '')) delete next.tag;
+      if (f.words === (capture.words || '')) delete next.words;
+      const { before, after } = nwFieldEdit(capture, next);
+      const where = await nwCapEdit(capture, after, before);
+      window.nwShowBar({ tab, mode: 'saved', what: 'Brain Dump capture edited', where,
+        undo: () => nwCapEdit(capture, before, after) });
       clear(); onClose();
     } catch (e) { setError(e.message); }
   });
@@ -19641,23 +19671,66 @@ function PredictionsScreen({ refreshKey }) {
   );
 }
 
+// If a later write fails, put the entries back only over this Undo's exact deletion markers.
+// Keep the new timestamps in the guard so the same action can be retried from Actions.
+function pRestorePredictionBatch(day, expected, markers) {
+  return pSerial(async () => {
+    const key = P_KEYS.log(day), { data } = await pRead(key, { withRemoved: true });
+    if (!data) throw new Error('Check the predictions for this day.');
+    const restored = new Map(), originals = new Map(expected.map(e => [e.id, e]));
+    const entries = data.entries.map(e => {
+      if (!markers.has(e?.id) || !pSameValue(e, markers.get(e.id))) return e;
+      const row = { ...originals.get(e.id), u: Date.now() };
+      restored.set(e.id, row);
+      return row;
+    });
+    if (restored.size) {
+      await pWrite(key, { ...data, entries });
+      expected.forEach((e, i) => { if (restored.has(e.id)) expected[i] = restored.get(e.id); });
+    }
+  });
+}
 // Check all the days before starting Undo and recheck each one at write time. Never erase an
 // unrelated change, such as an outcome added on another device while the bar was visible.
-async function pUndoPredictions(saved) {
+async function pUndoPredictions(saved, withLines = false) {
   const check = (doc, expected) => {
     if (!expected.every(e => e && pSameValue(pFindEntry(doc, e), e))) throw new Error('A prediction changed. Check the latest entries.');
   };
   if (saved.size > 1) for (const [day, expected] of saved) check((await pRead(P_KEYS.log(day))).data, expected);
   let where = 'cloud';
-  for (const [day, expected] of saved) {
-    const doc = await pUpdate(P_KEYS.log(day), null, d => {
-      check(d, expected);
-      const ids = new Set(expected.map(e => e.id));
-      d.entries = d.entries.filter(e => !ids.has(e.id));
-      return d;
-    });
-    if (expected.some(e => pFindEntry(doc, e))) throw new Error('A prediction changed on another device.');
-    if (pWhere.get(doc) === 'device-only') where = 'device-only';
+  const rollback = [];
+  try {
+    for (const [day, expected] of saved) {
+      // pUpdateEntries stamps u on the actual markers before saving them.
+      const markers = new Map(expected.map(e => [e.id, { id: e.id, deleted: true }]));
+      const doc = await pUpdate(P_KEYS.log(day), null, d => {
+        check(d, expected);
+        d.entries = d.entries.map(e => markers.get(e.id) || e);
+        return d;
+      });
+      rollback.push(() => pRestorePredictionBatch(day, expected, markers));
+      if (expected.some(e => pFindEntry(doc, e))) throw new Error('A prediction changed on another device.');
+      if (pWhere.get(doc) === 'device-only') where = 'device-only';
+    }
+    if (withLines) for (const group of saved.values()) for (const e of group) {
+      const c = nwCaptures().find(x => x.id === e.bd);
+      if (c?.status !== 'device') continue;
+      let withdrew = false;
+      const removed = await nwCapMark(c, current => {
+        const original = { tag: 'predict:', text: nwPredictLine(e), happenedAt: e.happenedAt };
+        if (current.status !== 'device' || current.delivery || current.edits?.length ||
+            current.day !== pWhenDay(e) || nwCapSendSig(current) !== nwCapSendSig(original)) return {};
+        withdrew = true;
+        return { status: 'removed' };
+      });
+      if (withdrew) rollback.push(() => nwDumpLineBringBack(c.id, 'device'));
+      if (removed === 'device-only') where = 'device-only';
+    }
+  } catch (error) {
+    for (const restore of rollback.reverse()) {
+      try { await restore(); } catch (_) { /* Try every day and report a failed Undo. */ }
+    }
+    throw error;
   }
   return where;
 }
@@ -19706,18 +19779,7 @@ async function pSavePredictions(rows, what) {
       return pWhere.get(doc);
     } } : {}),
     undo: async () => {
-      let result = await pUndoPredictions(saved);
-      for (const group of saved.values()) for (const e of group) {
-        const c = nwCaptures().find(x => x.id === e.bd);
-        if (c?.status !== 'device') continue;
-        const removed = await nwCapMark(c, current => {
-          const original = { tag: 'predict:', text: nwPredictLine(e), happenedAt: e.happenedAt };
-          if (current.status !== 'device' || current.delivery || current.edits?.length ||
-              current.day !== pWhenDay(e) || nwCapSendSig(current) !== nwCapSendSig(original)) return {};
-          return { status: 'removed' };
-        });
-        if (removed === 'device-only') result = 'device-only';
-      }
+      const result = await pUndoPredictions(saved, true);
       pWritingRefresh();
       return result;
     },
@@ -19877,12 +19939,12 @@ async function nwFeedbackAddMany(texts, tab, when, tags) {
     return undone;
   } };
 }
-function nwFeedbackRevise(id, revision) {
+function nwFeedbackRevise(id, revision, expected) {
   const ids = Array.isArray(id) ? id : [id];
   return pSerial(async () => {
     const r = await (window.storage.getAll || window.storage.get)(NW_FEEDBACK_KEY);
     const doc = r?.value ? JSON.parse(r.value) : null;
-    if (!ids.every(key => doc?.entries?.some(e => e?.id === key && !e.deleted && (!revision.withdrawn || !e.revisions?.length)))) return false;
+    if (!ids.every(key => doc?.entries?.some(e => e?.id === key && !e.deleted && (!revision.withdrawn || !e.revisions?.length) && (!expected || nwFieldsMatch(nwFeedbackLatest(e), expected))))) return false;
     const u = Date.now();
     const entries = doc.entries.map(e => ids.includes(e?.id) ? { ...e, u, revisions: [...(e.revisions || []), { ...revision, at: new Date(u).toISOString() }] } : e);
     return window.storage.set(NW_FEEDBACK_KEY, JSON.stringify({ ...doc, entries }));
@@ -19920,25 +19982,32 @@ function FeedbackStatus({ entry }) {
   </div>;
 }
 function FeedbackEdit({ entry, onDone }) {
-  const current = nwFeedbackLatest(entry);
+  const current = React.useMemo(() => nwFeedbackLatest(entry), [entry.id]);
   const start = pEditStart(current.happenedAt || entry.at, entry.date);
   const [form, field, clear] = window.useDraftForm('system', `feedback-edit:${entry.id}`, {
     text: current.text, answer: current.answer || '', when: start,
   });
   const [busy, wrap] = window.useBusy();
   const save = wrap(async () => {
-    const put = async revision => {
-      const where = await nwFeedbackRevise(entry.id, revision);
+    const put = async (revision, expected) => {
+      const where = await nwFeedbackRevise(entry.id, revision, expected);
       if (where) window.dispatchEvent(new Event('nw-feedback-changed'));
       return where;
     };
     let where = false;
     const moved = pWhenChanged(form.when, start);
     const changedAnswer = form.answer !== undefined && form.answer !== (current.answer || '');
-    try { where = await put({ text: form.text.trim(), ...(form.tags ? { tags: form.tags } : {}), ...(changedAnswer ? { answer: form.answer } : {}), ...(moved ? { happenedAt: new Date(form.when).toISOString() } : {}) }); } catch (_) {}
-    window.nwShowBar({ tab: 'system', mode: 'saved', what: 'Feedback edited', where, undoDone: 'Restored', undo: () => put({
-      text: current.text, ...(form.tags ? { tags: current.tags || [] } : {}), ...(changedAnswer ? { answer: current.answer || '' } : {}), ...(moved ? { happenedAt: current.happenedAt || entry.at } : {}),
-    }) });
+    const { before, after } = nwFieldEdit(current, {
+      ...(form.text !== current.text ? { text: form.text.trim() } : {}), ...(form.tags ? { tags: form.tags } : {}),
+      ...(changedAnswer ? { answer: form.answer } : {}), ...(moved ? { happenedAt: new Date(form.when).toISOString() } : {}),
+    });
+    const restore = { ...before };
+    // Revisions are appended. An absent value would leave the later change in place.
+    if ('tags' in restore && !restore.tags) restore.tags = [];
+    if ('answer' in restore && !restore.answer) restore.answer = '';
+    if ('happenedAt' in restore && !restore.happenedAt) restore.happenedAt = entry.at;
+    try { where = await put(after, before); } catch (_) {}
+    window.nwShowBar({ tab: 'system', mode: 'saved', what: 'Feedback edited', where, undoDone: 'Restored', undo: () => put(restore, after) });
     if (where) { clear(); onDone(); }
   });
   return <div>
@@ -22342,7 +22411,11 @@ function NwBriefLedger({ r, L }) {
   );
 }
 const nwbMsgVersion = m => m && JSON.stringify([m.text, m.happenedAt, !!m.deleted, m.msg, m.changes, m.edits?.length, ...(m.tags?.length ? [m.tags] : [])]);
-function NwBriefMsgEditor({ m, x, row, cancel, remove, small }) {
+// On a scope edit the first tap may already have closed the selected row.
+// It will be reopened before the new group is checked against the Ledger.
+const nwbGroupTags = (L, row) => nwbAllRows(L).filter(q => q.Parent_Task === row.Parent_Task &&
+  (q === row || !nwIsDone(q) && !/stale|dropped|done log/i.test(q.Bucket))).map(nwbTag).sort().join(',');
+function NwBriefMsgEditor({ m, x, row, L, cancel, remove, small }) {
   const mine = m.who === 'me', [busy, wrap] = window.useBusy(), [error, setError] = React.useState('');
   const [v, set, clear] = useDeviceDraft('brief-correction:' + m.id, {
     version: nwbMsgVersion(m), text: m.text, when: window.nwEntryDateTime(new Date(nwbWhen(m))),
@@ -22357,6 +22430,8 @@ function NwBriefMsgEditor({ m, x, row, cancel, remove, small }) {
     if (!text || !Number.isFinite(Date.parse(v.when))) { setError('Keep the words and a valid date and time.'); return; }
     if (nwiCare_(words) === 'now') { nwCareNote(); return; }
     const next = { ...m, text, happenedAt: new Date(v.when).toISOString(), quiet: m.quiet || nwbPrivate(words) || undefined, u: Date.now() };
+    const scopeChanged = mine && /^row:/.test(m.item) && nwTaskReply(m.text) !== nwTaskReply(text);
+    if (scopeChanged) next.group = row && nwTaskReply(text) === 'all' ? nwbGroupTags(L, row) : null;
     const before = { at: new Date().toISOString(), text: m.text, happenedAt: m.happenedAt };
     if (m.msg && (v.body !== (m.msg.sent || m.msg.text) || v.subject !== (m.msg.subject || '') || v.to !== (m.msg.to || ''))) {
       if (!v.body.trim()) { setError('Keep the message text.'); return; }
@@ -22385,7 +22460,7 @@ function NwBriefMsgEditor({ m, x, row, cancel, remove, small }) {
         // sheet. It needs those exact words to put the original back.
         const changed = mine && !next.quiet && !x.work;
         const edits = changed ? next.edits.concat([{ at: new Date().toISOString(), text: next.text, happenedAt: next.happenedAt }]) : m.edits || [];
-        return put({ ...m, happenedAt: m.happenedAt || null, edits, u: Date.now() }, next);
+        return put({ ...m, ...(scopeChanged ? { group: m.group ?? null } : {}), happenedAt: m.happenedAt || null, edits, u: Date.now() }, next);
       }, undoDone: 'Put back',
     }) });
     if (result?.where) { clear(); cancel(); } else setError('Could not save this version. Your draft is still here.');
@@ -22415,7 +22490,10 @@ function NwBriefMsgEditor({ m, x, row, cancel, remove, small }) {
 function NwBriefTag({ m, work }) {
   const [busy, wrap] = window.useBusy();
   const change = wrap(async tags => {
-    const save = (next, expected) => nwbTalkPut({ ...next, u: Date.now() }, !!work, expected);
+    const save = async (next, expected) => {
+      const where = await nwbTalkPut({ ...next, u: Date.now() }, !!work, expected);
+      return where && (work || next.quiet) ? 'device-only' : where;
+    };
     const after = { ...m, tags };
     await window.nwLog({ tab: 'home', what: 'Comment tag', run: async () => ({
       where: await save(after, m), undo: () => save({ ...m, tags: m.tags || [] }, after),
@@ -22423,7 +22501,7 @@ function NwBriefTag({ m, work }) {
   });
   return <NwComparison tags={m.tags} setTags={change} disabled={busy} />;
 }
-function NwBriefMsg({ m, x, r: row }) {
+function NwBriefMsg({ m, x, r: row, L }) {
   const [edit, setEdit] = React.useState(false);
   const [busy, wrap] = window.useBusy();
   const mine = m.who === 'me', dev = !!x.work, small = { ...nwbBtn, minHeight: 32, padding: '2px 10px', fontSize: 13 };
@@ -22434,7 +22512,7 @@ function NwBriefMsg({ m, x, r: row }) {
       return { where, savedLabel: 'Deleted', undoDone: 'Put back', undo: async () => { const back = { ...m, deleted: false, restoredAt: new Date().toISOString(), u: Date.now() }, w = await nwbTalkPut(back, dev, gone); if (w) await nwbLedgerNow(x, row, back); return w; } };
     } });
   };
-  if (edit) return <NwBriefMsgEditor m={m} x={x} row={row} small={small} cancel={() => setEdit(false)} remove={remove} />;
+  if (edit) return <NwBriefMsgEditor m={m} x={x} row={row} L={L} small={small} cancel={() => setEdit(false)} remove={remove} />;
   return (
     <div data-nw-talk-msg={m.who} style={{ marginBottom: 10 }}>
       <div style={{ ...nwbSmall, display: 'flex', gap: 8, alignItems: 'center' }}>
@@ -22478,7 +22556,7 @@ function NwBriefTalk({ x, L, day, write = 0 }) {
     const quiet = nwbPrivate(t), now = new Date().toISOString();
     const m = nwbDevice({ id: nwNewId('bt'), at: now, happenedAt: now, day, item: id, who: 'me', text: t, ...(tags?.length ? { tags } : {}), u: Date.now() });
     const reply = !quiet && /^row:/.test(id) && nwTaskReply(t);
-    if (r && reply === 'all') m.group = nwbAllRows(L).filter(q => q.Parent_Task === r.Parent_Task && !nwIsDone(q) && !/stale|dropped|done log/i.test(q.Bucket)).map(nwbTag).sort().join(',');
+    if (r && reply === 'all') m.group = nwbGroupTags(L, r);
     if (!x.work) { m.t = String(nwbName(x, L)).slice(0, 200); if (x.row) m.row = x.row; }
     if (quiet) m.quiet = true; // he can't say more about it: his words stay here, with no question, no answer and no copy
     let inLedger = false;
@@ -22508,7 +22586,7 @@ function NwBriefTalk({ x, L, day, write = 0 }) {
   return (
     <div data-nw-brief-talk style={{ marginTop: 10, padding: '10px 12px', background: '#12141c', border: '1px solid #2a2e3d', borderRadius: 10 }}>
       {r ? <NwBriefLedger r={r} L={L} /> : !nwbAllRows(L).length && /^row:/.test(id) ? <div style={{ ...nwbSmall, marginBottom: 8 }}>The Ledger isn't on this device, so Claude only sees the line itself. <button style={{ ...nwbBtn, minHeight: 32, padding: '2px 10px', fontSize: 13 }} onClick={() => { const g = window.nwGoogle; if (g) g.connect().then(() => (nwDev.get('__nw_ledger_link', '') ? nwLedgerLoad() : nwLedgerAutoFind())).catch(() => setState("Google sign-in didn't work. Try again.")); }}>Connect Google</button></div> : null}
-      {msgs.map(m => <NwBriefMsg key={m.id} m={m} x={x} r={r} />)}
+      {msgs.map(m => <NwBriefMsg key={m.id} m={m} x={x} r={r} L={L} />)}
       {/^(?:asking|writing)$/.test(state) ? <div role="status" style={{ ...nwbSmall, marginBottom: 8 }}>{state === 'asking' ? 'Claude is reading it…' : 'Claude is writing it…'}</div> : state ? <div role="status" style={{ ...nwbSmall, color: '#fbbf24', marginBottom: 8, overflowWrap: 'anywhere' }}>{state}</div> : null}
       {waits && !/^(?:asking|writing)$/.test(state) && !busy && <button style={{ ...nwbBtn, minHeight: 36, marginBottom: 8 }} onClick={wrap(() => ask())}>Ask Claude</button>}
       <textarea aria-label={`Comment on ${nwbName(x, L)}`} rows={2} value={text} onChange={e => setText(e.target.value)} placeholder="Ask, correct or add anything" style={nwbInput} />

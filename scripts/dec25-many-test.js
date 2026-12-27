@@ -133,17 +133,41 @@ const parts = {
     await P.getByLabel('Prediction', { exact: true }).fill('TEST it will rain\nTEST the wind will stop');
     await score(0, 'How sure', 6).click(); await score(1, 'How sure', 1).click();
     await rate.nth(1).getByLabel('Date and time').fill('2026-11-30T03:12');
-    await page.evaluate(() => {
+    const failWrite = (key, nth = 1) => page.evaluate(({ key: wanted, nth }) => {
       const real = window.storage.set;
       window.storage.set = async (key, value) => {
-        if (key !== 'practice:log:2026_11_30') return real(key, value);
+        if (key !== wanted || --nth) return real(key, value);
         window.storage.set = real;
         return false;
       };
-    });
+    }, { key, nth });
+    await failWrite('practice:log:2026_11_30');
     await btn(P, 'Save 2 predictions').click(); await wait(page, 1200);
     ok(/not saved/i.test(await bar(page).innerText()) && !(await predictions(LOG)).length && !(await predictions(prior)).length && !(await caps(page)).length, 'a failed day rolls back the earlier day before adding any lines');
     ok(await btn(P, 'Save 2 predictions').isEnabled() && await score(0, 'How sure', 6).getAttribute('aria-checked') === 'true', 'the two predictions remain ready to retry');
+    await btn(P, 'Save 2 predictions').click(); await wait(page, 1200);
+    const snapshot = async () => {
+      const entries = [...await predictions(LOG), ...await predictions(prior)];
+      const lines = await caps(page);
+      return JSON.stringify([entries.map(({ u, ...e }) => e), lines.map(c => [c.id, c.text, c.happenedAt, c.status, c.send?.sig])]);
+    };
+    const original = await snapshot();
+    await failWrite('practice:log:2026_11_30');
+    await btn(bar(page), 'Undo').click(); await wait(page, 1200);
+    ok(/could not finish undo/i.test(await bar(page).innerText()) && original === await snapshot(), 'a failed second day of Undo puts the first day back with both lines intact');
+    await btn(bar(page), 'OK').click();
+    const history = page.locator('[data-nw-history]');
+    await btn(history, 'Actions').click();
+    await failWrite('dump:captures:2026_12', 2);
+    await btn(history, 'Undo last action').click(); await wait(page, 1200);
+    ok(/could not undo/i.test(await history.innerText()) && original === await snapshot(), 'a failure undoing the second linked line restores both days and the first line');
+    await btn(history, 'Undo last action').click(); await wait(page, 1200);
+    ok(!(await predictions(LOG)).length && !(await predictions(prior)).length && !(await caps(page)).length, 'retrying Undo from Actions removes both days and both lines');
+    await btn(history, 'Close').click();
+    await quick(page, 'Predict');
+    await P.getByLabel('Prediction', { exact: true }).fill('TEST the rain will stop\nTEST the wind will rise');
+    await score(0, 'How sure', 6).click(); await score(1, 'How sure', 1).click();
+    await rate.nth(1).getByLabel('Date and time').fill('2026-11-30T03:12');
     await btn(P, 'Save 2 predictions').click(); await wait(page, 1200);
     await page.evaluate(async () => {
       const key = 'practice:log:2026_11_30', doc = JSON.parse((await window.storage.get(key)).value);
@@ -222,6 +246,16 @@ const parts = {
       const arr = ['Town', 'COMPARISON:'];
       return window.nwComparisonTag(arr, true).length === 2 && window.nwComparisonTag(arr, false).join() === 'Town';
     }), 'case and the colon do not create duplicates or remove other labels');
+    const other = day.locator('[data-pr-hist-item]').filter({ hasText: 'TEST other note' });
+    await btn(other, 'Edit').click(); await btn(other, 'Comparison').click();
+    const edit = patch => page.evaluate(p => nwEditNote('notes:2026_12_22', 'note_other', p), patch);
+    await edit({ text: 'TEST newer words' });
+    await btn(other, 'Save edit').click(); await wait(page, 700);
+    const read = async () => (await cloud(page, 'notes_2026_12_22')).notes.find(n => n.id === 'note_other');
+    ok((await read()).text === 'TEST newer words' && (await read()).tags.join() === 'Town,Comparison', 'changing a label does not replace a newer note');
+    await edit({ tags: ['Comparison', 'Town', 'Park'] });
+    await btn(bar(page), 'Undo').click(); await wait(page, 650);
+    ok((await read()).tags.join() === 'Comparison,Town,Park', 'Undo protects a later tag change');
     await finish(ctx, 'comparison');
   },
   async counts() {

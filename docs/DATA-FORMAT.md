@@ -1705,6 +1705,10 @@ confirm the open steps under the same parent. When the app has a Ledger copy, `g
 The next check compares those tags before changing the Ledger. A work comment keeps the tap id in `workTap` on the device.
 Only the anonymous `yes` tap goes to `brief:answers`, with `value` of `all:<row tags>` for a whole task (`all` when the device has no Ledger copy).
 
+When an edit changes a completion from one step to the whole task or back, Inbox checks the previous mark and the affected rows before replacing it.
+It keeps the original receipt in the private log. Each replacement gets a new receipt (`reply:<comment id>:1`, then `:2` and so on).
+Undo and deletion act on the latest mark. For work, Inbox processes the anonymous Undo before the replacement tap, even if they arrive together.
+
 A `brief:talk` thread keeps the original line id in `item` and its Ledger row in `row`. The reader keeps both on the plan. A short, explicit completion gets a `reply:` receipt in the log with the comment id, exact words, row key and previous values. A longer completion must pass a second check against that same step. No other step is a fallback. Existing Undo and rejection records apply. A linked Claude reply uses `to` to identify the question.
 
 `drive:ai` in the private State tab holds pending answer Doc ids. It uses the same split-cell format as the dry Drive position. It does not copy Doc text to the app. The treatment draft is checked before saving its comparison in `provider:last`. Excluded comments about providers are absent from both the new comparison and the prior comparison kept alongside it.

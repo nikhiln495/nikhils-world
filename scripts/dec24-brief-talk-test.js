@@ -183,11 +183,32 @@ const parts = {
     await btn(bike, 'Comment').click(); await send(page, bike, 'ALL DONE');
     const m = (await talkDoc(page))[0];
     ok(m.text === 'ALL DONE' && m.group === ROWS.slice(0, 2).map(tagOf).sort().join(',') && !(await answers(page)).length, 'a group reply pins its open steps without a second tap');
+    const change = async (l, text) => {
+      await btn(l.locator('[data-nw-talk-msg="me"]'), 'Edit').click();
+      await l.getByLabel('Edit your comment').fill(text);
+      await btn(l.locator('[data-nw-talk-edit]'), 'Save').click(); await wait(page, 800);
+    };
+    const undo = async () => { await btn(page.locator('[data-nw-savedbar]'), 'Undo').click(); await wait(page, 800); };
+    await change(bike, 'Finished.');
+    ok(!(await talkDoc(page))[0].group, 'changing a group to a step drops its old group');
+    await change(bike, 'All finished');
+    ok((await talkDoc(page))[0].group === m.group, 'changing back pins the group again');
+    await undo();
+    const back = (await talkDoc(page))[0];
+    ok(back.text === 'Finished.' && !back.group && back.edits.length === 3, 'Undo restores the prior scope and keeps the old words');
     await btn(counts, 'Comment').click(); await send(page, counts, 'DONE, sent');
     const tap = (await answers(page))[0];
-    ok(tap && tap.item === W1 && tap.answer === 'yes' && !/DONE, sent|Jo Example/.test(await everything(page)), 'work sends only an anonymous Done tap');
+    ok(tap && tap.item === W1 && tap.answer === 'yes' && !/DONE, sent|Jo Example/.test(await everything(page)) && !(await talkDoc(page)).some(m => m.item === W1), 'work sends only an anonymous Done tap');
     await page.locator('[data-nw-savedbar]').getByRole('button', { name: 'Undo', exact: true }).click(); await wait(page, 800);
     ok((await answers(page)).every(e => e.deleted) && await page.evaluate(() => !nwDev.get('__nw_ledger_pending', []).length), 'Undo cancels the tap and the queued work comment together');
+    await btn(counts, 'Comment').click(); await send(page, counts, 'Okay, done!');
+    const waits = page.locator('[data-nw-brief-waits]');
+    await btn(waits, 'Comments (1)').click();
+    await change(waits, 'Everything is complete!');
+    const active = async () => (await answers(page)).filter(e => !e.deleted);
+    ok((await active()).length === 1 && (await active())[0].value === 'all:' + tagOf(WORK[0]), 'only one anonymous group tap survives a work scope edit');
+    await undo();
+    ok((await active()).length === 1 && !(await active())[0].value && !/Everything is complete|Okay, done|Jo Example/.test(await everything(page)), 'Undo replaces the pending group tap without uploading the work comment or its previous wording');
     await finish(ctx, 'completion');
   },
   async work() {
@@ -211,6 +232,11 @@ const parts = {
     const off = await open({}, { proxy: claude(() => ({ answer: 'Noted.', changes: [] })) });
     const w = line(off.page, 'Send the counts'); await btn(w, 'Comment').click(); await send(off.page, w, 'Jo Example is away');
     ok(await off.page.evaluate(() => nwDev.get('__nw_ledger_pending', []).length) === 1 && /waits on this device for the Ledger/.test(await w.innerText()), 'without Google it waits on this device, and says so');
+    await w.locator('[data-nw-brief-talk] [data-nw-comparison]').first().click(); await wait(off.page, 650);
+    const bar = off.page.locator('[data-nw-savedbar]').first();
+    ok(/on this device only/i.test(await bar.innerText()), 'a label on work is explicitly local');
+    await btn(bar, 'Undo').click(); await wait(off.page, 600);
+    ok(/on this device only/i.test(await bar.innerText()), 'Undo of the label is local too');
     ok(!/Jo Example is away/.test(await everything(off.page)), 'and still nothing of it is in the database');
     await finish(off, 'work, not signed in');
   },

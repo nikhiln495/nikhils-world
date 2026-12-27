@@ -8,6 +8,7 @@ const G = require('./google-fake');
 const html = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
 const cut = (a, b) => { const start = html.indexOf(a), end = html.indexOf(b, start); assert(start >= 0 && end > start, a); return html.slice(start, end); };
 const source = [
+  cut('function nwFieldsMatch(', 'Object.assign(window, { nwFieldsMatch'),
   cut('const D_ITEM_TAGS =', '// Brain Dump captures (Nov 15)'),
   cut('const nwCapKey =', '</script>'),
   cut('const nwCapOne =', '// The capture as it is now'),
@@ -71,6 +72,18 @@ function setup(options = {}) {
 let passes = 0;
 async function test(name, run) { await run(); passes++; console.log('  ✓ ' + name); }
 async function main() {
+  await test('a label uses the latest capture, preserves concurrent wording and refuses a stale Undo', async () => {
+    const t = setup(), id = await t.add('TEST paint the fence'), cap = t.capture(id);
+    t.mutate(id, e => { e.text = 'TEST paint the shed'; });
+    await t.call("nwCapEdit(cap, { tag: 'task: comparison:' }, { tag: 'task:' })", { cap });
+    assert.equal(t.capture(id).text, 'TEST paint the shed');
+    assert.equal(t.capture(id).edits.at(-1).from.text, 'TEST paint the shed');
+    assert.equal(t.capture(id).tag, 'task: comparison:');
+    t.mutate(id, e => { e.tag = 'worry: comparison:'; });
+    await assert.rejects(t.call("nwCapEdit(cap, { tag: 'task:' }, { tag: 'task: comparison:' })"), /capture changed/);
+    assert.equal(t.capture(id).tag, 'worry: comparison:');
+  });
+
   await test('a completion belongs to the grouped task under it, with its original words and stamp', async () => {
     const t = setup();
     const done = input => t.call('nwIsDoneLine(input)', { input });

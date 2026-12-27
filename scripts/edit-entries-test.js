@@ -232,6 +232,24 @@ const checks = {
     assert.equal(original.status, 'new');
     assert.equal(original.revisions[0].withdrawn, true);
   },
+  async 'Feedback tag protects newer writing on save and Undo'(page) {
+    await click(page, 'System');
+    const list = page.locator('[data-nw-feedback-list]');
+    await list.getByLabel('Feedback for the app (System tab)').fill('Invented feedback');
+    await click(list, 'Save feedback');
+    const row = list.locator('[data-nw-feedback-item]');
+    await click(row, 'Edit');
+    await click(row, 'Comparison');
+    await page.evaluate(async () => nwFeedbackRevise((await nwFeedbackRead())[0].id, { text: 'Invented newer feedback' }));
+    await click(row, 'Save edit');
+    await row.getByRole('button', { name: 'Edit', exact: true }).waitFor();
+    const read = async () => page.evaluate(async () => nwFeedbackLatest((await nwFeedbackRead())[0]));
+    assert.equal((await read()).text, 'Invented newer feedback');
+    assert.deepEqual((await read()).tags, ['Comparison']);
+    await undoLast(page);
+    assert.deepEqual((await read()).tags, []);
+    assert.equal((await read()).text, 'Invented newer feedback');
+  },
   async 'Feedback append-only edit'(page) {
     await click(page, 'System');
     const list = page.locator('[data-nw-feedback-list]');
