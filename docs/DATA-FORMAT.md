@@ -425,7 +425,7 @@ consolidator can add either one by itself (`edits: [{ field: "facets", inboxFace
   `kind: "challenge"` and no win.
 - It comes from "What changed" on the Wins tab (`source: "app"`), from "+ What changed" in the edit form of any entry there, or from the consolidator, which
   adds it to the win, joy or challenge it files (each part only when its words are in the source), or to one that was there without it.
-- `checks`: his answers to "Is it still like that?", which Home asks after 3, 10 and 30 days, one entry at a time and at most two a day:
+- `checks`: his answers to "Is it still like that?", offered under Catch up after 3, 10 and 30 days, one entry at a time. Each check expires after 14 days.
   `[{ id, at, how, note?, u, deleted? }]`. `how` is `still`, `more` (more of it: even easier, or harder), `less` or `gone`; after `gone` it stops asking. Undo sets
   `deleted: true` on the answer. `quiet: true`: he tapped "Don't ask about this one". "Not now" stays on the device (`__nw_change_later`).
   An entry whose words may be someone else's is not asked about until he says they are his. The consolidator reads the answers and never writes one.
@@ -1046,27 +1046,33 @@ often Open was tapped is counted on the device only (`__nw_return_opens`) and sh
 Since Dec 24, 2026. The consolidator writes `brief:today` (one small doc, made again from the Ledger on every run, so no backup is kept of it);
 the app only reads it. The app writes `brief:answers`; the consolidator carries the answers out on its next run.
 
-`brief:today` = `{ day, tz, at, u, device, lines, marked, maybe, first?, how? }`
+`brief:today` = `{ day, tz, at, u, device, lines, marked, maybe, asks?, first?, how? }`
 
 - `how` (since Dec 26, 2026): at most 8 lines on how he likes messages and answers, learned by `Learn.gs`, no names; `pHow()` adds them to every Claude call.
 - `lines` (at most 12, the most urgent first): `{ k, id, t, s?, when?, first?, up?, mins?, tip?, helped?, see?, old?, url?, row?, work?, taps?, n? }`. `k` is `Do`,
   `Most in the way` (since Dec 25, 2026: the one open thing that takes the most room in his mind; `first` its smallest step, `helped` what worked before, both from
-  his records), `Answer`, `Read`, `Ready to send`, `New rule`, `Probably done?` (`id` `maybe`) or `Marked done since yesterday` (`id` `marked`). `id` is
-  `row:<tag>` for a Ledger row, `drafts:…`, `way:<hash>` for what is most in the way, `provider:<day of the session>:<version>` for the draft update for the people who treat him (with `:<number>` after it when the session is not with the first person), `talk:<hash>` for a recorded talk (`k` "Who was it?" with the answers `it was` and `it was not`, or `k` "Heard" with `not`), `gone:<hash>` for words he took out (`k` "You took this out"), `cal:new:<day>` (`k` "In your calendar": only how many), `cal:off:<hash>` (`k` "Is it off?": the day and the time, no name), `watch:<what>:<day>` (`k` "Not coming in"; Dec 26, 2026), `cal:leave:<hash>` (`k` "Leave by": only the times), `cal:next:<day>` (`k` "Tomorrow", from 6 PM: when it begins), `learned:<day>` (`k` "Learned": only how many), `week:<day>` (`k` "Your week": counts), `idea:<hash>` (`k` "An idea of yours", at the weekend, in his words), or the log's `Item_Id`. `when` is in words ("3:00 PM", "today", "was for Mon, Dec 21"). `s` is
+  his records), `Answer`, `Read`, `Ready to send`, `New rule` or `Marked done since yesterday` (`id` `marked`). `id` is
+  `row:<tag>` for a Ledger row, `drafts:…`, `way:<hash>` for what is most in the way, `provider:<day of the session>:<version>` for the draft update for the people who treat him (with `:<number>` after it when the session is not with the first person), `talk:<hash>` for a recorded talk (`k` "Heard" with `not`), `cal:new:<day>` (`k` "In your calendar": only how many), `watch:<what>:<day>` (`k` "Not coming in"; Dec 26, 2026), `cal:leave:<hash>` (`k` "Leave by": only the times), `cal:next:<day>` (`k` "Tomorrow", from 6 PM: when it begins), `learned:<day>` (`k` "Learned": only how many), `week:<day>` (`k` "Your week": counts), `idea:<hash>` (`k` "An idea of yours", at the weekend, in his words), or the log's `Item_Id`. `when` is in words ("3:00 PM", "today", "was for Mon, Dec 21"). `s` is
   the step itself, when the name and the first step don't say it already. `up` is the newest thing the consolidator put on the task since
   yesterday (`Gmail, Dec 24, 9:10 AM: …`). `first` is the
   first physical step, `tip` the suggested answer, `more` the whole words behind a line that is cut off (shown on tap), `see: 1` says the link or number is only in the Ledger (row `row`), `old` is the days it has
   been there with nothing changed (from 3).
 - `marked`: what was marked done since the start of yesterday, `{ id, t, at: "YYYY-MM-DD HH:mm", n, s?, q?, never?, work?, tag? }`. `n` steps, `s` the
   step, `q` his words, `never: 1` it was no task before.
-- `maybe`: "Probably done?", `{ id, t, q }`.
+- `asks` holds all current questions separately from `lines`. Each has `{ k, id, t, until, need?, taps?, q?, more?, tip?, work?, tag?, url? }`. The app and handoff
+  show every `need: 1` question in the brief. The others wait under Catch up. `until` is the expiry time in milliseconds, no more than 14 days from the question,
+  earlier for an event that ends or an uncertain hard moment. The app hides expired and answered questions even offline. The next run checks proof and need again.
+  A log `Item_Id` identifies "Probably done?" or "New rule for your AIs?". `check:<hash>` points to the row number and day in the private log. Seen changes no log cell.
+  `gone:<hash>` asks about words he took out. `cal:off:<hash>` gives the day and time of a cancellation. `talk:<hash>` asks "Who was it?" with `it was` and `it was not`.
+  For `settled:`, `went:`, `mine:` and `rec:`, see the sections on what closes and recordings below.
+- `maybe` is empty in a new brief. Earlier copies used it for "Probably done?", `{ id, t, q }`.
 - `first`: `[{ at, id }]`, only when he said something about wanting to die or hurting himself: the time and nothing else. The app shows the card
   with people to call. The words are in no doc here.
 - **Work has no names here** (anyone can read this database): `{ t: "a work task (Ledger row N)", work: 1 }`. The app shows the name from its own
   device copy of the Ledger, found by the row's tag (`nwbTag` in the app = `nwcKeyTag_` in the script: a hash of task, step and action).
 
 `brief:answers` = `{ entries: [{ id, at, item, answer, value?, u, device, deleted?, applied?, result? }] }`, merged by `id` like the practice
-entries. `item` is a line's `id`, a `marked` or `maybe` id, `first:<id>` (seen) or `run` ("Check everything now"). `answer`: `yes`, `no`, `undo`,
+entries. `item` is a line's `id`, an `asks`, `marked` or `maybe` id, `first:<id>` (seen) or `run` ("Check everything now"). `answer`: `yes`, `no`, `undo`,
 `drop`, `time` (with `value` `YYYY-MM-DD HH:mm`), `seen`, `now`, `not` (this is not what is in the way), `put` (copy the provider update into the handoff he shares) or
 `again` (write it again), `take it off` or `keep it` (`gone:<hash>`: he took the words out that something came from). The consolidator sets `applied` and `result` (in words). Undo before that sets
 `deleted: true`; after that it is a new answer `undo` for `tap:<answer id>`. Answers carried out more than two weeks ago are taken off
@@ -1332,10 +1338,11 @@ For work or a worry in someone else's words, the app gets the day and a plain �
   somebody else's), `sure` 0 to 1, `by` `consolidator`. `off` is when he opened it again ("Open again" in the app, "undo" in the brief): the entry counts as open from then on, and older proof never closes it again.
 - An outcome of a prediction that was found this way is a normal outcome (`outcome`, `result`, `outcomeAt`).
 - The mark he sets himself (` - ADDRESSED`) stays what it was and wins.
-- In `brief:today`: a closed thing is in `marked` as `{ id: "close:<hash>", t, s, q, at, n, closed: 1 }` (answer `undo`). `asks` is the list of questions that wait, `[{ k, id, t, more?, taps }]`:
+- In `brief:today`: a closed thing is in `marked` as `{ id: "close:<hash>", t, s, q, at, n, closed: 1 }` (answer `undo`). `asks` is the list of questions that wait (see "The brief"). These include
   `settled:<hash>` (`Is this settled?`, `more` the words it is about, shown on tap; answers `yes`, `not yet`), `went:<prediction id>` (`How did it go?`; answers `it didn't happen`, `partly`, `it did`,
-  `don't know yet`) and `mine:<hash of an Item_Id>` (`Is this yours?`; answers `yes`, `no`). The app shows one at a time, two a day, the rest behind "Catch up".
-- In the private log, State row `close:look` = `{ at, to, seen, no: { "<open thing>": ms }, ask, made, hints, refused, pending?, days: { "p:<id>": "yyyy-MM-dd" | "" }, went: { "p:<id>": how often "don't know yet" }, undone: [{ k, at }] }`.
+  `don't know yet`) and `mine:<hash of an Item_Id>` (`Is this yours?`; answers `yes`, `no`). "Don't know yet" delays the question without changing its original expiry.
+- In the private log, State row `close:look` = `{ at, to, seen, no: { "<open thing>": ms }, ask, made, hints, refused, pending?, days: { "p:<id>": "yyyy-MM-dd" | "" }, went: { "p:<id>": { n, from } }, undone: [{ k, at }] }`.
+  `went` keeps the count `n` of "don't know yet" answers and the original due day `from`. Older counts alone are also read.
   `hints` holds the supporting note for each open thing, with its words, time, source, speaker, context and confidence. A separate source can corroborate it. The same message and a task ticked from it count once.
   `made` holds the undo information, including proof hashes. After an undo, `refused` keeps those hashes against that open thing.
   Before an app write, `pending` holds the intended mark and log row with its reason, evidence and prior state. On restart the script verifies the exact mark or outcome id before finishing the log.
@@ -1346,8 +1353,11 @@ For work or a worry in someone else's words, the app gets the day and a plain �
 - `settings:recordings` = `{ by: "elevenlabs" | "gemini", at }` in the app: who writes his recordings down (the switch on the System tab). Missing: `elevenlabs`. The script reads it before each voice run; Script Property
   `VOICE_TEXT_BY` holds the last value for when the app's data can't be read.
 - In the transcript Doc a memo that the recorder wrote down has "Automatic draft — written down by the recorder (ElevenLabs), …" as its second line. Everything else about its shape is the same as the worker's.
-- In the private log, sheet `State`: `voice:<hash>` with Hashes `here,done,<n>` is a recording that Recorder.gs has read; `rec:open` = `{ from, bad: { "<recording>": { n, why, at, end, waiting? } }, k, hint }`: up to when everything is
+- In the private log, sheet `State`: `voice:<hash>` with Hashes `here,done,<n>` is a recording that Recorder.gs has read; `rec:open` = `{ from, bad: { "<recording>": { n, why, at, end, waiting?, looked?, tried?, names?, group?, firstNamed? } }, k, hint, other? }`: up to when everything is
   settled, what did not work and how often, how far a long memo has been read, and his answers to "Who spoke first?" (`first`, `other`).
+  `looked` and `tried` record the last check and last attempt in milliseconds. `names` and `group` are hashes. A group needs one unnamed voice and a stable set of names.
+  `firstNamed` records whether the first voice had a name. `other[group]` holds `{ b, at, answer, named }` for another try when he answers for a different recording.
+  Neither speaker numbers nor the order of speakers identify him across recordings.
   `waiting` is the last check for missing text in epoch milliseconds. Only a second field of `done` in a voice receipt signals completion. A numeric position is progress.
 - In `brief:today` the line "Not read yet" has the item `rec:<hash>`; its answers are `I did`, `somebody else`, `skip it`, `try again`.
 

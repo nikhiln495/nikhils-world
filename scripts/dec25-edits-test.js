@@ -34,7 +34,7 @@ const task = (quote, o = {}) => taskItem({ title: quote[0].toUpperCase() + quote
 const win = (quote) => item({ kind: 'win', quote, what: quote });
 const note = (env, id, n) => env.fsPut(id, { notes: [].concat(n) });
 const edit = (env, n, text) => ({ ...n, text, u: env.ctx.Date.now(), edits: [...(n.edits || []), { at: env.at(), from: { text: n.text } }] });
-const brief = (env) => (env.fsVal('brief_today') || { lines: [] }).lines.filter(l => /^gone:/.test(l.id));
+const brief = (env) => ((env.fsVal('brief_today') || {}).asks || []).filter(l => /^gone:/.test(l.id));
 const tap = (env, id, answer) => { const v = env.fsVal('brief_answers') || { entries: [] }; v.entries.push({ id: 'ans' + v.entries.length, at: env.at(), item: id, answer }); env.fsPut('brief_answers', v); };
 
 // ── In the app ──

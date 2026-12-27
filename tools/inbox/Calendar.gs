@@ -149,7 +149,7 @@ function nwgSettle_(rows, quick) {
     if (!r || g.wait) return;
     put(r.row, 'Went_To', g.went); put(r.row, 'Status', g.status);
     if (g.cal) { plan.where = { cal: g.cal }; put(r.row, 'Plan', nwcPlanCell_(r.Item_Id, plan)); }
-    var held = (NWC.logRows || []).filter(function (x) { return x.row === r.row; })[0];
+    var held = (NWC.logRows || []).concat(NWC.justLogged || []).filter(function (x) { return x.row === r.row; })[0];
     if (held) { held.Status = g.status; held.Went_To = g.went; if (g.cal) held.Plan = undefined; }
     if (g.status === 'filed') { NWC.made++; if (!/^Calendar: taken out/.test(g.went)) NWC.calNew = (NWC.calNew || 0) + 1; }
   });
@@ -382,7 +382,7 @@ function nwgPlace_(c, e, cal, now, o, named) {
   if (e.change === 'cancelled') {
     near = near && nwgSameDay_(e, near, 1) ? near : cal.filter(function (x) { return !x.gone && nwgTwin_(e, x); })[0] || (near && near.mine ? near : null);
     if (!near) return { status: 'ignored', went: 'not for the calendar: it is off, and it was not in there' };
-    if (!near.mine || !o.preview && !nwgStill_(near)) { if (!o.preview && !e.over) nwgTell_(near); return { status: 'check', went: 'check: a text says this is off, and the entry in the calendar is his own: ' + nwgWhenOf_(near) }; }
+    if (!near.mine || !o.preview && !nwgStill_(near)) { if (!o.preview && !e.over) nwgTell_(near, c); return { status: 'check', went: 'check: a text says this is off, and the entry in the calendar is his own: ' + nwgWhenOf_(near) }; }
     if (!o.preview) { nwgSend_('delete', near.id, null, near.etag); nwgTook_(near.id); }
     near.gone = true;
     return { status: 'filed', went: 'Calendar: taken out, it is off (' + nwgWhenOf_(near) + ')', ids: [] };
@@ -402,6 +402,10 @@ function nwgPlace_(c, e, cal, now, o, named) {
   var tries = nwcGetJson_('NWG_TRY', {}), key = String((c.row || {}).Item_Id || ''), body = nwgBody_(c, e, moved);
   // Google had saved it and its answer was lost: it is this row's own entry, so "ignore" can take it out again (Dec 26, 2026).
   if (twin && key && tries[key] === twin.id) { delete tries[key]; if (!o.preview) nwcPut_('NWG_TRY', JSON.stringify(tries)); return { status: 'filed', went: 'Calendar: ' + label, ids: [twin.id], entry: twin, e: e }; }
+  if (twin && !o.preview && e.change === 'same' && e.sure >= 80 && !NWC_PROOF_NO_RE.test(c.quote) && !NWC_PROOF_WAIT_RE.test(c.quote) && /\b(?:confirmed|still on|back on)\b/i.test(c.quote) && !/\b(?:not|never|no longer|cancel\w*)\b|\?/i.test(c.quote)) {
+    var pending = nwiBigJson_('NWG_TELL', []), left = pending.filter(function (x) { return x.id !== twin.id || !(+c.when > x.said); });
+    if (left.length !== pending.length) nwiSetBigJson_('NWG_TELL', left);
+  }
   if (twin) return { status: 'ignored', went: 'already in his calendar: ' + nwgWhenOf_(twin), entry: twin };
   if (!o.asked && nwgWasOut_(e)) return { status: 'ignored', went: 'he took this out of the calendar before' };
   if (!o.preview && !o.asked && (NWC.calMade = (NWC.calMade || 0) + 1) > NWG_RUN_MAX) return { status: 'check', went: 'check: more than ' + NWG_RUN_MAX + ' calendar entries in one run; Correct_To "event" puts it in' };
@@ -503,10 +507,29 @@ function nwgTaken_(now) { // now: before something new goes in, once a run
   if (had.length !== n) { nwiSetBigJson_('NWG_NOT', had.slice(-40)); NWC.calNot = null; }
   nwcPut_('CALENDAR_LOOKED', day);
 }
-// A text says that something he put in himself is off: the brief asks him to look, with the day and the time only (the brief is saved in the app).
-function nwgTell_(x) {
-  var list = nwiBigJson_('NWG_TELL', []).filter(function (t) { return t.id !== x.id && t.until > Date.now(); });
-  nwiSetBigJson_('NWG_TELL', list.concat([{ id: x.id, when: nwgWhenOf_(x), until: Math.min(x.end, Date.now() + 3 * 86400000) }]).slice(-5));
+// A text says his entry is off. The private property keeps its identity. Only the day and time are shown.
+function nwgTell_(x, c) {
+  var now = Date.now(), list = nwiBigJson_('NWG_TELL', []).filter(function (t) { return t.until > now; });
+  if (list.some(function (t) { return t.id === x.id && t.at === x.at && t.said >= +c.when; })) return;
+  var rec = { id: x.id, at: x.at, said: +c.when, row: (c.row || {}).Item_Id, until: Math.min(x.end, now + NWC_ASK_MS) };
+  nwiSetBigJson_('NWG_TELL', list.filter(function (t) { return t.id !== x.id; }).concat([rec]));
+}
+function nwgOff_(now) {
+  var all = nwiBigJson_('NWG_TELL', []), out = [], keep = all.filter(function (t) {
+    if (t.until <= now.getTime()) return false;
+    var r = t.row && NWC.ids[t.row];
+    // "filed" can refer to another date in the same message. Check this entry itself.
+    if (r && (r.Correct_To || /^(?:corrected|ignored|stale)$/.test(r.Status))) return false;
+    var fresh;
+    try { fresh = nwgEntry_(nwcFetch_(NWG_EVENTS + '/' + encodeURIComponent(t.id))); }
+    catch (e) { return e.code !== 404 && e.code !== 410; } // unreadable now: hold it for another look
+    if (!fresh || fresh.end <= now.getTime() || (t.at ? t.at !== fresh.at : t.when !== nwgWhenOf_(fresh))) return false;
+    var line = { k: 'Is it off?', id: 'cal:off:' + nwcHash_(t.id, 8), t: 'a message says that something in your calendar is off: ' + nwgWhenOf_(fresh) + '. Your entry is still there', url: 'https://calendar.google.com/calendar/u/0/r/day' };
+    out.push({ rank: 1.5, key: String(t.at), line: nwcBriefQuestion_(line, now.getTime(), nwcSoon_(fresh.day, now), Math.min(t.until, fresh.end)) });
+    return true;
+  });
+  if (keep.length !== all.length) nwiSetBigJson_('NWG_TELL', keep);
+  return out;
 }
 
 // ── When to leave ──
@@ -607,9 +630,7 @@ function nwgBrief_(now) {
   if (!nwgOn_()) return [];
   var from = nwiFmt_(new Date(now.getTime() - 86400000), 'yyyy-MM-dd HH:mm:ss'), n = (NWC.logRows || []).filter(function (r) { return NWG_KIND.test(r.Kind) && r.Status === 'filed' && /^Calendar: (?!taken out)/.test(r.Went_To) && String(r.Time) >= from; }).length;
   n = Math.max(n, NWC.calNew || 0);
-  var out = nwiBigJson_('NWG_TELL', []).filter(function (t) { return t.until > now.getTime(); }).map(function (t, i) {
-    return { rank: 1.5, key: String(i), line: { k: 'Is it off?', id: 'cal:off:' + nwcHash_(t.id, 8), t: 'a message says that something in your calendar is off: ' + t.when + '. Your entry is still there', url: 'https://calendar.google.com/calendar/u/0/r/day' } };
-  });
+  var out = nwgOff_(now);
   // The next time to be out of the door, in the six hours before it.
   var way = nwiBigJson_('NWG_LEAVE', {}); Object.keys(way).forEach(function (id) { var m = way[id], left = (m.by || 0) - now.getTime(); if (left > 0 && left < 6 * 3600000) out.push({ rank: 0, key: nwiFmt_(new Date(m.by), 'HH:mm'), line: { k: 'Leave by', id: 'cal:leave:' + nwcHash_(id, 8), when: nwcHandoffClock_(nwiFmt_(new Date(m.by), 'HH:mm')), t: 'for what is in your calendar at ' + nwcHandoffClock_(nwiFmt_(new Date(m.at), 'HH:mm')) + ', about ' + m.min + ' minutes by car' } }); });
   // From 6 PM: what tomorrow begins with, so what it needs can be laid out tonight.

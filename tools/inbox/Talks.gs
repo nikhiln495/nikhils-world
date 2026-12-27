@@ -357,12 +357,13 @@ function nwkPasted_(text, day) {
 // ── In the brief ──
 // A question when it may have been one of the people who treat him, and for a day a line that says which talk their update starts from.
 function nwkBrief_(now) {
+  if (!(typeof nwcBriefQuestion_ === 'function')) return []; // while Consolidate.gs is still being installed
   var out = [];
-  nwkLog_().slice(-20).forEach(function (t) {
-    if (t.how === 'played' || now.getTime() - t.end > 3 * 86400000) return;
+  nwkLog_().forEach(function (t) {
+    if (t.how === 'played' || now.getTime() - t.end >= NWC_ASK_MS) return;
     var when = nwcHandoffLabel_(nwcDay_(new Date(t.at))) + ', ' + nwcHandoffClock_(nwiFmt_(new Date(t.at), 'HH:mm')) + ', ' + Math.max(1, Math.round((t.end - t.at) / 60000)) + ' minutes';
     var may = t.ps.filter(function (p) { return p.p >= 0 && !nwkSure_(p); }).sort(function (a, b) { return b.s - a.s; })[0], is = t.ps.filter(function (p) { return p.p >= 0 && nwkSure_(p); })[0];
-    if (t.ask && may) out.push({ rank: 3.1, key: '0', line: { k: 'Who was it?', id: nwkKey_(t), t: 'Your recorded ' + nwkWhat_(t) + ' of ' + when + ': was that ' + nwkPeople_()[may.p].name + '?', taps: ['it was', 'it was not'] } });
+    if (t.ask && may && !is && !t.no) out.push({ rank: 3.1, key: '0', line: nwcBriefQuestion_({ k: 'Who was it?', id: nwkKey_(t), t: 'Your recorded ' + nwkWhat_(t) + ' of ' + when + ': was that ' + nwkPeople_()[may.p].name + '?', taps: ['it was', 'it was not'] }, t.end, false) });
     else if (is && !t.no && now.getTime() - t.end < 86400000) out.push({ rank: 8.3, key: '0', line: { k: 'Heard', id: nwkKey_(t), t: 'your ' + nwkWhat_(t) + ' with ' + nwkPeople_()[is.p].name + ', ' + when + '. The update for ' + nwkPeople_()[is.p].name + ' starts from there', taps: ['not'] } });
   });
   return out;

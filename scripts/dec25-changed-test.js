@@ -39,7 +39,7 @@ const parts = {
     await page.getByLabel('Since what').fill('the TEST dinner');
     await page.getByLabel('What you think is behind it').fill('TEST i asked first\nand it was fine');
     await page.getByLabel('What is still hard').fill('TEST evenings');
-    ok(await btn(box, 'Easier, some still hard').getAttribute('aria-pressed') === 'true' && /Home asks after 3, 10 and 30 days/.test(await box.innerText()), 'the choice shows, and it says that Home asks again');
+    ok(await btn(box, 'Easier, some still hard').getAttribute('aria-pressed') === 'true' && /Catch up after 3, 10 and 30 days/.test(await box.innerText()), 'the choice shows, and it says where to check in');
     await shot(page, 'change-form', '[data-nw-change-add]');
     await wait(page, 1300);
     await btn(box, 'Save').click(); await wait(page, 1200);
@@ -117,13 +117,18 @@ const parts = {
       changed('joy_hard', '18', { dir: 'harder' }, { kind: 'challenge', facets: ['challenge'], win: undefined }),
       changed('joy_gone', '05', { checks: [{ id: 'c2', at: at('08', '09:00'), how: 'gone', u: 1 }] }),
       changed('joy_quiet', '06', { quiet: true }),
+      changed('joy_expired', '05', {}),
+      changed('joy_settled', '19', {}, { settled: { how: 'settled', at: at('20', '09:05') } }),
       changed('joy_other', '19', {}, { suggested: true, consolidator: { attribution: 'someone', by: 'consolidator' } }),
     ];
     const ctx = await open(joyDoc(list));
     const { page } = ctx, card = page.locator('[data-nw-change-ask]');
     const entry = async (id) => (await cloud(page, JOY)).entries.find(e => e.id === id);
+    const catchUp = page.locator('[data-nw-brief-catch]');
+    ok(await card.count() === 0 && /Catch up: 3 questions/.test(await catchUp.innerText()), 'optional check-ins wait without interrupting, even when no brief has arrived');
+    await catchUp.getByRole('button', { name: /Catch up/ }).click();
     ok(await card.count() === 1 && /On December 19, since the TEST dinner: “TEST joy_three words”/.test(await card.innerText()) && /Still hard then: TEST the evenings/.test(await card.innerText()), 'three days later Home asks, one at a time, with his words → ' + (await card.innerText().catch(() => 'no card')).slice(0, 120));
-    ok(['Still like that', 'Even easier', 'Less now', 'Gone'].every(async n => (await btn(card, n).count()) === 1), 'four answers, one tap each');
+    ok((await Promise.all(['Still like that', 'Even easier', 'Less now', 'Gone'].map(n => btn(card, n).count()))).every(count => count === 1), 'four answers, one tap each');
     await shot(page, 'change-ask', '[data-nw-change-ask]');
     await btn(card, '+ Note').click();
     await page.getByLabel('Note on it').fill('TEST evenings are ok now');
@@ -141,10 +146,11 @@ const parts = {
     await btn(card, 'Still like that').click(); await wait(page, 1200);
     ok((await entry('joy_ten')).change.checks.length === 2 && await card.count() === 0, 'answered; one said to be gone, one someone else said and one from two days ago are not asked about');
     await finish(ctx, 'ask');
-    // At most two a day.
+    // Earlier answers never hide another change he chooses to review.
     const two = await open(joyDoc([changed('joy_x', '19', {}), changed('joy_y', '18', { checks: [{ id: 'q1', at: at('22', '09:00'), how: 'still', u: 1 }] }), changed('joy_z', '17', { checks: [{ id: 'q2', at: at('22', '09:05'), how: 'still', u: 1 }] })]));
-    ok(await two.page.locator('[data-nw-change-ask]').count() === 0, 'two answers a day are enough: a third waits for tomorrow');
-    await finish(two, 'two a day');
+    await two.page.locator('[data-nw-brief-catch] button').first().click();
+    ok(/joy_x/.test(await two.page.locator('[data-nw-change-ask]').innerText()), 'another check-in is available even after earlier answers today');
+    await finish(two, 'optional check-ins');
   },
   async brief() {
     console.log('\n[4. The brief: what is most in the way, and the provider update]');

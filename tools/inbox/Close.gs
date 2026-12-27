@@ -378,7 +378,7 @@ function nwzMarked_(from, only) {
     return { id: 'close:' + m.h, t: NWZ_NAME[m.k] + ' “' + nwcClip_(nwcHandoffClean_(m.t), 110) + '”', s: m.k === 'prediction' ? ({ 'came true': 'it came true', partly: 'it partly came true', "didn't": 'it did not come true' }[m.how] || 'it is over') : { 'worked on it': 'addressed', 'talked about': 'talked about' }[m.how] || 'settled', q: nwcHandoffClean_(m.say), at: new Date(m.at).toISOString(), n: 1, closed: 1 };
   });
 }
-// The questions. The brief gets all of them that wait (brief:today.asks); the app shows one at a time, the next one right after his tap, a few a day, and the rest behind "Catch up".
+// Only a question that cannot wait gets a place in the brief. The rest stay in Catch up while open.
 //   settled:<hash>  what looks dealt with, but is not sure enough
 //   went:<id>       a prediction whose day is over. "Don't know yet": it comes back after four days, three times at most
 //   mine:<hash>     a line of the Brain Dump or the app that waited because it can be a pasted answer: his own win, worry, joy … or not. His tap is the same as Correct_To in the log
@@ -386,36 +386,51 @@ function nwzMarked_(from, only) {
 var NWZ_YOURS = { win: 'a win of yours', joy: 'a joy of yours', challenge: 'something that was hard for you', worry: 'a worry of yours', prediction: 'something you expect or expected', went_wrong: 'something that went wrong for you' };
 var NWZ_UNSURE = /read as someone talking to you|check the original words|check the concern|belongs to him/i;
 function nwzMineRows_() { // the newest first
-  var now = Date.now(), from = now - 14 * 86400000, seen = {}, rows = NWC.logRows.filter(function (r) {
+  var now = Date.now(), from = now - NWC_ASK_MS, seen = {}, rows = nwcCheckRows_().filter(function (r) {
     var q = String(r.Quote || '').trim(); if (r.Status !== 'check' || r.Correct_To || !NWZ_YOURS[r.Kind] || !/^(?:Brain Dump|Nikhil's World)/.test(String(r.Source)) || !NWZ_UNSURE.test(r.Went_To + ' ' + r.Note)) return false;
-    var at = nwaMs_(r.Time); if (at && at < from || q.length < 12 || q.length > 400 || !nwyOk_(q) || nwcPrivateLine_(q) || seen[nwcNorm_(q)]) return false;
+    if (q.length < 12 || q.length > 400 || !nwyOk_(q) || nwcPrivateLine_(q) || seen[nwcNorm_(q)]) return false;
     return (seen[nwcNorm_(q)] = 1);
-  }).reverse().slice(0, 60), out = [];
+  }), out = [];
   // Dec 26, 2026: older Brain Dump days are still being read, so the words can be weeks older than their row. What was hard then is not brought back: only wins and joys may be older than three days.
-  if (rows.length) try { nwcPlansLoad_(rows); } catch (e) { return []; }
+  for (var j = 0; j < rows.length; j += NWC_PLANS_AT_ONCE) nwcPlansLoad_(rows.slice(j, j + NWC_PLANS_AT_ONCE));
   rows.forEach(function (r) {
-    var plan = r.Plan ? nwcParsePlan_(r) : null, said = plan && plan.u && Date.parse(plan.u.when) || nwaMs_(r.Time) || 0, good = /^(?:win|joy)$/.test(r.Kind);
-    if (out.length > 7 || said < (good ? from : now - 3 * 86400000)) return;
+    var plan = r.Plan ? nwcParsePlan_(r) : null, said = plan && plan.u && Date.parse(plan.u.when) || r.checkedAt, good = /^(?:win|joy)$/.test(r.Kind);
+    if (said < (good ? from : now - 3 * 86400000)) return;
     // What stands among his wins and joys already is not asked about.
     if (good && nwaLive_((nwcFsGet_('practice:joy:' + nwiFmt_(new Date(said), 'yyyy_MM')) || {}).entries).some(function (e) { return nwcSim_(e.what, r.Quote) >= 0.6 || nwcSourceSpan_(String(e.what || ''), String(r.Quote).replace(/^\s*[a-z]+:\s*/i, '').trim()); })) return;
-    out.push(r);
+    var month = nwiFmt_(new Date(said), 'yyyy_MM'), q = nwcNorm_(nwcOffTag_(r.Quote));
+    if (!good) {
+      var key = r.Kind === 'worry' ? 'dump:captures:' + month : r.Kind === 'prediction' ? 'practice:log:' + nwiFmt_(new Date(said), 'yyyy_MM_dd') : (r.Kind === 'challenge' ? 'practice:joy:' : 'practice:wrong:') + month;
+      if (nwaLive_((nwcFsGet_(key) || {}).entries).some(function (e) {
+        if (r.Kind === 'worry') return nwzWorries_(e).some(function (w) { return nwcNorm_(w.t) === q; });
+        return nwcNorm_(r.Kind === 'prediction' ? nwiPredText_(e) : e.what) === q;
+      })) return;
+    }
+    r.said = said; out.push(r);
   });
   return out;
 }
+// Same open thing, with the same words. A later edit, outcome or manual mark retires the question, even between looks for new proof.
+function nwzStillAsked_(a, open, now) {
+  return a.sure >= NWZ_SURE && a.at + NWC_ASK_MS > now.getTime() && open.some(function (o) {
+    return o.i === a.i && !o.who && !o.work && o.at === a.was && nwcClip_(o.t, 140) === a.t && !nwcOpenBad_(o.t);
+  });
+}
 function nwzAsks_(now) {
   if (!nwzOn_()) return [];
-  var s = nwzKeep_(), today = nwcDay_(now), old = nwcDay_(new Date(now.getTime() - 40 * 86400000)), wait = {}, out = [];
+  var s = nwzKeep_(), today = nwcDay_(now), wait = {}, out = [], open = s.ask.length ? nwzOpen_(now) : [];
   var day = function (ms) { return nwcHandoffLabel_(nwcDay_(new Date(ms))); }, quote = function (t, n) { return '“' + nwcClip_(nwcHandoffClean_(t), n || 100) + '”'; };
   nwcWaiting_(now).forEach(function (w) { wait['p:' + w.id] = w; });
-  var a = s.ask.slice().reverse().map(function (x) {
-    return { k: 'Is this settled?', id: 'settled:' + x.h, t: (x.q ? 'On ' + day(x.by) + ' you said ' + quote(x.q) : nwcClip_(nwcHandoffClean_(x.say), 110) + ' (' + day(x.by) + ')') + '. Does that settle ' + { worry: 'your worry', challenge: 'the challenge', went_wrong: 'what went wrong', session: 'the point for your session', prediction: 'what you expected' }[x.k] + ' of ' + day(x.was) + '?', more: quote(x.t), taps: ['yes', 'not yet'] };
+  var a = s.ask.filter(function (x) { return nwzStillAsked_(x, open, now); }).reverse().map(function (x) {
+    return nwcBriefQuestion_({ k: 'Is this settled?', id: 'settled:' + x.h, t: (x.q ? 'On ' + day(x.by) + ' you said ' + quote(x.q) : nwcClip_(nwcHandoffClean_(x.say), 110) + ' (' + day(x.by) + ')') + '. Does that settle ' + { worry: 'your worry', challenge: 'the challenge', went_wrong: 'what went wrong', session: 'the point for your session', prediction: 'what you expected' }[x.k] + ' of ' + day(x.was) + '?', more: quote(x.t), taps: ['yes', 'not yet'] }, x.at, nwcNeedsAnswer_(x.t, x.was, now));
   });
-  var b = Object.keys(s.days).filter(function (i) { return s.days[i] && s.days[i] < today && s.days[i] > old && wait[i] && nwyOk_(wait[i].text) && !s.ask.some(function (x) { return x.i === i; }); }).sort(function (x, y) { return s.days[x] < s.days[y] ? 1 : -1; }).map(function (i) {
-    var w = wait[i]; return { k: 'How did it go?', id: 'went:' + w.id, t: 'On ' + day(w.at || nwcBdWhen_(w.day.replace(/_/g, '-'), '').getTime()) + ' you expected ' + quote(w.text), taps: ["it didn't happen", 'partly', 'it did', "don't know yet"] };
+  var b = Object.keys(s.days).filter(function (i) { return s.days[i] && s.days[i] < today && wait[i] && nwyOk_(wait[i].text) && !s.hints[i] && !s.no[i] && !s.ask.some(function (x) { return x.i === i; }); }).sort(function (x, y) { return s.days[x] < s.days[y] ? 1 : -1; }).map(function (i) {
+    var w = wait[i], due = (s.went[i] || {}).from || s.days[i];
+    return nwcBriefQuestion_({ k: 'How did it go?', id: 'went:' + w.id, t: 'On ' + day(w.at || nwcBdWhen_(w.day.replace(/_/g, '-'), '').getTime()) + ' you expected ' + quote(w.text), taps: ["it didn't happen", 'partly', 'it did', "don't know yet"] }, nwcBdWhen_(due, '').getTime(), nwcNeedsAnswer_(w.text, w.at, now, due));
   });
-  var c = nwzMineRows_().map(function (r) { return { k: 'Is this yours?', id: 'mine:' + nwcHash_(r.Item_Id, 10), t: quote(r.Quote, 220) + ' Is that ' + NWZ_YOURS[r.Kind] + '?', taps: ['yes', 'no'] }; });
-  for (var i = 0; i < 25 && (a[i] || b[i] || c[i]); i++) [a[i], b[i], c[i]].forEach(function (x) { if (x) out.push(x); }); // the kinds take turns
-  return out.slice(0, 25);
+  var c = nwzMineRows_().map(function (r) { return nwcBriefQuestion_({ k: 'Is this yours?', id: 'mine:' + nwcHash_(r.Item_Id, 10), t: quote(r.Quote, 220) + ' Is that ' + NWZ_YOURS[r.Kind] + '?', taps: ['yes', 'no'] }, r.said, /^(worry|prediction)$/.test(r.Kind) && nwcNeedsAnswer_(r.Quote, r.said, now), /^(win|joy)$/.test(r.Kind) ? 0 : r.said + 3 * 86400000); });
+  for (var i = 0; a[i] || b[i] || c[i]; i++) [a[i], b[i], c[i]].forEach(function (x) { if (x) out.push(x); }); // the kinds take turns
+  return out.filter(function (x) { return x.until > now.getTime(); });
 }
 function nwzAnswer_(item, answer) {
   var s = nwzKeep_(), now = new Date(), id = item.slice(item.indexOf(':') + 1), done = '';
@@ -424,19 +439,25 @@ function nwzAnswer_(item, answer) {
     var m = s.made.filter(function (x) { return x.h === id; }).pop(); if (!m || answer !== 'undo') return 'nothing to change';
     done = nwzReopen_(s, m, now) ? 'open again' : 'it was changed meanwhile';
   } else if (item.indexOf('settled:') === 0) {
-    var a = s.ask.filter(function (x) { return x.h === id; })[0]; if (!a) return 'nothing to change';
+    var a = s.ask.filter(function (x) { return x.h === id; })[0]; if (!a || !nwzStillAsked_(a, nwzOpen_(now), now)) return 'nothing to change';
     if (answer === 'yes') done = nwzClose_(s, { i: a.i, k: a.k, t: a.t, at: a.was, ref: a.ref }, { how: a.how, say: a.say, words: a.q, by: a.by, src: a.src, own: !!a.q, sure: 1 }, now) ? 'closed' : 'it was changed meanwhile';
     else if (answer === 'not yet') { s.no[a.i] = now.getTime(); delete s.hints[a.i]; done = 'stays open'; } else return '';
     s.ask = s.ask.filter(function (x) { return x !== a; });
   } else if (item.indexOf('went:') === 0) {
-    if (answer === "don't know yet") { s.went['p:' + id] = (Number(s.went['p:' + id]) || 0) + 1; s.days['p:' + id] = s.went['p:' + id] < 3 ? nwgNext_(nwcDay_(now), 4) : ''; nwzSave_(s); return 'stays open'; }
+    var key = 'p:' + id, prev = s.went[key] || {};
+    if (s.hints[key] || s.no[key] || !s.days[key] || s.days[key] >= nwcDay_(now) || nwcBdWhen_(prev.from || s.days[key], '').getTime() + NWC_ASK_MS <= now.getTime()) return 'nothing to change';
+    if (answer === "don't know yet") {
+      var n = (Number(prev.n || prev) || 0) + 1;
+      s.went[key] = { n: n, from: prev.from || s.days[key] };
+      s.days[key] = n < 3 ? nwgNext_(nwcDay_(now), 4) : ''; nwzSave_(s); return 'stays open';
+    }
     var how = { "it didn't happen": "didn't", partly: 'partly', 'it did': 'came true' }[answer], w = nwcWaiting_(now).filter(function (x) { return x.id === id; })[0]; if (!how) return ''; if (!w) return 'it has an outcome already';
     var said = { "didn't": "it didn't happen", partly: 'it happened partly', 'came true': 'it happened' }[how] + ' (tapped in the brief)';
     done = nwzClose_(s, { i: 'p:' + id, k: 'prediction', t: w.text, at: w.at || 0, ref: { id: id, day: w.day } }, { how: how, say: '', words: said, by: now.getTime(), src: 'the brief', own: true, sure: 1 }, now) ? 'saved' : 'it could not be saved';
     delete s.days['p:' + id];
   }
   else if (item.indexOf('mine:') === 0) {
-    var r = nwzMineRows_().filter(function (x) { return nwcHash_(x.Item_Id, 10) === id; })[0] || NWC.logRows.filter(function (x) { return x.Status === 'check' && !x.Correct_To && nwcHash_(x.Item_Id, 10) === id; })[0]; if (!r) return 'nothing to change';
+    var r = nwzMineRows_().filter(function (x) { return nwcHash_(x.Item_Id, 10) === id; })[0]; if (!r) return 'nothing to change';
     var to = answer === 'yes' ? r.Kind : answer === 'no' ? 'ignore' : ''; if (!to) return '';
     nwcSetLogCells_(r, { Correct_To: to }); r.Correct_To = to; return answer === 'yes' ? 'saved' : 'left out'; // carried out right after this, like a correction he types (nwcApplyCorrections_)
   }

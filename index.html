@@ -13790,7 +13790,7 @@ function NwAlso({ value, text, onChange, btn, btnOn, win }) {
 // ── What changed (Dec 25, 2026; his "build gaps … to capture something like this") ──
 // A win, joy or challenge can say what is different for him since something: change: { dir: easier | harder | both, since?, why?, still?, checks?, quiet? }
 // (docs/DATA-FORMAT.md, "What changed"). since: what he ties it to; why: his own theory; still: what is still hard. It comes from the "What changed" form
-// on the Wins tab, or the consolidator found it in his words. Home asks after 3, 10 and 30 days if it is still like that (NwChangeAsk); each answer
+// on the Wins tab, or the consolidator found it in his words. Catch up offers a check after 3, 10 and 30 days (NwChangeAsk); each answer
 // is one of checks: { id, at, how: still | more | less | gone, note? }.
 const NW_CHANGE_DIRS = [['easier', 'Easier'], ['harder', 'Harder'], ['both', 'Easier, some still hard']];
 const NW_CHANGE_SAID = { easier: 'Easier than before', harder: 'Harder than before', both: 'Easier, and some of it still hard' };
@@ -19543,39 +19543,42 @@ function ChangePanel({ onDone }) {
         <EntryDateTime value={when} onChange={t => setF({ ...v, when: t })} />
         <button style={pBtn('solid', { marginLeft: 'auto' })} disabled={busy || !what.trim() || !when} onClick={save}>Save</button>
       </div>
-      <div style={{ fontSize: 13, color: PC.muted, marginTop: 6 }}>Home asks after 3, 10 and 30 days if it's still like that.</div>
+      <div style={{ fontSize: 13, color: PC.muted, marginTop: 6 }}>Check in under Catch up after 3, 10 and 30 days.</div>
       {msg && <div role="alert" style={{ fontSize: 13, color: PC.bad, marginTop: 6 }}>{msg}</div>}
     </div>
   );
 }
 
 // ── "Is it still like that?" on Home ──
-// One entry with a change at a time, the newest first, when 3, 10 and 30 days are over; at most two a day. "Not now" hides it until tomorrow on this
+// These optional check-ins stay behind Catch up, newest first. Each waits up to two weeks. "Not now" hides it until tomorrow on this
 // device, "Don't ask about this one" for good (change.quiet).
 const NW_CHANGE_ASK = [3, 10, 30], NW_CHANGE_LATER = '__nw_change_later';
 const nwDaysFrom = (iso, to) => Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${iso}T12:00:00Z`)) / 86400000);
 function nwChangeDue(list, today, later) {
-  const live = (list || []).filter(j => j.change && !j.change.quiet && j.iso && !(j.suggested && j.consolidator?.attribution !== 'mine' && !j.confirmedMine));
+  const live = (list || []).filter(j => j.change && !j.change.quiet && (!j.settled || j.settled.off) && j.iso && !(j.suggested && j.consolidator?.attribution !== 'mine' && !j.confirmedMine));
   const checks = j => pLive(j.change.checks || []), on = x => pLocalISO(new Date(x.at));
-  if (live.reduce((n, j) => n + checks(j).filter(x => on(x) === today).length, 0) >= 2) return null;
-  return live.find(j => {
+  return live.filter(j => {
     const done = checks(j), n = done.length, days = nwDaysFrom(j.iso, today);
-    if (later[j.id] === today || n >= NW_CHANGE_ASK.length || done.some(x => x.how === 'gone') || days < NW_CHANGE_ASK[n]) return false;
+    if (later[j.id] === today || n >= NW_CHANGE_ASK.length || done.some(x => x.how === 'gone') || days < NW_CHANGE_ASK[n] || days >= NW_CHANGE_ASK[n] + 14) return false;
     return !n || nwDaysFrom(done.map(on).sort().pop(), today) >= 5;
-  }) || null;
+  });
 }
-function NwChangeAsk({ active }) {
+function useChangeQuestions(active) {
   const [list, setList] = useState([]), [tick, setTick] = useState(0);
   const [later, setLater] = useState(() => nwDev.get(NW_CHANGE_LATER, {}) || {});
-  const [busy, wrap] = window.useBusy();
-  const [err, setErr] = useState('');
   useEffect(() => { if (!active) return undefined; let live = true; pReadJoys().then(l => { if (live) setList(l); }).catch(() => {}); return () => { live = false; }; }, [active, tick]);
   useEffect(() => { const f = () => setTick(t => t + 1); window.addEventListener('nw-joys-changed', f); return () => window.removeEventListener('nw-joys-changed', f); }, []);
-  const today = pLocalISO(new Date()), j = nwChangeDue(list, today, later), id = j ? j.id : '';
+  const today = pLocalISO(new Date()), due = nwChangeDue(list, today, later);
+  return { count: due.length, j: due[0], later, setLater, setTick, today };
+}
+window.useChangeQuestions = useChangeQuestions;
+function NwChangeAsk({ j, later, setLater, setTick, today }) {
+  const id = j.id;
+  const [busy, wrap] = window.useBusy();
+  const [err, setErr] = useState('');
   const [note, setNote, clearNote] = window.useDraft('home', id ? `change-note:${id}` : null, '');
   const [open, setOpen] = useState(false);
   useEffect(() => { setOpen(false); setErr(''); }, [id]);
-  if (!j) return null;
   const c = j.change, mk = j.mk || pMonthKey(new Date(j.at));
   const put = (fn) => pUpdate(P_KEYS.joy(mk), null, d => { const hit = (d.entries || []).find(e => e.id === j.id); if (!hit || !hit.change) throw new Error('That entry is no longer there.'); hit.change = fn(hit.change); return d; });
   const answer = (how, label) => wrap(async () => {
@@ -20681,7 +20684,7 @@ async function nwbFacts(x, L, day, words) {
   if (did.length) out.push(`What he tapped on this line:\n${did.join('\n')}`);
   const how = NWB_HOW.find(h => h[0].test(id)); if (how) out.push(`What this kind of line is: ${how[1]}`);
   // The other lines of that brief with what he wrote on them that day, so "same as the later one" can be understood. Work lines stay out.
-  const brief = NWB.brief || {}, beside = day !== brief.day ? [] : (brief.lines || []).concat(brief.asks || []).filter(o => o && !o.work && nwbTalkId(o) !== id).slice(0, 16).map(o => {
+  const brief = NWB.brief || {}, beside = day !== brief.day ? [] : (brief.lines || []).concat(nwbQuestions(brief, nwbOpenAnswers(brief))).filter(o => o && !o.work && nwbTalkId(o) !== id).slice(0, 16).map(o => {
     const own = nwbTalkOf(nwbTalkId(o)).filter(m => m.who === 'me' && Date.now() - (Date.parse(nwbWhen(m)) || 0) < 86400000 && !nwbPrivate(m.text)).slice(-2);
     return `- ${[o.k, o.when, clip(nwbName(o, L), 140)].filter(Boolean).join(' · ')}${own.length ? ` (he wrote on it: ${own.map(m => `"${clip(m.text, 200)}"`).join(' and ')})` : ''}`;
   });
@@ -20913,20 +20916,41 @@ function NwBriefItem({ x, L, day, onAnswer, last, state }) {
 }
 
 const NWB_HIDDEN = '__nw_brief_hidden'; // the day he hid it for, on this device
-const NWB_ASKS_A_DAY = 2, NWB_ASK_ID = /^(?:settled|went|mine):/; // the questions of the brief (brief:today.asks): this many come by themselves in a day, the others wait behind "Catch up"
+const NWB_ASK_ID = /^(?:settled|went|mine):/;
+// Recheck expiry here, too. An offline copy can outlive the question. A tap hides it at once, and Undo brings it back.
+function nwbQuestions(b, answered) {
+  const now = Date.now(), until = Date.parse(b.at) + 14 * 86400000;
+  return (b.asks || []).filter(q => q && q.id && !answered.has(q.id) && (q.until || until) > now);
+}
+function NwBriefQuestion(props) {
+  if (props.x.k !== 'Probably done?') return <NwBriefItem {...props} />;
+  return <div data-nw-brief-maybe style={{ padding: '10px 0', borderTop: '1px solid #2a2e3d' }}>
+    <div style={{ fontSize: 12, color: '#a78bfa', fontWeight: 700 }}>Probably done?</div>
+    <NwBriefMaybe {...props} />
+  </div>;
+}
+function NwBriefCatch({ active, questions = [], L, day, onAnswer }) {
+  const [open, setOpen] = React.useState(false), changes = window.useChangeQuestions(active);
+  const count = questions.length + changes.count;
+  if (!count) return null;
+  return <div data-nw-brief-catch style={{ padding: '10px 0', borderTop: '1px solid #2a2e3d' }}>
+    <button aria-expanded={open} onClick={() => setOpen(v => !v)} style={{ ...nwbBtn, width: '100%', textAlign: 'left' }}>Catch up: {count} {count === 1 ? 'question' : 'questions'} {open ? '▾' : '▸'}</button>
+    {open && questions.map(x => <NwBriefQuestion key={x.id} x={x} L={L} day={day} onAnswer={onAnswer} />)}
+    {open && changes.j && <window.NwChangeAsk key={changes.j.id} {...changes} />}
+  </div>;
+}
 function NwBrief({ active }) {
   const S = useBrief(), L = useLedger();
   const [hidden, setHidden] = React.useState(() => nwDev.get(NWB_HIDDEN, ''));
-  const [marks, setMarks] = React.useState(false), [catching, setCatching] = React.useState(false), [days, setDays] = React.useState(false), [day, setDay] = React.useState('');
+  const [marks, setMarks] = React.useState(false), [days, setDays] = React.useState(false), [day, setDay] = React.useState('');
   const [busy, wrap] = window.useBusy();
   const [, tick] = React.useState(0);
   React.useEffect(() => { if (active) { window.nwSetContext('home', { screen: 'Brief' }); if (NWB.loaded) nwbLoad(); } }, [active]);
   React.useEffect(() => { const iv = setInterval(() => { if (document.visibilityState !== 'visible') return; tick(n => n + 1); if (active && navigator.onLine !== false) nwbLoad(); }, 5 * 60000); return () => clearInterval(iv); }, [active]);
   const b = S.brief, box = { margin: '12px 16px 0', padding: '12px 14px', background: '#1a1d27', border: '1px solid #2a2e3d', borderRadius: 12, color: '#e4e4e7', fontFamily: "'DM Sans', system-ui, sans-serif" };
-  if (!b) return S.loaded ? <section data-nw-brief-none aria-label="Brief" style={box}><span style={{ fontSize: 17, fontWeight: 700 }}>Brief</span><div style={{ fontSize: 15, padding: '8px 0 2px' }}>No brief yet. It is written once an hour.</div></section> : null;
+  if (!b) return S.loaded ? <section data-nw-brief-none aria-label="Brief" style={box}><span style={{ fontSize: 17, fontWeight: 700 }}>Brief</span><div style={{ fontSize: 15, padding: '8px 0 2px' }}>No brief yet. It is written once an hour.</div><NwBriefCatch active={active} /></section> : null;
   const answered = nwbOpenAnswers(b), left = (id) => !answered.has(id);
-  const asks = (b.asks || []).filter(x => x && x.id && left(x.id)), told = S.answers.filter(e => !e.deleted && NWB_ASK_ID.test(e.item) && nwISODate(new Date(e.at)) === nwISODate()).length; // one question at a time, the next one right after his tap
-  const one = told < NWB_ASKS_A_DAY ? asks[0] : null, others = one ? asks.slice(1) : asks;
+  const asks = nwbQuestions(b, answered), needed = asks.filter(x => x.need), others = asks.filter(x => !x.need);
   const lines = b.lines.filter(x => !nwbTail(x) && left(x.id)), maybe = (b.maybe || []).filter(x => left(x.id)), marked = (b.marked || []).filter(x => left(x.id));
   const known = (id) => b.lines.concat(b.maybe || [], b.marked || [], b.asks || []).find(v => v.id === id);
   const lastOf = (id) => { const e = S.answers.filter(v => v.item === id && !v.deleted && v.applied && Date.now() - Date.parse(v.applied) < 86400000 && v.result && !/^(marked done|undone|left open|added|moved|dropped|left out|taken off|kept)/.test(v.result)).slice(-1)[0]; return e ? e.result : ''; };
@@ -20940,7 +20964,7 @@ function NwBrief({ active }) {
   const waits = [...answered.values()].filter(e => !e.applied && e.item.indexOf('first:') !== 0 && known(e.item));
   const asked = S.answers.filter(e => e.item === 'run' && !e.deleted && Date.now() - Date.parse(e.at) < 2 * 3600000).slice(-1)[0];
   const ask = wrap(async () => { await nwbAnswer('run', 'now'); });
-  const n = lines.length + (maybe.length ? 1 : 0), isHidden = hidden === b.day;
+  const n = lines.length + (maybe.length ? 1 : 0) + needed.length, isHidden = hidden === b.day;
   const hide = () => { const v = isHidden ? '' : b.day; nwDev.set(NWB_HIDDEN, v); setHidden(v); };
   const age = Math.round((Date.now() - Date.parse(b.at)) / 3600000);
   const list = days ? nwbDayList() : [], shown = days ? list.find(d => d.day === day) || null : null;
@@ -20966,13 +20990,8 @@ function NwBrief({ active }) {
               {maybe.map(x => <NwBriefMaybe key={x.id} x={x} L={L} day={b.day} onAnswer={answer} />)}
             </div>
           )}
-          {one && <NwBriefItem key={one.id} x={one} L={L} day={b.day} onAnswer={answer} />}
-          {others.length > 0 && (
-            <div data-nw-brief-catch style={{ padding: '10px 0', borderTop: '1px solid #2a2e3d' }}>
-              <button aria-expanded={catching} onClick={() => setCatching(v => !v)} style={{ ...nwbBtn, width: '100%', textAlign: 'left' }}>Catch up: {others.length} {one ? 'more ' : ''}{others.length === 1 ? 'question' : 'questions'} {catching ? '▾' : '▸'}</button>
-              {catching && others.map(x => <NwBriefItem key={x.id} x={x} L={L} day={b.day} onAnswer={answer} />)}
-            </div>
-          )}
+          {needed.map(x => <NwBriefQuestion key={x.id} x={x} L={L} day={b.day} onAnswer={answer} />)}
+          <NwBriefCatch active={active} questions={others} L={L} day={b.day} onAnswer={answer} />
           {marked.length > 0 && (
             <div data-nw-brief-marked style={{ padding: '10px 0', borderTop: '1px solid #2a2e3d' }}>
               <button aria-expanded={marks} onClick={() => setMarks(v => !v)} style={{ ...nwbBtn, width: '100%', textAlign: 'left' }}>{marked.some(x => x.closed) ? 'Marked done or closed since yesterday' : 'Marked done since yesterday'}: {marked.length} {marks ? '▾' : '▸'}</button>
@@ -21054,7 +21073,7 @@ function NwBriefMark({ x, L, day, onAnswer, undone }) {
 function NwBriefLine() {
   const S = useBrief(), b = S.brief;
   if (!b) return null;
-  const answered = nwbOpenAnswers(b), n = b.lines.filter(x => !/^(maybe|marked)$/.test(x.id) && !answered.has(x.id)).length + ((b.maybe || []).some(x => !answered.has(x.id)) ? 1 : 0);
+  const answered = nwbOpenAnswers(b), n = b.lines.filter(x => !/^(maybe|marked)$/.test(x.id) && !answered.has(x.id)).length + ((b.maybe || []).some(x => !answered.has(x.id)) ? 1 : 0) + nwbQuestions(b, answered).filter(q => q.need).length;
   if (!n) return null;
   return <button data-nw-brief-open onClick={() => window.dispatchEvent(new Event('nw-open-brief'))} style={{ ...nwbBtn, width: '100%', textAlign: 'left', marginBottom: 12 }}>Brief: {n} {n === 1 ? 'thing needs' : 'things need'} you ▸</button>;
 }
@@ -22119,7 +22138,6 @@ function App() {
       <div style={paneStyle('home')} data-nw-first>
         <NwWakeUpTop />
         {window.NwWakeDays && <window.NwWakeDays />}
-        {window.NwChangeAsk && <window.NwChangeAsk active={activeTab === 'home'} />}
         {window.NwBrief && <window.NwBrief active={activeTab === 'home'} />}
         {window.NwPlayGoogle && <window.NwPlayGoogle />}
         <button data-nw-pending-open onClick={() => setActiveTab('pending')} style={{ display: 'flex', alignItems: 'center', gap: 10, width: 'calc(100% - 32px)', margin: '12px 16px 20px', minHeight: 48, padding: '10px 14px', background: '#1a1d27', border: '1px solid #2a2e3d', borderRadius: 12, color: '#e4e4e7', fontSize: 15, fontWeight: 600, fontFamily: "'DM Sans', system-ui, sans-serif", textAlign: 'left', cursor: 'pointer' }}>

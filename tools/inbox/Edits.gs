@@ -17,7 +17,6 @@ var NWE_KINDS = /^(?:task|task_update|done|joy|win|challenge|went_wrong|predicti
 var NWE_ACTS = /^(?:task|task_update|done|event|reminder|follow_up|calendar_correction)$/; // from a changed line these are of the day he changed it
 var NWE_ALIKE = 0.5;          // two versions of one thing share at least half their words
 var NWE_NEAR = 0.75;          // so much alike that nothing is asked
-var NWE_ASK_DAYS = 7, NWE_ASK_SHOWN = 3;
 var NWE_MANY = 8;             // more lines gone at once than this is tidying up: nothing is asked
 var NWE_DAY_LINES = 12;       // more new lines than this under one older day were put there together (a pasted text): not something he just said
 var NWE_WAIT_MS = 50 * 60000; // a line that is gone is looked at once more after this, so cutting and pasting it elsewhere asks nothing
@@ -579,17 +578,34 @@ function nweAsk_(r, ed) {
     if (work) { a.w = 1; a.g = p; a.t = 'a work task'; }
     list.push(a);
   }
-  nwiSetBigJson_('NWE_ASKS', list.slice(-40));
+  nwiSetBigJson_('NWE_ASKS', list);
 }
-// The lines of the brief (nwcBrief_): the oldest first, a few at a time. Not answered in a week: it stays, and nothing more is asked.
+// What he took out of a note is only a question while the thing it produced is still there.
 function nweBrief_(now) {
-  var list = nwiBigJson_('NWE_ASKS', []), keep = list.filter(function (a) { return now.getTime() - a.m < NWE_ASK_DAYS * 86400000 && !a.r.every(function (id) { var r = NWC.ids[id]; return !!(r && r.Correct_To && !/^(?:my words|said to me)$/.test(r.Correct_To) && !(r.Status === 'corrected' && NWC_CORRECT_TO.indexOf(r.Correct_To) > 0 && !/^(?:cancelled|not mine|someone else|wrong task)$/.test(r.Correct_To))); }); });
-  if (keep.length !== list.length) nwiSetBigJson_('NWE_ASKS', keep);
-  return keep.slice(0, NWE_ASK_SHOWN).map(function (a, n) {
+  if (!(typeof nwcBriefQuestion_ === 'function' && typeof nwcNeedsAnswer_ === 'function')) return []; // while Consolidate.gs is still being installed
+  var list = nwiBigJson_('NWE_ASKS', []), out = [], keep = [], rows = [];
+  list.forEach(function (a) { a.r.forEach(function (id) { if (NWC.ids[id]) rows.push(NWC.ids[id]); }); });
+  for (var i = 0; i < rows.length; i += NWC_PLANS_AT_ONCE) nwcPlansLoad_(rows.slice(i, i + NWC_PLANS_AT_ONCE));
+  list.forEach(function (a) {
+    if (now.getTime() - a.m >= NWC_ASK_MS) return;
+    var need = false, unknown = false, stands = false;
+    a.r.forEach(function (id) {
+      var r = NWC.ids[id], plan = r && nwcParsePlan_(r);
+      if (!plan) { unknown = true; return; }
+      if (r.Correct_To && !/^(?:my words|said to me)$/.test(r.Correct_To) && !(r.Status === 'corrected' && NWC_CORRECT_TO.indexOf(r.Correct_To) > 0 && !/^(?:cancelled|not mine|someone else|wrong task)$/.test(r.Correct_To))) return;
+      var on = nweStands_(r, plan, {}); if (!on) return;
+      stands = true;
+      var due = on.row && nwcHandoffDue_(on.row.Deadline);
+      if (on.row || /^(?:event|reminder)$/.test(a.k)) need = need || nwcNeedsAnswer_(r.Quote, nwaMs_((plan.u || {}).when), now, due && due.day);
+    });
+    if (stands || unknown) keep.push(a);
+    if (!stands) return;
     var x = { k: a.w ? 'Taken out of a note. Off your list too?' : 'You took this out', id: a.i, t: a.t, taps: ['take it off', 'keep it'] };
     if (a.w) { x.work = 1; x.tag = a.g; }
-    return { rank: 3.2, key: String(n), line: x };
+    out.push({ rank: 3.2, key: String(out.length), line: nwcBriefQuestion_(x, a.m, need) });
   });
+  if (keep.length !== list.length) nwiSetBigJson_('NWE_ASKS', keep);
+  return out;
 }
 function nweAnswer_(item, answer) {
   var list = nwiBigJson_('NWE_ASKS', []), a = list.filter(function (x) { return x.i === item; })[0];
