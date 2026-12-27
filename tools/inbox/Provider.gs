@@ -30,6 +30,7 @@
 // Without that row nothing runs. No names and no ids in this file: the repo is public.
 
 var NWP_DOC = 'NW Provider update (private draft)', NWP_HOUR = 17, NWP_NEED_MS = 75000, NWP_ROOM = 110000;
+var NWP_BACKGROUND = /^(From earlier|Health|What I'm like)$/;
 
 function nwpSet_() {
   var st = nwcStateRead_('provider:set'), set = null;
@@ -228,6 +229,7 @@ function nwpMemos_(from, now, put, room) {
   var flush = function () {
     if (in_(talks)) { buf = []; return; }
     var told = in_(heard); NWP.at = told ? 0 : nwpFrom_(at, from);
+    if (typeof nwjCurrent_ === 'function') buf = buf.map(nwjCurrent_).filter(Boolean);
     var t = nwpWords_(buf.join('\n').replace(/\bSpeaker (\d|unsure|unknown):/g, function (m, n) { return (/\d/.test(n) ? 'S' + n : 'S?') + ':'; }), 1e6); buf = [];
     if (!t || at < from || at > now.getTime() + 60000) return;
     nwcPieces_(t, 900).forEach(function (p) { if (left < p.length) { over = true; return; } left -= p.length; put(at, told ? 'told in our ' + nwkWhat_(told) : 'memo', told ? 'both speak' : 'recording', false, false, p, told ? { told: true, end: told.end } : null); });
@@ -256,7 +258,10 @@ function nwpTalks_(from, now, put, room) {
   list.forEach(function (t) {
     var main = t.ps.some(function (p) { return p.p === 0 && nwkSure_(p); }), text = '';
     if (!main && !t.ps.some(nwkSure_)) return;
-    try { text = nwkTurns_(nwdText_(nwdMedia_(t.id))).map(function (x) { return (x.l === t.me ? 'Nikhil' : nwkName_(t, x.l)) + ': ' + x.t; }).join('\n'); } catch (e) { NWC.notes.push('provider update: a recorded talk could not be read'); return; }
+    try { text = nwkTurns_(nwdText_(nwdMedia_(t.id))).map(function (x) {
+      var words = x.l === t.me && typeof nwjCurrent_ === 'function' ? nwjCurrent_(x.t) : x.t;
+      return words ? (x.l === t.me ? 'Nikhil' : nwkName_(t, x.l)) + ': ' + words : '';
+    }).filter(Boolean).join('\n'); } catch (e) { NWC.notes.push('provider update: a recorded talk could not be read'); return; }
     NWP.talks.push(t);
     NWP.at = main ? 0 : t.at;
     var told = main, src = main ? 'told in our ' + nwkWhat_(t) : 'a talk his watch recorded, with ' + nwkWith_(t);
@@ -296,6 +301,7 @@ function nwpDump_(from, now, put, room) {
 // mail is read at night: how old the words are says the row's plan (Dec 26, 2026: mail of November stood in the draft as new).
 function nwpFiled_(from, now, put) {
   var rows = NWC.logRows.slice(-2500).filter(function (r) {
+    if (typeof nwjRow_ === 'function' && nwjRow_(r)) return false;
     if (!r.Quote || !/^(?:filed|corrected)$/.test(r.Status) || /^(?:ignore|not mine|someone else|cancelled|wrong task)$/.test(r.Correct_To || '') || !/^(?:win|joy|challenge|went_wrong|worry|prediction|done|event)$/.test(r.Kind) || /^(?:app|Nikhil's World|Voice memo|Brain Dump|Recorded talk|Provider update)$/i.test(r.Source)) return false;
     try { r.read = Utilities.parseDate(r.Time, nwiTz_(String(r.Time).slice(0, 10)), 'yyyy-MM-dd HH:mm:ss').getTime(); } catch (e) { return false; }
     return r.read >= from && !(!NWP['in'].work && nwcWorkText_(r.Quote));
@@ -370,6 +376,7 @@ function nwpGiven_(set, ses) {
     else if (text) parts[parts.length - 1].lines.push(text);
   }
   parts.forEach(function (p) {
+    if (NWP_BACKGROUND.test(p.h)) return;
     var care = p.lines.map(nwiCare_);
     if (care.some(Boolean)) { if (care.indexOf('now') >= 0) NWP.careLast = true; return; }
     nwcPieces_(p.lines.map(function (l) { return nwpWords_(nwpNoPoint_(l), 3000); }).filter(Boolean).join(' / '), 1200).forEach(function (x) { out.push({ kind: nwcClip_(p.h, 80), text: x }); });
@@ -467,7 +474,7 @@ function nwpMay_(set) { return nwaArr_(set.may).length ? '\nHe said himself that
 function nwpOthers_(set, d) {
   if (nwpIn_(set).others) return d;
   var list = [], line = function (k, x, t) { list.push({ k: k, x: x, t: String(t || '').replace(/\s+/g, ' ') }); };
-  ['now', 'happened', 'easier', 'harder', 'behind', 'body', 'well', 'agreed', 'ask'].forEach(function (k) { d[k].forEach(function (x) { line(k, x, x.t); }); });
+  ['now', 'happened', 'easier', 'harder', 'behind', 'body', 'well', 'agreed', 'ask', 'earlier', 'healthHistory', 'aboutHistory'].forEach(function (k) { (d[k] || []).forEach(function (x) { line(k, x, x.t); }); });
   d.compare.forEach(function (x) { line('compare', x, [x.what, x.before, x.now].join(' | ')); });
   d.watch.forEach(function (x) { line('watch', x, x.t + ' ' + x.look); });
   d.left.forEach(function (x) { line('left', x, x.text); });
@@ -507,7 +514,7 @@ function nwpCheck_(out, notes, last, con) {
     return true;
   });
   d.ask = nwaArr_(out.ask).filter(function (x) { return ok(x, ['who', 't']); });
-  d.way = out.way && ok(out.way, ['t', 'step', 'worked']) && !nwcPrivateLine_(out.way.t) ? out.way : null;
+  d.way = out.way && ok(out.way, ['t', 'step', 'worked'], true) && !nwcPrivateLine_(out.way.t) ? out.way : null;
   d.dropped = dropped;
   d.left = notes.filter(function (x) { return x.hard && !used[x.n]; });
   return d;
@@ -585,6 +592,9 @@ function nwpText_(set, ses, d, first, now) {
   if (d.behind.length) { h('What may be behind it'); li(d.behind); }
   if (d.body.length) { h('Medicine, body and sleep'); li(d.body); }
   if (d.watch.length) { h('What to wait and watch for'); li(d.watch, function (x) { return x.t + (/[.!?]$/.test(x.t) ? ' ' : '. ') + x.look; }); }
+  if (d.earlier && d.earlier.length) { h('From earlier'); li(d.earlier); }
+  if (d.healthHistory && d.healthHistory.length) { h('Health'); li(d.healthHistory); }
+  if (d.aboutHistory && d.aboutHistory.length) { h("What I'm like"); li(d.aboutHistory); }
   h('Predictions');
   P.push(['p', checked ? 'Checked in this time: ' + checked + '. ' + (c["didn't"] === checked ? (checked === 1 ? 'It did not come true.' : 'None of them came true.') : c["didn't"] + ' did not come true, ' + c.partly + ' partly did, ' + c['came true'] + ' came true.') + (c.open ? ' ' + c.open + (c.open === 1 ? ' more has no outcome yet, so it counts neither way.' : ' more have no outcome yet, so they count neither way.') : '') : c.open ? c.open + ' new, none with an outcome yet.' : 'None in this time.']);
   if (earlier) P.push(['p', 'In the 30 days before that I checked ' + earlier + ': ' + b["didn't"] + ' did not come true, ' + b.partly + ' partly did, ' + b['came true'] + ' came true.']);
@@ -619,6 +629,12 @@ function nwpWrite_(set, ses, parts, now) {
   var id = set.doc, doc = null;
   if (id) { try { doc = DocumentApp.openById(id); } catch (e) { doc = null; } }
   if (!doc) { doc = DocumentApp.create(NWP_DOC); set.doc = doc.getId(); set.sig = ''; try { nwcStateText_('drive:own', nwcStateRead_('drive:own').list.concat([set.doc]).join(',')); } catch (e) { /* the Drive reader leaves out this project's Docs by name too */ } }
+  // The second look can take a while. Check both Docs right before changing
+  // the draft, before saving that this person has had the first update.
+  var history = nwiProp_('HISTORY_DOC_ID');
+  if (history && history === set.doc) throw new Error('the provider draft must be a different Doc from the history page');
+  if (parts.some(function (p) { return p[0] === 'h2' && NWP_BACKGROUND.test(p[1]); }) &&
+      (!nwjPrivate_(history) || !nwjPrivate_(set.doc, true))) throw new Error('the provider draft waits for private access');
   var body = doc.getBody(), was = body.getText(), sig = nwpSig_, edited = !!was.trim() && !!set.sig && !nwpSame_(was.slice(0, Math.max(0, was.length - (set.kept || 0))), set.sig), moved = !!was.trim() && !!set.sig && set.period !== ses.period;
   var keep = was.trim() && (edited || moved || !set.sig);
   if (keep) set.kept = was.length + 1;
@@ -680,6 +696,7 @@ function nwpRun_() {
   set.con = ses.con ? ses.con.end : 0;
   if (!d.now.length && !d.happened.length && !d.harder.length && !d.easier.length) { NWC.notes.push('provider update: nothing in the answer could be checked; tried again next run'); return; }
   nwpTold_(set, d, notes, ses.con); nwpOnce_(d);
+  if (typeof nwjProvider_ === 'function') nwjProvider_(set, ses, d);
   nwpOthers_(set, d); set.model = model;
   nwpWrite_(set, ses, nwpText_(set, ses, d, nwpCareTimes_(ses.last), now), now);
   set.mine = 0; set.fresh = NWP.fresh; nwpKeep_(set); nwiPropDrop_('NWP_ASKED');

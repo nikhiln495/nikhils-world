@@ -187,6 +187,56 @@ const ANSWER = (note) => ({
 });
 const fill = (env) => Object.keys(ENTRIES).forEach(k => env.fsPut(k, JSON.parse(JSON.stringify(ENTRIES[k]))));
 
+test('history is background in the first draft and never goes to the writer as something that happened this week', () => {
+  const env = clinic({ memos: MEMOS, answer: ANSWER, others: /said about my neighbour/ }); fill(env);
+  require('./bd-send-test').withDocsApi(env);
+  const rows = env.gs[env.logId()].tabs.Log, reply = env.gemReply;
+  for (const quote of ['I moved in 2007.', 'My knee healed in 2008.', 'I like to get up early.', 'I said about my neighbour that she had moved.']) {
+    rows.push(['2026-11-29 11:00:00', 'Recorded talk', '', 'win', quote, 'history, told in a talk: kept for the history page · your words', '', 'ignored', '', '', 'old' + rows.length, JSON.stringify({ u: { when: '2026-11-28T18:00:00Z' }, it: { quote } })]);
+  }
+  env.gemReply = c => {
+    if (!/^Sort these history/.test(c.body.systemInstruction?.parts[0].text)) return reply(c);
+    const items = [6, 4, 7, 5].map((part, i) => ({ n: i + 1, part, same: 0 }));
+    return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ items }) }] } }] } };
+  };
+  env.go();
+  assert.doesNotMatch(env.asked[0].user, /I moved in 2007|My knee healed/);
+  assert.match(env.text(), /From earlier\nI moved in 2007\.\nHealth\nMy knee healed in 2008\.\nWhat I'm like\nI like to get up early\./);
+  assert.doesNotMatch(env.text(), /said about my neighbour/);
+  env.props.NWP_ASKED = '1'; env.advance(3600000); env.go();
+  assert.match(env.text(), /From earlier[\s\S]*I moved in 2007/);
+  assert.doesNotMatch(env.text(), /\nHealth\n|\nWhat I'm like\n/);
+});
+
+test('history waits when the provider draft becomes shared, and the first private update still has it', () => {
+  const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env);
+  require('./bd-send-test').withDocsApi(env);
+  const tabs = env.gs[env.logId()].tabs, answer = env.gemReply, draft = env.newDoc('Draft', ['Keep this.']);
+  tabs.State.find(r => r[0] === 'provider:set')[4] = JSON.stringify({ ...SET, doc: draft.id });
+  const quote = 'My knee healed in 2008.';
+  tabs.Log.push(['2026-11-29 11:00:00', 'Recorded talk', '', 'win', quote, 'kept for the history page', '', 'ignored', '', '', 'old', '']);
+  let share = true;
+  env.gemReply = c => {
+    const system = c.body.systemInstruction?.parts[0].text || '';
+    if (/^Sort these history/.test(system)) return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ items: [{ n: 1, part: 4, same: 0 }] }) }] } }] } };
+    if (share && /^These numbered lines are from a draft update/.test(system)) env.drive.files[draft.id].viewers = [{}];
+    return answer(c);
+  };
+  env.go();
+  assert.ok(env.looked[0].lines.some(t => t.includes(quote)));
+  assert.equal(env.text(), 'Keep this.'); assert.ok(!env.set().historyFor);
+  assert.ok(tabs.Log.some(r => /only you can open the provider draft/.test(r[5])));
+  share = false; env.drive.files[draft.id].viewers = [];
+  env.drive.folders.folder = { id: 'folder', parent: 'root', shared: true };
+  env.drive.files[draft.id].parent = 'folder';
+  env.advance(3600000); env.go();
+  assert.equal(env.text(), 'Keep this.'); assert.ok(!env.set().historyFor);
+  env.drive.folders.folder.shared = false;
+  env.advance(3600000); env.go();
+  assert.match(env.text(), /Health\nMy knee healed in 2008\./);
+  assert.equal(env.set().historyFor.length, 1);
+});
+
 test('without its settings row nothing runs and no Doc is made', () => {
   const env = clinic({ unset: true }); fill(env);
   env.go();

@@ -1312,6 +1312,12 @@ In the private log (sheet `State`, the text in column Hashes) and in two Docs of
 
 - `now:heard` = `[{ a, s, t }]`: his own words the hourly run has read since the last look at that list (when, from where, the text), private lines and work already taken out. Kept for two days, because Close.gs reads them too; `now:facts` and `close:look` each keep which ones they have read (`seen`).
 
+### My history, in my own words (NW Inbox)
+
+Only in the private consolidator sheet and the owner's Doc. The script property `HISTORY_DOC_ID` identifies that Doc. The State row `history` holds the Doc id, last processed log row, last check time, active bank and chunk count. `history:<bank>:<number>` holds consecutive pieces of one JSON array. Each story records its section, a Docs named range, its original tellings (log id, row, words, event time when known, source and telling or log time), the previous rendered line and whether he edited or removed it. Keep removed stories for comparison with later tellings.
+
+A replacement set of chunks is written before publishing a manifest with a pending log position. Before sending the Docs batch, the manifest records the required revision in `attempt`. If Docs rejects it, the next run reads the page again before retrying. If the answer is lost, the same revision permits a retry. A changed revision leaves the page as he last had it, even if he cleared the entire page and its receipt. The saved log position advances after the write or that reconciliation. `provider:set.historyFor` remembers which people have already had their first draft. No history field is added to app data or to the daily brief.
+
 ### What closed by itself (`settled`, NW Inbox, since Dec 26, 2026)
 
 `Close.gs` closes a worry, a challenge or what went wrong when his own words or deeds show that it is dealt with. His words are never changed; the entry gets a field:

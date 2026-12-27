@@ -185,7 +185,7 @@ function nwkRead_(t, turns, how) {
   o.back = Date.now() - t.end > NWK_OLD_MS; // from before last week: its joys, wins and worries still go on their own day (nwdSift_), and no new task comes of it (nwcOldWords_)
   for (var i = Number(t.k) || 0; i < groups.length; i++) {
     if (NWC.stop || nwcOut_()) return false;
-    var u = nwdUnit_(f, o, groups[i]); if (!how.memo) nwkSift_(u); if (how.kinds) u.kinds = u.kinds.filter(function (k) { return how.kinds.indexOf(k) >= 0; });
+    var u = nwdUnit_(f, o, groups[i]); if (!how.memo) { u.phoneCall = t.how === 'call'; nwkSift_(u); } if (how.kinds) u.kinds = u.kinds.filter(function (k) { return how.kinds.indexOf(k) >= 0; });
     if (!nwcHandleUnit_(u)) return false;
     t.k = i + 1; nwcFlush_(); if (how.step) how.step(t.k); else nwkLogSave_();
   }
