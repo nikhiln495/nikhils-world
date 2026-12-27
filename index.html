@@ -3075,8 +3075,65 @@ const nwSetContext = (tab, ctx) => { nwContext[tab] = Object.assign({}, ctx || {
 const NW_BAR_MS = 30000;
 const NW_REPEAT_MS = 60000;
 const NW_BAR_ARM_MS = 500;
-const nwBar = { cur: null, fns: new Set() };
-const nwShowBar = (opts) => { nwBar.cur = opts ? Object.assign({ shownAt: Date.now(), barId: nwNewId('bar') }, opts) : null; nwBar.fns.forEach(fn => fn(nwBar.cur)); };
+// Keep the same guarded inverse after the bar times out. Only the most
+// recent action can go first. Never serialize closures or prior contents.
+const nwBar = { cur: null, fns: new Set(), history: [], changing: false };
+function nwShowBar(opts) {
+  const current = opts ? Object.assign({ shownAt: Date.now(), barId: nwNewId('bar') }, opts) : null;
+  if (current?.where && typeof current.undo === 'function') {
+    nwBar.history.push(current);
+    if (nwBar.history.length > 30) nwBar.history.shift();
+  }
+  nwBar.cur = current;
+  nwBar.fns.forEach(fn => fn(current));
+}
+async function nwReverse(action) {
+  if (!action || nwBar.changing || nwBar.history.at(-1) !== action) return false;
+  nwBar.changing = true;
+  try {
+    const where = await action.undo();
+    if (where) nwBar.history = nwBar.history.filter(a => a !== action);
+    return where;
+  } catch (_) { return false; }
+  finally { nwBar.changing = false; }
+}
+function NwUndoHistory() {
+  const [open, setOpen] = _nS(false), [busy, wrap] = useBusy(), [, refresh] = _nS(0), [msg, setMsg] = _nS('');
+  _nE(() => {
+    const update = cur => { refresh(n => n + 1); if (cur) { setOpen(false); setMsg(''); } };
+    nwBar.fns.add(update);
+    return () => nwBar.fns.delete(update);
+  }, []);
+  const last = nwBar.history.at(-1);
+  if (nwBar.cur || !last && !msg) return null;
+  const reverse = wrap(async () => {
+    const where = await nwReverse(last);
+    setMsg(!where ? 'Could not undo this change. Check the latest entry.' :
+      where === 'device-only' ? 'Undone on this device' : last.undoDone || 'Undone');
+    refresh(n => n + 1);
+  });
+  return <div data-nw-history style={{ display:'flex', flexShrink:0 }}>
+    <button aria-expanded={open} style={{ ...nwBarBtn, border:'none', minHeight:32, fontSize:12 }} onClick={() => {
+      if (open) setMsg('');
+      setOpen(!open);
+    }}>Actions</button>
+    {open && <div style={{ position:'absolute', left:8, right:8, bottom:'100%', zIndex:9998, padding:12, borderRadius:10,
+      background:'#142422', border:'1px solid #29524e', color:'#e4e4e7', fontFamily:'system-ui', fontSize:14 }}>
+      <div style={{display:'flex', alignItems:'center', gap:8}}>
+        <strong style={{flex:1}}>Recent actions on this device</strong>
+        <button style={nwBarBtn} onClick={() => { setOpen(false); setMsg(''); }}>Close</button>
+      </div>
+      {msg && <div style={{paddingTop:8}} role="status">{msg}</div>}
+      {last && <div style={{ display:'flex', alignItems:'center', gap:8, paddingTop:8 }}>
+        <div style={{flex:1, minWidth:0, overflowWrap:'anywhere', maxHeight:'20vh', overflowY:'auto'}}>
+          {NW_TAB_NAMES[last.tab] || 'App'} · {last.what || 'Last change'}
+        </div>
+        <button style={nwBarBtn} disabled={busy} onClick={reverse}>Undo last action</button>
+      </div>}
+      <div style={{color:'#b0c8c5', marginTop:6, fontSize:12}}>Work back one change at a time until you reload.</div>
+    </div>}
+  </div>;
+}
 // The last logged entry per scope, for "Already logged · Log again".
 const nwLast = new Map();
 // Runs one log action. opts: { tab, what, scope, sig, force, run }. run({ force }) → { where, undo?, addNote?, ref? }
@@ -3148,9 +3205,9 @@ function NwSavedBar() {
   const undo = wrap(async () => {
     if (fresh()) return;
     let where = false;
-    try { where = await cur.undo(); } catch (_) { where = false; }
+    where = await nwReverse(cur);
     const done = cur.undoDone || 'Removed';
-    setMsg(where === 'cloud' ? done : where === 'device-only' ? `${done} on this device only, not in the cloud yet` : "Undo didn't work. Nothing was changed.");
+    setMsg(where === 'cloud' ? done : where === 'device-only' ? `${done} on this device only, not in the cloud yet` : "Could not finish Undo. Check the latest entry.");
   });
   const again = wrap(async () => { if (fresh()) return; await cur.again(); });
   const bar = { flexShrink: 0, padding: '8px 16px', background: '#10201f', borderTop: '1px solid #1f3f3c', color: '#e4e4e7', fontSize: 14, fontFamily: "'DM Sans', system-ui, sans-serif", position: 'relative', zIndex: 9997 };
@@ -3172,7 +3229,7 @@ function NwSavedBar() {
     <div data-nw-savedbar role="status" style={bar}>
       <div style={row}>
         <span style={{ flex: 1, minWidth: 0, color: cur.where === 'cloud' ? '#86efac' : '#fbbf24' }}>{nwWhereText(cur.where, cur.savedLabel || 'Saved')}</span>
-        {!noteOpen && <button style={nwBarBtn} disabled={busy} onClick={() => { if (!fresh()) setNoteOpen(true); }}>Add note</button>}
+        {!cur.noNote && !noteOpen && <button style={nwBarBtn} disabled={busy} onClick={() => { if (!fresh()) setNoteOpen(true); }}>Add note</button>}
         {cur.undo && !noteOpen && <button style={nwBarBtn} disabled={busy} onClick={undo}>Undo</button>}
       </div>
       {noteOpen && (
@@ -3247,9 +3304,10 @@ function NwQuickNote({ tab, children }) {
             ))}
         </div>
       )}
-      <div style={{ flexShrink: 0, display: 'flex', alignItems: 'stretch', background: '#141414', borderTop: '1px solid #262626' }}>
+      <div style={{ flexShrink: 0, display: 'flex', alignItems: 'stretch', position:'relative', background: '#141414', borderTop: '1px solid #262626' }}>
         <button data-nw-notebtn aria-expanded={open} onClick={() => setOpen(o => !o)} style={{ flexShrink: 0, minWidth: 64, minHeight: 32, padding: '2px 12px', background: open ? '#1f3f3c' : 'transparent', color: '#4ECDC4', border: 'none', borderRight: '1px solid #262626', fontSize: 12, fontWeight: 700, fontFamily: "'Space Mono', monospace", cursor: 'pointer' }}>Note</button>
         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>{children}</div>
+        <NwUndoHistory />
       </div>
     </>
   );
@@ -11171,29 +11229,37 @@ const pFindEntry = (doc, ref) => {
   return ref && typeof ref.index === 'number' ? list[ref.index] || null : null;
 };
 // Removes exactly one entry (Undo). Returns the doc.
-function pRemoveEntry(dayKey, ref) {
+function pRemoveEntry(dayKey, ref, original) {
   return pUpdate(P_KEYS.log(dayKey), null, (doc) => {
     const hit = pFindEntry(doc, ref);
     if (!hit) throw new Error('That entry is no longer there.');
+    if (original && !pSameValue(hit, original)) throw new Error('That entry changed. Reopen it before undoing.');
     doc.entries = doc.entries.filter(e => e !== hit);
+    return doc;
+  }).then(doc => {
+    if (ref.id && pFindEntry(doc, ref)) throw new Error('The entry changed on another device.');
     return doc;
   });
 }
 // The Saved bar appends to a note. Store exactly what was added so that an upload after a concurrent
 // edit never replays the old note, and build the linked line from the merged entry returned by pUpdate.
-async function pAppendEntryNote(dayKey, ref, text, bd) {
+async function pAppendEntryNote(dayKey, ref, text, bd, guard) {
+  let expected;
   const doc = await pUpdate(P_KEYS.log(dayKey), null, d => {
     const hit = pFindEntry(d, ref);
     if (!hit) throw new Error('That entry is no longer there.');
+    if (guard && !pSameValue(hit, guard[0])) throw new Error('That entry changed. Reopen it before adding a note.');
     const from = hit.myNote ?? null;
     hit.myNote = from ? from + '\n' + text : text;
     if (pIsPrediction(hit)) {
       hit.edits = Array.isArray(hit.edits) ? hit.edits : [];
       hit.edits.push({ at: new Date().toISOString(), field: 'myNote', from, to: hit.myNote, append: text });
     }
+    expected = hit;
     return d;
   });
   const saved = pFindEntry(doc, ref);
+  if (guard && saved && pSameValue(saved, { ...expected, u: saved.u })) guard[0] = saved;
   if (saved && (saved.bd || bd) && (pIsPrediction(saved) || nwIsWakeUp(saved))) {
     const predict = pIsPrediction(saved);
     await nwDumpLineEdit(saved.bd || bd, predict ? 'predict:' : 'waking:', predict ? nwPredictLine(saved) : nwWakingLine(saved),
@@ -15088,6 +15154,7 @@ function nwParseCompleted(v) {
 }
 window.nwLedgerStamp = nwLedgerStamp; window.nwParseCompleted = nwParseCompleted;
 function nwOpPreview(op) {
+  if (op.kind === 'undo-add') return { title: `Undo Ledger addition: ${op.parent}`, lines: ['Only the unchanged addition will be removed.'] };
   if (op.kind === 'done') return { title: `Mark done: ${op.parent} · ${nwStepLabel(op.stepNum)}`, lines: [`Done → TRUE`, `Completed_At → ${op.completedAt}`, ...(op.actualMins ? [`Actual_Mins → ${op.actualMins}`] : []), ...(op.moveTo ? [`Bucket → ${op.moveTo} (all ${op.moveCount} step${op.moveCount === 1 ? '' : 's'} of this task: it was the last open step)`] : [])] };
   if (op.kind === 'comment') return { title: `Add a comment: ${op.parent} · ${nwStepLabel(op.stepNum)}`, lines: [`Comments → add a new line at the end: ${op.line}`] };
   if (op.kind === 'unstep') return { title: `Undo the new step: ${op.parent} · ${nwStepLabel(op.stepNum)}`, lines: [`Empties the cells the app wrote in that row: ${op.cols.join(', ')}`] };
@@ -15166,6 +15233,7 @@ async function nwLedgerApply(op, redo = false) {
   if (!link) throw Object.assign(new Error('x'), { code: 'no-link' });
   const id = nwSheetId(link);
   if (op.sheetId && op.sheetId !== id) throw Object.assign(new Error('This change belongs to a different Ledger. Nothing was written.'), { code: 'no-match' });
+  if (op.kind === 'undo-add') return nwLedgerRemoveAddition(id, op);
   if (op.kind === 'step' || op.kind === 'task') {
     const res = await nwGFetch(`https://sheets.googleapis.com/v4/spreadsheets/${id}/values/Ledger?valueRenderOption=FORMATTED_VALUE`);
     const parsed = nwParseLedger(res.values || []);
@@ -15176,11 +15244,14 @@ async function nwLedgerApply(op, redo = false) {
       const base = mine[0];
       const wrote = { Parent_Task: base.Parent_Task, Bucket: base.Bucket, Domain: base.Domain, Step_Num: nwStepValue(parsed.rows, next), Step_Action: op.row.Step_Action, ...(op.row.Hands_On_Mins ? { Hands_On_Mins: op.row.Hands_On_Mins } : {}) };
       await nwLedgerAppendRows(id, parsed, [wrote]);
-      return { wrote };
+      return { wrote, addition: { kind: 'undo-add', sheetId: id, parent: op.parent, rows: [wrote] } };
     } else {
+      const all = parsed.rows.concat(parsed.workRows);
+      if (op.rows.some(a => all.some(b => a.Parent_Task.trim() === b.Parent_Task.trim() && nwStepNo(a.Step_Num) === nwStepNo(b.Step_Num) && a.Step_Action.trim() === b.Step_Action.trim())))
+        throw Object.assign(new Error('That task already has a matching step. Nothing was added.'), { code: 'no-match' });
       await nwLedgerAppendRows(id, parsed, op.rows);
+      return { addition: { kind: 'undo-add', sheetId: id, parent: op.parent, rows: op.rows } };
     }
-    return;
   }
   if (op.kind === 'undone') {
     const values = await nwLedgerRaw(id);
@@ -15230,9 +15301,10 @@ async function nwLedgerApply(op, redo = false) {
     // from (Dec 25, 2026): the line this one replaces (an edited comment); with no new line it is taken out. A line that is there is not added again,
     // and one he took out in the sheet himself is not put back.
     const cur = String(row.Comments || ''), lines = cur ? cur.split('\n') : [], at = op.from ? lines.lastIndexOf(op.from) : -1;
-    if (op.from ? at < 0 : !op.line || lines.includes(op.line)) return;
+    if (op.from ? at < 0 : !op.line || ('\n' + cur + '\n').includes('\n' + op.line + '\n')) return;
     const next = op.from ? (op.line ? lines.map((l, i) => (i === at ? op.line : l)) : lines.filter((_, i) => i !== at)).join('\n') : cur ? `${cur}\n${op.line}` : op.line;
     await nwLedgerBatchWrite(id, parsed, [{ col: 'Comments', row: row.row, value: next }]);
+    if (!op.from && !op.mid) return { addition: { kind: 'undo-add', sheetId: id, ...nwLedgerIdentity(row), before: cur, after: next } };
   }
 }
 // Offline: the change waits on this device; "Send to Ledger" sends it when back online.
@@ -15276,6 +15348,8 @@ function LedgerPreview({ op, onConfirm, onCancel, busy, error }) {
 
 // Sends (or, offline, keeps) one confirmed change. Returns { ok, where, error }.
 async function nwLedgerSend(op) {
+  op = { ...op, sheetId: op.sheetId || nwLedgerCurrentId() };
+  delete op.afterSave;
   if (!nwGoogleOnline()) return nwLedgerQueue(op);
   try { const done = await nwLedgerApply(op); await nwLedgerLoad(); return { ok: true, where: 'cloud', ...done }; }
   catch (e) {
@@ -15291,15 +15365,7 @@ function nwLedgerAddStep(op, setErr) {
       const r = await nwLedgerSend(op);
       if (!r.ok) { setErr && setErr(r.error); return null; }
       setErr && setErr('');
-      const undo = async () => {
-        if (r.pending) { nwPendingSet(nwPending().filter(x => x.id !== r.pending)); return 'device-only'; }
-        const w = r.wrote || op.row;
-        const back = { kind: 'unstep', parent: op.parent, stepNum: w.Step_Num, stepAction: w.Step_Action, cols: Object.keys(w) };
-        const u = await nwLedgerSend(back);
-        if (!u.ok) throw new Error(u.error);
-        return u.where;
-      };
-      return { where: r.where === 'cloud' ? 'cloud' : 'device-only', undo, ref: { what: `Ledger: ${nwOpSummary(op)}` } };
+      return { where: r.where, undo: nwLedgerAddUndo(r), ref: { what: `Ledger: ${nwOpSummary(op)}` } };
     },
   });
 }
@@ -15443,7 +15509,10 @@ function nwCompletionActions(actions, linked, key, saved) {
   };
   return { ...actions, where: both(actions.where, linked.where), undo: linked.undo };
 }
-const nwLedgerDoneBar = (op, where) => window.nwShowBar({ tab: 'practice', mode: 'saved', what: `Ledger: ${nwOpSummary(op)}`, where: where === 'cloud' ? 'cloud' : 'device-only', ref: { what: `Ledger: ${nwOpSummary(op)}` } });
+const nwLedgerDoneBar = (op, r) => {
+  op.afterSave?.();
+  window.nwShowBar({ tab: 'practice', mode: 'saved', what: `Ledger: ${nwOpSummary(op)}`, where: r.where, undo: nwLedgerAddUndo(r), ref: { what: `Ledger: ${nwOpSummary(op)}` } });
+};
 
 // ── Part 2 (v4-A): the Ledger found in Drive by its name, so a new device needs no pasted link ──
 // The link stays on this device only (NW_DEV.link); how it was found is kept beside it, also device-only (name starts with __nw).
@@ -15586,7 +15655,7 @@ function LedgerTask({ task, rows, onOp, onDone, busy }) {
           {open === r.row && (
             <div style={{ marginTop: 6 }}>
               <textarea aria-label="Comment for this step" rows={2} value={comment} onChange={e => setComment(e.target.value)} placeholder="Comment" style={{ ...pInput, minHeight: 60 }} />
-              <button style={pBtn('solid', { marginTop: 6 })} disabled={!comment.trim()} onClick={() => { onOp({ kind: 'comment', parent: task, stepNum: r.Step_Num, stepAction: r.Step_Action, row: r.row, line: `[${nwStamp()}] ${comment.trim()} (from Nikhil's World)` }); clearComment(); setOpen(null); }}>Review comment</button>
+              <button style={pBtn('solid', { marginTop: 6 })} disabled={!comment.trim()} onClick={() => { onOp({ kind: 'comment', parent: task, stepNum: r.Step_Num, stepAction: r.Step_Action, row: r.row, line: `[${nwStamp()}] ${comment.trim()} (from Nikhil's World)`, afterSave: clearComment }); setOpen(null); }}>Review comment</button>
             </div>
           )}
         </div>
@@ -15611,8 +15680,9 @@ function LedgerAddTask({ rows, onOp, onClose, initialName }) {
   const domains = [...new Set(rows.map(r => r.Domain).filter(Boolean))];
   const go = () => {
     const steps = [first.trim(), ...more.split('\n').map(x => x.trim()).filter(Boolean)];
-    onOp({ kind: 'task', parent: name.trim(), rows: steps.map((s, i) => ({ Parent_Task: name.trim(), Bucket: bucket, Domain: domain, Step_Num: nwStepValue(rows, i + 1), Step_Action: s })) });
-    clearName(); clearFirst(); clearMore(); onClose();
+    onOp({ kind: 'task', parent: name.trim(), rows: steps.map((s, i) => ({ Parent_Task: name.trim(), Bucket: bucket, Domain: domain, Step_Num: nwStepValue(rows, i + 1), Step_Action: s })),
+      afterSave: () => { clearName(); clearFirst(); clearMore(); } });
+    onClose();
   };
   return (
     <div data-pr-ledger-addtask style={pCard({ marginTop: 8 })}>
@@ -15790,7 +15860,7 @@ function LedgerStrip() {
   const done = wrap((step, undo) => nwLedgerToggleDone(step, undo, setErr));
   const confirm = wrap(async () => {
     const r = await nwLedgerSend(op);
-    if (r.ok) { nwLedgerDoneBar(op, r.where); setOp(null); setErr(''); } else setErr(r.error);
+    if (r.ok) { nwLedgerDoneBar(op, r); setOp(null); setErr(''); } else setErr(r.error);
   });
   const sendPending = wrap(() => nwLedgerSerial(async () => {
     let sent = 0, failed = '';
@@ -15798,7 +15868,9 @@ function LedgerStrip() {
     for (const p of list.slice()) {
       try {
         // A queued Done for a step the sheet already shows Done TRUE: nothing to write, so it leaves the queue.
-        try { await nwLedgerApply(p.op); } catch (e) { if (e.code !== 'already-done') throw e; }
+        let result;
+        try { result = await nwLedgerApply(p.op); } catch (e) { if (e.code !== 'already-done') throw e; }
+        nwLedgerAddSent(p.id, result);
         if (p.op.kind === 'undone') nwLedgerRemember(p.op, null);
         sent++; nwPendingSet(nwPending().filter(x => x.id !== p.id));
       }
@@ -17819,6 +17891,64 @@ function StepClock({ planned, startedAt }) {
 const { useState, useEffect, useRef, useMemo, useCallback } = React;
 
 // ─────────────────────────────────────────────────────
+// Ledger additions. The same Saved bar can outlive "Send to Ledger".
+// Once sent, Undo needs the actual rows or comment written, including the
+// step number the sheet assigned, instead of cancelling a vanished queue item.
+const nwLedgerAdditions = new Map();
+function nwLedgerAddSent(id, result) {
+  const receipt = nwLedgerAdditions.get(id);
+  if (!receipt) return;
+  receipt.addition = result?.addition;
+  delete receipt.pending;
+  nwLedgerAdditions.delete(id);
+}
+function nwLedgerAddUndo(receipt) {
+  if (receipt.pending) nwLedgerAdditions.set(receipt.pending, receipt);
+  else if (!receipt.addition) return undefined;
+  return () => nwLedgerSerial(async () => {
+    if (receipt.pending) {
+      const list = nwPending();
+      if (!list.some(p => p.id === receipt.pending)) throw new Error('That pending addition is no longer here.');
+      if (!nwPendingSet(list.filter(p => p.id !== receipt.pending))) throw new Error('The pending change could not be removed.');
+      nwLedgerAdditions.delete(receipt.pending);
+      return 'device-only';
+    }
+    if (!receipt.addition) throw new Error('No new addition was found.');
+    const r = await nwLedgerSend(receipt.addition);
+    if (!r.ok) throw new Error(r.error);
+    return r.where;
+  });
+}
+async function nwLedgerRemoveAddition(id, op) {
+  const values = await nwLedgerRaw(id), parsed = nwParseLedger(values);
+  const formulas = await nwLedgerFormulaCols(id, true);
+  const refuse = () => { throw Object.assign(new Error('That Ledger addition changed. Nothing was removed.'), { code: 'no-match' }); };
+  const cells = [];
+  if (op.rows) {
+    // Check every new step before clearing any. A later comment, a tick,
+    // a value added by hand, or a formula in a written column blocks Undo.
+    for (const saved of op.rows) {
+      const row = nwLedgerMatch(parsed, nwLedgerIdentity(saved)).row;
+      for (const col of parsed.head) {
+        if (!col || col in saved || formulas.has(col)) continue;
+        const value = nwLedgerCell(values, parsed, row, col);
+        if (value !== '' && value !== false) refuse();
+      }
+      for (const col of Object.keys(saved)) {
+        if (!(col in parsed.idx) || nwLedgerCell(values, parsed, row, col) !== saved[col]) refuse();
+        cells.push({ row, col, value: '' });
+      }
+    }
+  } else {
+    const row = nwLedgerMatch(parsed, op).row;
+    const value = nwLedgerCell(values, parsed, row, 'Comments');
+    if (typeof value !== 'string' || !(value === op.after || value.startsWith(op.after + '\n'))) refuse();
+    const tail = value.slice(op.after.length);
+    cells.push({ row, col: 'Comments', value: op.before ? op.before + tail : tail.slice(1) });
+  }
+  await nwLedgerBatchWrite(id, parsed, cells);
+}
+
 // BUILD v4-A · PART 4 — Today's three (Dr. Shobha's 21 days)
 // One Academic, one Other, one Self-nourishment step for the day. Calendar items are givens and are not part of the three.
 // practice:three:<YYYY_MM>: { month, entries: [{ id, at, date, kind, slot?, text, ledger? }] }, append-only. The start of the 21 days is
@@ -17867,10 +17997,20 @@ function nwThreeLog(entries, what, setMsg, force = false, linked) {
       try {
         const { doc, made } = await nwThreeAppend(entries);
         const ids = made.map(m => m.id), mk = pMonthKey(new Date(made[0].at));
+        const saved = ids.map(id => doc.entries.find(e => e.id === id));
         return nwCompletionActions({
           where: pWhere.get(doc) || 'cloud', ref: { id: ids[0], what },
-          undo: async () => { const d = await pUpdate(P_KEYS.three(mk), null, (x) => { x.entries = (x.entries || []).filter(q => !ids.includes(q.id)); return x; }); nw3Set({ entries: d.entries.slice() }); return pWhere.get(d) || 'cloud'; },
-        }, linked, P_KEYS.three(mk), ids.map(id => doc.entries.find(e => e.id === id)));
+          undo: async () => {
+            const d = await pUpdate(P_KEYS.three(mk), null, (x) => {
+              if (saved.some(e => !e || !pSameValue(pFindEntry(x, e), e))) throw new Error('An entry changed. Reopen it before undoing.');
+              x.entries = x.entries.filter(q => !ids.includes(q.id));
+              return x;
+            });
+            if (d.entries.some(q => ids.includes(q.id))) throw new Error('An entry changed on another device.');
+            if (mk === pMonthKey()) nw3Set({ entries: d.entries.slice() });
+            return pWhere.get(d) || 'cloud';
+          },
+        }, linked, P_KEYS.three(mk), saved);
       } catch (e) { setMsg && setMsg(`Not saved: ${e.message}`); return null; }
     },
   });
@@ -18283,7 +18423,7 @@ function WhatNow({ todayLog, onLog, feedbackWords, recordWhen }) {
       nwThreeOffer(result.options);
       setSt({ busy: false, err: '', res: result, editor, rampId, saved, whereSaved: where, past, askedWords: words });
       setChosen(null); setPlan([]); setRun(null); setDoneOp(null);
-      if (!feedback) clearWords(); else clearMisfit();
+      if (where) { if (!feedback) clearWords(); else clearMisfit(); }
     } catch (e) { setSt(s => ({ ...s, busy: false, err: e.message, saved: e.saved, retryFb: feedback })); }
   };
   const pick = (i) => { setChosen(i); setPlanStart(st.res.options[i].steps[0]?.start || ''); setPlan(st.res.options[i].steps.map(s => ({ ...s }))); setRun(null); setDoneOp(null); setMsg(''); };
@@ -18298,6 +18438,7 @@ function WhatNow({ todayLog, onLog, feedbackWords, recordWhen }) {
     const linked = run.linked || { error: setOpErr };
     linked.reset = () => {
       setOpErr('');
+      setRun(r => r?.linked === linked ? { ...r, linked: null, ledgerDone: null, actual: null, logFailed: false } : r);
       setPlan(p => p.map(x => x.linked === linked ? { ...x, done: false, linked: null } : x));
     };
     const actual = run.actual ?? Math.max(1, Math.round((run.mins !== '' ? +run.mins * 60000 : Date.now() - run.startedAt) / 60000));
@@ -18311,7 +18452,13 @@ function WhatNow({ todayLog, onLog, feedbackWords, recordWhen }) {
     }
     const ok = await onLog({ practiceId: 'what-now', source: 'app', rampId: st.rampId || undefined, stepIndex: run.i + 1, actualMins: actual, plannedMins: s.minutes, ...(s.ledger ? { ledgerStep: true } : { note: s.text }), ...(run.note.trim() ? { myNote: run.note.trim() } : {}) }, { force: !!ledgerDone, linked });
     if (!ok) {
-      if (ledgerDone) setRun(r => ({ ...r, actual, ledgerDone, linked, logFailed: true }));
+      if (ledgerDone) {
+        setRun(r => ({ ...r, actual, ledgerDone, linked, logFailed: true }));
+        if (linked.reverse) {
+          nwCompletionActions({ undo: async () => 'cloud' }, linked);
+          window.nwShowBar({ tab: 'practice', mode: 'saved', what: 'Ledger change only', where: linked.where, undo: () => linked.undo() });
+        }
+      }
       return;
     }
     setRun(null);
@@ -18334,7 +18481,7 @@ function WhatNow({ todayLog, onLog, feedbackWords, recordWhen }) {
   });
   const sendDone = wrap(async () => {
     const r = await nwLedgerSend(doneOp);
-    if (r.ok) { nwLedgerDoneBar(doneOp, r.where); setDoneOp(null); setOpErr(''); } else setOpErr(r.error);
+    if (r.ok) { nwLedgerDoneBar(doneOp, r); setDoneOp(null); setOpErr(''); } else setOpErr(r.error);
   });
   const tomorrow = wrap(async (k) => {
     try {
@@ -18356,6 +18503,8 @@ function WhatNow({ todayLog, onLog, feedbackWords, recordWhen }) {
     setMsg(r.status === 'sent' ? 'Sent to the Brain Dump.' : r.where === false ? 'Nothing was stored: this device is full.' : `Waiting to go to the Brain Dump${r.where === 'device-only' ? ', kept on this device only for now' : ''}${r.error ? ` (${r.error})` : ''}.`);
   });
   const res = st.res;
+  // The timer, note and partial Ledger save belong to plan[run.i]. Keep that row in place until Stop or Done.
+  const holdPlan = !!run || busy2 || st.busy;
   window.nwSetContext && window.nwSetContext('practice', { screen: 'Today · What now?' });
 
   return (
@@ -18363,14 +18512,14 @@ function WhatNow({ todayLog, onLog, feedbackWords, recordWhen }) {
       <div style={pLabel}>What now?</div>
       <textarea aria-label="What is in your head" rows={4} value={words} onChange={e => setWords(e.target.value)} placeholder="Type, or use the mic on your keyboard: everything that is in your head" style={{ ...pInput, minHeight: 90, marginBottom: 8, resize: 'vertical' }} />
       {mtNow.box}
-      <button style={pBtn('solid', { width: '100%' })} disabled={!online || st.busy || !words.trim()} onClick={() => ask()}>{st.busy ? 'Thinking…' : 'What now?'}</button>
+      <button style={pBtn('solid', { width: '100%' })} disabled={!online || holdPlan || !words.trim()} onClick={() => ask()}>{st.busy ? 'Thinking…' : 'What now?'}</button>
       {mtNow.view}
       {!online && <div style={{ fontSize: 12, color: PC.muted, marginTop: 6 }}>What now needs internet. Your words are kept in the box.</div>}
       {P_ALL_OR_NOTHING.test(`${words} ${st.askedWords || ''}`) && NW_QUICK.some(q => q.id === 'mirror') && (
         <button data-pr-now-mirror style={pBtn('ghost', { width: '100%', marginTop: 6 })} onClick={() => window.dispatchEvent(new CustomEvent('nw-open-quick', { detail: 'mirror' }))}>Compare with your record (Mirror)</button>
       )}
       {st.err && <PNote msg={`❌ ${st.err}`} />}
-      {st.err && <button data-pr-now-retry style={pBtn('ghost', { width: '100%', marginTop: 6 })} disabled={!online || st.busy || !words.trim()} onClick={() => ask(st.retryFb)}>Try again</button>}
+      {st.err && <button data-pr-now-retry style={pBtn('ghost', { width: '100%', marginTop: 6 })} disabled={!online || holdPlan || !words.trim()} onClick={() => ask(st.retryFb)}>Try again</button>}
       {msg && <div role="status" style={{ fontSize: 13, color: PC.text, marginTop: 8 }}>{msg}</div>}
       {res && (
         <div style={{ marginTop: 12 }}>
@@ -18387,7 +18536,7 @@ function WhatNow({ todayLog, onLog, feedbackWords, recordWhen }) {
             nwThreeOffer(entry.result.options);
           }} />
           {res.options.map((o, i) => (
-            <button key={i} data-pr-now-option aria-pressed={chosen === i} onClick={() => pick(i)} style={{ ...pCard({ marginBottom: 8, borderColor: chosen === i ? PC.accent : PC.border }), width: '100%', textAlign: 'left', cursor: 'pointer', display: 'block', fontFamily: pFont, color: PC.text }}>
+            <button key={i} data-pr-now-option aria-pressed={chosen === i} disabled={holdPlan} onClick={() => pick(i)} style={{ ...pCard({ marginBottom: 8, borderColor: chosen === i ? PC.accent : PC.border }), width: '100%', textAlign: 'left', cursor: 'pointer', display: 'block', fontFamily: pFont, color: PC.text }}>
               <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 4 }}>{o.title}</div>
               {o.steps.map((s, k) => (
                 <div key={k} style={{ fontSize: 14, lineHeight: 1.5 }}><span style={{ fontFamily: pMono, color: PC.muted }}>{s.start || '--:--'}</span> {s.text} <span style={{ color: PC.muted }}>· {s.minutes} min{s.est ? ' est.' : ''}{s.kind ? ` · ${P_KIND_LABEL[s.kind] || s.kind}` : ''}</span></div>
@@ -18404,14 +18553,14 @@ function WhatNow({ todayLog, onLog, feedbackWords, recordWhen }) {
                   <div style={{ display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' }}>
                     <input aria-label={`Minutes for step ${k + 1}`} type="number" min="1" value={s.minutes} onChange={e => edit(k, { minutes: Math.max(1, +e.target.value || 1), est: (+e.target.value || 1) > 10 })} style={{ ...pInput, width: 70, minHeight: 36 }} />
                     <span style={{ fontSize: 13, color: PC.muted }}>min{s.est ? ' est.' : ''}</span>
-                    <button style={pBtn('ghost', { minHeight: 36, padding: '4px 10px' })} aria-label={`Move step ${k + 1} up`} onClick={() => move(k, -1)}>↑</button>
-                    <button style={pBtn('ghost', { minHeight: 36, padding: '4px 10px' })} aria-label={`Move step ${k + 1} down`} onClick={() => move(k, 1)}>↓</button>
-                    <button style={pBtn('ghost', { minHeight: 36, padding: '4px 10px' })} aria-label={`Remove step ${k + 1}`} onClick={() => setPlan(p => p.filter((_, j) => j !== k))}>Remove</button>
+                    <button style={pBtn('ghost', { minHeight: 36, padding: '4px 10px' })} aria-label={`Move step ${k + 1} up`} disabled={holdPlan} onClick={() => move(k, -1)}>↑</button>
+                    <button style={pBtn('ghost', { minHeight: 36, padding: '4px 10px' })} aria-label={`Move step ${k + 1} down`} disabled={holdPlan} onClick={() => move(k, 1)}>↓</button>
+                    <button style={pBtn('ghost', { minHeight: 36, padding: '4px 10px' })} aria-label={`Remove step ${k + 1}`} disabled={holdPlan} onClick={() => setPlan(p => p.filter((_, j) => j !== k))}>Remove</button>
                   </div>
                   {s.done && s.linked?.undo && <button style={pBtn('ghost')} disabled={busy2} onClick={() => undoStep(s)}>Undone</button>}
                   {k === plan.findIndex(x => !x.done) && !run && (
                     <div style={{ display: 'flex', gap: 6, marginTop: 6 }}>
-                      <button style={pBtn('solid', { flex: 1 })} onClick={() => startStep(k)}>Start</button>
+                      <button style={pBtn('solid', { flex: 1 })} disabled={holdPlan} onClick={() => startStep(k)}>Start</button>
                       <button style={pBtn('ghost', { flex: 1, fontSize: 13 })} disabled={busy2} onClick={() => tomorrow(k)}>Save as tomorrow's first step</button>
                     </div>
                   )}
@@ -18435,7 +18584,7 @@ function WhatNow({ todayLog, onLog, feedbackWords, recordWhen }) {
               </div>}
               <div style={{ display: 'flex', gap: 8, marginTop: 10 }}>
                 <button style={pBtn('solid', { flex: 2, minHeight: 56 })} disabled={busy2} onClick={finishStep}>{run.ledgerDone ? 'Save the log entry again' : 'Done'}</button>
-                <button style={pBtn('ghost', { flex: 1 })} onClick={stopStep}>Stop</button>
+                <button style={pBtn('ghost', { flex: 1 })} disabled={busy2} onClick={stopStep}>Stop</button>
               </div>
             </div>
           )}
@@ -18471,7 +18620,7 @@ function WhatNow({ todayLog, onLog, feedbackWords, recordWhen }) {
           <div data-pr-misfit style={{ marginTop: 12 }}>
             <div style={pLabel}>These don't fit</div>
             <input aria-label="Why these don't fit (optional)" value={misfit} onChange={e => setMisfit(e.target.value)} placeholder="Why (optional)" style={{ ...pInput, marginBottom: 6 }} />
-            <button style={pBtn('ghost', { width: '100%' })} disabled={!online || st.busy} onClick={() => ask(misfit.trim() || "these don't fit")}>These don't fit, ask again</button>
+            <button style={pBtn('ghost', { width: '100%' })} disabled={!online || holdPlan} onClick={() => ask(misfit.trim() || "these don't fit")}>These don't fit, ask again</button>
           </div>
         </div>
       )}
@@ -21118,10 +21267,10 @@ function PracticeApp() {
   const showLog = (dayKey, doc) => { if (dayKey === pDayKey()) setData(d => ({ ...d, todayLog: doc, todayLogError: null, dayKey })); };
   // Undo and "Add note" for one logged entry (by its id), for the shared Saved bar.
   // bd: the entry's Brain Dump line (a waking entry): Undo takes it back, and a note on the entry goes on it.
-  const entryActions = (dayKey, ref, bd) => ({
-    undo: async () => { const doc = await pRemoveEntry(dayKey, ref); showLog(dayKey, doc); if (bd) await nwDumpLineTakeBack(bd); return pWhere.get(doc) || 'cloud'; },
+  const entryActions = (dayKey, ref, bd, guard) => ({
+    undo: async () => { const doc = await pRemoveEntry(dayKey, ref, guard[0]); showLog(dayKey, doc); if (bd) await nwDumpLineTakeBack(bd); return pWhere.get(doc) || 'cloud'; },
     addNote: async (text) => {
-      const doc = await pAppendEntryNote(dayKey, ref, text, bd);
+      const doc = await pAppendEntryNote(dayKey, ref, text, bd, guard);
       showLog(dayKey, doc);
       return pWhere.get(doc) || 'cloud';
     },
@@ -21143,9 +21292,11 @@ function PracticeApp() {
           showLog(dayKey, doc);
           clearRepWhen();
           flash(pSavedMsg(doc, `Logged: ${what}`));
-          const saved = doc.entries.find(e => e.id === pAdded.get(doc)) || doc.entries[doc.entries.length - 1];
+          const saved = doc.entries.find(e => e.id === pAdded.get(doc));
+          if (!saved) throw new Error('The new entry could not be found after saving.');
+          const guard = [saved];
           if (bd) nwDumpLine('waking:', nwWakingLine(saved), { id: bd, happenedAt: saved.happenedAt, day });
-          return nwCompletionActions({ where: pWhere.get(doc) || 'cloud', ref: { id: saved.id, time: saved.time, day: dayKey }, ...entryActions(dayKey, { id: saved.id }, bd) }, opts.linked, P_KEYS.log(dayKey), [saved]);
+          return nwCompletionActions({ where: pWhere.get(doc) || 'cloud', ref: { id: saved.id, time: saved.time, day: dayKey }, ...entryActions(dayKey, { id: saved.id }, bd, guard) }, opts.linked, P_KEYS.log(dayKey), guard);
         } catch (e) {
           if (e.repeat) { window.nwShowBar({ tab: 'practice', mode: 'repeat', what, again: () => logRep(entry, { ...opts, force: true }) }); return null; }
           flash(`❌ ${e.message}`);
@@ -21488,12 +21639,16 @@ async function nwbAnswer(item, answer, value) {
 function nwbReversible(e) {
   if (!e || e.deleted || !e.applied || e.answer === 'undo' || !e.result) return false;
   if (/^row:/.test(e.item)) return /^(moved to |dropped \(|marked done$)/.test(e.result);
+  if (/^mine:/.test(e.item)) return /^(saved|left out)$/.test(e.result);
+  if (/^(check|first):/.test(e.item)) return e.answer === 'seen' && e.result === 'seen';
+  if (/^gone:/.test(e.item)) return !!e.canRestore && /^(kept|taken off)$/.test(e.result);
   if (/^went:/.test(e.item)) return /^(saved|stays open)$/.test(e.result);
   if (/^settled:/.test(e.item)) return /^(closed|stays open)$/.test(e.result);
   if (/^talk:/.test(e.item)) return /^(added: that was |left out: it was somebody else)/.test(e.result);
   if (/^rec:/.test(e.item)) return /^(left as it is|it is read again)$/.test(e.result);
   if (/^way:/.test(e.item)) return e.result === 'left out';
-  if (/^provider:/.test(e.item)) return e.result.startsWith('in the handoff, on top');
+  if (/^provider:/.test(e.item)) return e.result.startsWith('in the handoff, on top') || e.result === 'asked for it to be written again';
+  if (e.answer === 'no' && e.result === 'left open') return true;
   return e.answer === 'yes' && /^(marked done|added to your rules)$/.test(e.result);
 }
 async function nwbTakeBack(id) {
@@ -21934,7 +22089,7 @@ function NwBriefTalk({ x, L, day, write = 0 }) {
         const where = await nwbTalkPut(m, !!x.work);
         if (where) inLedger = await nwbLedgerNow(x, r, m);
         return { where, savedLabel: quiet ? 'Saved. It stays here' : inLedger ? 'Saved, and in the Ledger' : x.work ? 'Saved on this device' : r || /^row:/.test(id) ? 'Saved. It goes into the Ledger with the next check' : 'Saved', undoDone: 'Taken back', ref: { id: m.id },
-          undo: async () => { const gone = { ...m, ...(inLedger ? { led: 'app' } : {}), deleted: true, deletedAt: new Date().toISOString(), u: Date.now() }, w = await nwbTalkPut(gone, !!x.work); if (w) await nwbLedgerNow(x, r, gone, m); return w; } };
+          undo: async () => { const gone = { ...m, ...(inLedger ? { led: 'app' } : {}), deleted: true, deletedAt: new Date().toISOString(), u: Date.now() }, w = await nwbTalkPut(gone, !!x.work, m); if (w) await nwbLedgerNow(x, r, gone, m); return w; } };
       } });
     if (!res || !res.where) return;
     clearText();
@@ -22046,9 +22201,12 @@ function NwBriefEdit(props) {
   if (open) return <NwBriefEditor {...props} done={() => setOpen(false)} />;
   return <>
     <button data-nw-brief-edit style={small} onClick={() => setOpen(true)}>Edit</button>
-    {edit && <button disabled={busy} style={small} onClick={wrap(() => window.nwLog({ tab: 'home', what: 'Brief wording', run: async () => ({
-      where: await nwbChangeEdit(day, source.id, edit, null), savedLabel: 'Previous words restored',
-    }) }))}>Undo edit</button>}
+    {edit && <button disabled={busy} style={small} onClick={wrap(() => window.nwLog({ tab: 'home', what: 'Brief wording', run: async () => {
+      const where = await nwbChangeEdit(day, source.id, edit, null);
+      const prior = nwbCorrection(day, source.id);
+      return { where, savedLabel:'Previous words restored', undoDone:'Restored', undo:() => nwbChangeEdit(day, source.id, prior,
+        { ...edit, id:nwNewId('be'), u:Math.max(Date.now(), (prior?.u || 0) + 1), at:new Date().toISOString() }) };
+    } }))}>Undo edit</button>}
   </>;
 }
 
@@ -22132,7 +22290,7 @@ function NwBriefActions({ L, brief }) {
   const [open, setOpen] = React.useState(false), [busy, wrap] = window.useBusy();
   const list = NWB.answers.filter(e => !e.deleted).slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
   const seen = new Set(), recent = list.filter(e => {
-    if (seen.has(e.item) || e.answer === 'undo') return false;
+    if (seen.has(e.item) || e.answer === 'undo' || /^first:/.test(e.item)) return false;
     seen.add(e.item);
     return nwbReversible(e) && Date.now() - Date.parse(e.applied) < 14 * 86400000;
   });
@@ -22355,7 +22513,16 @@ function NwCarePerson({ onSaved }) {
   const save = () => {
     const ok = nwCareTel(phone).length >= 3 ? nwDev.set(NWC_PERSON, { name: name.trim() || 'My person', phone: phone.trim() }) : null;
     setMsg(ok === null ? 'Type the phone number.' : ok === false ? 'Nothing was stored.' : 'Saved on this device only.');
-    if (ok) { nwCareEmit(); if (onSaved) onSaved(); }
+    if (ok) {
+      const saved = JSON.stringify(nwDev.get(NWC_PERSON, null));
+      window.nwShowBar({tab:'system', what:'Contact', where:'device-only', mode:'saved', noNote:true, undoDone:'Restored', undo:async () => {
+        if (JSON.stringify(nwDev.get(NWC_PERSON, null)) !== saved) return false;
+        if (p.phone) nwDev.set(NWC_PERSON, p); else nwDev.del(NWC_PERSON);
+        setName(p.name || ''); setPhone(p.phone || ''); setMsg(''); nwCareEmit();
+        return 'device-only';
+      }});
+      nwCareEmit(); if (onSaved) onSaved();
+    }
   };
   return (
     <div data-nw-care-person>
@@ -22370,7 +22537,8 @@ function NwCareCard() {
   const S = useBrief();
   const [, setN] = React.useState(0), [adding, setAdding] = React.useState(false);
   React.useEffect(() => { const f = () => setN(n => n + 1); NWCARE.subs.add(f); return () => { NWCARE.subs.delete(f); }; }, []);
-  const seen = nwDev.get(NWC_SEEN, []), answered = new Set(S.answers.filter(e => !e.deleted && String(e.item).indexOf('first:') === 0).map(e => e.item.slice(6)));
+  const seen = nwDev.get(NWC_SEEN, []), back = new Set(S.answers.filter(e => !e.deleted && e.answer === 'undo' && (!e.applied || e.result === 'undone')).map(e => e.value));
+  const answered = new Set(S.answers.filter(e => !e.deleted && e.answer === 'seen' && !back.has(e.id) && String(e.item).indexOf('first:') === 0).map(e => e.item.slice(6)));
   const mine = nwDev.get(NWC_LIST, []).filter(x => x && Date.now() - x.at < 7 * 86400000).map(x => ({ id: x.id, at: x.at, here: true }));
   const cloud = ((S.brief && S.brief.first) || []).map(x => ({ id: x.id, at: Date.parse(x.at) })).filter(x => Date.now() - x.at < 7 * 86400000 && !answered.has(x.id) && !seen.some(t => Math.abs(t - x.at) < 15 * 60000) && !mine.some(m => Math.abs(m.at - x.at) < 15 * 60000));
   const all = mine.concat(cloud).sort((a, b) => b.at - a.at);
@@ -22380,8 +22548,16 @@ function NwCareCard() {
   const small = nwDev.get(NWC_SMALL, '') === last.id;
   const close = () => {
     nwDev.set(NWC_SEEN, seen.concat(all.map(x => x.at)).slice(-20)); nwDev.set(NWC_LIST, []); nwDev.del(NWC_SMALL);
-    cloud.forEach(x => { nwbAnswer(`first:${x.id}`, 'seen').catch(() => {}); });
+    const updates = cloud.map(x => nwbAnswer('first:' + x.id, 'seen').catch(() => null));
     setAdding(false); nwCareEmit();
+    window.nwShowBar({ tab:'home', mode:'saved', where:'device-only', what:'Card dismissed', noNote:true, undoDone:'Restored', undo:async () => {
+      const reversed = await Promise.all(updates.map(async p => { const a = await p; return !a || !a.where || nwbTakeBack(a.entry.id); }));
+      const ids = new Set(mine.map(x => x.id));
+      nwDev.set(NWC_LIST, mine.map(x => ({ id:x.id, at:x.at })).concat(nwDev.get(NWC_LIST, []).filter(x => !ids.has(x.id))));
+      nwDev.set(NWC_SEEN, nwDev.get(NWC_SEEN, []).filter(t => seen.includes(t) || !all.some(x => x.at === t)));
+      nwCareEmit();
+      return reversed.every(Boolean) && 'device-only';
+    } });
   };
   const call = { display: 'flex', alignItems: 'center', justifyContent: 'center', textAlign: 'center', width: '100%', minHeight: 56, padding: '10px 14px', boxSizing: 'border-box', background: '#4ECDC4', color: '#0f1117', borderRadius: 12, fontSize: 18, fontWeight: 700, textDecoration: 'none', marginBottom: 10 };
   const other = { ...call, background: 'transparent', color: '#e4e4e7', border: '1px solid #4b5563', minHeight: 52, fontSize: 16 };
@@ -22688,13 +22864,40 @@ const nwBackupSummary = (backup, content) => {
     (backup.source === 'this-device' ? " · The database couldn't be read, so only this device's copy was used." : '');
 };
 
+// Restore can bring in sealed parts and conflict copies. They are immutable.
+// Keep exact previous values only for editable keys that were replaced and
+// read back. Never delete a newly introduced key to approximate a rollback.
+function nwUndoImport(changes, where, what) {
+  if (!changes.length) return;
+  const read = async k => (await window.storage.getAll(k))?.value;
+  window.nwShowBar({tab:'system', mode:'saved', where, what, noNote:true, savedLabel:'Undo can restore the ' + changes.length +
+    ' replaced ' + (changes.length === 1 ? 'item' : 'items') + '. New items stay.', undoDone:'Restored earlier values. Refresh the app.',
+    undo:async () => {
+      // Check the full set first, then each key again as we go. A retry
+      // after a failed write can skip the keys already put back.
+      const eligible = (c, live) => live === c.after || live === c.before;
+      for (const c of changes) if (!eligible(c, await read(c.key))) return false;
+      let result = 'cloud';
+      for (const c of changes) {
+        const live = await read(c.key);
+        if (!eligible(c, live)) return false;
+        if (live === c.before) continue;
+        const saved = await window.storage.setExact(c.key, c.before, { restore:true });
+        if (!saved || await read(c.key) !== c.before) return false;
+        if (saved === 'device-only') result = saved;
+      }
+      return result;
+    }
+  });
+}
+
 // Restores a backup file. Format 3: each key through window.storage (set, or setExact for keys in
 // SEALED_LOG_KEYS), then read back with getAll; a key that doesn't read back exactly is reported as failed.
 // Conflict copies and unreadable keys' raw docs go back by ID. Format 2: each doc by its ID
 // (window.storage.setDoc), pieces of split values and sealed parts first, so a doc never points at pieces
 // that aren't back yet. Older files with a {key: value} data map: window.storage.set per key. Asks first.
 // Returns { cancelled } | { error } | { restored, failed: [ids or keys], deviceOnly: [keys], count }.
-async function nwRestoreBackup(d) {
+async function nwRestoreBackup(d, keepUndo = false) {
   const isV3 = !!d && d.format === 3 && Array.isArray(d.entries);
   const isV2 = !isV3 && !!d && d.format === 2 && Array.isArray(d.docs);
   const isOld = !isV3 && !isV2 && !!d && d.data && typeof d.data === 'object' && !Array.isArray(d.data);
@@ -22703,7 +22906,12 @@ async function nwRestoreBackup(d) {
   const t = d.timestamp ? new Date(d.timestamp) : null;
   const when = t && !isNaN(t) ? t.toLocaleString() : 'an unknown date';
   if (!window.confirm(`Restore ${count} item${count === 1 ? '' : 's'} from the backup made ${when}? Each one replaces the current copy of that item.`)) return { cancelled: true };
-  const failed = [], deviceOnly = [];
+  const failed = [], deviceOnly = [], changes = new Map();
+  const previous = async key => {
+    if (!keepUndo) return null;
+    if (changes.has(key)) return changes.get(key).before;
+    try { return (await window.storage.getAll(key))?.value; } catch (_) { return null; }
+  };
   let restored = 0;
   const byId = async (docs) => {
     const rank = (doc) => { const f = (doc && doc.fields) || {}; return f.splitOf ? 0 : f.sealed ? 1 : 2; };
@@ -22720,7 +22928,7 @@ async function nwRestoreBackup(d) {
   if (isV3) {
     for (const e of d.entries) {
       if (!e || typeof e.key !== 'string' || !e.key) { failed.push('(an entry with no key)'); continue; }
-      const str = nwValueString(e);
+      const str = nwValueString(e), before = await previous(e.key);
       let where = false;
       try { where = await (window.storage.setExact || window.storage.set)(e.key, str, { restore: true }); } catch (_) { where = false; }
       if (!where) { failed.push(e.key); continue; }
@@ -22729,7 +22937,10 @@ async function nwRestoreBackup(d) {
       let back = null;
       try { back = await window.storage.getAll(e.key); } catch (_) { back = null; }
       const same = !!back && typeof back.value === 'string' && (e.text ? back.value === e.value : (() => { try { return JSON.stringify(JSON.parse(back.value)) === JSON.stringify(e.value); } catch (_) { return false; } })());
-      if (same) restored++; else failed.push(e.key);
+      if (same) {
+        restored++;
+        if (typeof before === 'string' && before !== back.value) changes.set(e.key, {key:e.key, before, after:back.value});
+      } else failed.push(e.key);
     }
     for (const c of d.conflictCopies || []) {
       if (!c || typeof c.id !== 'string') continue;
@@ -22744,12 +22955,17 @@ async function nwRestoreBackup(d) {
     restored = await byId(d.docs);
   } else {
     for (const [k, v] of Object.entries(d.data)) {
+      const before = await previous(k);
       let where = false;
       try { where = await window.storage.set(k, v, { restore: true }); } catch (_) { where = false; }
       if (where === 'device-only') deviceOnly.push(k);
-      if (where) restored++; else failed.push(k);
+      if (where) {
+        restored++;
+        if (typeof before === 'string' && before !== v && typeof v === 'string') changes.set(k, {key:k, before, after:v});
+      } else failed.push(k);
     }
   }
+  if (keepUndo) nwUndoImport([...changes.values()],deviceOnly.length ? 'device-only' : 'cloud','Backup restore');
   return { restored, failed, deviceOnly, count };
 }
 window.nwGatherBackup = nwGatherBackup;
@@ -23327,7 +23543,7 @@ function App() {
       let d;
       try { d = JSON.parse(ev.target.result); } catch { setBackupStatus('Error reading file.'); return; }
       try {
-        const res = await nwRestoreBackup(d);
+        const res = await nwRestoreBackup(d, true);
         if (res.cancelled) setBackupStatus('Restore cancelled. Nothing was changed.');
         else if (res.error) setBackupStatus('Error: ' + res.error);
         else if (res.failed.length) setBackupStatus(`❌ Restored ${res.restored} of ${res.count}. These failed: ${res.failed.join(', ')}`);
@@ -23461,6 +23677,7 @@ function App() {
                   }
                   window.storage.set('nikhil-food-log-v1', JSON.stringify(merged)).then((where) => {
                     if (!where) { setBackupStatus("❌ Merge not saved. Nothing was stored; try again."); return; }
+                    nwUndoImport([{key:'nikhil-food-log-v1',before:existing?.value || '{}',after:JSON.stringify(merged)}],where,'Fuel import');
                     document.getElementById('foodlog-paste-area').value = '';
                     setBackupStatus(where === 'cloud'
                       ? `✅ Merged ${dateKeys.length} date(s) into food log. Refresh Fuel tab.`

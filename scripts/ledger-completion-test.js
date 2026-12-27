@@ -26,8 +26,12 @@ function setup() {
       get: (k, other) => dev.has(k) ? structuredClone(dev.get(k)) : other,
       set: (k, v) => { if (state.full && k === '__nw_ledger_undo') return false; dev.set(k, structuredClone(v)); return true; },
     },
-    window: { nwGoogle: { token: () => 'test' } },
-    pRead: async () => ({ data: { entries: [{ id: 'r1', text: state.edit || 'TEST entry' }] } }),
+    window: { nwGoogle: { token: () => 'test' }, nwShowBar: bar => { state.bar = bar; }, nwLog: action => action.run() },
+    pRead: async () => ({ data: state.appDoc || { entries: [{ id: 'r1', text: state.edit || 'TEST entry' }] } }),
+    pUpdate: async (key, empty, mutate) => (state.appDoc = mutate(structuredClone(state.appDoc))),
+    pIsPrediction: () => false, nwIsWakeUp: () => false, pWhere: new WeakMap(),
+    pMonthKey: () => '2026_12', pLocalISO: () => '2026-12-27', nw3Set: () => {},
+    P_KEYS: { log: day => day, three: month => month },
     nwGoogleOnline: () => state.online, nwGErr: e => e.message,
     nwGFetch: async (url, options = {}) => {
       let result;
@@ -39,9 +43,12 @@ function setup() {
     },
   });
   vm.runInContext([
+    part('const pFindEntry =', '// Keep the exact changes for Undo'),
     part('const pSameValue =', 'function pEditEntry('),
     part('const nwSheetId =', '// ── Ledger strip'),
     part('async function nwLedgerSend(', '// ── Part 2 (v4-A)'),
+    part('// Ledger additions.', '// BUILD v4-A · PART 4'),
+    part('function nwThreeAppend(', 'function nwThreeOffer('),
   ].join('\n'), ctx);
   const rows = ctx.nwParseLedger(values).rows;
   const op = ctx.nwMakeDoneOp(rows, rows[0], { actualMins: '9 mins' });
@@ -56,7 +63,13 @@ function setup() {
     } }, linked, 'TEST', [{ id: 'r1', text: 'TEST entry' }]);
     return { ...saved, changeId: linked.changeId };
   }
-  return { mark, state, fake, values, dev, pending: () => dev.get('pending') || [] };
+  const add = async change => {
+    const result = await ctx.nwLedgerSend(change);
+    assert.equal(result.ok, true, result.error);
+    vm.runInContext('nwLedgerDoneBar',ctx)(change, result);
+    return state.bar;
+  };
+  return { mark, state, fake, values, dev, ctx, op, add, pending: () => dev.get('pending') || [] };
 }
 
 async function test() {
@@ -161,7 +174,99 @@ async function test() {
     assert.equal(pending().length, 0);
     assert.equal(fake.sheets.Ledger[1][0], true);
   }
-  console.log('Linked Ledger completion, retry, Undo, stale cells and offline queue passed.');
+  const parent = 'TEST renew pass';
+  const task = { kind: 'task', parent, rows: ['Find the pass', 'Check the date'].map((s,i) => ({
+    Parent_Task: parent, Step_Num: i + 1, Step_Action: s, Domain: 'Personal', Bucket: G.LATER,
+  })) };
+  {
+    const { add, fake, values } = setup();
+    const saved = await add(task);
+    const sheet = fake.sheets.Ledger;
+    assert.equal(sheet.length, values.length + 2);
+    sheet.splice(2, 0, sheet.pop()); // row numbers change after the save
+    await saved.undo();
+    assert.deepEqual(sheet.filter(line => line.some(Boolean)), values);
+  }
+  {
+    const { add, fake, state } = setup();
+    const saved = await add(task);
+    fake.sheets.Ledger.at(-1)[G.LEDGER_HEAD.indexOf('Comments')] = 'TEST later addition';
+    const changed = structuredClone(fake.sheets.Ledger);
+    await assert.rejects(saved.undo(), /changed/);
+    assert.deepEqual(fake.sheets.Ledger, changed);
+    await assert.rejects(add(task), /matching step/);
+    assert.equal(state.bar, saved);
+  }
+  {
+    const { add, op, fake } = setup(), comments = G.LEDGER_HEAD.indexOf('Comments');
+    const previous = 'TEST earlier note';
+    fake.sheets.Ledger[1][comments] = previous;
+    const saved = await add({ ...op, kind: 'comment', line: 'TEST first line\nTEST second line' });
+    fake.sheets.Ledger[1][comments] += '\nTEST later note';
+    await saved.undo();
+    assert.equal(fake.sheets.Ledger[1][comments], previous + '\nTEST later note');
+    const newer = await add({ ...op, kind:'comment', line:'TEST current note' });
+    fake.sheets.Ledger[1][comments] += ' with my edits';
+    await assert.rejects(newer.undo(), /changed/);
+    assert.match(fake.sheets.Ledger[1][comments], /my edits$/);
+  }
+  {
+    const { state, add, pending, fake, ctx, dev } = setup();
+    state.online = false;
+    let cleared = false;
+    const first = await add({ ...task, afterSave: () => { cleared = true; } });
+    assert.ok(cleared); assert.equal(pending().length, 1);
+    assert.equal(await first.undo(), 'device-only'); assert.equal(pending().length, 0);
+    const second = await add(task);
+    const queued = pending()[0];
+    state.online = true;
+    ctx.nwLedgerAddSent(queued.id, await ctx.nwLedgerApply(queued.op));
+    dev.set('pending', []);
+    assert.equal(fake.sheets.Ledger.at(-1)[G.LEDGER_HEAD.indexOf('Parent_Task')],parent);
+    assert.equal(await second.undo(), 'cloud');
+    assert.equal(fake.sheets.Ledger.at(-1).some(Boolean), false);
+  }
+  {
+    const { ctx, op, fake } = setup();
+    const step = { kind:'step', parent:op.parent, row:{ Step_Action:'TEST new step', Step_Num:2 } };
+    const added = await ctx.nwLedgerAddStep(step);
+    const domain = G.LEDGER_HEAD.indexOf('Domain');
+    const saved = fake.sheets.Ledger.at(-1), original = saved[domain];
+    saved[domain] = 'TEST newly edited';
+    await assert.rejects(added.undo(), /changed/);
+    assert.equal(saved[domain], 'TEST newly edited');
+    saved[domain] = original;
+    await added.undo(); assert.equal(saved.some(Boolean), false);
+  }
+  {
+    const { ctx, state, fake, op, values } = setup();
+    const linked = {}, entry = { id:'r1', u:1000, note:'TEST task' }, guard = [entry];
+    state.appDoc = { entries:[entry] };
+    assert.ok(await ctx.nwLedgerToggleDone(op, false, () => {}, linked));
+    const actions = ctx.nwCompletionActions({ where:'cloud', undo: async () => {
+      await ctx.pRemoveEntry('TEST', entry, guard[0]); return 'cloud';
+    } }, linked, 'TEST', guard);
+    await ctx.pAppendEntryNote('TEST', entry, 'TEST added via Saved', null, guard);
+    assert.equal(state.appDoc.entries[0].myNote, 'TEST added via Saved');
+    await actions.undo();
+    assert.deepEqual(fake.sheets.Ledger, values);
+    assert.equal(state.appDoc.entries.length, 0);
+    state.appDoc = { entries:[{ ...entry, note:'TEST edited elsewhere' }] };
+    await assert.rejects(ctx.pRemoveEntry('TEST', entry, entry), /changed/);
+    assert.equal(state.appDoc.entries.length, 1);
+  }
+  {
+    const { ctx, state } = setup();
+    state.appDoc = { entries:[] };
+    const saved = await ctx.nwThreeLog([{kind:'done',slot:'other'},{kind:'appreciate',slot:'other',text:'TEST appreciated'}], 'Done');
+    state.appDoc = structuredClone(state.appDoc);
+    state.appDoc.entries[1].text = 'TEST revised later';
+    await assert.rejects(saved.undo(), /changed/);
+    assert.equal(state.appDoc.entries.length, 2);
+    state.appDoc.entries[1].text = 'TEST appreciated';
+    await saved.undo(); assert.equal(state.appDoc.entries.length, 0);
+  }
+  console.log('Linked Ledger completion, retry, Undo, stale cells, notes, task and step additions and offline queue passed.');
 }
 if (require.main === module) test().catch(e => { console.error(e); process.exitCode = 1; });
 module.exports = test;

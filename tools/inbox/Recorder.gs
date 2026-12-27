@@ -134,7 +134,12 @@ function nwtTalk_(blocks, text) { return blocks.some(function (b) { return NWT_H
 // ── Every recording is read ──
 function nwtMark_(id) { return 'voice:' + nwiSortHash_(id).slice(0, 24); }
 function nwtState_() {
-  if (!NWC.recState) { var s = null; try { s = JSON.parse(nwcStateRead_(NWT_STATE).list.join(',') || 'null'); } catch (e) { s = null; } NWC.recState = s && s.bad ? s : { from: nwiProp_('RECORDINGS_FROM') || NWT_FROM, bad: {}, k: {} }; }
+  // A failed read isn't an empty queue. Let the next run retry with the original
+  // questions, voice hints and progress intact.
+  if (!NWC.recState) {
+    var s = JSON.parse(nwcStateRead_(NWT_STATE).list.join(',') || 'null');
+    NWC.recState = s && s.bad ? s : { from: nwiProp_('RECORDINGS_FROM') || NWT_FROM, bad: {}, k: {} };
+  }
   return NWC.recState;
 }
 function nwtSave_() {
@@ -471,8 +476,10 @@ function nwtRestoreAnswer_(s, saved) {
   } else if (bad && (s.tap || {})[b] === saved.tap) {
     // The retry may already have tried and failed. Stop retrying and show the
     // earlier question again, without disturbing any progress through the audio.
-    if (bad.end !== saved.bad.end || (bad.n && bad.why !== saved.bad.why)) return stale;
-    s.bad[b] = saved.bad;
+    if (bad.end === saved.bad.end && (!bad.n || bad.why === saved.bad.why)) s.bad[b] = saved.bad;
+    else if (saved.answer === 'try again') return stale;
+    // A different failure may have arrived since he told us who spoke first.
+    // Withdraw his hint, but leave that new failure (and its retry count) alone.
   } else if (bad) {
     if ((s.tap || {})[b] !== saved.previous || JSON.stringify(bad) !== JSON.stringify(saved.bad)) return stale;
   } else if (!mine) return 'it was read meanwhile';
@@ -498,7 +505,8 @@ function nwtAnswer_(item, answer, e, value) {
   if (!matches.length) return saved ? saved.result : 'it was read meanwhile';
   var stale = 'a later change was kept';
   if (matches.length !== 1) return stale;
-  var b = matches[0], bad = s.bad[b], group = bad.group, skip = answer === 'skip it';
+  var b = matches[0], bad = s.bad[b], group = bad.group, skip = answer === 'skip it', replay = !!saved;
+  if (!saved && !skip && /which voice/.test(bad.why) !== (answer !== 'try again')) return stale;
   if (!saved) {
     var mark = skip ? nwtSkipKey_(b) : '';
     if (skip && !mark) return stale;
@@ -510,10 +518,14 @@ function nwtAnswer_(item, answer, e, value) {
   if ((s.tap || {})[b] === saved.tap) return saved.result;
   if ((s.tap || {})[b] !== saved.previous || JSON.stringify(bad) !== JSON.stringify(saved.bad)) return stale;
   if (skip) {
+    // Interrupted after saving the intention to skip: the recording may have
+    // been replaced, or the other reader may have finished it in the meantime.
+    if (replay && !nwcStateIndex_()[saved.mark] && nwtSkipKey_(b) !== saved.mark) return stale;
     if (!nwtSkipChange_(saved, false)) return stale;
     delete s.bad[b]; delete s.k[b];
   } else {
     if (answer !== 'try again') {
+      if (group && JSON.stringify(saved.other) !== JSON.stringify((s.other || {})[group])) return stale;
       s.hint = s.hint || {};
       s.hint[b] = answer === 'I did' ? 'first' : 'other';
       if (group) {

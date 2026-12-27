@@ -1049,6 +1049,50 @@ test('look back recovers the exact Ledger append after an interruption and prote
   assert.equal(lookSave(env,lookFind('task','Pick up dinner',4)).status,'out');
   assert.equal(of(env,'dinner').length,0);
 });
+function newerAnswer(env,entries) {
+  env.advance(60000);
+  const v = env.fsVal('brief_answers') || { entries:[] };
+  env.fsPut('brief_answers',{entries:[...v.entries,...entries]});
+}
+test('Undo of No restores its unresolved question and removes only its rejection. A new manual decision wins', () => {
+  for (const changed of [false,true]) {
+    const env = withDoc(); day(env);
+    const quote = 'the electricity thing is probably sorted';
+    type(env, quote+' '+AT, [done({quote, what:'Pay the electricity bill',said:'hint',match_tasks:['Pay the electricity bill']})]);
+    go(env);
+    const asks = () => (appOf(env,'brief_today').asks || []).filter(x=>x.k==='Probably done?');
+    const id = asks()[0].id;
+    newerAnswer(env,[{id:'no1', item:id, at:'2026-11-29T22:31:00Z',answer:'no'}]); go(env);
+    assert.equal(asks().length,0);
+    const row = env.gs[env.logId()].tabs.Log.find(x=>x[10]===id);
+    assert.equal(row[8],'ignore');
+    if (changed) row[8] = 'not mine';
+    newerAnswer(env,[{id:'back', item:id, answer:'undo', value:'no1', at:'2026-11-29T22:41:00Z'}]); go(env); go(env);
+    const result = appOf(env,'brief_answers').entries.at(-1).result;
+    assert.equal(result,changed?'a later change was kept':'undone');
+    assert.equal(asks().length,Number(!changed),JSON.stringify(env.ctx.NWC.notes));
+    assert.equal(row[8],changed?'not mine':'');
+    if (!changed) {
+      assert.ok(!inCtx(env,'nwcCorrections_()').some(c=>c.tap==='no1'));
+      assert.ok(!inCtx(env,"nwiBigJson_('NWC_UNDONE',[])").some(x=>x.i===id));
+    }
+  }
+});
+test('undoing Seen reopens only the selected check, without changing the evidence', () => {
+  const env = withDoc(); day(env);
+  const tab = env.gs[env.logId()].tabs.Log;
+  for (const id of [1,2]) tab.push(['2026-11-29 12:30:00','Brain Dump','','task','Choose table '+id,'two possible tasks',0.8,'check','','','check-'+id,'']);
+  go(env);
+  const checks = () => (appOf(env,'brief_today').asks || []).filter(x=>x.k==='Check');
+  const items = checks().map(x=>x.id); assert.equal(items.length,2);
+  newerAnswer(env,items.map((item,i)=>({item,id:'seen'+i,answer:'seen',at:'2026-11-29T22:31:00Z'}))); go(env);
+  assert.equal(checks().length,0);
+  newerAnswer(env,[{id:'back',item:items[0],answer:'undo',value:'seen1',at:'2026-11-29T22:33:00Z'}]); go(env);
+  assert.equal(checks().length,0);
+  newerAnswer(env,[{id:'back2',item:items[0],answer:'undo',value:'seen0',at:'2026-11-29T22:35:00Z'}]); go(env);
+  assert.deepEqual(checks().map(x=>x.id),items.slice(0,1));
+  assert.ok(tab.slice(1,3).every(r=>r[7]==='check' && !r[8]));
+});
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exitCode = failed ? 1 : 0;

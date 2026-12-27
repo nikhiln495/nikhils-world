@@ -184,6 +184,10 @@ const checks = {
     await wait(page, 1000);
     ok(fake.sheets.Ledger[1][0] === true, 'the Ledger write went through');
     ok(await page.locator('[data-pr-now-run]').count() === 1, 'the step form stays open');
+    const move = page.locator('[aria-label="Move step 1 down"]');
+    ok(await move.isDisabled() && await page.locator('[aria-label="Remove step 1"]').isDisabled() &&
+      await page.locator('[data-pr-now-option]').first().isDisabled(), 'another step cannot replace the one awaiting retry');
+    ok(await btn(page.locator('[data-nw-savedbar]'), 'Undo').isVisible(), 'the Ledger change alone can still be undone after a failed log save');
     const t = await page.locator('[data-pr-now-run]').innerText().catch(() => '');
     ok(/marked done in the Ledger/i.test(t) && /log entry was not saved/i.test(t), 'it says plainly what was saved and what was not → ' + JSON.stringify((t.match(/[^\n]*Ledger[^\n]*/) || [''])[0]));
     const retry = btn(page.locator('[data-pr-now-run]'), 'Save the log entry again');
@@ -197,6 +201,7 @@ const checks = {
     ok(en && en.actualMins === 7 && en.ledgerStep === true, 'the retry saves the log entry with the same minutes');
     ok(writes(fake, 'update').length === n, 'the retry writes nothing to the Ledger');
     ok(await page.locator('[data-pr-now-run]').count() === 0, 'then the step form closes');
+    ok(await move.isEnabled(), 'the order can be changed again after a successful save');
     await btn(page.locator('[data-nw-savedbar]'), 'Undo').click();
     await wait(page, 900);
     const restored = await memJSON(page, 'practice:log:2026_11_03');

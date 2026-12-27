@@ -93,6 +93,24 @@ const checks = {
     await undoLast(page);
     assert.deepEqual((await storedValue(page, key)).workouts, input.workouts);
   },
+  async 'Restore undo preserves later changes'(page) {
+    const key = 'sample-restore';
+    await page.evaluate(async key => {
+      await window.storage.set(key,JSON.stringify({line:'Before'}));
+      window.confirm = () => true;
+      window.restoreTest = () => window.nwRestoreBackup({format:3,entries:[{key,value:{line:'After'}}]},true);
+      return window.restoreTest();
+    },key);
+    assert.equal((await storedValue(page,key)).line,'After');
+    await undoLast(page);
+    assert.equal((await storedValue(page,key)).line,'Before');
+    await page.evaluate(async key => {
+      await window.restoreTest();
+      await window.storage.set(key,JSON.stringify({line:'Manual edit'}));
+    },key);
+    await undoLast(page);
+    assert.equal((await storedValue(page,key)).line,'Manual edit');
+  },
   async 'Fuel label undo'(page) {
     await click(page, 'Fuel');
     await click(page, 'edit label');

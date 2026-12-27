@@ -1954,3 +1954,15 @@ Use one tab, or name the tab Finds. The first row lists Number, Date it happened
 The reader checks the original words, who said them and the source location before filing. A verified later completion takes precedence over an open task linked to it. Unresolved tasks, questions and worries more than one calendar month old need a distinct verified mention in the last fortnight. A current reminder he wrote himself in the app also counts. Finished tasks use the Done Log. Events and reminders follow the existing calendar switches. Historical calendar entries have no alerts. Stories from earlier in life go only to the history page.
 
 Other kinds are win, joy, challenge, went wrong, note, prediction, outcome and rep. Outcomes without a prediction id are dated notes. A rep needs one identifiable practice. A worry or question goes into captures without another delivery to the Brain Dump. The app gets his words, with no source links or unverified paraphrases.
+
+## Editing the brief and undoing its actions
+
+Install the updated Consolidate.gs, Edits.gs, Provider.gs, Recorder.gs, Talks.gs and Close.gs together. Keep the existing private log and State. No new trigger, manual function or setting. The hourly check processes requests.
+
+Use **Edit** on a line, an earlier brief, a comment or an AI answer. Editing the wording on a brief changes that day's display. The evidence stays intact. Use the action on the line to change its task or time. Work and private edits stay on this device. **Undo edit** steps back through earlier versions.
+
+**Undo** on a pending answer withdraws it. After the check, use **Recent actions** on the brief for supported changes made in the last two weeks. This also works when the line itself has left the brief. Undo uses the original tap id and private records of what was there. It respects later decisions and hand edits. Undo a copy in the handoff before undoing the draft it came from. A voice already read can lose its hint, but the results have their own corrections. There is no automatic recall of sent messages, outside actions or copies already taken.
+
+When a question came from a note he edited, undoing the answer leaves the edited source intact. A single recorded app or Ledger removal can be reversed when its destination still matches. A removal from an external service, a combined removal with several sources or an older tap without its original values may need that service's own recovery.
+
+Let pending requests finish before reverting the app and the six scripts together. Preserve prior records, including private receipts. Older versions ignore brief wording changes and may lack Undo for a newer action.

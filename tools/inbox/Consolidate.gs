@@ -8034,9 +8034,15 @@ function nwcCheckRows_() {
 }
 // A check with no safe yes/no operation is a pointer to the private log. No quotation, link, name or guessed correction.
 // Specific questions handle their own rows, including when they have become pointless.
+function nwcSeenChecks_() {
+  var seen = {};
+  var answers = nwaLive_((nwcFsGet_('brief:answers') || {}).entries), reversed = {};
+  answers.forEach(function (e) { if (e.answer === 'undo' && e.result === 'undone') reversed[e.value] = e.item; });
+  answers.forEach(function (e) { if (e.answer === 'seen' && reversed[e.id] !== e.item) seen[e.item] = true; });
+  return seen;
+}
 function nwcCheckQuestions_(L, now) {
-  var seen = {}, out = [];
-  nwaLive_((nwcFsGet_('brief:answers') || {}).entries).forEach(function (e) { if (e.answer === 'seen') seen[e.item] = true; });
+  var seen = nwcSeenChecks_(), out = [];
   var rows = nwcCheckRows_().filter(function (r) {
     var id = 'check:' + nwcHash_(r.Item_Id, 12);
     if (seen[id] || !r.row || !r.Quote || /Probably done\?|New rule\?|a text says this is off|kept for the history page|which voice is his|union rule|from someone else|someone else.s|from other people|his own words only|a pasted reply/i.test(r.Went_To)) return;
@@ -8134,7 +8140,7 @@ function nwcTaskQuestions_(L, now) {
       if (a.w) {
         // He should see the rule in the private log before deciding. Don't offer a blind yes.
         var id = 'check:' + nwcHash_(a.i, 12), row = nwcCheckRows_().filter(function (r) { return r.Item_Id === a.i; })[0];
-        if (!row || !row.row || nwaLive_((nwcFsGet_('brief:answers') || {}).entries).some(function (e) { return e.item === id && e.answer === 'seen'; })) return null;
+        if (!row || !row.row || nwcSeenChecks_()[id]) return null;
         return nwcBriefQuestion_({ k: 'Check', id: id, work: 1, t: 'Check the proposed rule in row ' + row.row + ' of the private log.', taps: ['seen'] }, a.m, false);
       }
       var rule = { k: 'Answer', id: a.i, t: 'New rule for your AIs? "' + nwcClip_(t, 110) + '"', tip: 'yes', taps: ['yes', 'no'] };
@@ -8166,7 +8172,7 @@ function nwcAnswers_() {
   });
   nwcFsWrite_('brief:answers', null, function (v) {
     var n = 0, at = new Date().toISOString();
-    v.entries.forEach(function (e) { if (e && took[e.id] && !e.applied) { e.applied = at; e.result = took[e.id]; e.u = Date.now(); n++; } });
+    v.entries.forEach(function (e) { if (e && took[e.id] && !e.applied) { e.applied = at; e.result = took[e.id]; var tap = last[e.item]; if (tap && tap.id === e.id && tap.canRestore) e.canRestore = true; e.u = Date.now(); n++; } });
     // Answers carried out more than two weeks ago are taken off, so the document stays small.
     if (n && v.entries.length > 100) v.entries = v.entries.filter(function (e) { return !e || !((e.applied || e.deleted) && Date.now() - (Date.parse(e.applied || e.at) || 0) > 14 * 86400000); });
     return n;
@@ -8255,18 +8261,62 @@ function nwcBriefRestore_(item, id) {
       continue;
     }
     if (nwcIsDone_(r) || !nwcWritable_(L, c.col)) return refused;
-    cells.push({ col: c.col, row: r.row, value: c.was });
+    cells.push({ col: c.col, row: r.row, value: c.col === 'Done' ? c.was === 'TRUE' : c.was });
   }
   if (cells.length && nwcSetCells_(L, cells) !== cells.length) { NWC.ledger = null; return refused; }
   return nwcBriefConsumed_(saved);
 }
 
 
+// A "No" restores the unresolved question on Undo. The log holds the old
+// words and decision, never the public answer document. A later correction,
+// a new question about the same step or a new answer takes precedence.
+function nwcReopenQuestion_(item, id) {
+  var saved = nwcBriefReceipt_(item, id), refused = 'a later change was kept';
+  if (!saved) return 'no matching change';
+  if (saved.undone) return 'undone';
+  if (saved.first) {
+    var old = nwcFirst_(), seen = nwiBigJson_('NWC_FIRST_SEEN', []), first = saved.first;
+    if (Date.now() - Date.parse(first.at) >= 7 * 86400000) return 'no longer current';
+    if (!old.some(function (x) { return x.id === first.id; })) {
+      if (old.length >= 5 || seen.indexOf(first.id) < 0) return refused;
+      nwiSetBigJson_('NWC_FIRST', old.concat([first]));
+    }
+    nwiSetBigJson_('NWC_FIRST_SEEN', seen.filter(function (x) { return x !== first.id; }));
+    return nwcBriefConsumed_(saved);
+  }
+  if (saved.check) return nwcBriefConsumed_(saved);
+  var a = saved.ask, r = NWC.ids[item];
+  if (!a || !r || !r.row || r.Quote !== saved.quote || !saved.before || Date.now() - a.m >= NWC_ASK_MS) return refused;
+  var plan = nwcParsePlan_(r), target = nwcFreshCorrect_(r), list = nwcAsks_();
+  if (!plan || list.some(function (q) { return q.i !== item && q.k.length && q.k.join() === a.k.join(); })) return refused;
+  if (target === 'ignore') {
+    if (plan.dismissed !== id || r.Status === 'corrected' && !nwcCorrectionSame_(r)) return refused;
+    nwcSetLogCells_(r, saved.before); Object.assign(r, saved.before);
+  } else if (target || r.Status !== saved.before.Status || r.Plan !== saved.before.Plan) return refused;
+  var omitted = nwiBigJson_('NWC_UNDONE', []).filter(function (x) { return x.i !== item; });
+  nwiSetBigJson_('NWC_UNDONE', omitted.concat(saved.previous || []));
+  var examples = nwcCorrections_();
+  nwcPut_(NWC_LIST_PROP, JSON.stringify(examples.filter(function (x) { return x.tap !== id; })));
+  if (!list.some(function (q) { return q.i === item; })) nwcAsksSave_(list.concat([a]));
+  return nwcBriefConsumed_(saved);
+}
 function nwcAnswer_(item, answer, value, e) {
+  var tap = e && e.id;
+  if (answer === 'undo' && value && !/^(?:row|talkedit|gone|mine|talk|rec|way|provider|close|settled|went):/.test(item)) {
+    var old = nwcBriefReceipt_(item, value);
+    if (old && (old.ask || old.first || old.check)) return nwcReopenQuestion_(item, value);
+    if (/^(?:check|first):/.test(item)) return 'no matching change';
+  }
   if (answer === 'undo' && value && /^(row|talkedit):/.test(item)) return nwcBriefRestore_(item, value);
-  if (item.indexOf('check:') === 0 && answer === 'seen') return 'seen'; // no change to the log
+  if (item.indexOf('check:') === 0 && answer === 'seen') {
+    if (tap) nwcBriefReceipt_(item, tap, { check:true });
+    return 'seen';
+  }
   if (item.indexOf('first:') === 0) {
-    var id = item.slice(6);
+    if (answer !== 'seen') return 'nothing to change';
+    var id = item.slice(6), first = nwcFirst_().filter(function (x) { return x.id === id; })[0];
+    if (tap && first) nwcBriefReceipt_(item, tap, {first:first});
     nwiSetBigJson_('NWC_FIRST', nwcFirst_().filter(function (x) { return x.id !== id; }));
     nwiSetBigJson_('NWC_FIRST_SEEN', nwiBigJson_('NWC_FIRST_SEEN', []).filter(function (x) { return x !== id; }).concat([id]).slice(-50));
     return 'seen';
@@ -8281,9 +8331,20 @@ function nwcAnswer_(item, answer, value, e) {
   var r = NWC.logRows.filter(function (x) { return x.Item_Id === item && x.Status !== 'stale'; })[0];
   if (!r) return 'not found in the log';
   var to = answer === 'yes' ? (ask && ask.kind === 'rule' ? 'rule' : 'done') : /^(no|undo)$/.test(answer) ? 'ignore' : '';
+  if (!ask && answer === 'no' && tap && r.Correct_To === 'ignore' && (nwcParsePlan_(r) || {}).dismissed === tap) return 'left open';
   if (!to || (answer !== 'undo' && !ask) || (answer === 'undo' && !mark && r.Kind !== 'rule')) return 'nothing to change';
+  if (answer === 'no' && ask && tap) {
+    var plan = nwcParsePlan_(r);
+    if (!plan || nwcFreshCorrect_(r)) return 'a later change was kept';
+    var saved = nwcBriefReceipt_(item, tap, { ask:ask, quote:r.Quote,
+      previous:nwiBigJson_('NWC_UNDONE', []).filter(function (x) { return x.i === item; }),
+      before:{ Status:r.Status, Went_To:r.Went_To, Correct_To:'', Plan:r.Plan || '' } });
+    if (saved.undone) return 'undone';
+    plan.dismissed = tap;
+    r.Plan = nwcPlanCell_(item, plan);
+  }
   if (answer === 'no' && ask && ask.k.length) nwcUndoneAdd_({ i: item, k: ask.k, a: 0, t: ask.t, q: r.Quote || ask.q });
-  nwcSetLogCells_(r, { Correct_To: to }); r.Correct_To = to; // carried out right after this, like a correction he types (nwcApplyCorrections_)
+  nwcSetLogCells_(r, saved ? { Correct_To:to, Plan:r.Plan } : { Correct_To: to }); r.Correct_To = to; // carried out right after this, like a correction he types (nwcApplyCorrections_)
   if (ask) nwcAsksSave_(nwcAsks_().filter(function (a) { return a.i !== item; }));
   return answer === 'yes' ? (to === 'rule' ? 'added to your rules' : 'marked done') : answer === 'undo' ? 'undone' : 'left open';
 }
@@ -8461,17 +8522,43 @@ function nwcBriefDone_(u, it, live, mode) {
 }
 function nwcTalkReply_(e, entries) {
   var reply = nwcBriefReply_(e);
-  if (!reply || e.deleted || e.quiet || nwcTalkQuiet_(e.text) || nwcUnionHit_(e.text)) return;
-  if (/^rec:/.test(e.item)) {
-    if (e.led === 'answered' || typeof nwtAnswer_ !== 'function') return;
-    var s = nwtState_(), found = Object.keys(s.bad).filter(function (b) { return 'rec:' + nwcHash_(b, 10) === e.item && /which voice/.test(s.bad[b].why); });
-    if (found.length === 1 && !(s.hint && s.hint[found[0]])) {
-      nwtAnswer_(e.item, reply, e);
-      return 'answered';
+  if (e.deleted || e.quiet || !reply || reply === 'decision') {
+    // An acknowledged reply can be withdrawn after it has already changed
+    // the row or picked a voice. Match only the receipt for this comment.
+    if (e.led === 'answered' && /^rec:/.test(e.item) && typeof nwtAnswer_ === 'function') {
+      return nwtAnswer_(e.item, 'undo', e, e.voiceTap || e.id) === 'undone' ? 'withdrawn' : undefined;
+    }
+    var r0 = NWC.ids['reply:' + e.id];
+    if (r0 && r0.Status === 'filed' && !r0.Correct_To && !nwcFreshCorrect_(r0)) {
+      var p0 = nwcParsePlan_(r0);
+      if (p0 && p0.briefProof && !e.quiet && /^row:/.test(e.item) && p0.ident && (p0.ident.keys || []).some(function (k) { return 'row:' + nwcKeyTag_(k) === e.item; })) {
+        nwcSetLogCells_(r0, { Correct_To:'ignore' }); r0.Correct_To = 'ignore';
+      }
     }
     return;
   }
-  if (reply === 'decision' || NWC.ids['reply:' + e.id]) return; // his decision stays in Comments
+  if (nwcTalkQuiet_(e.text) || nwcUnionHit_(e.text)) return;
+  if (/^rec:/.test(e.item)) {
+    if (typeof nwtAnswer_ !== 'function') return;
+    var version = nwaArr_(e.edits).length, tap = version ? e.id + ':' + version : e.id;
+    if (e.led === 'answered') {
+      var previous = e.voiceTap || e.id;
+      if (previous === tap) return;
+      var receipt = nwcBriefReceipt_(e.item, previous);
+      if (!receipt || receipt.answer === reply) return;
+      if (nwtAnswer_(e.item, 'undo', e, previous) !== 'undone') return;
+    }
+    var s = nwtState_(), found = Object.keys(s.bad).filter(function (b) { return 'rec:' + nwcHash_(b, 10) === e.item && /which voice/.test(s.bad[b].why); });
+    if (found.length === 1 && !(s.hint && s.hint[found[0]]) || nwcBriefReceipt_(e.item, tap)) {
+      var result = nwtAnswer_(e.item, reply, {id:tap});
+      if (/^(?:left as it is|it is read again)$/.test(result)) {
+        e.nextVoiceTap = tap;
+        return 'answered';
+      }
+    }
+    return;
+  }
+  if (NWC.ids['reply:' + e.id]) return; // his decision stays in Comments
   if (entries.some(function (x) { return x && !x.deleted && x.item === e.item && x.to === e.id && nwaArr_(x.changes).some(function (c) { return (c.go || c.ans) && /^(done|not_done|drop|time)$/.test(c.do); }); })) return;
   var L = nwcLedgerNow_(), r = nwcBriefStep_(L, e);
   if (!r) return;
@@ -8490,7 +8577,7 @@ function nwcTalk_() {
     ((doc && doc.entries) || []).forEach(function (e) {
       if (!e || !e.id || !e.item || nwcOut_()) return;
       try {
-        if (e.who === 'me') { var led = nwcTalkSay_(e), result = nwcTalkReply_(e, doc.entries); if (result) led = result; if (led !== undefined && led !== e.led) { set[e.id] = { led: led }; any = true; } }
+        if (e.who === 'me') { var led = nwcTalkSay_(e), result = nwcTalkReply_(e, doc.entries); if (result) led = result; if (led !== undefined && (led !== e.led || e.nextVoiceTap && e.nextVoiceTap !== e.voiceTap)) { set[e.id] = { led: led, voiceTap:e.nextVoiceTap }; any = true; } }
         else if (!e.deleted) nwaArr_(e.changes).forEach(function (c, i) { if (c.go && !c.done) { var r = nwcTalkDo_(e, c, i); (set[e.id] = set[e.id] || { done: {} }).done[i] = r; any = true; } });
       } catch (x) { if (x.retry) throw x; NWC.notes.push('a comment in the brief waits: ' + x.message); }
     });
@@ -8499,6 +8586,7 @@ function nwcTalk_() {
       v.entries.forEach(function (e) {
         var s = e && set[e.id]; if (!s) return;
         if (s.led !== undefined) e.led = s.led;
+        if (s.voiceTap) e.voiceTap = s.voiceTap;
         Object.keys(s.done || {}).forEach(function (i) { if (e.changes && e.changes[i] && e.changes[i].go) e.changes[i].done = s.done[i]; });
         e.u = Date.now(); n++;
       });
@@ -9058,6 +9146,8 @@ function nwcAddCorrection_(row, value, plan) {
   var list = nwcCorrections_(), u = (plan && plan.u) || {};
   list.push({ at: nwcDay_(new Date()), kind: row.Kind, to: value, was: nwcClip_(row.Went_To, 100), quote: nwcClip_(row.Quote, 120), from: u.from || '', domain: u.domain || '', folder: u.folder || '', source: row.Source,
     src: String(u.srcId || row.Item_Id || '').split(':').slice(0, 2).join(':') });
+  if (plan && plan.mineTap && !plan.mineTap.off && plan.mineTap.to === value) list[list.length - 1].mineTap = plan.mineTap.id;
+  if (plan && plan.dismissed && value === 'ignore') list[list.length - 1].tap = plan.dismissed;
   list = list.slice(-NWC_CORRECTIONS_KEEP);
   nwcPut_(NWC_LIST_PROP, JSON.stringify(list));
   if (nwcIsLive_()) nwiPropDrop_('CONSOLIDATE_CORRECTIONS');
@@ -9069,7 +9159,7 @@ function nwcAddCorrection_(row, value, plan) {
   function itemOnly(to, kind) {
     return /^(not mine|someone else|my words|said to me|cancelled)$/.test(to) || /^(event|reminder|follow_up|calendar_correction|done|rule)$/.test(kind);
   }
-  if (itemOnly(value,row.Kind)) return;
+  if (itemOnly(value,row.Kind) || (plan && plan.dismissed)) return;
   var dir = nwcCorrectionKind_(value), added = false;
   [['sender', 'from'], ['domain', 'domain'], ['folder', 'folder']].forEach(function (pair) {
     var val = (u[pair[1]] || '').toLowerCase();
@@ -9391,6 +9481,7 @@ function nwcCorrectItem_(r, live) {
   if (waits || failed || check) plan.was = was;
   var status = check ? 'check' : waits || failed ? 'pending' : 'corrected';
   if (check && r.Status === 'check' && r.Went_To === went) return; // the same check as last run: nothing to save
+  if (status === 'corrected' && plan.mineTap && typeof nwzMineSaved_ === 'function') nwzMineSaved_(r, plan);
   var cells = { Went_To: went, Status: status, Plan: nwcPlanCell_(r.Item_Id, plan) }; if (ownEmpty) cells.Correct_To = value;
   try { nwcSetLogCells_(r, cells); }
   catch (e) { NWC.notes.push('log row ' + r.row + ': status not saved (' + e.message + '); recorded next run'); return; }
@@ -9554,7 +9645,8 @@ function nwcCorrectFiled_(plan, value, row, takeBack) {
       var row = nwcFindByKey_(L, v.key);
       if (row && /done log/i.test(row.Bucket || '') && v.was !== row.Bucket) cells.push({ col: 'Bucket', row: row.row, value: v.was });
     });
-    if (cells.length && nwcSetCells_(L, cells) < 0) { NWC.ledger = null; var mv = new Error(nwcMovedCheck_().note); mv.moved = true; throw mv; }
+    var removal = value === 'cancelled' && plan.removal;
+    if (cells.length && (removal ? nwcBriefWrite_(L, cells, 'removed:' + removal.item, removal.id) : nwcSetCells_(L, cells)) < 0) { NWC.ledger = null; var mv = new Error(nwcMovedCheck_().note); mv.moved = true; throw mv; }
     NWC.ledger = null;
     out += took.length ? ' (Ledger row ' + now.join(', ') + ': ' + took.join(' and ') + ' taken back)'
       : ' (Ledger row' + (now.length > 1 ? 's' : '') + ' ' + now.join(', ') + (ignore && dropped && w.ledger.added === true ? ', Bucket set to "' + dropped + '"' : '') + ')';
@@ -9565,7 +9657,9 @@ function nwcCorrectFiled_(plan, value, row, takeBack) {
     var n = nwcFsWrite_(w.fs.key, null, function (v) {
       var hits = ((v && v.entries) || []).filter(function (e) { return e && (e.id === w.fs.id || (w.fs.ids || []).indexOf(e.id) >= 0); });
       if (!hits.length) return 0;
+      if (plan.removal && value === 'cancelled') plan.removal.restore = [];
       hits.forEach(function (hit) {
+        var prior = plan.removal && value === 'cancelled' && JSON.parse(JSON.stringify(hit));
         hit.edits = Array.isArray(hit.edits) ? hit.edits : [];
         if (undo && w.fs.facet) {
           what = nwcRemoveFacet_(hit, w.fs, at);
@@ -9599,6 +9693,7 @@ function nwcCorrectFiled_(plan, value, row, takeBack) {
         } else what = 'noted';
         hit.consolidatorCorrection = { value: value, at: at };
         hit.u = now;
+        if (prior) plan.removal.restore.push({ was:prior, after:nwcHash_(JSON.stringify(hit), 32) });
       });
       return hits.length;
     });

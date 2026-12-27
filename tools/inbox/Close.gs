@@ -356,7 +356,12 @@ function nwzReopen_(s, m, now) {
   if (m.k === 'worry') n = nwcFsWrite_(m.ref.key, null, function (v) { var c = nwaArr_(v && v.entries).filter(function (e) { return e && e.id === m.ref.id; })[0], y = c && nwaArr_(c.settled).filter(function (z) { return z && z.l === m.ref.l && !z.off && Date.parse(z.at) === m.at; })[0]; if (!y) return 0; y.off = off; c.u = Date.now(); return 1; });
   else if (m.k === 'challenge' || m.k === 'went_wrong') n = nwcFsWrite_(m.ref.key, null, function (v) { var e = nwaArr_(v && v.entries).filter(function (y) { return y && y.id === m.ref.id; })[0]; if (!e || !e.settled || e.settled.off || Date.parse(e.settled.at) !== m.at) return 0; e.settled.off = off; e.u = Date.now(); return 1; });
   else if (m.k === 'session') n = nwcFsWrite_('practice:shobha-queue', null, function (v) { var q = nwaArr_(v && v.items).filter(function (y) { return y && y.item === m.ref.item && y.status === 'covered' && y.settled && !y.settled.off && Date.parse(y.settled.at) === m.at; }); q.forEach(function (y) { y.status = 'open'; delete y.coveredOn; y.settled.off = off; }); return q.length; });
-  else { var r = NWC.logRows.filter(function (y) { return y.Item_Id === m.row && y.Status !== 'stale'; })[0]; if (r) { nwcSetLogCells_(r, { Correct_To: 'ignore' }); r.Correct_To = 'ignore'; n = 1; } } // carried out right after this (nwcApplyCorrections_)
+  else {
+    var r = NWC.logRows.filter(function (y) { return y.Item_Id === m.row && y.Status !== 'stale'; })[0];
+    if (r && r.Status === 'filed' && r.Kind === 'outcome' && !r.Correct_To && !nwcGroupCorrect_(r).values.length) {
+      nwcSetLogCells_(r, { Correct_To: 'ignore' }); r.Correct_To = 'ignore'; n = 1; // applied next by nwcApplyCorrections_
+    }
+  }
   if (n) nwzAgain_(s, m, now.getTime()); return n;
 }
 // Opened again, by "undo" in the brief or by himself in the app: only something newer can close it from now on, and it takes more proof to close this kind for a while (nwzBar_).
@@ -434,10 +439,134 @@ function nwzAsks_(now) {
   for (var i = 0; a[i] || b[i] || c[i]; i++) [a[i], b[i], c[i]].forEach(function (x) { if (x) out.push(x); }); // the kinds take turns
   return out.filter(function (x) { return x.until > now.getTime(); });
 }
+// "Is this yours?" is a correction, so keep the tap with the correction in
+// the private Plan. Never take a target or an earlier value from the app.
+function nwzMineSig_(e, worry) {
+  var data = Object.assign({}, e);
+  delete data.u; delete data.deleted; delete data.deletedAt;
+  // BdSend can deliver a new worry between the decision and its undo.
+  if (worry && !e.docKeep && !e.docPara) {
+    delete data.status; delete data.dev; delete data.claimedAt;
+    delete data.sentAt; delete data.sentParas; delete data.sentDoc;
+  }
+  return nwcHash_(JSON.stringify(data), 32);
+}
+function nwzMineSaved_(r, plan) {
+  var t = plan.mineTap, w = plan.where || {}, ref = w.fs || w.worry;
+  if (t.off || t.saved || t.to !== r.Correct_To || !plan.corr || plan.corr.to !== t.to) { delete plan.mineTap; delete plan.mineBack; return; }
+  t.saved = true;
+  if (!plan.corr.filed || !ref) return;
+  try {
+    var hits = nwaLive_((nwcFsGet_(ref.key) || {}).entries).filter(function (e) { return e.id === ref.id; });
+    if (hits.length !== 1 || !(hits[0].u >= t.at) || (ref.added !== false && (hits[0].edits || []).length)) return;
+    t.sig = nwzMineSig_(hits[0], w.worry);
+  } catch (e) { NWC.notes.push('The app entry could not be verified for Undo. The correction is saved.'); }
+}
+function nwzMineLine_(e) {
+  if (e.docKeep || e.docPara || e.status !== 'sent' || !e.sentDoc || !e.sentDoc.id || (e.sentParas || []).length !== 1) return;
+  var doc;
+  try { doc = DocumentApp.openById(e.sentDoc.id); }
+  catch (err) {
+    if (err.code === 404 || err.code === 410 || /no item with the given id|document is missing/i.test(err.message)) return;
+    throw err;
+  }
+  var marks = doc.getNamedRanges('nw-cap:' + e.id);
+  if (marks.length !== 1 || doc.getBody().getNumChildren() < 2) return;
+  var paragraph = nwiBdsPara_(marks[0]);
+  if (paragraph.getText() !== e.sentParas[0] || e.sentParas[0] !== nwiBdsLine_(e)) return;
+  paragraph.removeFromParent(); doc.saveAndClose();
+}
+// Compare inside the conditional write, including after a conflict. A repeat
+// Yes can restore only the tombstone made by this particular Undo.
+function nwzMineChange_(w, sig, off, restore, verifyOnly) {
+  var ref = w && (w.fs || w.worry), ok = false, line;
+  if (!ref || !sig || !off || ref.added === false && !ref.facet) return false;
+  nwcFsWrite_(ref.key, null, function (v) {
+    ok = false; line = null;
+    var hits = v.entries.filter(function (e) { return e && e.id === ref.id; }), e = hits[0];
+    if (hits.length !== 1 || nwzMineSig_(e, w.worry) !== sig) return 0;
+    if (w.worry && e.status !== 'device' && e.status !== 'sent') return 0;
+    if (restore) {
+      if (!e.deleted && e.u === restore.at) { ok = true; return 0; }
+      if (verifyOnly || !e.deleted || e.deletedAt !== off || e.u >= restore.at) return 0;
+      delete e.deleted; delete e.deletedAt;
+      if (w.worry && !e.docKeep && !e.docPara) {
+        e.status = 'device'; delete e.sentDoc; delete e.sentParas; delete e.sentAt; delete e.dev; delete e.claimedAt;
+      }
+    } else if (ref.added === false) {
+      if (e.deleted || nwcMomentEdited_(e)) return 0;
+      nwcRemoveFacet_(e, ref, off);
+    } else {
+      if (e.deleted && e.deletedAt !== off) return 0;
+      if (w.worry) line = e;
+      if (e.deleted) { ok = true; return 0; }
+      e.deleted = true; e.deletedAt = off;
+    }
+    e.u = restore ? restore.at : Math.max(Date.now(), (Number(e.u) || 0) + 1); ok = true; return 1;
+  });
+  if (line) nwzMineLine_(line);
+  return ok;
+}
+function nwzMineAnswer_(id, answer, entry, undoId) {
+  var rows = NWC.logRows.filter(function (x) {
+    return x.Status !== 'stale' && NWZ_YOURS[x.Kind] && /^(?:Brain Dump|Nikhil's World)/.test(x.Source) && nwcHash_(x.Item_Id, 10) === id;
+  });
+  if (rows.length !== 1 || !entry || !entry.id) return 'nothing to change';
+  var r = rows[0], p = nwcParsePlan_(r), kept = 'a later change was kept';
+  if (!p) throw new Error('The answer waits for the original plan');
+  var t = p.mineTap, quote = nwcHash_(JSON.stringify([r.Quote, r.Kind, r.Source]), 24), cells, group = nwcGroupCorrect_(r);
+  if (answer === 'undo') {
+    if (!t || !undoId || t.id !== undoId) return 'nothing to change';
+    if (t.off) return 'undone';
+    // The previous run may have saved the tap but stopped before corrections.
+    var waiting = !t.saved && !p.corr && r.Status === 'check' && r.Went_To === t.went;
+    if (t.quote !== quote || r.Correct_To !== t.to || group.value !== t.to ||
+        !waiting && (!t.saved || r.Status !== 'corrected' || !nwcCorrectionSame_(r) || !p.corr || p.corr.to !== t.to)) return kept;
+    if (!isFinite(Date.parse(entry.at))) return 'nothing to change';
+    t.off = new Date(entry.at).toISOString();
+    if (!waiting && p.corr.filed) {
+      if (!nwzMineChange_(p.where, t.sig, t.off, false)) return kept;
+      if (!p.where.fs || p.where.fs.added) p.mineBack = { where: p.where, sig: t.sig, off: t.off, went: r.Went_To, quote: quote };
+    }
+    var examples = nwcCorrections_(), remaining = examples.filter(function (c) {
+      return c.mineTap !== undoId || c.to !== t.to || c.kind !== r.Kind || c.quote !== nwcClip_(r.Quote, 120);
+    });
+    if (remaining.length !== examples.length) nwcPut_(NWC_LIST_PROP, JSON.stringify(remaining));
+    delete p.corr; p.where = t.where; p.was = t.was;
+    cells = { Correct_To: '', Status: 'check', Went_To: t.went };
+  } else {
+    if (t && t.id === entry.id) return t.off ? 'undone' : t.to === 'ignore' ? 'left out' : 'saved';
+    if (group.values.length || p.corr || r.Status !== 'check') return 'nothing to change';
+    var to = answer === 'yes' ? r.Kind : answer === 'no' ? 'ignore' : '';
+    if (!to) return '';
+    var b = answer === 'yes' && p.mineBack, retry = b && b.resume && b.resume.id === entry.id;
+    var offered = nwzMineRows_().indexOf(r) >= 0;
+    if (!offered && !retry) return 'nothing to change';
+    if (b && !retry) {
+      // The app write itself retires the question. Record the exact version
+      // to recognize a lost response without adopting a later manual restore.
+      b.resume = { id: entry.id, at: Date.now() };
+      nwcSetLogCells_(r, { Plan: nwcPlanCell_(r.Item_Id, p) });
+    }
+    p.mineTap = { id: entry.id, at: Date.now(), to: to, quote: quote, went: r.Went_To, where: p.where, was: p.was };
+    cells = { Correct_To: to };
+    if (b) {
+      if (b.quote !== quote || !nwzMineChange_(b.where, b.sig, b.off, b.resume, !offered)) return kept;
+      p.where = b.where; p.mineTap.sig = b.sig; p.mineTap.saved = true;
+      p.corr = { to: to, was: 'check', filed: true, kind: to };
+      cells.Status = 'corrected'; cells.Went_To = b.went; delete p.mineBack;
+    }
+  }
+  if (nwcFreshCorrect_(r) !== (answer === 'undo' ? t.to : '')) return kept;
+  cells.Plan = nwcPlanCell_(r.Item_Id, p);
+  nwcSetLogCells_(r, cells); Object.assign(r, cells); NWC.checksNow = null;
+  return answer === 'undo' ? 'undone' : answer === 'yes' ? 'saved' : 'left out';
+}
 function nwzAnswer_(item, answer, entry, undoId) {
   var s = nwzKeep_(), now = new Date(), id = item.slice(item.indexOf(':') + 1), done = '';
   if (s.broken) { var e = new Error('what closed by itself cannot be read right now'); e.retry = true; throw e; }
   if (s.pending) nwzRecover_(s);
+  if (item.indexOf('mine:') === 0) return nwzMineAnswer_(id, answer, entry, undoId);
   var receipt = (s.taps || []).filter(function (t) { return t.item === item && t.id === (undoId || (entry || {}).id); })[0];
   if (receipt && answer !== 'undo') return receipt.result || 'saved';
   if (answer === 'undo' && undoId) {
@@ -484,11 +613,6 @@ function nwzAnswer_(item, answer, entry, undoId) {
     var said = { "didn't": "it didn't happen", partly: 'it happened partly', 'came true': 'it happened' }[how] + ' (tapped in the brief)';
     done = nwzClose_(s, { i: 'p:' + id, k: 'prediction', t: w.text, at: w.at || 0, ref: { id: id, day: w.day } }, { how: how, say: '', words: said, by: now.getTime(), src: 'the brief', item: item, answer: (entry || {}).id, own: true, sure: 1 }, now) ? 'saved' : 'it could not be saved';
     delete s.days['p:' + id];
-  }
-  else if (item.indexOf('mine:') === 0) {
-    var r = nwzMineRows_().filter(function (x) { return nwcHash_(x.Item_Id, 10) === id; })[0]; if (!r) return 'nothing to change';
-    var to = answer === 'yes' ? r.Kind : answer === 'no' ? 'ignore' : ''; if (!to) return '';
-    nwcSetLogCells_(r, { Correct_To: to }); r.Correct_To = to; return answer === 'yes' ? 'saved' : 'left out'; // carried out right after this, like a correction he types (nwcApplyCorrections_)
   }
   nwzSave_(s); return done;
 }

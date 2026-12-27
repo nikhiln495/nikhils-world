@@ -38,7 +38,11 @@ function nwkArrived_(f) {
 // [{ id: the transcript's file, b: the recording's name, g: its key in VOICE_FACETS (a hash), at, end, me: his voice, ps: [{ l: voice, n: name, s: how sure,
 //    p: which of the people who treat him, or -1 }], how: call | together | played | '', st: who | read | seen, k: calls made, ask: 1 while it waits for his answer }], the oldest first
 function nwkLog_() {
-  if (!NWC.talks) { try { NWC.talks = JSON.parse(nwcStateRead_('talk:log').list.join(',') || '[]'); } catch (e) { NWC.talks = []; } if (!Array.isArray(NWC.talks)) NWC.talks = []; }
+  if (!NWC.talks) {
+    var talks = JSON.parse(nwcStateRead_('talk:log').list.join(',') || '[]');
+    if (!Array.isArray(talks)) throw new Error('the recorded talks could not be read');
+    NWC.talks = talks;
+  }
   return NWC.talks;
 }
 function nwkLogSave_() {
@@ -382,8 +386,12 @@ function nwkAnswer_(item, answer, e, value) {
   var before = nwkDecision_(t), saved = id && nwcBriefReceipt_(item, id), stale = 'a later change was kept';
   if (!saved) {
     if (undo) return 'no matching change';
-    var of = t.ps.filter(function (p) { return p.p >= 0; }).sort(function (a, b) { return b.s - a.s; })[0];
-    if (!of) return '';
+    // Match the very same person that the question (or the Heard line) names.
+    // A late answer after a rejection cannot silently move to a second voice.
+    var named = t.ps.filter(function (p) { return p.p >= 0 && nwkSure_(p); })[0];
+    var of = answer === 'not' ? named : t.ask && !named &&
+      t.ps.filter(function (p) { return p.p >= 0; }).sort(function (a, b) { return b.s - a.s; })[0];
+    if (t.no || t.how === 'played' || !of) return stale;
     var yes = answer === 'it was', after = Object.assign({}, before, {
       ps: t.ps.map(function (p) { return p !== of ? p : Object.assign({}, p, yes ? { s: 1 } : { s: 0, n: '', p: -1 }); }),
       ask: undefined, no: yes ? t.no : 1, tap: id ? nwcHash_(id, 16) : undefined

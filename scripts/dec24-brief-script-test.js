@@ -261,6 +261,20 @@ test("review 32.1: a comment made on December 31 that arrives on January 8 is re
   later(e,10*86400000)
   assert.match(L(e)[0].Comments,/Call Pat/)
 });
+test('withdrawing the completion reply reverses that step only, while an unchanged confirmation stays done', () => {
+  for (const what of ['deleted','corrected','kept']) {
+    const env = world({ rows: [row({Parent_Task:'Choose a slot',Step_Action:'Ask Pat for a time',Deadline:'2026-11-29'}),
+      row({Parent_Task:'Send Pat the photos',Step_Action:'Send Pat the photos',Deadline:'2026-11-29'})]});
+    const c = me(env,'Choose a slot','Thank you, sent it right away!');
+    say(env,[c]); later(env);
+    assert.deepEqual(L(env).map(x=>x.Done),[true,false]);
+    const entries = talk(env);
+    if (what==='deleted') entries[0].deleted = true;
+    if (what==='corrected') entries[0].text = 'I will do it later.';
+    put(env,KEY,{entries}); later(env); later(env);
+    assert.deepEqual(L(env).map(x=>x.Done),[what==='kept',false],what);
+  }
+});
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exitCode = failed ? 1 : 0;

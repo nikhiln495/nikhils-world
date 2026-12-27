@@ -249,6 +249,12 @@ async function part3() {
   const shown = await bar(page).count();
   await page.waitForTimeout(30500);
   ok(shown === 1 && (await bar(page).count()) === 0, 'the bar shows for 30 s, then goes');
+  const history = page.locator('[data-nw-history]');
+  await click(history,'Actions'); await click(history,'Undo last action');
+  await page.waitForTimeout(700);
+  log = await cloud(page, 'practice_log_' + DAY);
+  ok(log.entries.filter(e => !e.deleted).map(e=>e.level).join() === '2', 'after the bar expires, Actions takes back only the most recent entry');
+  await click(history,'Close');
   // Vitals: a med entry.
   await nav(page, 'Vitals');
   await click(page, 'Medications');

@@ -607,11 +607,83 @@ function nweBrief_(now) {
   if (keep.length !== list.length) nwiSetBigJson_('NWE_ASKS', keep);
   return out;
 }
-function nweAnswer_(item, answer) {
+// The source was already edited by him. Undo of the answer must restore
+// only what the script did *after* that edit, not rewrite his source.
+function nweUndoAnswer_(saved, list) {
+  var refused = 'a later change was kept';
+  if (!saved || !saved.gone) return 'no matching change';
+  if (saved.undone) return 'undone';
+  var a = saved.gone;
+  if (saved.answer === 'take it off') {
+    if (!saved.canRestore) return 'restore this in the original service';
+    var r = NWC.ids[a.r[0]], p = r && nwcParsePlan_(r), m = p && p.removal;
+    if (!r || !p || r.Quote !== saved.quote) return refused;
+    if (!m && r.Went_To === saved.before.Went_To && !r.Correct_To) return nwcBriefConsumed_(saved);
+    if (!m || m.id !== saved.id || nwcFreshCorrect_(r) !== 'cancelled' ||
+        r.Status !== 'corrected' || !nwcCorrectionSame_(r)) return refused;
+    if (p.where.ledger) {
+      if (nwcBriefRestore_('removed:' + saved.item, saved.id) !== 'undone') return refused;
+      if (p.where.ledger.done) {
+        nwcMarks_().forEach(function (x) { if (x.i === r.Item_Id && x.x) { delete x.x; NWC.marksDirty = true; } });
+        nwiSetBigJson_('NWC_UNDONE', nwiBigJson_('NWC_UNDONE', []).filter(function (x) { return x.i !== r.Item_Id; }));
+      }
+    } else if (m.restore && m.restore.length) {
+      var ok = false, at = new Date().toISOString();
+      nwcFsWrite_(p.where.fs.key, null, function (v) {
+        ok = false;
+        var count = 0;
+        for (var i = 0; i < m.restore.length; i++) {
+          var o = m.restore[i], hits = v.entries.filter(function (x) { return x && x.id === o.was.id; });
+          if (hits.length !== 1) return 0;
+          if (hits[0].restoredFrom === saved.id) continue;
+          if (nwcHash_(JSON.stringify(hits[0]), 32) !== o.after) return 0;
+          v.entries[v.entries.indexOf(hits[0])] = Object.assign({}, o.was, { restoredFrom:saved.id, restoredAt:at, u:Math.max(Date.now(), hits[0].u + 1) });
+          count++;
+        }
+        ok = true;
+        return count;
+      });
+      if (!ok) return refused;
+    } else return refused;
+    delete p.removal;
+    if (saved.corr) p.corr = saved.corr; else delete p.corr;
+    var change = Object.assign({ Plan:nwcPlanCell_(r.Item_Id, p) }, saved.before);
+    nwcSetLogCells_(r, change); Object.assign(r, change);
+  }
+  if (Date.now() - a.m < NWC_ASK_MS && !list.some(function (q) { return q.i === a.i || q.p === a.p; }))
+    nwiSetBigJson_('NWE_ASKS', list.concat([a]));
+  return nwcBriefConsumed_(saved);
+}
+function nweAnswer_(item, answer, e, value) {
+  if (!(typeof nwcBriefReceipt_ === 'function' && typeof nwcBriefConsumed_ === 'function' && typeof nwcBriefRestore_ === 'function'))
+    throw new Error('waiting for Consolidate.gs');
   var list = nwiBigJson_('NWE_ASKS', []), a = list.filter(function (x) { return x.i === item; })[0];
-  if (!a || !/^(?:take it off|keep it)$/.test(answer)) return '';
-  // Carried out right after this, like a correction he types (nwcApplyCorrections_). "cancelled" takes back a calendar entry too.
-  if (answer === 'take it off') a.r.forEach(function (id) { var r = NWC.ids[id]; if (r && r.row) { nwcSetLogCells_(r, { Correct_To: 'cancelled' }); r.Correct_To = 'cancelled'; } });
+  if (answer === 'undo') return nweUndoAnswer_(nwcBriefReceipt_(item, value), list);
+  if (!e || !e.id || !/^(?:take it off|keep it)$/.test(answer)) return '';
+  var saved = nwcBriefReceipt_(item, e.id);
+  if (saved && saved.undone) return 'undone';
+  if (!a && !saved) return '';
+  if (!saved) {
+    var r = a.r.length === 1 && NWC.ids[a.r[0]], p = r && nwcParsePlan_(r), w = p && p.where;
+    var can = !!(answer === 'keep it' || w && !w.bd && !r.Correct_To && (w.ledger && w.ledger.keys || w.fs));
+    saved = nwcBriefReceipt_(item, e.id, { gone:a, answer:answer, canRestore:can, quote:r && r.Quote,
+      before:r && { Status:r.Status, Went_To:r.Went_To, Correct_To:r.Correct_To }, corr:p && p.corr });
+  }
+  e.canRestore = saved.canRestore;
+  if (answer === 'take it off' && a) a.r.forEach(function (id) {
+    var r = NWC.ids[id];
+    if (!r || !r.row) return;
+    var cells = { Correct_To:'cancelled' };
+    if (saved.canRestore) {
+      var p = nwcParsePlan_(r);
+      if (!p) throw new Error('The original record could not be read');
+      if (p.removal && p.removal.id === e.id) return;
+      if (nwcFreshCorrect_(r)) throw new Error('A later correction was kept');
+      p.removal = { item:item, id:e.id };
+      cells.Plan = nwcPlanCell_(id, p);
+    }
+    nwcSetLogCells_(r, cells); Object.assign(r, cells);
+  });
   nwiSetBigJson_('NWE_ASKS', list.filter(function (x) { return x !== a; }));
   return answer === 'keep it' ? 'kept' : 'taken off';
 }

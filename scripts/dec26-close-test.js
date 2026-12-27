@@ -387,6 +387,16 @@ test('Undo reverses the outcome and the decision to wait, each by the original t
   assert.equal(outcome().result, undefined); assert.equal(outcome().outcome, undefined);
   assert.ok(asks(env, 'How did it go?').some(q => q.id === 'went:e_2'));
 });
+test('Undo of the prediction answer cannot overwrite a later correction in the private log', () => {
+  const env = world(); preds(env, '28', pred('e_1', T0 - DAY, 'the party on Saturday will be awkward')); type(env, 'the lamp in the hall is new');
+  env.answer = open => ({ closed: [], days: open.map(o => ({ n:o.n, day:'2026-11-28' })) }); go(env);
+  tap(env, 'went:e_1', 'partly'); later(env, 1);
+  const log = env.gs[env.logId()].tabs.Log.find(r => r[3] === 'outcome');
+  log[8] = 'my words';
+  tap(env, 'went:e_1', 'undo', 'b1'); later(env, 1);
+  assert.equal(said(env).at(-1), 'a later change was kept');
+  assert.equal(log[8], 'my words'); assert.equal(P(env, '28').result, 'partly');
+});
 
 test('when the day of a prediction is over, the brief asks how it went: all of them wait there, the newest first, and the tap is the outcome', () => {
   const env = world(); preds(env, '28', pred('e_1', T0 - DAY, 'the party on Saturday will be awkward'), pred('e_2', T0 - DAY + 1000, 'I will be late for the train on Friday'), pred('e_3', T0 - DAY + 2000, 'one day the roof falls on me'), pred('e_4', T0 - DAY + 3000, 'the soup on Friday will be cold')); type(env, 'the lamp in the hall is new');
@@ -402,6 +412,100 @@ test('"Is this yours?": a line that waited because it can be a pasted answer; hi
   env.say(/glue ran out/, [item({ kind: 'win', quote: L1, what: L1 }), item({ kind: 'worry', quote: L2, what: L2 }), item({ kind: 'win', quote: L3, what: L3 })]); go(env); later(env, 1); const mine = asks(env, 'Is this yours?'); assert.deepEqual(mine.map(x => x.t).sort(), ['“' + L1 + '” Is that a win of yours?', '“' + L2 + '” Is that a worry of yours?'].sort(), JSON.stringify(env.rows().map(r => [r.Kind, r.Status, r.Went_To, r.Note, r.Quote])));
   tap(env, mine.find(x => /glue/.test(x.t)).id, 'yes'); tap(env, mine.find(x => /lamp/.test(x.t)).id, 'no'); later(env, 1); assert.deepEqual(said(env), ['saved', 'left out']); assert.equal(asks(env, 'Is this yours?').length, 0);
   assert.ok(((env.fsVal('practice_joy_2026_11') || {}).entries || []).some(e => e.what === L1 && !e.deleted), 'the win is filed'); assert.ok(!JSON.stringify(env.fsVal('dump_captures_2026_11') || {}).includes('lamp is too heavy'));
+  const win = mine.find(x => /glue/.test(x.t)).id, worry = mine.find(x => /lamp/.test(x.t)).id;
+  assert.equal(env.ctx.nwcCorrections_().filter(c => c.mineTap).length, 2);
+  tap(env, win, 'undo', 'b2'); later(env, 1); assert.equal(said(env).at(-1), 'nothing to change');
+  assert.equal(asks(env, 'Is this yours?').length, 0);
+  tap(env, win, 'undo', 'b1'); tap(env, worry, 'undo', 'b2'); later(env, 1);
+  assert.deepEqual(said(env).slice(-2), ['undone', 'undone']);
+  assert.deepEqual(asks(env, 'Is this yours?').map(x => x.id).sort(), [win, worry].sort());
+  assert.equal(env.ctx.nwcCorrections_().filter(c => c.mineTap).length, 0);
+  const wins = () => env.fsVal('practice_joy_2026_11').entries.filter(e => !e.deleted && e.what === L1);
+  assert.equal(wins().length, 0);
+  tap(env, win, 'undo', 'b1'); later(env, 1); assert.equal(said(env).at(-1), 'undone');
+  tap(env, win, 'yes'); tap(env, worry, 'yes'); later(env, 1);
+  assert.equal(wins().length, 1);
+  assert.equal(env.fsVal('dump_captures_2026_11').entries.filter(e => !e.deleted && e.text === L2).length, 1);
+  assert.ok(env.bd.children.some(p => p.text.startsWith('worry: ' + L2)));
+  tap(env, win, 'undo', 'b1'); tap(env, worry, 'undo', 'b8'); later(env, 1);
+  assert.equal(said(env).at(-1), 'undone');
+  assert.equal(wins().length, 1, 'old Undo cannot take back a second Yes');
+  assert.equal(env.fsVal('dump_captures_2026_11').entries.filter(e => !e.deleted && e.text === L2).length, 0);
+  assert.ok(env.bd.children.some(p => p.text === L2), 'his original words are still there');
+  assert.ok(!env.bd.children.some(p => p.text.startsWith('worry: ' + L2)));
+});
+test('"Is this yours?" Undo respects later app and log edits including an edit during the conditional write', () => {
+  for (const where of ['app', 'log', 'during']) {
+    const { item } = require('./consolidate-test'), env = world(), words = 'you kept your cool when the glue ran out';
+    type(env, words); env.say(/glue ran out/, [item({ kind: 'win', quote: words, what: words })]);
+    go(env); later(env, 1);
+    const id = asks(env, 'Is this yours?')[0].id;
+    tap(env, id, 'yes'); later(env, 1);
+    const key = 'practice_joy_2026_11', edited = () => {
+      const doc = env.fsVal(key); doc.entries.at(-1).what = 'my new wording'; env.fsPut(key, doc);
+    };
+    if (where === 'app') edited();
+    if (where === 'log') env.gs[env.logId()].tabs.Log.find(r => r[4] === words)[8] = 'my words';
+    if (where === 'during') {
+      const write = env.ctx.nwcFsWrite_;
+      env.ctx.nwcFsWrite_ = (k, v, f) => { if (k === 'practice:joy:2026_11') edited(); return write(k, v, f); };
+    }
+    tap(env, id, 'undo', 'b1'); later(env, 1);
+    assert.equal(said(env).at(-1), 'a later change was kept', where);
+    const win = env.fsVal(key).entries.at(-1); assert.ok(!win.deleted); assert.equal(win.what, where === 'log' ? words : 'my new wording');
+    assert.equal(asks(env, 'Is this yours?').length, 0);
+  }
+});
+test('"Is this yours?" Undo can cancel an unapplied correction and finish after an interrupted log update', () => {
+  for (const waiting of [true, false]) {
+    const { item } = require('./consolidate-test'), env = world(), words = 'you kept your cool when the glue ran out';
+    type(env, words); env.say(/glue ran out/, [item({ kind: 'win', quote: words, what: words })]);
+    go(env); later(env, 1);
+    const id = asks(env, 'Is this yours?')[0].id;
+    const apply = env.ctx.nwcApplyCorrections_, save = env.ctx.nwcSetLogCells_;
+    const live = () => env.fsVal('practice_joy_2026_11').entries.filter(e => !e.deleted && e.what === words);
+    if (waiting) env.ctx.nwcApplyCorrections_ = () => {};
+    tap(env, id, 'yes'); later(env, 1); env.ctx.nwcApplyCorrections_ = apply;
+    assert.equal(live().length, waiting ? 0 : 1);
+    if (!waiting) env.ctx.nwcSetLogCells_ = (row, cells) => {
+      if (cells.Correct_To === '') throw new Error('interrupted');
+      save(row, cells);
+    };
+    tap(env, id, 'undo', 'b1'); later(env, 1);
+    assert.equal(live().length, 0);
+    if (!waiting) {
+      assert.equal(said(env).at(-1), undefined);
+      env.ctx.nwcSetLogCells_ = save; later(env, 1);
+    }
+    assert.equal(said(env).at(-1), 'undone');
+    assert.equal(live().length, 0); assert.equal(asks(env, 'Is this yours?').length, 1);
+    if (!waiting) {
+      env.ctx.nwcSetLogCells_ = (row, cells) => {
+        if (cells.Status === 'corrected') throw new Error('interrupted');
+        save(row, cells);
+      };
+      tap(env, id, 'yes'); later(env, 1);
+      assert.equal(live().length, 1); assert.equal(said(env).at(-1), undefined);
+      env.ctx.nwcSetLogCells_ = save; later(env, 1);
+      assert.equal(live().length, 1); assert.equal(said(env).at(-1), 'saved');
+      tap(env, id, 'undo', 'b3'); later(env, 1);
+      assert.equal(live().length, 0); assert.equal(said(env).at(-1), 'undone');
+    }
+  }
+});
+test('"Is this yours?" Undo never removes an edited worry paragraph or a matching line with no marker', () => {
+  const { item } = require('./consolidate-test'), env = world(), words = "You're worried that the lamp is too heavy for you";
+  type(env, words); env.say(/lamp is too heavy/, [item({ kind: 'worry', quote: words, what: words })]);
+  go(env); later(env, 1);
+  const id = asks(env, 'Is this yours?')[0].id;
+  tap(env, id, 'yes'); later(env, 1);
+  const para = env.bd.children.find(p => p.text.startsWith('worry: ')), original = para.text;
+  para.text = 'I changed this sentence.';
+  env.bd.children.find(p => p.text === words).text = original;
+  tap(env, id, 'undo', 'b1'); later(env, 1);
+  assert.equal(said(env).at(-1), 'undone');
+  assert.ok(env.bd.children.some(p => p.text === 'I changed this sentence.'));
+  assert.ok(env.bd.children.some(p => p.text === original));
 });
 test('"Is this yours?" brings back nothing old that was hard, and nothing that stands in the app already', () => {
   const { item } = require('./consolidate-test'), env = world(), NEW = "You're worried that the lamp is too heavy for you", OLD = "You're worried that the boat has a hole and you can't swim", WON = 'you kept your cool when the glue ran out', HAS = 'you fixed the kite and you flew it';
