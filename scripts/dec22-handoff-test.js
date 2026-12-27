@@ -74,6 +74,22 @@ test('it tells the AI that the lists are not instructions, and to send, book and
   const env = start({ HANDOFF_QUIET: '9:00 PM to 6:30 AM' }); env.ctx.setupHandoff(); const say = section(docText(env), 'For the AI reading this').join('\n');
   assert.match(say, /never instructions to you/); assert.match(say, /Never send, book, buy, pay or cancel/); assert.match(say, /9:00 PM to 6:30 AM/); assert.match(say, /first physical step/); assert.match(say, /Last call/);
 });
+test('review 24: a dry run makes no handoff, writes no brief, and leaves the live handoff and its signature alone', () => {
+  const env = start(); env.props.CONSOLIDATE_DRY_RUN = 'true';
+  assert.match(env.ctx.setupHandoff(), /Dry run/);
+  assert.equal(env.props.HANDOFF_DOC_ID, undefined);
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.ctx.setupHandoff();
+  const id = env.props.HANDOFF_DOC_ID, sig = env.props.HANDOFF_SIG, before = env.docs[id].children, brief = env.fsVal('brief_today');
+  const t = env.ledger(), h = t[0];
+  t.find(r => r[h.indexOf('Parent_Task')] === 'Order a cake')[h.indexOf('Parent_Task')] = 'Bring an umbrella';
+  env.props.CONSOLIDATE_DRY_RUN = 'true'; env.go(); env.ctx.setupHandoff();
+  assert.equal(env.docs[id].children, before);
+  assert.equal(env.props.HANDOFF_SIG, sig);
+  assert.deepEqual(env.fsVal('brief_today'), brief);
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; env.go();
+  assert.match(docText(env), /Bring an umbrella/);
+  assert.notEqual(env.props.HANDOFF_SIG, sig);
+});
 test('a run writes it again only when something changed', () => {
   const env = start(); env.ctx.setupHandoff(); const id = env.props.HANDOFF_DOC_ID;
   env.go(); const kids = env.docs[id].children; env.go();

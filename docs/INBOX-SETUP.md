@@ -1059,8 +1059,8 @@ Getting them there: IFTTT's applet "Save new iPhone screenshots to Google Drive"
 on Dec 26, 2026. Google Photos cannot be used: since 2025 its API shows an app only the photos that app added.
 
 **Daily handoff (Dec 22, 2026).** One private Google Doc, "NW Daily handoff (for any AI)", that Gemini, ChatGPT, Claude or any other assistant
-with access to his Drive can read to remind him. It is off until `setupHandoff()` is run once by hand; that makes the Doc, writes it and says
-where it is (`HANDOFF_DOC_ID`). After that each consolidator run writes it again when its lists changed or a new day started, always the same
+with access to his Drive can read to remind him. Run `setupHandoff()` once with `CONSOLIDATE_DRY_RUN=false` to make the Doc, write it and see
+where it is (`HANDOFF_DOC_ID`). A dry run leaves it alone, including during setup. After that each live run updates the same
 Doc, so its link stays. It uses no AI call. What is in it: tasks from the Ledger that are due today, tomorrow and in the next 7 days, late by up
 to a week, important in the next 30 days, waiting on someone, done yesterday and today; today's and tomorrow's calendar titles when
 `CONSOLIDATE_CALENDAR` is `true`; how many predictions wait for an answer; and a few lines on how to remind him. What is not: anything marked
@@ -1865,7 +1865,25 @@ itself, and nothing new asks him. So every check here has a test for both sides 
 | a long list did not fit into its cell; many cells at once made an address too long; a big value saved after a stopped run could end in old text; a recording could be skipped when Google stopped the Drive step | the oldest go first (`nwcStateWrite_`), 60 cells at a time, the last piece is dropped first (`nwiSetText_`), its queue is saved before the place in Drive |
 | "nothing came in" went away after four days although nothing came | it stays until something comes in, two weeks at most (`NWC_QUIET`) |
 
-Known and not changed here: the handoff Doc is also written in a dry run; the place in Drive would not fit its property with about a hundred shared drives; a Pastes Doc has no "part 2" yet.
+### The remaining review fixes (job 10, part D)
+
+- In a dry run the handoff Doc and the app brief stay as they were. The next live run can still update them.
+- The Drive reader follows the whole list of shared drives. It saves both queues before advancing `CONSOLIDATE_DRIVE_POS`.
+  When the position grows past 8,000 bytes it keeps the pieces of the old version until the new one is complete.
+  A dry run saves large positions in one State row across several cells, all in one write.
+- The full text of long pastes gets its own monthly parts. NW Inbox starts `Brain Dump Pastes <Mon YYYY> part 2`, then `part 3`,
+  at the same `BD_PART_CHARS` limit as the Brain Dump, even if no new paste is waiting. The app and NW Inbox send new pastes to the
+  highest part. The browser can also start a part before the hourly check. It uses the defaults of 400,000 characters and 60 parts
+  because it cannot read Script Properties. Retries, edits and links stay with the original Doc. The consolidator checks all parts,
+  even if an intermediate part was removed. A marker can identify a paste and its pointer across months.
+- After planning and before writing to Calendar, Inbox checks the app note or Brain Dump paragraph again, including
+  paragraphs first read this run. A capture must still exist in the app even if its paragraph remains in the Doc.
+
+With the updated app, replace `Voice.gs` first, then `BdSend.gs`, `Drive.gs`, `Consolidate.gs` and `Calendar.gs`. Save all five together.
+No setup or new permissions. The script maintains `BD_PASTE_SIZE_SEEN` and the Drive position pieces itself.
+To pause the script creating new parts, set `BD_NEW_DOCS=false` (this also pauses creating Brain Dump Docs in NW Inbox). Keep existing Docs and receipts in place.
+To undo an event, set `Correct_To` to `ignore` in its log row. To roll back the code, retain the readers for the Drive pieces
+and Pastes parts if they are already in use. Older copies alone cannot read them.
 
 ### Install steps (about 10 minutes)
 

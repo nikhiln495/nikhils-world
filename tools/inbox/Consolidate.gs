@@ -98,14 +98,46 @@ function nwcLedgerId_() {
 // 2026: a dry run changed Script Properties and wrote to the NW Inbox log). When the dry run is switched off, a value that is only in
 // the State tab is carried over, so nothing is read twice.
 var NWC_LIST_PROP = 'CONSOLIDATE_CORRECTIONS_LIST';
+// A dry run can also outgrow its State cell. As in close:look, publish the count and all pieces in one Sheets write.
+// Read only the named pieces. A shorter save may leave old cells to the right. Small values still fit in E.
+function nwcDriveStateSave_(key, text) {
+  var pieces = [], size = text.length, limit = 45000;
+  if (size <= limit) return nwcStateText_(key, text);
+  while (text) {
+    var n = /[\uD800-\uDBFF]/.test(text.charAt(limit - 1)) ? limit - 1 : limit;
+    pieces.push(text.slice(0, n)); text = text.slice(n);
+  }
+  var row = nwcStateIndex_()[key], line = [key, '', new Date().toISOString(), size, JSON.stringify({ parts: pieces.length, size: size })].concat(pieces);
+  if (!row) return nwcStateAppend_(key, line);
+  nwcPost_(nwcSheetUrl_(nwcLogId_(), '/values:batchUpdate'), { valueInputOption: 'RAW', data: [{ range: 'State!A' + row + ':' + nwcColLetter_(line.length - 1) + row, values: [line] }] });
+}
+function nwcDriveStateRead_(row, text) {
+  var info = JSON.parse(text || '');
+  if (!info.parts) return text;
+  var pieces = nwcValues_(nwcLogId_(), 'State!F' + row + ':' + nwcColLetter_(4 + info.parts) + row)[0] || [];
+  text = pieces.join('');
+  if (pieces.length !== info.parts || text.length !== info.size) throw new Error('Incomplete Drive position in State');
+  JSON.parse(text); // a broken checkpoint must not be treated as a first run
+  return text;
+}
 function nwcGet_(name) {
-  var live = nwcIsLive_(), prop = name === NWC_LIST_PROP ? (nwiGetText_(name) || null) : nwiProp_(name);
+  var live = nwcIsLive_(), prop;
+  // Shared drive names and their page tokens together can exceed one property. Keep the dry-run copy in State as before.
+  if (name === 'CONSOLIDATE_DRIVE_POS') {
+    var pos = nwiBigJson_(name, null); prop = pos ? JSON.stringify(pos) : null;
+  } else prop = name === NWC_LIST_PROP ? (nwiGetText_(name) || null) : nwiProp_(name);
   if (!NWC || !nwcLogId_()) return prop;
   NWC.pv = NWC.pv || {};
   if (name in NWC.pv) return NWC.pv[name];
   var st = null;
   if (!live || prop === null) {
-    try { var at = nwcStateIndex_()['prop:' + name]; if (at) st = String((nwcValues_(nwcLogId_(), 'State!E' + at + ':E' + at)[0] || [])[0] || '') || null; } catch (e) { st = null; }
+    try {
+      var at = nwcStateIndex_()['prop:' + name];
+      if (at) {
+        st = String((nwcValues_(nwcLogId_(), 'State!E' + at + ':E' + at)[0] || [])[0] || '') || null;
+        if (name === 'CONSOLIDATE_DRIVE_POS') st = nwcDriveStateRead_(at, st);
+      }
+    } catch (e) { if (name === 'CONSOLIDATE_DRIVE_POS') throw e; st = null; }
   }
   var v = live ? (prop !== null ? prop : st) : (st !== null ? st : prop);
   NWC.pv[name] = v;
@@ -114,13 +146,20 @@ function nwcGet_(name) {
 function nwcGetJson_(name, fallback) { var v = nwcGet_(name); if (!v) return fallback; try { return JSON.parse(v); } catch (e) { return fallback; } }
 function nwcPut_(name, value) {
   value = String(value);
+  if (nwcIsLive_() || !NWC || !nwcLogId_()) {
+    if (name === NWC_LIST_PROP) nwiSetText_(name, value);
+    else if (name === 'CONSOLIDATE_DRIVE_POS') nwiSetBigJson_(name, JSON.parse(value));
+    else nwiSet_(name, value);
+  } else { NWC.pvDirty = NWC.pvDirty || {}; NWC.pvDirty[name] = 1; }
   if (NWC) { NWC.pv = NWC.pv || {}; NWC.pv[name] = value; }
-  if (nwcIsLive_() || !NWC || !nwcLogId_()) { if (name === NWC_LIST_PROP) nwiSetText_(name, value); else nwiSet_(name, value); return; }
-  NWC.pvDirty = NWC.pvDirty || {}; NWC.pvDirty[name] = 1;
 }
 function nwcPutsFlush_() {
   if (!NWC || !NWC.pvDirty) return;
-  Object.keys(NWC.pvDirty).forEach(function (n) { nwcStateText_('prop:' + n, NWC.pv[n]); delete NWC.pvDirty[n]; });
+  Object.keys(NWC.pvDirty).forEach(function (n) {
+    if (n === 'CONSOLIDATE_DRIVE_POS') nwcDriveStateSave_('prop:' + n, NWC.pv[n]);
+    else nwcStateText_('prop:' + n, NWC.pv[n]);
+    delete NWC.pvDirty[n];
+  });
 }
 // A line for the NW Inbox log; in the dry run it goes to the State tab of the consolidator log instead.
 function nwcInboxLog_(minutes, status) {
@@ -4820,28 +4859,59 @@ function nwcDocByName_(name) {
   while (it.hasNext()) { var f = it.next(); if (f.getMimeType() === 'application/vnd.google-apps.document' && (!f.getOwner() || f.getOwner().getEmail() === me)) return DocumentApp.openById(f.getId()); }
   return null;
 }
-// The full text of one paste: under that day's heading in "Brain Dump Pastes <Mon yyyy>", headed "paste (from Nikhil's World, 1:18 PM)".
-function nwcPasteText_(day, stamp) {
-  var doc = null;
-  try {
-    doc = nwcDocByName_('Brain Dump Pastes ' + nwiFmt_(nwcBdWhen_(day, ''), 'MMM yyyy'));
-    var pinned = nwiProp_('CONSOLIDATE_PASTES_DOC_ID');
-    if (!doc && pinned) { var pd = DocumentApp.openById(pinned); if (/^Brain Dump Pastes/.test(pd.getName())) doc = pd; }
-  } catch (e) { doc = null; }
-  if (!doc) return '';
-  var re = new RegExp('(^|[^0-9])' + stamp.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), inDay = false, grab = false, matches = 0, out = [];
-  // Keep this private document snapshot in memory for this run only.
-  var cache = NWC.pasteCache || (NWC.pasteCache = Object.create(null)), id = doc.getId();
-  if (!cache[id]) cache[id] = doc.getBody().getParagraphs().map(function (p) { return [p.getText(), nwiIsH1_(p)]; });
-  cache[id].forEach(function (row) {
-    var tx = row[0];
-    if (row[1]) { inDay = nwiHeadingDateKey_(tx) === day; grab = false; return; }
-    if (!inDay) return;
-    if (/^(?:\w+:\s*)*paste \(from /i.test(tx.trim())) { grab = re.test(tx); if (grab) matches++; return; }
-    if (grab) out.push(tx);
+// Read each monthly part once per run. Index by the capture's named heading, falling back to day and
+// minute only when they identify a single paste across the whole month.
+function nwcPastes_(when) {
+  var name = nwiBdBase_(when, null, true), cache = NWC.pasteCache || (NWC.pasteCache = Object.create(null));
+  if (cache[name]) return cache[name];
+  var parts = nwiBrainDumpParts_(when, null, true), pinned = nwiProp_('CONSOLIDATE_PASTES_DOC_ID'), blocks = [];
+  var docs = parts.map(function (p) { return DocumentApp.openById(p.file.getId()); });
+  if (!docs.length && pinned) { var pd = DocumentApp.openById(pinned); if (/^Brain Dump Pastes/.test(pd.getName())) docs.push(pd); }
+  docs.forEach(function (doc) {
+    var body = doc.getBody(), paras = body.getParagraphs(), lines = nwcParaTexts_(doc, paras), marks = {}, day = '', block;
+    doc.getNamedRanges().forEach(function (range) {
+      var id = /^nw-app-paste:([a-zA-Z0-9_-]+)$/.exec(range.getName());
+      if (!id) return;
+      var first = range.getRange().getRangeElements()[0], p = first && first.getElement();
+      if (p && !p.getHeading && p.getParent) p = p.getParent();
+      if (p && p.getHeading) marks[body.getChildIndex(p)] = id[1];
+    });
+    paras.forEach(function (p, i) {
+      var tx = lines[i], head = /^(?:\w+:\s*)*paste \(from Nikhil's World, (\d{1,2}:\d\d [AP]M)/i.exec(tx.trim());
+      if (head) { block = { day: day, time: head[1], id: marks[body.getChildIndex(p)], lines: [] }; blocks.push(block); return; }
+      if (nwiIsH1_(p)) { day = nwiHeadingDateKey_(tx); block = null; return; }
+      if (/^(?:\w+:\s*)*paste \(from /i.test(tx.trim())) { block = null; return; }
+      if (block) block.lines.push(tx);
+    });
   });
-  // The pointer's minute alone cannot identify one of two simultaneous captures.
-  return matches === 1 ? out.join('\n').trim() : '';
+  return cache[name] = blocks;
+}
+function nwcPasteText_(day, stamp, origin, read) {
+  try {
+    var list = nwcPastes_(nwcBdWhen_(day, '')), id = origin && origin.captureId, byId = function (b) { return b.id === id; };
+    var hits = id ? list.filter(byId) : [];
+    if (id && !hits.length) {
+      // A queued edit can turn an earlier short note into a paste months later.
+      // A receipt names its month, but only the marker proves the identity.
+      var hit = typeof nweCapture_ === 'function' && nweCapture_(id);
+      var title = hit && ((hit.c.delivery || {}).pasteDoc || {}).title;
+      var m = /^Brain Dump Pastes ([A-Z][a-z]{2}) (\d{4})(?: part \d+)?$/.exec(title || '');
+      if (m) {
+        var month = 'Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec'.split(' ').indexOf(m[1]);
+        if (month >= 0) hits = nwcPastes_(new Date(Date.UTC(+m[2], month, 15, 12))).filter(byId);
+      }
+      // A delivery can straddle midnight at a month boundary in either order.
+      if (!hits.length) [-2, 0].forEach(function (offset) {
+        var at = new Date(Date.UTC(Number(day.slice(0, 4)), Number(day.slice(5, 7)) + offset, 15, 12));
+        hits = hits.concat(nwcPastes_(at).filter(byId));
+      });
+    }
+    if (!hits.length) {
+      hits = list.filter(function (b) { return b.day === day && b.time === stamp; });
+      if (id && hits.length === 1 && hits[0].id) return ''; // that time belongs to another capture
+    }
+    return hits.length === 1 ? hits[0].lines.join('\n').trim() : '';
+  } catch (e) { if (read) read.error = e; return ''; } // An unreadable part can hide another match. Retry on a later run.
 }
 // Dec 22, 2026: what is new comes first. Until then every older unseen line was read before today's, so with about 1,500 December lines
 // waiting, a line he wrote today would have waited for days. nwcRunBrainDump_ reads the newest part of the month's Brain Dump (new lines
@@ -5017,7 +5087,7 @@ function nwcOtherTurns_(text, author, emit) {
 }
 // Resolve ranges and older receipts before looking at text: a guest stamp or a private
 // marker on the last paragraph applies to the whole capture. Never use a paste preview.
-function nwcOtherChatUnits_(doc, paras, emit) {
+function nwcOtherChatUnits_(doc, paras, emit, read) {
   var id = doc.getId(), from = nwcDay_(nwcFromStart_()), day, days = [], headings = [], texts = nwcParaTexts_(doc, paras);
   var lines = paras.map(function (p, i) {
     var t = texts[i], date = nwiHeadingDateKey_(t.trim());
@@ -5048,7 +5118,7 @@ function nwcOtherChatUnits_(doc, paras, emit) {
     if (/\((?:voice|consolidator), \d|^Automatic draft|^\s*(?:edit:\s*)?predict(?: outcome)?:/im.test(raw) ||
         (stamp && stamp[1] && !author && !/^words: Nikhil$/i.test(stamp[1]) &&
           !(pointer && /^words: Nikhil, AI draft$/i.test(stamp[1])))) continue;
-    var text = pointer ? nwcPasteText_(day, pointer[3]) : raw.replace(NWC_BD_STAMP, '').trim();
+    var text = pointer ? nwcPasteText_(day, pointer[3], mark.origin, read) : raw.replace(NWC_BD_STAMP, '').trim();
     var context = raw + '\n' + text;
     if (!text || nwcWorkText_(context) || /\b(?:work|private|confidential)\s*:/i.test(context) || NWC_INJECT_RE.test(context)) continue;
     var origin = mark.origin && mark.origin.captureId || (pointer ? raw : (stamp && stamp[0]) || '');
@@ -5067,7 +5137,7 @@ function nwcOtherChatUnits_(doc, paras, emit) {
       var source = nwcHash_(JSON.stringify([id, day, sourceDay, origin, turn.name, turn.time, turn.ap, body]), 24);
       nwcPieces_(body, NWC_PIECE).forEach(function (piece, k) {
         emit({ srcKey: 'braindump', srcId: 'bd:' + id, idBase: 'bd:received:' + source + ':' + k,
-          otherChat: { revision: revision }, reviewOnly: true, own: false, speaker: turn.name, work: false,
+          otherChat: { revision: revision, captureId: mark.origin && mark.origin.captureId }, reviewOnly: true, own: false, speaker: turn.name, work: false,
           label: 'Brain Dump', from_label: 'Brain Dump', link: 'https://docs.google.com/document/d/' + id + '/edit',
           desc: 'a message from ' + turn.name + ' in his Brain Dump. Keep the speaker distinct from the recipient',
           when: when, undated: !!(pointer || turn.dated || (!stamp && !timed)), pasted: !!pointer,
@@ -5096,15 +5166,19 @@ function nwcOtherChats_(doc, paras) {
 }
 function nwcOtherChatCurrent_(u, it) {
   if (!u.otherChat || !u.reviewOnly || u.own || !u.speaker || !/^bd:[\w-]+$/.test(u.srcId)) return false;
-  var doc = DocumentApp.openById(u.srcId.slice(3)), found = null, count = 0;
+  var read = typeof NWG_KIND !== 'undefined' && NWG_KIND.test(it.kind) ? {} : null;
+  var doc = nwcEvidenceDoc_(u.srcId.slice(3), read), found = null, count = 0;
+  if (!doc) return false;
   nwcOtherChatUnits_(doc, doc.getBody().getParagraphs(), function (v) {
     if (v.idBase !== u.idBase || v.speaker !== u.speaker || v.otherChat.revision !== u.otherChat.revision ||
         v.undated !== !!u.undated || v.pasted !== !!u.pasted || +v.when !== +u.when ||
         nwcRuleHit_(v) || !nwcSourceSpan_(v.text, it.quote)) return;
     found = v; count++;
-  });
+  }, read);
+  if (read && !count && read.error) throw read.error;
   if (count !== 1) return false;
   u.currentAgendaText = found.currentAgendaText;
+  u.otherChat = found.otherChat; // restore the capture id for plans saved before it was kept
   u.text = found.text;
   return true;
 }
@@ -5412,26 +5486,39 @@ function nwcEvidenceLoad_(id) {
     return true;
   } catch (e) { return false; }
 }
+// A trashed Doc can still open by id. For Calendar, distinguish its removal from a failed read.
+function nwcEvidenceDoc_(id, calendar) {
+  if (!calendar) return DocumentApp.openById(id);
+  try { return DriveApp.getFileById(id).isTrashed() ? null : DocumentApp.openById(id); }
+  catch (e) {
+    if (e.code === 404 || e.code === 410 || /Document is missing|No item with the given ID could be found|^no doc\b/i.test(e.message)) return null;
+    throw e;
+  }
+}
 // Check older plans against their source before automatic replay. Explicit user corrections are separate.
-function nwcOldEvidence_(u, it) {
+// A calendar batch supplies a fresh map after planning. A cached replay scan may predate a deletion.
+function nwcOldEvidence_(u, it, fresh) {
   var id = (u.srcId || '').slice(3), h = (u.idBase || '').split(':')[1];
   if (!id || !h) return false;
-  var cache = NWC.bdEvidence || (NWC.bdEvidence = Object.create(null)), key = h.split('#')[0];
+  var read = typeof NWG_KIND !== 'undefined' && NWG_KIND.test(it.kind) ? {} : null;
+  var cache = fresh || NWC.bdEvidence || (NWC.bdEvidence = Object.create(null)), key = h.split('#')[0];
   if (cache[id] && cache[id].partial && !cache[id].partial[key]) cache[id] = null; // the kept copy does not cover this line
-  if (!cache[id]) nwcEvidenceLoad_(id);
+  if (!fresh && !cache[id]) nwcEvidenceLoad_(id);
   if (!cache[id]) {
-    var evidence = Object.create(null), doc = DocumentApp.openById(id);
+    var evidence = Object.create(null), doc = nwcEvidenceDoc_(id, read);
+    if (!doc) return false;
     nwcBdScan_(doc, doc.getBody().getParagraphs(), function (raw, key, day, text, at, mark) {
       if (!mark.ours && !mark.blocked && !nwcPrivateLine_(text)) evidence[key] = { text: text, day: day, origin: mark.origin, work: mark.work, duetAt: at, stamp: mark.stamp, h: key };
     });
     cache[id] = { ev: evidence };
-    nwcEvidenceKeep_(id, evidence);
+    if (!fresh) nwcEvidenceKeep_(id, evidence);
   }
   var match = cache[id].ev[key];
   if (!match) return false;
   if (u.appOrigin && (!match.origin || u.appOrigin.captureId !== match.origin.captureId || u.appOrigin.revision !== match.origin.revision)) return false;
   var pointer = NWC_PASTE_RE.exec(match.text.trim());
-  var body = pointer ? nwcPasteEvidence_(match.text, nwcPasteText_(match.day, pointer[3])) : match.text;
+  var body = pointer ? nwcPasteEvidence_(match.text, nwcPasteText_(match.day, pointer[3], match.origin, read)) : match.text;
+  if (read && read.error) throw read.error;
   if (it.kind === 'prediction' && match.origin) u.predictionContext = body;
   if (/^(event|reminder|calendar_correction|follow_up)$/.test(it.kind)) {
     var current = nwcBdUnit_([match], [], u.link).view(it);
@@ -5566,7 +5653,7 @@ function nwcBdDoc_(doc, scan, part, stamp) {
     var pm = NWC_PASTE_RE.exec(t);
     if (pm || t.length > NWC_PIECE) { // a pointer (the full text is in the Pastes doc and is the evidence), or a long paragraph: read in pieces
       if (!flush()) break;
-      var full = pm ? nwcPasteText_(p.day, pm[3]) : '', stopped = false;
+      var full = pm ? nwcPasteText_(p.day, pm[3], p.origin) : '', stopped = false;
       if (pm && !full) {
         var missingId = 'bd:' + p.h + ':awaiting-text';
         if (!NWC.ids[missingId]) nwcLogRow_(lite, null, {kind: 'no_action', quote: '', status: 'check', went: 'Full paste unavailable. Retrying without filing the preview.', id: missingId});
@@ -8163,6 +8250,7 @@ function nwcBriefDay_(body, now) {
 // Writes the brief and the handoff when something in them changed or a new day started, and the same brief to the app. True when the Doc was
 // written. One function for both sections: the whole Doc is written again.
 function nwcHandoff_() {
+  if (!nwcIsLive_()) return false;
   var id = nwiProp_('HANDOFF_DOC_ID');
   if (!id) return false;
   var L = nwcLedgerNow_(), now = new Date(), brief = nwcBrief_(L, now);
@@ -8183,6 +8271,7 @@ function nwcHandoff_() {
 }
 // By hand, once: makes the private Doc (or keeps the one there is), writes it and says where it is.
 function setupHandoff() {
+  if (!nwcIsLive_()) { var why = 'Dry run. No handoff Doc was made or changed.'; console.log(why); return why; }
   NWC = nwcFresh_();
   var id = nwiProp_('HANDOFF_DOC_ID'), made = false;
   if (id) { try { DocumentApp.openById(id); } catch (e) { id = ''; } }

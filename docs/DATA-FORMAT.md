@@ -529,8 +529,11 @@ his local time zone (Mon is the three-letter month: Jan, Feb, …, Dec). The one
 (no `part` means part 1). Write there, newest at the top, under today's heading. Never pick a doc named `Brain Dump Pastes …` or
 `Brain Dump Confidential …`, and do not make a doc yourself: the NW Inbox makes them. A line for an earlier day goes under that
 day's heading when it is in the current part, otherwise under today's heading. A reader looking for older text reads every part.
-The Pastes doc (`Brain Dump Pastes <Mon YYYY>`) has no parts. This selection rule applies to a new delivery: an existing delivery
-receipt keeps its original destination for retries and edits. The consolidator checks every part in the months it already scans,
+The full text of long pastes has its own series, `Brain Dump Pastes <Mon YYYY>`, `Brain Dump Pastes <Mon YYYY> part 2`, and so on.
+The app or NW Inbox creates the first Doc on demand. NW Inbox starts subsequent parts at the same `BD_PART_CHARS` limit.
+Only new deliveries choose the highest part of each series. A receipt pins both `delivery.doc` and `delivery.pasteDoc` for retries
+and edits. The reader looks up the capture marker across parts, including the previous month if the pointer was finished later.
+A day and minute alone must identify exactly one paste. The consolidator checks every part in the months it already scans,
 including previously unread parts older than three days. Its paragraph hashes prevent repeated processing, and incomplete work
 resumes on a later run.
 
@@ -1015,6 +1018,8 @@ of moving recaps), `CONSOLIDATE_RECAP_FAILS` (`{ n, why, at }`), `CONSOLIDATE_US
 `CONSOLIDATE_CALLS` (`{ day, n, hand }`: the day's model calls of the timed runs, and of runs by hand), `CONSOLIDATE_CORRECTIONS_LIST` (since Nov 30, 2026, in pieces: the last 50, `{ at, kind, to, was (100
 characters at most), quote, from, domain, folder, source }`; the older single `CONSOLIDATE_CORRECTIONS` is still read). In the dry run these are
 in the State tab (`prop:<name>`); when it goes live a value only there is carried over.
+Read the Drive position with `nwiBigJson_` in live mode. A value larger than 8,000 bytes has `{"__big":1}` in
+`CONSOLIDATE_DRIVE_POS`, with `CONSOLIDATE_DRIVE_POS_BIG_GEN` selecting the complete set of pieces written by `nwiSetBigJson_` (a or b).
 
 ## "Left to myself, I'd ___" (asks)
 

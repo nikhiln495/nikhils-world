@@ -892,29 +892,43 @@ function nwiBrainDumpDoc_(when, tz) {
   var parts = nwiBrainDumpParts_(when, tz);
   return parts.length ? DocumentApp.openById(parts[parts.length - 1].file.getId()) : null;
 }
-function nwiBdBase_(when, tz) { return 'Brain Dump ' + Utilities.formatDate(when, tz || nwiTz_(when), 'MMM yyyy'); }
+function nwiBdBase_(when, tz, paste) { return (paste ? 'Brain Dump Pastes ' : 'Brain Dump ') + Utilities.formatDate(when, tz || nwiTz_(when), 'MMM yyyy'); }
 // The month's Brain Dump files, part 1 first: [{ file, part, name }]. Only Google Docs he owns, not in the trash. Part 1 has no
-// "part" in its name; the list stops at the first part number that is missing.
+// "part" in its name. Only the ordinary Brain Dump stops at the first missing part.
 var NWI_BD_PARTS_MAX = 60;
-function nwiBrainDumpParts_(when, tz) {
-  var base = nwiBdBase_(when, tz), me = Session.getEffectiveUser().getEmail(), out = [];
-  var find = function (name) {
-    var it = DriveApp.getFilesByName(name);
+// paste: look for the separate monthly series holding the full text of pastes.
+function nwiBrainDumpParts_(when, tz, paste) {
+  var base = nwiBdBase_(when, tz, paste), me = Session.getEffectiveUser().getEmail(), out = [];
+  if (paste) {
+    // A deleted part must never hide the marker of a later delivery. Two devices can
+    // also start a part at once, so keep every owned Doc with an exact part name.
+    var all = DriveApp.searchFiles("trashed = false and title contains '" + base + "'");
+    while (all.hasNext()) {
+      var file = all.next(), title = file.getName(), suffix = title.slice(base.length);
+      if (title.indexOf(base) !== 0 || suffix && !/^ part (?:[2-9]|[1-9]\d+)$/.test(suffix)) continue;
+      if (file.getMimeType() !== 'application/vnd.google-apps.document') continue;
+      var who = file.getOwner();
+      if (!who || who.getEmail() !== me) continue;
+      out.push({ file: file, part: suffix ? Number(suffix.slice(6)) : 1, name: title });
+    }
+    return out.sort(function (a, b) { return a.part - b.part; });
+  }
+  var find = function (name, part) {
+    var it = DriveApp.getFilesByName(name), found = false;
     while (it.hasNext()) {
       var f = it.next();
       if (f.getMimeType() !== 'application/vnd.google-apps.document') continue;
       try { if (f.isTrashed()) continue; } catch (e) { /* unknown: kept */ }
-      if (!f.getOwner() || f.getOwner().getEmail() === me) return f;
+      var owner = f.getOwner();
+      if (owner && owner.getEmail() !== me) continue;
+      out.push({ file: f, part: part, name: name });
+      found = true;
+      break;
     }
-    return null;
+    return found;
   };
-  var one = find(base);
-  if (one) out.push({ file: one, part: 1, name: base });
-  for (var n = 2; n <= NWI_BD_PARTS_MAX; n++) {
-    var f = find(base + ' part ' + n);
-    if (!f) break;
-    out.push({ file: f, part: n, name: base + ' part ' + n });
-  }
+  find(base, 1);
+  for (var n = 2; n <= NWI_BD_PARTS_MAX; n++) if (!find(base + ' part ' + n, n)) break;
   return out;
 }
 // One paragraph, under the day heading in the app's format ("Sunday, Nov 15, 2026"), at the top of that day like the

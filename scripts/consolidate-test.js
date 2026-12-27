@@ -205,8 +205,10 @@ function cEnv(opts = {}) {
   };
   // Drive search (DriveApp.searchFiles, the v2 query language): only the parts the script uses are read.
   env.driveQueries = [];
+  const searchNamed = env.ctx.DriveApp.searchFiles;
   env.ctx.DriveApp.searchFiles = (q) => {
     env.driveQueries.push(q);
+    if (q.includes("title contains 'Brain Dump Pastes ")) return searchNamed(q);
     const since = Date.parse((/modifiedDate > '([^']+)'/.exec(q) || [0, '1970-01-01'])[1]), until = Date.parse((/modifiedDate <= '([^']+)'/.exec(q) || [0, '2100-01-01'])[1]);
     const mimes = (q.match(/mimeType = '([^']+)'/g) || []).map(x => /'([^']+)'/.exec(x)[1]);
     const list = Object.values(env.drive.files).filter(r => r.updated && r.updated.getTime() > since && r.updated.getTime() <= until && mimes.includes(r.mime) && !r.trashed && (r.owner === undefined || r.owner === 'me@x.com' || r.shared)).sort((a, b) => a.updated - b.updated);
@@ -909,6 +911,28 @@ t('B5. closing a loop: evidence that finishes a task: line appends " - DONE" and
   const added = e2.ledgerObjs().filter(r => /messenger/i.test(r.Parent_Task));
   ok(added.length === 1 && added[0].Done === true && added[0].Completed_At === '2026-11-29 13:18' && added[0].Deadline === '' && e2.rows().find(r => r.Kind === 'done').Status === 'filed', 'no Ledger row: one row, already done');
   ok(e2.bdText().includes(taskLine + ' - DONE') && !e2.bdText().includes(taskLine), '...and the line now ends " - DONE"');
+});
+
+t('review 46: the paste reader looks in each part, and requires a marker when times collide', () => {
+  const env = cEnv().setup(), title = 'Brain Dump Pastes Nov 2026', date = { text: TODAY, heading: 'HEADING1' };
+  const heading = "paste (from Nikhil's World, 1:18 PM)";
+  const one = env.newDoc(title, [date, heading, 'TEST red flowers']);
+  const two = env.newDoc(title + ' part 2', [date, heading, 'TEST blue flowers', "note: paste (from Nikhil's World, 2:40 PM)", 'TEST seedlings']);
+  one.named = [{ name: 'nw-app-paste:first', r: one.children[1] }];
+  two.named = [{ name: 'nw-app-paste:second', r: two.children[1] }];
+  env.newDoc(title + ' part 3 copy', [date, "paste (from Nikhil's World, 2:40 PM)", 'TEST copy']);
+  env.run('(function () { NWC = nwcFresh_(); })');
+  const read = (time, id, day = '2026-11-29') => env.ctx.nwcPasteText_(day, time, id && { captureId: id });
+  eq(read('2:40 PM'), 'TEST seedlings', 'unique full text in part 2');
+  eq(read('1:18 PM'), '', 'a minute in two parts alone proves nothing');
+  eq(read('1:18 PM', 'first'), 'TEST red flowers', 'the original marked block');
+  eq(read('1:18 PM', 'second'), 'TEST blue flowers', 'the second marked block, without the next paste');
+  eq(read('1:18 PM', 'second', '2026-12-01'), 'TEST blue flowers', 'a pointer completed next month still finds its own full text');
+  eq(read('1:18 PM', 'second', '2026-10-31'), 'TEST blue flowers', 'an edit on the next day turned an older short note into a paste');
+  env.ctx.NWC.edCaps = { second: { c: { delivery: { pasteDoc: { title: two.name } } } } };
+  eq(read('1:18 PM', 'second', '2026-09-02'), 'TEST blue flowers', 'an older edit follows the marked receipt across months');
+  env.ctx.NWC.edCaps.other = env.ctx.NWC.edCaps.second;
+  eq(read('1:18 PM', 'other', '2026-09-02'), '', 'the receipt alone cannot claim a different marker');
 });
 
 t('B5b. " - DONE" is never added to a line that already ends in DONE, or one that changed since it was read', () => {
