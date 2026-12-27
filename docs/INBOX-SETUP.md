@@ -1940,3 +1940,17 @@ Add `Owners.gs` and `Questions.gs`, replace `Drive.gs` and `Consolidate.gs`, the
 - `ownersShow()` lists ids, assignments and reasons. `ownerSet(id, tool)` corrects one assignment. `ownerUndo(id)` restores the previous choice, or Me if there was none.
 - Remove an answer receipt from Comments or run `answerUndo(docId)` to withdraw that answer from the handoff and its item. The source Doc stays intact. The next live run applies the change.
 - To roll back, restore the previous scripts together and remove the two new files. Keep the answer folders excluded and keep State. Existing comments remain editable.
+
+## Look back since October (Job 12 C)
+
+Install LookSource.gs, LookFile.gs, PastEvents.gs and LookBack.gs together with History.gs and Consolidate.gs. Use the existing log, live switch, calendar settings and hourly trigger. No new property to set. Keep the Sheet private. Use its id as the argument in Apps Script, never in this repo.
+
+Use one tab, or name the tab Finds. The first row lists Number, Date it happened, Time, Kind, His exact words, One line in plain words, How sure (0 to 100), Still open, Same as row number, Where it stands (file and heading). Use a Sheets date or YYYY-MM-DD, blank time or a Sheets time or HH:mm, Yes or No for Still open, and a unique positive number per find. Same as refers to that number. Use a unique file name or a Doc link, then a vertical bar and the heading, or separate File and Heading columns. The optional Link column can disambiguate names. The reader accepts Docs, plain text, Markdown and supported transcripts.
+
+1. Run `backfillShow(id)` to count the finds and see up to ten verified examples per kind. This only reads. Correct the Sheet first.
+2. Run `backfillNow(id)` once with the usual live switch on. Each portion handles up to 20 finds. Leave the Sheet unchanged from then on. The hourly run does new work first and uses spare time to carry on. A changed Sheet pauses filing until the original rows are restored or the batch is withdrawn. See Log for the totals and reasons. The next brief includes one line of counts for a day.
+3. Run `backfillUndo()` for the whole batch, even partway through. The hourly run finishes any remaining portions. Undo uses the private receipts and works without the Sheet. A later edit stays. The same withdrawn Sheet does not start again. A changed Sheet can start a new batch after undo. To roll back the code, finish any undo first and restore the previous scripts together.
+
+The reader checks the original words, who said them and the source location before filing. A verified later completion takes precedence over an open task linked to it. Unresolved tasks, questions and worries more than one calendar month old need a distinct verified mention in the last fortnight. A current reminder he wrote himself in the app also counts. Finished tasks use the Done Log. Events and reminders follow the existing calendar switches. Historical calendar entries have no alerts. Stories from earlier in life go only to the history page.
+
+Other kinds are win, joy, challenge, went wrong, note, prediction, outcome and rep. Outcomes without a prediction id are dated notes. A rep needs one identifiable practice. A worry or question goes into captures without another delivery to the Brain Dump. The app gets his words, with no source links or unverified paraphrases.

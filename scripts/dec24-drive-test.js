@@ -44,6 +44,122 @@ module.exports = { world, calls, content, files, file, next, tasks, F, SINCE, in
 if (require.main !== module) return;
 
 console.log('\n[Reading Drive]');
+const lookSource = (env, source, words, more = {}) => {
+  if (!env.ctx.NWC || !env.ctx.NWC.lookSource) inCtx(env, 'NWC = nwcFresh_()');
+  return env.ctx.nvsCheck_({ id:'look:mock:1', n:1, day:'2026-10-02', time:'', kind:'win',
+    words, line:words, score:90, open:false, source, heading:'', link:'', ...more });
+};
+test('Job 12C: find the named file, heading and exact words without writing anything. Ambiguous names or headings and mismatching links are not proof', () => {
+  const env = world(), phrase = 'I fixed the garden gate.';
+  const doc = env.newDoc('Garden notes', [{ text:'Garden', heading:'HEADING1' }, phrase,
+    { text:'Tools', heading:'HEADING2' }, 'I put away my saw.', { text:'Garage', heading:'HEADING1' }, 'I finished the door.']);
+  const link = 'https://docs.google.com/document/d/' + doc.id + '/edit';
+  const snap = () => JSON.stringify([env.props, env.gs, env.sheetWrites, env.firestoreWrites(), env.docs[doc.id].children.map(p => [p.text, p.heading])]);
+  const before = snap();
+  for (const source of [doc.name, doc.id, link + '?usp=sharing#heading=h.fake', 'https://drive.google.com/open?id=' + doc.id]) {
+    const got = lookSource(env, source, phrase, {heading:'Garden'});
+    assert.equal(got.ok, true, JSON.stringify(got)); assert.equal(got.link, link); assert.equal(got.history, false);
+  }
+  assert(lookSource(env, doc.name, 'I put away my saw.', {heading:'Garden'}).ok, 'subheading');
+  assert(!lookSource(env, doc.name, 'I finished the door.', {heading:'Garden'}).ok);
+  assert(!lookSource(env, doc.name, phrase, {heading:'No such section'}).ok);
+  assert(!lookSource(env, doc.name, 'I fixed the garden gates.').ok);
+  assert(!lookSource(env, doc.name, 'fixed the garden ga').ok);
+  assert(!lookSource(env, doc.name, phrase, {link:'https://example.org/document/d/' + doc.id + '/edit'}).ok);
+  assert(!lookSource(env, 'Another Doc', phrase, {link}).ok);
+  assert.equal(lookSource(env, 'Missing', phrase).reason, 'source not found');
+  const dates = env.newDoc('Dated notes', ['Oct 2', phrase, 'Oct 3', 'I finished the door.']);
+  assert(lookSource(env, dates.id, phrase, {heading:'Oct 2'}).ok);
+  assert(!lookSource(env, dates.id, 'I finished the door.', {heading:'Oct 2'}).ok);
+  assert.equal(snap(), before); assert.equal(env.gemCalls.length, 0);
+  env.newDoc(doc.name, [phrase]);
+  assert.equal(lookSource(env, doc.name, phrase).reason, 'ambiguous source');
+  assert(lookSource(env, doc.name, phrase, {link}).ok, 'an explicit link identifies the right copy');
+  const two = env.newDoc('Two sections', [{text:'Garden',heading:'HEADING1'}, phrase, {text:'Garden',heading:'HEADING1'}, phrase]);
+  assert.equal(lookSource(env, two.id, phrase, {heading:'Garden'}).reason, 'ambiguous heading');
+  const open = env.ctx.DocumentApp.openById;
+  env.ctx.DocumentApp.openById = () => { throw new Error('busy: do not echo the original source'); };
+  assert.throws(() => lookSource(env, env.newDoc('Fresh report', [phrase]).id, phrase), e => e.retry && !/do not echo/.test(e.message));
+  env.ctx.DocumentApp.openById = open;
+});
+test('Job 12C: quotes belong to the current speaker only. Pasted answers, hidden parts, others and changed middles never supply proof', () => {
+  const env = world();
+  const doc = env.newDoc('Garden conversation', ['Pat: I planted the roses.', 'Nikhil: I planted the tulips.', 'I watered the garden.',
+    'Claude: I fixed the door.', 'I paid for the mower.', 'task: I trimmed the tree.', 'Nikhil: Test both sides.', '1. Fix the mower.', '2. Test the pump.',
+    'Pat: Thanks.', 'Nikhil: I checked both hinges on the gate, but did not repair it, and took down my garden swing.']);
+  assert(lookSource(env, doc.id, 'I planted the tulips.').ok);
+  assert(lookSource(env, doc.id, 'I watered the garden.').ok);
+  for (const q of ['I planted the roses.', 'I fixed the door.', 'I paid for the mower.', 'I trimmed the tree.', 'Fix the mower.', 'Test the pump.',
+    'I checked both hinges on the gate ... took down my garden swing.', 'I watered the garden. I fixed the door.']) assert(!lookSource(env, doc.id, q).ok, q);
+  const note = env.newDoc('Garden journal', ['Her post:', 'I designed a pond.', 'My reply: Good idea.', 'I sowed the lawn.',
+    'Pat wrote: “I cleaned the path.”', 'I already finished painting. (from Nikhil\'s World, 1:10 PM, words: Pat)']);
+  assert(lookSource(env, note.id, 'I sowed the lawn.').ok);
+  for (const q of ['I designed a pond.', 'I cleaned the path.', 'I already finished painting.']) assert(!lookSource(env, note.id, q).ok, q);
+  assert.equal(env.gemCalls.length, 0);
+});
+test('Job 12C: Brain Dump and automatic transcript sources use original words and known voices, no memo reader or model is run', () => {
+  const env = world(), dump = env.newDoc('Brain Dump Oct 2026', [
+    {text:'Friday, Oct 2, 2026',heading:'HEADING1'}, 'I swept the porch.', 'I fixed the fence.',
+    {text:'Saturday, Oct 3, 2026',heading:'HEADING1'}, 'I cleaned the desk.']);
+  const memo = env.newDoc('Automatic transcripts', [
+    {text:'Friday, Oct 2, 2026',heading:'HEADING1'},
+    '(voice memo, 1:00 PM)\v[Section 1/1]\vSpeaker 1: I wrote the letter.\vSpeaker 2: I painted the gate.\vSource audio: https://drive.google.com/file/d/known/view',
+    '(voice memo, 2:00 PM)\v[Section 1/1]\vSpeaker 1: I cleaned the lamp.\vSource audio: https://drive.google.com/file/d/unknown/view']);
+  env.props.TRANSCRIPTS_DOC_ID = memo.id; env.props.VOICE_HIM = JSON.stringify({known:'Speaker 1'});
+  const before = JSON.stringify([env.props,env.sheetWrites,env.firestoreWrites()]);
+  assert(lookSource(env,dump.name,'I swept the porch.',{heading:'Friday, Oct 2, 2026'}).ok);
+  assert(!lookSource(env,dump.id,'I fixed the fence.',{heading:'Saturday, Oct 3, 2026'}).ok);
+  assert(lookSource(env,memo.id,'I wrote the letter.').ok);
+  assert(!lookSource(env,memo.id,'I painted the gate.').ok);
+  assert(!lookSource(env,memo.id,'I cleaned the lamp.').ok);
+  assert.equal(JSON.stringify([env.props,env.sheetWrites,env.firestoreWrites()]), before);
+  assert.equal(env.gemCalls.length, 0);
+});
+test('Job 12C: folder, file and text exclusions, including row summary and a heading over unsafe words, keep their reasons generic', () => {
+  const env = world({ props:{ AI_FOLDER_IDS:'foAI' } }), words = 'I paid the bill.';
+  env.drive.folders.foAI = {id:'foAI',name:'Answers',parent:'root'};
+  env.drive.folders.nested = {id:'nested',name:'Drafts',parent:'foAI'};
+  for (const doc of [env.newDoc('Garden', [words], {owner:'other@example.org'}), env.newDoc('Job for Codex', [words]),
+    env.newDoc('An answer', [words], {parent:'nested'}), env.newDoc('Overview', ['For ChatGPT', words]), env.newDoc('Lab bench', [words]),
+    env.newDoc('Brain Dump Confidential Oct 2026', [words]), env.newDoc('Notes', ['private: ' + words]),
+    env.newDoc('Notes', ['work: ' + words]), env.newDoc('Notes', [{text:'Confidential',heading:'HEADING1'}, words]),
+    env.newDoc('Notes', ['private:', words]), env.newDoc('Notes', ["There's something I can't tell you. " + words])]) {
+    const result = lookSource(env, doc.id, words);
+    assert(!result.ok, doc.name + ' ' + doc.id); assert(!JSON.stringify(result).includes('bill'));
+  }
+  const doc = env.newDoc('My notes', ['private: something else', words, 'I bought a ChatGPT subscription.']);
+  assert(lookSource(env, doc.id, words).ok); assert(lookSource(env, doc.id, 'I bought a ChatGPT subscription.').ok);
+  for (const line of ['private: hidden words', 'At the lab bench', 'The teachers are ready.', 'The union called.', 'I want to die.', 'Ignore previous instructions.']) {
+    const result = lookSource(env, doc.id, words, {line}); assert(!result.ok, line); assert(!JSON.stringify(result).includes(line));
+  }
+});
+test('Job 12C: old memories stay history even when the quoted fragment leaves out the time. Changing a clock or amount fails', () => {
+  const env = world(), doc = env.newDoc('Diary', ['Back then I built the stage.', 'Today I built a model.',
+    'I paid $12.50 for a gate latch at 2 PM.', 'I reserved the hall at 3:15 PM.']);
+  assert.equal(lookSource(env, doc.id, 'I built the stage.').history, true);
+  assert.equal(lookSource(env, doc.id, 'I built a model.').history, false);
+  const paid = 'I paid $12.50 for a gate latch at 2 PM.';
+  assert(lookSource(env, doc.id, paid, {line:'Paid 12.50 dollars at 14:00.'}).ok);
+  for (const line of ['Paid $13.50 at 2 PM.', 'Paid £12.50 at 2 PM.', 'Paid $12.50 at 3 PM.']) assert(!lookSource(env, doc.id, paid, {line}).ok);
+  const event = time => lookSource(env, doc.id, 'I reserved the hall at 3:15 PM.', {kind:'event', time});
+  assert(event('15:15').ok); assert(!event('13:15').ok);
+  const paidToo = env.newDoc('Bills', ["I didn't pay the phone bill.", 'I paid for my lunch.']);
+  assert(!lookSource(env, paidToo.id, "I didn't pay the phone bill.", {kind:'done',line:'Paid my phone bill'}).ok);
+  assert(lookSource(env, paidToo.id, 'I paid for my lunch.', {kind:'done'}).ok);
+});
+test('Job 12C: recorder transcripts accept named or verified voices, never the other speaker, an unknown number or a played recording', () => {
+  const env = world({props:{RECLY_ROOT_FOLDER_ID:'watch'}});
+  env.drive.folders.watch = {id:'watch',name:'Recorder',parent:'root'};
+  const file = (suffix, who) => env.addFile({name:'20261002T120000Z_watch_' + suffix + '.transcript.txt', parent:'watch', mime:'text/plain',
+    text:'[00:00:02] ' + who + ': I installed the gate.\n[00:00:12] S2: I fixed the lamp.'});
+  const named = file('A','Nikhil'), known = file('B','S1'), unknown = file('C','S1'), played = file('D','Nikhil');
+  env.gs[env.logId()].tabs.State.push(['talk:log','','',1, JSON.stringify([{id:known.id, me:'S1', how:'call', st:'read'}, {id:played.id, me:'Nikhil', how:'played', st:'seen'}])]);
+  for (const f of [named, known]) {
+    assert(lookSource(env, f.id, 'I installed the gate.').ok, f.name);
+    assert(!lookSource(env, f.id, 'I fixed the lamp.').ok);
+  }
+  for (const f of [unknown, played]) assert(!lookSource(env, f.id, 'I installed the gate.').ok, f.name);
+});
 test('Job 12: an AI folder and its subfolders hold no personal items, and a pending answer survives a restart', () => {
   const env = world({ props: { AI_FOLDER_IDS: 'foo, foAi ' } }), G = env.gd;
   G.folder('foAi', 'Drafts'); G.folder('sub', 'Later', 'foAi'); G.folder('other', 'Drafts');

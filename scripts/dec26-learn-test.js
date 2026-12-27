@@ -955,6 +955,176 @@ test('history: provider gets only recent tellings and once per new person the tw
   e.history().children.find(x => x.text.includes('sleep')).text = 'private: I rested.';
   set.people[0].name = 'Test Three'; assert.deepEqual(e.provider(set).healthHistory, []);
 });
+// Invented find Sheet. The private source, Ledger and destination are all
+// independent so a plausible line in the Sheet alone cannot pass these tests.
+function lookSheet(e, rows, sources) {
+  e.newDoc('Garden diary', [{ heading:'HEADING1', text:'Spring' }, ...(sources || rows.map(r => r[4]))]);
+  e.addSheet('finds', 'Job 7: look back', { Finds:[
+    ['number', 'date it happened', 'time', 'kind', 'his exact words', 'one line in plain words', 'how sure (0 to 100)', 'still open', 'same as row number', 'where it stands (file and heading)'],
+    ...rows
+  ] });
+  e.look = () => quiet(() => e.ctx.backfillNow('finds'));
+  e.undoLook = () => quiet(() => e.ctx.backfillUndo());
+  e.progress = () => JSON.parse(JSON.stringify(e.ctx.nvbRead_()));
+  e.finds = e.gs.finds.tabs.Finds;
+  return e;
+}
+function lookRow(n, words, kind='done', day='2026-11-22', open=false, same='') {
+  return [n,day,'2:30 PM',kind,words,words,91,open,same,'Garden diary — Spring'];
+}
+test('look back preview counts all finds, shows ten verified examples per kind, writes nothing even in live mode', () => {
+  const rows = Array.from({length:12}, (_,i) => lookRow(i+1,'I watered flower number '+(i+1)+'.'));
+  rows.unshift(lookRow(15,'private: a purple flower.'),lookRow(16,'I picked a lemon.','joy'));
+  const e = lookSheet(cEnv({ rows:[] }).setup(), rows);
+  const snapshot = () => JSON.stringify([e.gs,e.props,e.sheetWrites,e.fsWrites,e.gemCalls]);
+  const before = snapshot(), shown = quiet(() => e.ctx.backfillShow('finds'));
+  assert.equal(snapshot(),before);
+  assert.equal(shown.done.found,13); assert.equal(shown.done.samples.length,10);
+  assert.equal(shown.joy.samples.length,1); assert.doesNotMatch(JSON.stringify(shown), /purple/);
+  e.props.CONSOLIDATE_DRY_RUN = 'true';
+  assert.match(e.look(),/Dry run/); assert.match(e.undoLook(),/Dry run/);
+  assert.equal(e.props.NVB_BATCH,undefined);
+  e.finds[0][4] = 'other';
+  assert.throws(() => e.ctx.backfillShow('finds'), /column words/);
+});
+test('look back checks days, hours, score, kind, row references and proof before writing. The one brief line and the log balance', () => {
+  const rows = [
+    lookRow(1,'I dug a hole.'), lookRow(2,'I pruned a rose.','done','2026-09-30'),
+    lookRow(3,'I plucked the pears.','done','2026-11-31'), lookRow(4,'I watered a fern.'), lookRow(5,'I planted a cedar.'),
+    lookRow(6,'I trimmed a hedge.','recipe'), lookRow(7,'I mowed the lawn.','done','2026-10-08',false,8),
+    lookRow(8,'I cut the grass.','done','2026-10-08',false,7), lookRow(9,'I built a gate.'),
+    lookRow(10,'I never said this.'), lookRow(11,'private: the other one.'), lookRow(12,'I wrote in my diary.','note')
+  ];
+  rows[0][1] = Date.parse('2026-10-02') / DAY + 25569; rows[0][2] = 0.5; rows[0][6] = 0;
+  rows[3][2] = '25:45'; rows[4][6] = 101; rows[8][6] = 100;
+  const e = lookSheet(cEnv({ rows:[] }).setup(), rows, rows.filter(r => r[0] !== 10).map(r => r[4]));
+  const summary = e.look(), s = e.progress();
+  assert.match(summary,/done 10 found, 2 filed, 0 there already, 8 left out/);
+  assert.match(summary,/invalid score/); assert.match(summary,/words not found/);
+  assert.equal(e.ledgerObjs()[0].Completed_At,'2026-10-02 12:00');
+  assert.equal(e.ledgerObjs()[1].Completed_At,'2026-11-22 14:30');
+  for (const c of Object.values(s.counts)) assert.equal(c.found,c.out+c.filed+c.there);
+  assert.equal(s.counts.note.filed,1);
+  assert.doesNotMatch(JSON.stringify([e.rows(),s]),/the other one|never said/);
+  assert.equal(e.rows().at(-1).Went_To,summary);
+  const b = inCtx(e,'nwcBrief_(nwcLedger_(), new Date())'), totals = b.lines.filter(x => x.k === 'Look back');
+  assert.equal(totals.length,1); assert.match(totals[0].t,/note 1 found, 1 filed/);
+  assert.doesNotMatch(totals[0].t,/wrote in my diary|dug a hole/);
+  assert.equal(e.look(),summary); assert.equal(e.ledgerObjs().length,2);
+  e.advance(DAY+1); assert.equal(inCtx(e,'nvbLine_(new Date())'), undefined);
+});
+test('look back uses a month and a verified, independent open mention in the last fortnight. The original date wins', () => {
+  const rows = [
+    lookRow(1,'Buy a pot.','task','2026-10-01',true),lookRow(2,'I still need to buy that pot.','task','2026-11-16',true,1),
+    lookRow(3,'Water the roses.','task','2026-10-28',true),lookRow(4,'Pick up boots.','task','2026-10-29',true),
+    lookRow(5,'Find a florist.','task','2026-10-12',true),lookRow(6,'still need a florist','task','2026-11-27',true,5),
+    lookRow(7,'I might lose my keys.','worry','2026-11-10',false),lookRow(8,'Plant the herbs.','task','2026-10-12',true),
+    lookRow(9,'I must plant herbs.','task','2026-11-14',true,8)
+  ];
+  const e = lookSheet(cEnv({rows:[]}).setup(), rows, rows.filter(r => r[0] !== 6).map(r => r[4]));
+  const summary = e.look();
+  assert.match(summary,/no verified recent mention 3/); assert.match(summary,/already resolved/);
+  assert.match(summary,/another telling/);
+  assert.deepEqual(e.ledgerObjs().map(r => r.Parent_Task),['Buy a pot.','Pick up boots.','I must plant herbs.']);
+  assert.match(e.ledgerObjs()[0].Comments,/2026-10-01/);
+});
+test('look back counts existing log, app and Ledger entries and other tellings once. Different numbers count separately', () => {
+  const rows = ['Find the pot.','Mend the fence.','I picked a rose.','I repotted cactus number 1.','I repotted cactus number 2.','I repotted cactus number 2.','I changed the second pot.'].map((w,i) => lookRow(i+1,w,i===2?'joy':'done'));
+  rows[6][8] = 5;
+  const e = lookSheet(cEnv({rows:[{Parent_Task:rows[0][4]}]}).setup(),rows);
+  e.gs[e.logId()].tabs.Log.push(['2026-11-22 12:40:00','note','','done',rows[1][4],'Done Log','','filed','','','already']);
+  e.fsPut('practice_joy_2026_11',{entries:[{id:'kept',what:rows[2][4],at:'2026-11-22T12:34:00Z'}]});
+  const summary = e.look();
+  assert.match(summary,/done 6 found, 2 filed, 4 there already/); assert.match(summary,/joy 1 found, 0 filed, 1 there already/);
+  assert.match(summary,/already in the log/); assert.match(summary,/already in the Ledger/);
+  assert.equal(e.ledgerObjs().length,3);
+  assert.match(e.undoLook(),/2 taken out/); assert.deepEqual(e.ledgerObjs().map(r=>r.Parent_Task).filter(Boolean),['Find the pot.']);
+  assert.equal(e.rows()[0].Status,'filed'); assert.equal(e.fsWrites.length,0);
+  assert.match(e.undoLook(),/No look back/); e.look(); assert.equal(e.ledgerObjs().length,3);
+});
+test('look back saves through an interruption between the destination and receipt and another before the cursor advances', () => {
+  for (const stage of ['nvbReceipt_', 'nvbCount_']) {
+    const e = lookSheet(cEnv({rows:[]}).setup(),[lookRow(1,'I tied up the beans.')]);
+    const original = e.ctx[stage];
+    e.ctx[stage] = () => { throw new Error('interrupted'); };
+    assert.throws(e.look,/interrupted/); assert.equal(e.ledgerObjs().length,1);
+    assert.equal(e.progress().next,0); assert.equal(e.progress().pending.n,1);
+    e.ctx[stage] = original;
+    assert.match(e.look(),/1 filed/); assert.equal(e.ledgerObjs().length,1);
+    assert.equal(e.rows().filter(r => r.Source === 'Look back #1').length,1);
+    assert.equal(e.progress().next,1); assert.match(e.undoLook(),/1 taken out/);
+  }
+});
+test('look back stops safely on a changed Sheet. Even without the Sheet, undo handles a missing receipt', () => {
+  const e = lookSheet(cEnv({rows:[]}).setup(),[lookRow(1,'I pulled the weeds.')]);
+  const original = e.ctx.nvbReceipt_;
+  e.ctx.nvbReceipt_ = () => { throw new Error('stopped'); };
+  assert.throws(e.look,/stopped/); e.ctx.nvbReceipt_ = original;
+  e.finds[1][4] = 'Different text';
+  assert.throws(e.look,/Restore/); delete e.gs.finds;
+  assert.match(e.undoLook(),/continue/); assert.match(e.undoLook(),/1 taken out/);
+  assert.equal(e.ledgerObjs().filter(r=>r.Parent_Task).length,0);
+});
+test('look back lets new work run first, then continues automatically and reverses a portion at a time', () => {
+  const e = lookSheet(cEnv({rows:[]}).setup(),[lookRow(1,'I planted a cherry.'),lookRow(2,'I picked a plum.')]);
+  e.ctx.NVB_PORTION = 1;
+  assert.match(e.look(),/1 of 2/);
+  const order = [], resume = e.ctx.nvbResume_, newer = e.ctx.nwcLoadLog_;
+  e.ctx.nwcLoadLog_ = () => { order.push('new'); newer(); };
+  e.ctx.nvbResume_ = () => { order.push('older'); resume(); };
+  inCtx(e,'NWC_DEADLINE=Date.now()-1; nvbResume_()'); assert.equal(e.progress().next,1);
+  order.length = 0;
+  quiet(() => e.run('runConsolidator'));
+  assert.equal(e.progress().mode,'done',JSON.stringify(e.ctx.NWC.notes));
+  assert.ok(order.includes('new') && order.indexOf('older')>order.indexOf('new'));
+  assert.equal(e.ledgerObjs().length,2); assert.ok(!e.props.NVB_BATCH);
+  assert.match(e.undoLook(),/continue/);
+  e.advance(HOUR); quiet(() => e.run('runConsolidator'));
+  assert.equal(e.progress().mode,'undone'); assert.ok(!e.props.NVB_TOTALS);
+  assert.ok(!e.ledgerObjs().some(r=>r.Parent_Task));
+});
+test('look back undo withdraws only the imported story, leaves a different telling and respects his edit', () => {
+  const e = historyWorld();
+  e.tellPast('In 2008 I crossed a hill.'); go(e);
+  e.sort = x => ({ n:x.n, part:1, same:x.words.includes('hill')?1:0 });
+  lookSheet(e,[lookRow(1,'In 2008 I crossed a hill with a red kite.'),lookRow(2,'In primary school I rode the bus.'),lookRow(3,'In college I painted a wall.')]);
+  assert.match(e.look(),/3 filed/);
+  later(e);
+  assert.ok(e.lines().some(t=>t.includes('red kite')),JSON.stringify(e.lines()));
+  assert.ok(e.lines().some(t=>t.includes('rode the bus')));
+  e.history().children.find(x=>x.text.includes('painted')).text = 'I left my wording here.';
+  assert.match(e.undoLook(),/Undo complete/);
+  assert.ok(e.lines().includes('I left my wording here.'));
+  assert.ok(e.lines().some(t=>t.includes('crossed a hill.')));
+  assert.doesNotMatch(e.lines().join(' '),/red kite|rode the bus/);
+  later(e);
+  assert.doesNotMatch(e.lines().join(' '),/red kite|rode the bus/);
+});
+test('look back distinguishes open steps from verified completions, dry runs, missing status and negations', () => {
+  const rows = [
+    lookRow(1,'I need to water the roses.','task','2026-11-20',true),lookRow(2,'I watered the roses.','done','2026-11-22',false,1),
+    lookRow(3,'I need to trim the hedge.','task','2026-11-20',true),lookRow(4,'I trimmed the hedge.','done','2026-11-22',false,3),
+    lookRow(5,'I need to call Pat.','task','2026-11-20','')
+  ];
+  const e = lookSheet(cEnv({rows:[]}).setup(), rows, rows.filter(x=>x[0]!==4).map(x=>x[4]));
+  e.gs[e.logId()].tabs.Log.push(['2026-11-22 12:40:00','note','','done',rows[1][4],'Done Log','','dry-run','','','dry']);
+  assert.match(e.look(),/missing task status/);
+  assert.deepEqual(e.ledgerObjs().map(r=>r.Parent_Task),['I watered the roses.','I need to trim the hedge.']);
+  assert.equal(e.ctx.nvbMatch_('I don’t need to take the old rake.','I need to take the old rake.'),false);
+});
+test('look back accepts a current first-person task reminder, ignores a completion, a stale note and an automatic one', () => {
+  for (const [text, at, device, yes] of [
+    ['I still need to find the red pot.', '2026-11-23T18:00:00Z', 'phone', true],
+    ['I found the red pot.', '2026-11-23T18:00:00Z', 'phone', false],
+    ['I still need to find the red pot.', '2026-11-01T18:00:00Z', 'phone', false],
+    ['I still need to find the red pot.', '2026-11-23T18:00:00Z', 'auto', false]
+  ]) {
+    const e = lookSheet(cEnv({rows:[]}).setup(),[lookRow(1,'Find the red pot.','task','2026-10-15',true)]);
+    e.fsPut('dump_captures_2026_11',{entries:[{id:'later',at,device:device==='auto'?e.ctx.NWC_DEVICE:device,text}]});
+    const summary = e.look();
+    assert.equal(e.ledgerObjs().length,Number(yes),summary);
+  }
+});
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exitCode = failed ? 1 : 0;
