@@ -972,13 +972,13 @@ Comments` (step 1). `Step_Num`, `Hands_On_Mins`, `Priority_Labels` and `Domain` 
 column's list that contains "Inbox" (else "Backlog"; else blank). `Comments` is `From <source label>, <Nov 29, 1:20 PM>:
 "<quote, 20 words at most>" (consolidator)`. A done item sets `Done` TRUE and `Completed_At` (`YYYY-MM-DD HH:mm`, local time) and adds that
 comment (since Nov 30, 2026 only with one open row for the task; a finished `task:` line with no Ledger row waits in the check list).
-Only his own sources can mark a task done or add an update. A column that holds formulas (in
+His own actions and verified confirmations about him can mark a task done. An answer Doc can only add a linked comment. A column that holds formulas (in
 any row, the heading row too), `My_*`, `Pin`, `AI_Queue` (except as below),
 `Flow_Order`, `Actual_Mins`, the Trello columns and any column not named here are never written; nothing is deleted or cleared.
 Since Dec 22, 2026 (his decision) a request he makes to an AI ("Gemini, find …", "Claude, write …") is added as steps for that AI:
 under the open task it serves (its next `Step_Num`, with that task's `Domain`, `Priority_Labels` and `Bucket`), else as a new task. Only
-those added rows get `AI_Queue`, spelled the way his own rows spell that AI (the most used value with "Claude", "Gemini" or "Both";
-else `🤖Claude`, `✨Gemini`, `Both`). A request in his own lines from a chat is filed only when he asks for it later or asks another AI
+those added rows get `AI_Queue`. The usual spelling in existing rows wins, including Human for Me. The defaults are `🤖Claude`,
+`✨Gemini`, `Both`, `ChatGPT`, `Tomo` and `Me`. A request in his own lines from a chat is filed only when he asks for it later or asks another AI
 (the assistant he was talking to saw it). A reply to a quoted line (`Re the quote "<Claude's words>": <his reply>`) is filed on what the
 quoted words name, and its comment ends `(re: "<quoted words, 140 characters at most>")` unless the quoted words are already in it.
 
@@ -1582,3 +1582,10 @@ original `done` event.
 A `brief:talk` thread keeps the original line id in `item` and its Ledger row in `row`. The reader keeps both on the plan. A short, explicit completion gets a `reply:` receipt in the log with the comment id, exact words, row key and previous values. A longer completion must pass a second check against that same step. No other step is a fallback. Existing Undo and rejection records apply. A linked Claude reply uses `to` to identify the question.
 
 `drive:ai` in the private State tab holds pending answer Doc ids. It uses the same split-cell format as the dry Drive position. It does not copy Doc text to the app. The treatment draft is checked before saving its comparison in `provider:last`. Excluded comments about providers are absent from both the new comparison and the prior comparison kept alongside it.
+
+
+### Owners and answers (Job 12 B)
+
+The State row `owners:open` maps a stable Ledger step, question or worry id to a signature, owner, reason and prior owner. It also holds his overrides, Doc links and pending writes. The normal assignment step never rewrites an existing `AI_Queue` cell. A formula or a missing column does not prevent an assignment. A task that already says Both gets one active owner for the handoff. A safety rule takes precedence over an override.
+
+`drive:answers` keeps the folder scan, sanitized Doc metadata, revision and the final handoff line. `drive:ai` holds ids still to read. The larger fields use the same atomic split-cell format as the dry Drive cursor. On an exact match the script adds an answer receipt to the matching step’s Comments or records it with the named item in State. It contains the answering tool, the local modification date and the Doc link. A lost write response is recovered by the exact receipt. Removing the line by hand suppresses further copies. A later change never replaces his own comment. No answer content goes to the app or into the ordinary personal-entry reader.

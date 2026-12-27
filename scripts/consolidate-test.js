@@ -187,11 +187,20 @@ function cEnv(opts = {}) {
   // Dec 24, 2026: the second look ("is this the same thing as one of his tasks?", nwcSame_) is a call of its own. It is kept in env.sameCalls,
   // not in env.gemCalls, and answers what env.same(prompt) returns: [{ item, ids, sure }]. Without it, nothing is the same.
   env.sameCalls = []; env.same = null;
+  // Keep assignment requests separate from the content extraction and task matching
+  // prompts. They still consume the run's clock and call budget.
+  env.ownerCalls = [];
+  env.owners = items => ({items:items.map(x => ({n:x.n, owner:'Me', reason:'decision'}))});
   env.say = (re, items) => { env.model.push({ re, items }); };
   env.gemReply = (c) => {
     const parts = c.body.contents[0].parts, user = parts.map(p => p.text || '').join('\n');
     const second = /^OPEN TASKS \(id, name/.test(user);
     if (env.gemMs && !second) env.advance(env.gemMs);
+    if (/^Choose one owner for each numbered open item/.test(c.body.systemInstruction?.parts[0]?.text)) {
+      env.ownerCalls.push(env.gemCalls.pop());
+      const result = env.owners(JSON.parse(user));
+      return { code:200, body:{ candidates:[{content:{parts:[{text:JSON.stringify(result)}]}}], usageMetadata:{promptTokenCount:400,candidatesTokenCount:100} } };
+    }
     if (parts.some(p => p.inlineData)) return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ text: env.pdfText }) }] } }], usageMetadata: {} } };
     if (second) {
       if (env.sameMs) env.advance(env.sameMs);

@@ -18,7 +18,8 @@
 // Private names (the union, work drives), the recap folder and the moves are in State row drive:names, not in this public file:
 // { "union": [...], "work": [...], "recaps": "<folder id>", "moves": "off" | "list" | "on" }. Without both State rows nothing is read.
 var NWD_API = 'https://www.googleapis.com/drive/v3/';
-var NWD_META = 'id,name,mimeType,createdTime,modifiedTime,parents,driveId,size,md5Checksum,trashed,ownedByMe,owners(emailAddress,displayName),lastModifyingUser(displayName,me),webViewLink';
+var NWD_META = 'id,name,mimeType,createdTime,modifiedTime,version,parents,driveId,size,md5Checksum,trashed,ownedByMe,owners(emailAddress,displayName),lastModifyingUser(displayName,me),webViewLink';
+var NWD_FOLDER = 'application/vnd.google-apps.folder';
 var NWD_QUEUE_MAX = 800;           // files that may wait (a State cell holds 50,000 characters)
 var NWD_QUIET_MS = 10 * 60000;     // a Google file somebody is typing in is read when it was left alone for 10 minutes …
 var NWD_WAIT_MS = 3 * 3600000;     // … and after 3 hours anyway
@@ -77,6 +78,7 @@ function nwdStart_() {
       !(typeof nwcDriveStateRead_ === 'function' && typeof nwcDriveStateSave_ === 'function')) throw new Error('Update Consolidate.gs before reading AI folders');
   D.ai = st['drive:ai'].exists ? JSON.parse(nwcDriveStateRead_(nwcStateIndex_()['drive:ai'], st['drive:ai'].list.join(','))) : [];
   D.aiWas = JSON.stringify(D.ai);
+  nwdAiStart_(D, st['drive:own'].list);
   D.was = D.queue.map(nwdWaitText_).join(',');
   return D;
 }
@@ -85,6 +87,7 @@ function nwdWaitRead_(x) { var p = String(x).split('|'); return { id: p[0], at: 
 function nwdWaitText_(q) { return [q.id, Math.floor(q.at / 60000).toString(36), q.tries || 0, q.force ? '!' : ''].join('|'); }
 function nwdQueueSave_() {
   var D = NWC.drive, now = D.queue.map(nwdWaitText_).join(',');
+  nwdAiSave_(); // keep the result before taking an answer off the pending list
   // Remember only pending Doc ids. Save them before advancing either the ordinary queue or Drive's cursor.
   var ai = JSON.stringify(D.ai);
   if (ai !== D.aiWas && typeof nwcDriveStateSave_ === 'function') { nwcDriveStateSave_('drive:ai', ai); D.aiWas = ai; }
@@ -122,8 +125,13 @@ function nwdChain_(f) { // the folders it is in, nearest first
   while (id && n++ < 100 && !out.some(function (x) { return x.id === id; })) { var x = nwdFolder_(id); out.push(x); id = x.up; }
   return out;
 }
+function nwdAiRoots_() {
+  return String(nwiProp_('AI_FOLDER_IDS') || '').split(/[,\s]+/).filter(function (id, i, all) {
+    return /^[\w-]+$/.test(id) && all.indexOf(id) === i;
+  }).sort();
+}
 function nwdAiFolder_(chain) {
-  var ids = String(nwiProp_('AI_FOLDER_IDS') || '').split(/[,\s]+/).filter(Boolean);
+  var ids = nwdAiRoots_();
   return ids.length && chain.some(function (x) { return ids.indexOf(x.id) >= 0; });
 }
 // Old plans may have been made before the folder was configured or a Doc was changed.
@@ -131,6 +139,7 @@ function nwdAiFolder_(chain) {
 function nwdAiSource_(u, read) {
   if (u.talk || !/^drive:/.test(u.srcId || '')) return false;
   var id = u.srcId.slice(6), key = 'ai:' + id;
+  if (NWC.drive && NWC.drive.answers && NWC.drive.answers.docs[id]) return true;
   if (Object.prototype.hasOwnProperty.call(read, key)) return read[key];
   var f;
   try { f = nwdGet_('files/' + encodeURIComponent(id) + '?fields=id,name,mimeType,parents,trashed'); }
@@ -167,29 +176,208 @@ function nwdWithoutJobs_(lines) {
   var kept = nwcAiTurns_(text, false);
   return lines.filter(function (l, i) { return kept[i] === text[i] || l.tab; });
 }
+// drive:ai is the pending list from part A. drive:answers keeps just the result for each
+// Doc, its revision, its folder ids and a separate position for the one-time folder walk.
+// Without answer folders this needs no new State rows or calls.
+function nwdAiStart_(D, own) {
+  var roots = nwdAiRoots_(), row = nwcStateIndex_()['drive:answers'];
+  if (!roots.length && !row) return;
+  var text = row ? String((nwcValues_(nwcLogId_(), 'State!E' + row + ':E' + row)[0] || [])[0] || '') : '';
+  var a = D.answers = row ? JSON.parse(nwcDriveStateRead_(row, text)) : { docs: {} };
+  var skip = (NWC.rules || []).filter(function (r) { return r.type === 'folder'; }).map(function (r) { return r.value; }).sort();
+  var key = nwcHash_(JSON.stringify([roots, D.set.work, D.set.union, own.slice().sort(), Object.keys(D.folders).sort(), skip]), 24);
+  if (a.key !== key) {
+    // Old locations and old exclusions are no authority for what may be shared today.
+    Object.keys(a.docs).forEach(function (id) { a.docs[id] = {}; });
+    a.key = key; a.folders = roots.map(function (id) { return { id: id }; }); D.aiDirty = true;
+  }
+}
+function nwdAiSave_() {
+  var D = NWC.drive;
+  if (!D.aiDirty || !nwcIsLive_()) return;
+  nwcDriveStateSave_('drive:answers', JSON.stringify(D.answers));
+  D.aiDirty = false;
+}
+function nwdAiRevision_(f) {
+  return nwcHash_(JSON.stringify([f.version, f.modifiedTime, f.name, f.chain]), 24);
+}
 function nwdAiWait_(f) {
-  if (f.mimeType === NWC_MIME_DOC && NWC.drive.ai.indexOf(f.id) < 0) NWC.drive.ai.push(f.id);
+  var D = NWC.drive, a = D.answers;
+  if (f.mimeType === NWC_MIME_DOC && a) {
+    var was = a.docs[f.id];
+    if (!was || was.rev !== nwdAiRevision_(f)) {
+      if (!was || was.rev) { a.docs[f.id] = {}; D.aiDirty = true; }
+      if (D.ai.indexOf(f.id) < 0) D.ai.push(f.id);
+    }
+  }
   return { done: true, how: 'left out', what: 'an AI folder: no personal items' };
 }
+// A move can be reported for just the folder. Drop any answers underneath it before
+// advancing the changes cursor. Walk the subtree if its new location is eligible.
+function nwdAiMoved_(id, folder) {
+  var D = NWC.drive, a = D.answers;
+  if (!a) return;
+  var roots = nwdAiRoots_(), visit = [];
+  if (a.docs[id] && a.docs[id].rev) { a.docs[id] = {}; D.aiDirty = true; }
+  if (!folder) return;
+  Object.keys(a.docs).forEach(function (key) {
+    var path = a.docs[key].path || [];
+    if (path.indexOf(id) === -1) return;
+    a.docs[key] = {}; D.aiDirty = true;
+    roots.forEach(function (root) { if (path.indexOf(root) >= 0 && path.indexOf(root) < path.indexOf(id)) visit.push(root); });
+  });
+  if (roots.length && folder !== true && nwdPlace_(folder).ai) visit.push(id);
+  visit.forEach(function (root) {
+    if (!a.folders.some(function (x) { return x.id === root; })) a.folders.push({ id: root });
+    D.aiDirty = true;
+  });
+}
+// Files older than Drive's changes cursor still need an answer. List one page of one
+// folder at a time, never broadening the ordinary Drive scan or opening a non-Doc.
+function nwdAiPage_() {
+  var D = NWC.drive, folders = D.answers.folders, at = folders[0], id = at.id, page = {}, f;
+  try {
+    f = nwdGet_('files/' + encodeURIComponent(id) + '?fields=' + NWD_META);
+    if (!f.trashed && f.mimeType === NWD_FOLDER && nwdPlace_(f).ai) {
+      var q = "'" + id + "' in parents and trashed = false and (mimeType = '" + NWC_MIME_DOC + "' or mimeType = '" + NWD_FOLDER + "')";
+      page = nwdGet_('files?q=' + encodeURIComponent(q) + '&includeItemsFromAllDrives=true&pageSize=100' +
+        (f.driveId ? '&corpora=drive&driveId=' + encodeURIComponent(f.driveId) : '') +
+        (at.page ? '&pageToken=' + encodeURIComponent(at.page) : '') + '&fields=nextPageToken,files(' + NWD_META + ')');
+    }
+  } catch (e) {
+    if (e.retry) throw e;
+    if (e.code === 400 && at.page) { delete at.page; D.aiDirty = true; return false; }
+    if (e.code !== 403 && e.code !== 404) throw e;
+  }
+  (page.files || []).forEach(function (child) {
+    if (!nwdPlace_(child).ai) return;
+    if (child.mimeType === NWD_FOLDER) {
+      if (!folders.some(function (x) { return child.id === x.id; })) { folders.push({ id: child.id }); D.aiDirty = true; }
+    } else nwdAiWait_(child);
+  });
+  nwdQueueSave_(); // if interrupted here the same page is harmless
+  if (page.nextPageToken) at.page = page.nextPageToken; else folders.shift();
+  D.aiDirty = true;
+  nwdAiSave_();
+  return true;
+}
+// Read the byline and the name of the job, not a list of claims from the answer.
+// The answer is text somebody else can paste. A Doc can neither override instructions
+// nor supply a destination URL, a formula or a hidden line of text.
+var NWD_ANSWER_TOOL = '(?:Chat ?GPT|GPT|OpenAI|Gemini|Tomo|Claude(?: Code)?|Codex|Copilot|Notebook ?LM|Perplexity|Grok|Duet|Dot|Thing 1)';
+var NWD_ANSWER_BY = new RegExp('(?:^|\\s)(?:by|from|author|tool|model|written by|answered by|prepared by)\\s*:?\\s*(' + NWD_ANSWER_TOOL + ')\\b', 'i');
+var NWD_ANSWER_PREFIX = new RegExp('^(' + NWD_ANSWER_TOOL + ')(?:[’\\x27]s)?(?:\\s+(?:answers?|response|report|reply|results?))?(?=$|\\s|[:—,–|-])\\s*[:—,–|-]?\\s*', 'i');
+var NWD_ANSWER_SUFFIX = new RegExp('\\s*(?:[-—–,|:]|\\(|(?:answer(?:ed)? )?(?:by|from))\\s*(' + NWD_ANSWER_TOOL + ')(?:\\s+(?:answer|response|report|reply|results?))?\\)?$', 'i');
+var NWD_ANSWER_ITEM = /^(?:(?:answer|reply|response|result|report)s?\s+(?:for|on|to)|item|task|question|worry|topic|subject|title|job|re)\s*[:—–-]\s*(.+)$/i;
+var NWD_ANSWER_JOB = /\bjob\s*[:#]?\s*\d+[a-z]?\b/gi;
+function nwdAiPlain_(line) {
+  var s = String(line || '').replace(/[\u200b-\u200f\u202a-\u202e\u2066-\u2069\ufeff]|\*\*|__|\x60/g, '')
+    .replace(/[\u0000-\u001f\u007f-\u009f]/g, ' ').replace(/\s+/g, ' ').trim().replace(/^#+\s*|^[•*-]\s+/g, '').trim();
+  if (!s || NWC_INJECT_RE.test(s) || NWD_SECRET_LINE.test(s) || NWD_SECRET_NAME.test(s) || NWA_MARK_RE.test(s) ||
+      /\b(?:work|private|confidential)\s*:|[<>]|\b(?:javascript|data):\S|(?:https?:\/\/|www\.)|\b\S+@\S+\.\S+|\+?\d[\d ().-]{8,}\d/i.test(s) ||
+      nwcPrivateLine_(s) || nwcWorkText_(s) || nwiCare_(s) || nwiCantSay_(s) ||
+      nwdNamed_(NWC.drive.set.work.concat(NWC.drive.set.union), [s], [], [])) return '';
+  return /^[=+@]|^-\S/.test(s) ? '' : s;
+}
+function nwdAiName_(s) {
+  return String(s || '').replace(NWD_ANSWER_PREFIX, '').replace(NWD_ANSWER_SUFFIX, '')
+    .replace(/^(?:(?:answer|reply|response|report|result)s?(?:\s+(?:to|for|on))?|re)\s*[:—–-]?\s+/i, '')
+    .replace(/\s*[-—–,|:]\s*(?:answers?|results?|response|report|reply)$/i, '').trim();
+}
+function nwdAiParse_(f, lines) {
+  var title = nwdAiPlain_(f.name), date = new Date(f.modifiedTime || f.createdTime);
+  if (!title || !lines.length || !/^[\w-]+$/.test(f.id) || !isFinite(date.getTime())) return null;
+  var header = [], last = -1, tail = [], hasText = false;
+  lines.forEach(function (s, i) {
+    var t = nwdAiPlain_(s);
+    if (t) hasText = true;
+    var m = /^for claude(?:\s*[:—–-]\s*(.*)|\s*)$/i.exec(t);
+    if (m) { last = i; tail = [m[1] || '']; }
+    else if (last >= 0) {
+      if (/^\s*#/.test(s) || /^for (?:\w+)(?:\s*:|$)/i.test(t)) tail = [];
+      else if (tail.length && t) tail.push(t);
+    } else if (t && (i < 6 || NWD_ANSWER_ITEM.test(t) || /^job\s*#?\s*\d/i.test(t))) header.push(t);
+  });
+  var tools = { chatgpt: 'ChatGPT', gpt: 'ChatGPT', openai: 'ChatGPT', tomo: 'Tomo', gemini: 'Gemini', claude: 'Claude', claudecode: 'Claude Code', codex: 'Codex',
+    copilot: 'Copilot', notebooklm: 'NotebookLM', perplexity: 'Perplexity', grok: 'Grok', duet: 'Duet', dot: 'Dot', thing1: 'Thing 1' };
+  var tool = '', find = function (m) { if (m) tool = tools[m[1].toLowerCase().replace(/\s/g, '')]; return !!tool; };
+  [title].concat(header).some(function (s) { return find(NWD_ANSWER_BY.exec(s)); });
+  if (!tool) [title].concat(header.slice(0, 2), (f.chain || []).map(function (x) { return x.name; })).some(function (s) {
+    return find(NWD_ANSWER_PREFIX.exec(s) || NWD_ANSWER_SUFFIX.exec(s));
+  });
+  var jobs = [], several = false, targets = [], add = function (s) {
+    s = nwdAiPlain_(s).replace(/^["“](.*)["”]$/, '$1').trim();
+    if (!s || s.length > 260 || /^(?:untitled(?: document)?|document|results?|report|answers?|response|reply|notes?|draft|summary)$/i.test(s)) return;
+    if (targets.indexOf(s) < 0) targets.push(s);
+  };
+  [title].concat(header).forEach(function (s, i) {
+    if (i && !/^(?:job[s]?\b|answer\b|reply\b|response\b|report\b|results?\b)/i.test(nwdAiName_(s)) && !NWD_ANSWER_ITEM.test(s)) return;
+    if (/\bjobs?\s*[:#]?\s*\d+[a-z]?\s*(?:and|[&/,+])\s*#?\d+/i.test(s)) several = true;
+    (s.match(NWD_ANSWER_JOB) || []).forEach(function (name) {
+      var job = 'Job ' + name.replace(/^job\s*[:#]?\s*/i, '');
+      if (!jobs.some(function (j) { return j.toLowerCase() === job.toLowerCase(); })) jobs.push(job);
+    });
+  });
+  if (several || jobs.length > 1 || !hasText) return null;
+  if (jobs.length) add(jobs[0]);
+  header.forEach(function (s) {
+    var m = NWD_ANSWER_ITEM.exec(s);
+    if (m) add(m[1]);
+    else if (/^(?:answer|reply|response|report) (?:to|for|on) /i.test(s)) add(nwdAiName_(s));
+  });
+  var name = nwdAiName_(title), item = NWD_ANSWER_ITEM.exec(name);
+  if (item) add(item[1]);
+  add(name);
+  if (!targets.length) return null;
+  var line = nwdAiPlain_(tail.join(' '));
+  return { id: f.id, tool: tool || 'AI', date: nwcDay_(date), link: 'https://docs.google.com/document/d/' + f.id + '/edit',
+    target: targets[0], targets: targets, line: nwcClip_(line, 320) };
+}
+function nwdAiAnswer_(f, safeLines) {
+  var D = NWC.drive;
+  D.answers.docs[f.id] = { rev: nwdAiRevision_(f), path: f.chain.map(function (x) { return x.id; }), drive: f.driveId, value: nwdAiParse_(f, safeLines) };
+  D.aiDirty = true;
+  return true;
+}
+// Stable Doc id across edits. These are the only fields a handoff or an owner can use.
+function nwdAiAnswers_() {
+  if (!nwdAiRoots_().length) return [];
+  var D = nwdStart_();
+  if (!D || !D.answers) return [];
+  nwdAiSave_(); // never publish an answer that failed to save
+  var docs = D.answers.docs;
+  return Object.keys(docs).sort().map(function (id) {
+    var a = !D.files[id] && !(D.out || {})[docs[id].drive] && docs[id].value;
+    return a && { id: id, tool: a.tool, date: a.date, link: a.link, target: a.target, targets: a.targets.slice(), line: a.line };
+  }).filter(Boolean);
+}
 // A Doc in an AI folder is for the answer reader alone. Check the location again on delivery.
-// The reader owns deduplication by file and revision and returns true only after saving the result.
+// The reader accepts or defers each revision. nwdQueueSave_ saves the result before dropping its id.
 function nwdAiRun_() {
   var D = NWC.drive, answer = typeof nwdAiAnswer_ === 'function' && nwdAiAnswer_;
-  if (!answer || !nwcIsLive_() || D.aiTried) return;
+  if (!answer || !nwcIsLive_() || D.aiTried || NWC.stop || nwcOut_()) return;
+  while (D.answers && D.answers.folders.length && D.ai.length < NWD_QUEUE_MAX && !NWC.stop && !nwcOut_()) {
+    if (!nwdAiPage_()) break;
+  }
   D.aiTried = true;
-  for (var i = 0; i < D.ai.length && !NWC.stop && !nwcOut_();) {
+  for (var i = 0, n = 0; i < D.ai.length && !NWC.stop && !nwcOut_();) {
     var id = D.ai[i], f;
-    try { f = nwdGet_('files/' + encodeURIComponent(id) + '?fields=' + NWD_META); }
-    catch (e) { if (e.code !== 404 || e.retry) throw e; f = null; }
-    if (f && !f.trashed && f.mimeType === NWC_MIME_DOC && nwdPlace_(f).ai) {
-      if (Date.now() - Date.parse(f.modifiedTime) < NWD_QUIET_MS) { i++; continue; }
-      var lines = nwdDoc_(f);
-      if (!nwdMostly_(lines)) {
-        var clean = nwdClean_(lines).segs.filter(function (l) { return l.t; }).map(function (l) { return l.t; });
-        if (clean.length && answer(f, clean) !== true) { i++; continue; }
-      }
+    try {
+      f = nwdGet_('files/' + encodeURIComponent(id) + '?fields=' + NWD_META);
+      if (!f.trashed && f.mimeType === NWC_MIME_DOC && nwdPlace_(f).ai) {
+        if (Date.now() - Date.parse(f.modifiedTime) < NWD_QUIET_MS) { i++; continue; }
+        if ((D.answers.docs[id] || {}).rev !== nwdAiRevision_(f)) {
+          var lines = nwdDoc_(f, true);
+          var clean = nwdMostly_(lines) ? [] : nwdClean_(lines).segs.filter(function (l) { return l.t; }).map(function (l) { return l.t; });
+          if (answer(f, clean) !== true) { i++; continue; }
+        }
+      } else nwdAiMoved_(id);
+    } catch (e) {
+      if (e.retry || (e.code !== 403 && e.code !== 404)) throw e;
+      nwdAiMoved_(id);
     }
     D.ai.splice(i, 1);
+    if (++n % 20 === 0) nwdQueueSave_();
   }
 }
 function nwdOwn_(f, chain) {
@@ -232,6 +420,7 @@ function nwdPlace_(f) {
   var D = NWC.drive;
   if (f.driveId && (D.out || {})[f.driveId]) return { quiet: true };
   var chain = nwdChain_(f), drive = f.driveId ? (D.drives || {})[f.driveId] || '' : '';
+  if (f.mimeType === NWD_FOLDER) chain.unshift({ id: f.id, name: f.name });
   f.chain = chain; f.folder = chain[0] ? chain[0].name : ''; f.folderId = chain[0] ? chain[0].id : '';
   f.path = chain.map(function (x) { return x.name; }).reverse().filter(Boolean).join(' / ') || (drive ? drive : nwdHis_(f) ? '' : 'Shared with him');
   if (nwdOwn_(f, chain)) return { own: true };
@@ -245,7 +434,10 @@ function nwdPlace_(f) {
   if (NWC.rules.some(function (r) { return r.type === 'folder' && chain.some(function (x) { return !/^0A[\w-]{15,20}$/.test(x.id) && (x.name.toLowerCase() === r.value || x.id.toLowerCase() === r.value); }); })) return { why: 'ignored: his rule for its folder (Learned_Rules)' };
   if (nwdNamed_(D.set.work, names, mails, ids) || names.some(function (n) { return NWC_WORK_RE.test(n); }) || (mails.some(function (m) { return nwcWorkDomain_(String(m || '').split('@')[1]) && !nwdMyMail_(m); }) && !NWD_CLASS_RE.test(f.name)))
     return { why: 'a work file: it can name teachers or hold unpublished work, so no model reads it here' };
-  if (nwdAiFolder_(chain)) return { ai: true };
+  if (nwdAiFolder_(chain)) {
+    if (chain.some(function (x) { return !x.name; })) return { why: 'an AI folder could not be opened' };
+    return { ai: true };
+  }
   return nwdKind_(f);
 }
 var NWD_EXT = { txt: 'text', text: 'text', md: 'text', markdown: 'text', log: 'text', ics: 'text', vtt: 'text', srt: 'text', csv: 'csv', tsv: 'csv', htm: 'html', html: 'html', rtf: 'rtf', docx: 'word', docm: 'word', dotx: 'word',
@@ -350,14 +542,20 @@ function nwdFollow_(pos, drive) { // true when this list is read to its end
 }
 function nwdArrived_(id, f) {
   var D = NWC.drive;
-  if (!f || f.trashed) { D.queue = D.queue.filter(function (q) { return q.id !== id; }); return; }
-  if (f.mimeType === 'application/vnd.google-apps.folder') { if (nwdFolders_()[id]) { delete D.fold[id]; D.foldNew = true; } return; }
+  if (!f || f.trashed || f.mimeType === NWD_FOLDER) {
+    if (nwdFolders_()[id]) { delete D.fold[id]; D.foldNew = true; }
+    if (!f || f.trashed) D.queue = D.queue.filter(function (q) { return q.id !== id; });
+    nwdAiMoved_(id, !f || f.trashed ? true : f);
+    return;
+  }
   var p = nwdPlace_(f);
+  if (!p.ai) nwdAiMoved_(id);
   D.meta[id] = f;
   if (p.quiet) return;
   if (p.own) { D.own++; if (typeof nwkArrived_ === 'function') nwkArrived_(f); return; } // the recorder's own transcript of a talk (Talks.gs)
   if (p.why) { nwdSay_(f, { how: 'left out', what: p.why }); return; }
   if (p.ai) { nwdSay_(f, nwdAiWait_(f)); return; }
+  if (D.answers && D.answers.docs[id]) return;
   nwdWait_(f);
 }
 
@@ -508,7 +706,7 @@ function nwdDeck_(zip) {
 }
 // A Google Doc: every tab (also tabs in tabs), tables, dates, names and links that are chips, footnotes. Suggested edits nobody accepted are not
 // in it. A line that is crossed out says so.
-function nwdDoc_(f) {
+function nwdDoc_(f, answer) {
   var p = 'paragraph(elements(textRun(content,textStyle/strikethrough),person/personProperties,richLink/richLinkProperties,dateElement/dateElementProperties/displayText))', t = function (inner) { return 'table/tableRows/tableCells/content(' + inner + ')'; };
   var tab = 'tabProperties/title,documentTab(body/content(' + p + ',' + t(p + ',' + t(p)) + '),footnotes)', url = 'https://docs.googleapis.com/v1/documents/' + encodeURIComponent(f.id) + '?includeTabsContent=true&suggestionsViewMode=PREVIEW_WITHOUT_SUGGESTIONS&fields=', d;
   try { d = nwcFetch_(url + 'tabs(' + tab + ',childTabs(' + tab + ',childTabs/' + 'documentTab/body/content/' + 'paragraph/elements/textRun/content))'); }
@@ -516,7 +714,7 @@ function nwdDoc_(f) {
   var lines = [], many = false;
   var para = function (x) {
     var on = 0, cut = 0, s = (x.elements || []).map(function (e) {
-      if (e.textRun) { var c = String(e.textRun.content || ''); if (/\S/.test(c)) { on++; if ((e.textRun.textStyle || {}).strikethrough) cut++; } return c; }
+      if (e.textRun) { var c = String(e.textRun.content || ''); if (/\S/.test(c)) { on++; if ((e.textRun.textStyle || {}).strikethrough) { if (answer) return ''; cut++; } } return c; }
       if (e.person) return (e.person.personProperties || {}).name || (e.person.personProperties || {}).email || '';
       if (e.richLink) return (e.richLink.richLinkProperties || {}).title || (e.richLink.richLinkProperties || {}).uri || '';
       if (e.dateElement) return (e.dateElement.dateElementProperties || {}).displayText || '';
@@ -535,7 +733,7 @@ function nwdDoc_(f) {
   var walk = function (tabs) {
     (tabs || []).forEach(function (x) {
       var dt = x.documentTab || {}, notes = dt.footnotes || {}, own = nwdLines_(body((dt.body || {}).content));
-      Object.keys(notes).forEach(function (k) { own = own.concat(nwdLines_(body(notes[k].content))); });
+      if (!answer) Object.keys(notes).forEach(function (k) { own = own.concat(nwdLines_(body(notes[k].content))); });
       if (many) lines.push({ tab: 'tab "' + ((x.tabProperties || {}).title || '') + '"' });
       lines = lines.concat(own);
       walk(x.childTabs);
@@ -1053,6 +1251,7 @@ function nwdOne_(f, q) {
   if (place.own || place.quiet) return { done: true, silent: true };
   if (place.why) return { done: true, how: 'left out', what: place.why };
   if (place.ai) return nwdAiWait_(f);
+  if (NWC.drive.answers && NWC.drive.answers.docs[f.id]) return { done: true, how: 'left out', what: 'a former AI answer' };
   var kind = place.kind, m = nwdSeen_(nwcStateRead_('drive:f:' + f.id)), ms = Date.parse(f.modifiedTime), native = /^(?:doc|sheet|slides)$/.test(kind), md5 = String(f.md5Checksum || '').slice(0, 12), fresh = Date.parse(f.createdTime) >= D.since || q.force;
   f.kind = kind; f.made = nwdMade_('drive:' + f.id);
   if (nwdAiDoc_(f.name)) return { done: true, how: 'left out', what: 'a document for or by an AI' };
