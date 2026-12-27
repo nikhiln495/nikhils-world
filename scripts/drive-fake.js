@@ -122,9 +122,9 @@ function installDrive(env, o = {}) {
       const s = q.get('q'), of = q.get('driveId') || '', all = Object.values(G.files).filter(y => !y.trashed && y.id !== 'ROOT' && (of ? y.driveId === of : his(y.driveId, y.id, q.get('includeItemsFromAllDrives') === 'true'))); let list;
       const at = /^'([^']+)' in parents and trashed = false and name (=|contains) '([^']+)'( and mimeType contains 'audio')?$/.exec(s); // one file beside another (Talks.gs)
       const rec = /^trashed = false and mimeType contains 'audio\/' and createdTime > '([^']+)'$/.exec(s); // every recording since then (Recorder.gs)
-      const ai = /^'([\w-]+)' in parents and trashed = false and \(mimeType = 'application\/vnd\.google-apps\.document' or mimeType = 'application\/vnd\.google-apps\.folder'\)$/.exec(s);
+      const ai = /^'([\w-]+)' in parents and trashed = false and \(mimeType = 'application\/vnd\.google-apps\.document' or mimeType = 'application\/vnd\.google-apps\.folder' or mimeType = 'text\/plain' or mimeType = 'text\/markdown' or mimeType = 'application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document'\)$/.exec(s);
       if (rec) list = all.filter(y => /^audio\//.test(y.mime) && y.created > Date.parse(rec[1]));
-      else if (ai) list = all.filter(y => (y.parents || [])[0] === ai[1] && (y.mime === FOLDER || y.mime === DOC));
+      else if (ai) list = all.filter(y => (y.parents || [])[0] === ai[1] && ([FOLDER, DOC, 'text/plain', 'text/markdown', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'].includes(y.mime)));
       else if (at) list = all.filter(y => (y.parents || [])[0] === at[1] && (at[2] === '=' ? y.name === at[3] : y.name.includes(at[3])) && (!at[4] || /^audio/.test(y.mime)));
       else if (/'root' in parents/.test(s)) list = all.filter(y => (y.parents || [])[0] === 'ROOT' && y.mime === 'text/plain');
       // Drive's own search in the words of a file (inside: the words in a picture or a PDF), for one moment of change.

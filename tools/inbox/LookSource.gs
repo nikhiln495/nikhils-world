@@ -55,7 +55,7 @@ function nvsLocation_(file, cfg) {
   var name = file.getName(), id = file.getId(), folders = nwcFolders_(file), owner = file.getOwner(), mail = owner && owner.getEmail();
   var watch = NWK_NAME_RE.test(name), transcript = cfg.transcripts.indexOf(id) >= 0;
   if (!mail || mail !== Session.getEffectiveUser().getEmail() && !nwdMyMail_(mail) ||
-      nwdAiFolder_(folders) || nwdAiDoc_(name) || NWD_UPDATE_RE.test(name) || NWD_SECRET_NAME.test(name) ||
+      NWD_UPDATE_RE.test(name) || NWD_SECRET_NAME.test(name) ||
       !nvsSafe_(name, cfg) || /\b(?:work|private|confidential|restricted)\b/i.test(name) ||
       cfg.system[id] && !transcript || cfg.skip.indexOf(id) >= 0 && !transcript && !NWD_MONTHLY.test(name) ||
       NWC_SKIP_NAME.test(name) && !watch && !transcript && !/^Brain Dump(?: Pastes)?(?:\s|$)/i.test(name)) return null;
@@ -66,7 +66,7 @@ function nvsLocation_(file, cfg) {
       (cfg.skip.indexOf('f/' + x.id) >= 0 || x.id === root) && !(watch && x.id === root) ||
       (NWC.rules || []).some(function (r) { return r.type === 'folder' && (r.value === x.name.toLowerCase() || r.value === x.id.toLowerCase()); });
   })) return null;
-  var mime = file.getMimeType(), doc = mime === NWC_MIME_DOC;
+  var mime = file.getMimeType(), doc = mime === NWC_MIME_DOC, ai = nwdAiFolder_(folders) || nwdAiDoc_(name);
   if (!doc && !/^text\/(?:plain|markdown)$/.test(mime)) return null;
   // A former answer stays excluded if somebody moves it away from the AI folder.
   if (cfg.state['drive:answers']) {
@@ -74,13 +74,13 @@ function nvsLocation_(file, cfg) {
       var row = cfg.state['drive:answers'], text = (nwcValues_(nwcLogId_(), 'State!E' + row + ':E' + row)[0] || [])[0];
       cfg.answers = JSON.parse(nwcDriveStateRead_(row, text)).docs;
     }
-    if (cfg.answers[id]) return null;
+    if (cfg.answers[id] && !nwdAiFolder_(folders)) return null;
   }
   var watchLog = watch && nwkLog_().filter(function (x) { return x.id === id; })[0];
   if (watchLog && (watchLog.how === 'played' || watchLog.mine || watchLog.b && watchLog.b !== NWK_NAME_RE.exec(name)[1])) return null;
   var shared = (file.getEditors() || []).some(function (e) { return !e.getEmail || e.getEmail() !== mail; });
   return { id: id, name: name, doc: doc, voice: watch || transcript, speaker: watchLog && watchLog.me,
-    labelled: !!(watch || transcript || shared || NWC_CHAT_TITLE.test(name)),
+    ai: ai, labelled: !!(ai || watch || transcript || shared || NWC_CHAT_TITLE.test(name)),
     link: doc ? 'https://docs.google.com/document/d/' + id + '/edit' : 'https://drive.google.com/file/d/' + id + '/view' };
 }
 function nvsHeading_(s) { return String(s || '').replace(/^#+\s*|\s*#+$/g, '').trim().replace(/\s+/g, ' ').toLowerCase(); }
@@ -135,16 +135,23 @@ function nvsVoice_(s) {
 // together words on either side of another speaker or a private passage.
 function nvsRead_(file, src, cfg) {
   var lines = nvsLines_(file, src), pieces = [], heads = [], levels = [], who = '', hidden = false, pasted = false, ask = false, turn = 0;
-  if (nwdAiDoc_('', lines) || nwdMostly_(lines)) return null;
+  if (nwdMostly_(lines)) return null;
+  var mixed = src.ai || nwdAiDoc_('', lines), direct = {};
+  if (mixed) {
+    // Reuse the live reader's attribution. A report or an AI's quoted example
+    // is never the exact user turn required to verify an imported find.
+    var tagged = lines.map(function (l, i) { return Object.assign({}, l, { tab: l.level === -1, pos: i }); });
+    nwdAiPersonal_(tagged).forEach(function (g) { if (g.by === 'me' && !g.quoted) direct[g.pos] = g.t; });
+  }
   var chat = lines.some(function (l) { return !!nvsVoice_(l.t); });
   var known = cfg.state['drive:f:' + src.id] && nwdSeen_(nwcStateRead_('drive:f:' + src.id)).w;
-  var labelled = src.labelled || known && known !== 'h' || !/^Brain Dump\b/.test(src.name) && nwdSigns_(src, lines.filter(function (l) { return !l.level; })) === 'a';
+  var labelled = mixed || src.labelled || known && known !== 'h' || !/^Brain Dump\b/.test(src.name) && nwdSigns_(src, lines.filter(function (l) { return !l.level; })) === 'a';
   if (!chat && labelled) return null;
   var named = src.voice && lines.some(function (l) { var m = nvsVoice_(l.t); return m && NWK_OWN_RE.test(m.name); });
   var current, speaking = [], by = function (label, him) {
     return him ? label.toLowerCase() === him.toLowerCase() : NWD_HIS_LABEL.test(label) || src.voice && NWK_OWN_RE.test(label);
   };
-  lines.forEach(function (l) {
+  lines.forEach(function (l, i) {
     var t = l.t, label = nvsVoice_(t), tag = NWC_BD_STAMP.exec(t);
     if (!t) { current = null; hidden = false; pasted = false; return; }
     if (l.level && !label) {
@@ -164,7 +171,7 @@ function nvsRead_(file, src, cfg) {
     if (NWC_PASTE_END_RE.test(l.t) || label && who === 'me') pasted = false;
     if (/^(?:private|confidential|work|restricted)\s*:?\s*$/i.test(t)) hidden = true;
     if (who !== 'other') speaking[turn].push(t);
-    if (who === 'other' || l.denied || hidden || pasted || levels.some(function (h) { return h.blocked; }) ||
+    if (who === 'other' || mixed && direct[i] !== t || l.denied || hidden || pasted || levels.some(function (h) { return h.blocked; }) ||
         !nvsSafe_(t, cfg) || NWC_PASTE_RE.test(t) || /^(?:>|Source audio:|Acoustic observations|Automatic draft|\[Section\b)/i.test(t)) {
       current = null; return;
     }
@@ -232,7 +239,7 @@ function nvsVerify_(f, src, read) {
 }
 function nvsCheck_(f) {
   if (NWC.rulesReadFailed) throw new Error('Cannot check folder exclusions. Try again later.');
-  if (!(typeof nwcEvidenceOk_ === 'function' && typeof nwdAiFolder_ === 'function' && typeof nwdAiDoc_ === 'function' &&
+  if (!(typeof nwcEvidenceOk_ === 'function' && typeof nwdAiFolder_ === 'function' && typeof nwdAiDoc_ === 'function' && typeof nwdAiPersonal_ === 'function' &&
         typeof nwcDriveStateRead_ === 'function' && typeof nwcAiJob_ === 'function' && typeof nwcSentence_ === 'function')) {
     throw new Error('Install Drive.gs and Consolidate.gs before checking the look back.');
   }

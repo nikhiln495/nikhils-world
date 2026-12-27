@@ -224,7 +224,7 @@ function nwgCurrent_(c, read, asked, after) {
     if (!read[origin.key]) { nwcFsDrop_(origin.key); read[origin.key] = true; }
     return nwcAppReplayCurrent_(nwcUnitFromPlan_(u), asked ? '' : c.it.kind);
   }
-  if (u.srcKey === 'drive' && typeof nwdAiSource_ === 'function') return !nwdAiSource_(u, read);
+  if (u.srcKey === 'drive' && typeof nwdAiSource_ === 'function') return !nwdAiSource_(u, read, c.it);
   if (u.srcKey !== 'braindump') return true;
   var checkDoc = after || !c.row || (NWC.ids[c.row.Item_Id] || {}).row; // check new paragraphs only after planning
   if (after && !read.docs) { read.docs = Object.create(null); NWC.pasteCache = null; }

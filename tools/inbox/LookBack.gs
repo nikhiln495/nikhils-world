@@ -190,7 +190,7 @@ function nvbAlready_(s, sheet, f) {
     return nvbSame_(f, other);
   })) return 'another telling in this Sheet';
   var prior = NWC.logRows.concat(NWC.justLogged || []).some(function (r) {
-    if (!r.Quote || /^dry(?:-run)?$/.test(r.Status) || r.Status === 'error' || r.Item_Id === f.id) return false;
+    if (!r.Quote || r.Kind === 'ai_context' || /^dry(?:-run)?$/.test(r.Status) || r.Status === 'error' || r.Item_Id === f.id) return false;
     if (String(r.Item_Id || '').indexOf(s.batch) === 0) return false;
     if (!nvbMatch_(r.Quote, f.words) && !nvbMatch_(r.Quote, f.line)) return false;
     if (nvbEvent_(f) || /^(?:joy|win|challenge|rep|done|note)$/.test(f.kind)) {
