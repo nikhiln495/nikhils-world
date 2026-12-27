@@ -94,22 +94,23 @@ const checks = {
     assert.deepEqual((await storedValue(page, key)).workouts, input.workouts);
   },
   async 'Restore undo preserves later changes'(page) {
-    const key = 'sample-restore';
+    const key = 'gatekeeper-name';
+    const read = () => page.evaluate(async key => (await window.storage.get(key)).value,key);
     await page.evaluate(async key => {
-      await window.storage.set(key,JSON.stringify({line:'Before'}));
+      await window.storage.set(key,'Maple');
       window.confirm = () => true;
-      window.restoreTest = () => window.nwRestoreBackup({format:3,entries:[{key,value:{line:'After'}}]},true);
+      window.restoreTest = () => window.nwRestoreBackup({format:3,entries:[{key,text:true,value:'Cedar'}]},true);
       return window.restoreTest();
     },key);
-    assert.equal((await storedValue(page,key)).line,'After');
+    assert.equal(await read(),'Cedar');
     await undoLast(page);
-    assert.equal((await storedValue(page,key)).line,'Before');
+    assert.equal(await read(),'Maple');
     await page.evaluate(async key => {
       await window.restoreTest();
-      await window.storage.set(key,JSON.stringify({line:'Manual edit'}));
+      await window.storage.set(key,'Birch');
     },key);
     await undoLast(page);
-    assert.equal((await storedValue(page,key)).line,'Manual edit');
+    assert.equal(await read(),'Birch');
   },
   async 'Fuel label undo'(page) {
     await click(page, 'Fuel');
