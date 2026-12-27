@@ -120,6 +120,26 @@ test('one more step, and a new task', () => {
   assert.equal(L(env).length, count, 'a run that stopped halfway adds nothing twice');
   assert.ok(env.rows().some(r => r.Item_Id === 'talk:' + a.id + ':1' && r.Status === 'filed'), 'the new task is in the log, so it can be corrected');
 });
+test('Undo takes back a changed step, a new step or a new task, keeping any more recent edits', () => {
+  for (const action of ['step', 'task', 'reword', 'first']) for (const newer of [false, true]) {
+    const env = world(), c = me(env, 'After the bike class', 'Can you make that easier?'), value = 'Buy new bike gloves';
+    const a = claude(c, 'Like this?', [{ do: action, value, asked: true, go: GO }]);
+    say(env, [c, a]); later(env);
+    const col = { step: 'Step_Action', task: 'Parent_Task', reword: 'Step_Action', first: 'First_Physical_Step' }[action];
+    const i = L(env).findIndex(r => r[col] === value); assert.ok(i >= 0, action);
+    const sheet = env.gs[env.props.CONSOLIDATE_LEDGER_ID].tabs.Ledger;
+    const field = action === 'step' ? 'My_Notes' : action === 'task' ? 'Comments' : col;
+    if (newer) sheet[i+1][HEAD.indexOf(field)] = 'kept by hand';
+    const entry = { id: 'reverse', at: '2026-11-29T23:31:00Z', item: 'talkedit:' + a.id + ':0', answer: 'undo', value: GO };
+    put(env, 'brief_answers', { entries: [entry] }); later(env);
+    const response = appOf(env, 'brief_answers').entries[0].result;
+    assert.equal(response, newer ? 'a later change was kept' : 'undone', action + ' ' + newer + ' ' + response);
+    if (newer) assert.equal(L(env)[i][field], 'kept by hand');
+    else if (action === 'task') assert.match(L(env)[i].Bucket, /STALE|DROPPED/);
+    else if (action === 'step') assert.ok(!L(env).some(r => r.Step_Action === value));
+    else assert.equal(L(env)[i][col], ROWS[0][col]);
+  }
+});
 test('a comment on something that was marked done goes to its row', () => {
   const env = world(), id = lineOf(env, 'Fix the lamp').id;
   env.advance(600000); put(env, 'brief_answers', { entries: [{ id: 'ba1', at: '2026-11-29T22:39:00.000Z', item: id, answer: 'yes', u: 1 }] }); env.go();
@@ -240,6 +260,20 @@ test("review 32.1: a comment made on December 31 that arrives on January 8 is re
   say(e,[me(e,'After the bike class','Call Pat')])
   later(e,10*86400000)
   assert.match(L(e)[0].Comments,/Call Pat/)
+});
+test('withdrawing the completion reply reverses that step only, while an unchanged confirmation stays done', () => {
+  for (const what of ['deleted','corrected','kept']) {
+    const env = world({ rows: [row({Parent_Task:'Choose a slot',Step_Action:'Ask Pat for a time',Deadline:'2026-11-29'}),
+      row({Parent_Task:'Send Pat the photos',Step_Action:'Send Pat the photos',Deadline:'2026-11-29'})]});
+    const c = me(env,'Choose a slot','Thank you, sent it right away!');
+    say(env,[c]); later(env);
+    assert.deepEqual(L(env).map(x=>x.Done),[true,false]);
+    const entries = talk(env);
+    if (what==='deleted') entries[0].deleted = true;
+    if (what==='corrected') entries[0].text = 'I will do it later.';
+    put(env,KEY,{entries}); later(env); later(env);
+    assert.deepEqual(L(env).map(x=>x.Done),[what==='kept',false],what);
+  }
 });
 
 console.log('\n' + passed + ' passed, ' + failed + ' failed');

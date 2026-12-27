@@ -155,6 +155,7 @@ test('when that is not clear either, nobody is taken for him and the brief asks 
 });
 test('the radio answers the voice question for just that recording, while a remark about a radio stays a comment', () => {
   const env = world(), r = env.rec(T0 - 30 * HOUR, '[00:00:01] S1: Are you there to see the boats in the harbour?\n[00:00:04] S2: I am just here to see the tide come in today.');
+  const other = env.rec(T0 - 31 * HOUR, MEMO, { id:'FACE1234' });
   env.settled(); env.who_ = () => ({ ...WHO, me: '', me_sure: 0.4 }); env.go();
   const l = env.fsVal('brief_today').asks.find(q=>/^rec:/.test(q.id));
   const c = { id: 'radio', item: l.id, who: 'me', t: l.t, text: 'That was the radio.', at: new Date(env.ctx.Date.now()).toISOString() };
@@ -165,6 +166,14 @@ test('the radio answers the voice question for just that recording, while a rema
   assert.match(r.mark(), /^here,done,/); assert.equal(env.fsVal(key).entries[0].led,'answered');
   assert.ok(!env.rows().some(x=>/radio/i.test(x.Quote) && x.Kind==='challenge'));
   assert.ok(!(env.fsVal('brief_today').asks || []).some(q=>q.id===l.id));
+  const before = other.mark();
+  assert.match(before, /^here,done,/);
+  env.fsPut(key, {entries:[{...env.fsVal(key).entries[0], deleted:true, u:env.ctx.Date.now()}]});
+  D.next(env); D.next(env);
+  assert.equal(env.fsVal(key).entries[0].led, 'withdrawn');
+  assert.equal(r.mark(), '');
+  assert.ok(env.fsVal('brief_today').asks.some(q=>q.id===l.id));
+  assert.equal(other.mark(), before);
 });
 test('a voice named later unlocks an older recording once, even behind the cursor; the same labels take no more model calls', () => {
   const env = world(), words = 'I painted the little door in the hall green all by myself.';
@@ -345,6 +354,110 @@ test('a recording without any text is tried three times, then the brief names it
   const env = world(); env.rec(T0 - 30 * HOUR, null); env.settled(); env.go(); D.next(env); const line = () => (env.fsVal('brief_today').asks || []).find(l => l.k === 'Not read yet'); assert.equal(line(), undefined); D.next(env);
   assert.match(line().t, /It didn't work 3 times: there is no text of it yet$/); assert.deepEqual(line().taps, ['try again', 'skip it']); const bad = () => Object.values(JSON.parse(state(env, 'rec:open')).bad)[0].n; assert.equal(bad(), 3); D.next(env); assert.equal(bad(), 3);
   env.fsPut('brief_answers', { entries: [{ id: 'b1', at: new Date(env.ctx.Date.now()).toISOString(), item: line().id, answer: 'try again' }] }); D.next(env); assert.equal(bad(), 1);
+});
+test('Undo retry or skip on a recording only restores its own pending question', () => {
+  const env = world(), r = env.rec(T0 - 30 * HOUR, null), sibling = env.rec(T0 - 31 * HOUR, null, { id: '0044ABCD' });
+  env.settled(); env.go(); D.next(env); D.next(env);
+  const alerts = () => JSON.parse(state(env, 'rec:open')).bad;
+  const initial = alerts();
+  const item = 'rec:' + inCtx(env, 'nwcHash_(' + JSON.stringify(r.b) + ', 10)');
+  const pending = () => env.fsVal('brief_today').asks.some(l => l.id === item);
+  const tap = (id, answer, value) => {
+    env.fsPut('brief_answers', { entries: [{ id, at: new Date(env.ctx.Date.now()).toISOString(), item, answer, value }] });
+    D.next(env);
+    return env.fsVal('brief_answers').entries[0].result;
+  };
+  assert.ok(pending());
+  assert.equal(tap('late-voice', 'I did'), 'a later change was kept');
+  assert.equal(alerts()[r.b].n, 3);
+  assert.equal(JSON.parse(state(env, 'rec:open')).hint, undefined);
+  assert.equal(tap('retry', 'try again'), 'it is read again');
+  assert.equal(alerts()[r.b].n, 1);
+  assert.equal(tap('reverse-retry', 'undo', 'retry'), 'undone');
+  assert.equal(alerts()[r.b].n, 3);
+  assert.ok(pending());
+  assert.equal(tap('skip', 'skip it'), 'left as it is');
+  const marked = r.mark();
+  assert.match(marked, /^here,done,0,skip:/);
+  assert.equal(alerts()[r.b], undefined);
+  assert.equal(tap('skip', 'skip it'), 'left as it is', 'delivery repeated');
+  assert.equal(tap('wrong', 'undo', 'wrong-tap'), 'no matching change');
+  assert.equal(r.mark(), marked);
+  assert.equal(tap('reverse-skip', 'undo', 'skip'), 'undone');
+  assert.equal(r.mark(), '');
+  assert.ok(pending());
+  assert.equal(alerts()[r.b].n, initial[r.b].n);
+  assert.equal(alerts()[sibling.b].n, initial[sibling.b].n);
+  assert.equal(sibling.mark(), '');
+  assert.equal(tap('again', 'skip it'), 'left as it is');
+  assert.equal(tap('reverse-again', 'undo', 'skip'), 'undone');
+  assert.match(r.mark(), /^here,done,0,skip:/, 'a repeated Undo cannot affect a later skip');
+  // A real receipt supersedes the skip. The same recording ID is not proof it is safe to remove it.
+  const record = env.gs[env.logId()].tabs.State.find(row => row[4] === r.mark());
+  record[4] = 'here,done,4';
+  assert.equal(tap('refuse', 'undo', 'again'), 'a later change was kept');
+  assert.equal(r.mark(), 'here,done,4');
+});
+test('Undo a voice hint reopens its unanswered question and leaves a later answer alone', () => {
+  const env = world(), rec = env.rec(T0 - 30 * HOUR, '[00:00:01] Pat: What did you manage to get done yesterday in the garden?\n[00:00:07] S2: I finished building the wooden gate all by myself today.');
+  env.settled(); env.who_ = () => ({ ...WHO, me: '', me_sure: 0.2 });
+  env.mine = () => ({ mine: '', sure: 0, proof: '', played: false }); env.go();
+  const item = env.fsVal('brief_today').asks.find(q => /^rec:/.test(q.id)).id;
+  const open = () => JSON.parse(state(env, 'rec:open'));
+  const tap = (id, answer, value) => {
+    env.fsPut('brief_answers', { entries: [{ id, at: new Date(env.ctx.Date.now()).toISOString(), item, answer, value }] });
+    D.next(env);
+    return env.fsVal('brief_answers').entries[0].result;
+  };
+  assert.equal(tap('late-retry', 'try again'), 'a later change was kept');
+  assert.equal(tap('one', 'I did'), 'it is read again');
+  assert.equal(open().hint[rec.b], 'first');
+  assert.equal(tap('two', 'somebody else'), 'it is read again');
+  assert.equal(tap('u1', 'undo', 'one'), 'a later change was kept');
+  assert.equal(open().hint[rec.b], 'other');
+  assert.equal(tap('u2', 'undo', 'two'), 'undone');
+  assert.equal(open().hint[rec.b], 'first');
+  assert.equal(tap('u3', 'undo', 'one'), 'undone');
+  assert.equal(open().hint[rec.b], undefined);
+  assert.deepEqual(open().other, {});
+  assert.ok(env.fsVal('brief_today').asks.some(q => q.id === item));
+  assert.equal(rec.mark(), '');
+});
+test('Undo clears his speaker answer without replacing a newer recording failure', () => {
+  const env = world(), rec = env.rec(T0 - 30 * HOUR, '[00:00:01] Pat: What did you manage to get done yesterday in the garden?\n[00:00:07] S2: I finished building the wooden gate all by myself today.');
+  env.settled(); env.who_ = () => ({ ...WHO, me: '', me_sure: 0.2 }); env.go();
+  const item = env.fsVal('brief_today').asks.find(q => /^rec:/.test(q.id)).id;
+  inCtx(env, 'NWC=nwcFresh_()');
+  assert.equal(env.ctx.nwtAnswer_(item, 'I did', {id:'first'}), 'it is read again');
+  const s = env.ctx.nwtState_(), newer = { ...s.bad[rec.b], n: 3, why: 'there is no text of it yet' };
+  s.bad[rec.b] = newer; env.ctx.nwtSave_();
+  assert.equal(env.ctx.nwtAnswer_(item, 'undo', {}, 'first'), 'undone');
+  const open = JSON.parse(state(env, 'rec:open'));
+  assert.deepEqual(open.bad[rec.b], newer);
+  assert.deepEqual(open.other, {}); assert.equal(open.hint[rec.b], undefined);
+});
+test('Undo a voice hint after reading removes the hint, never refiles or retracts a completed recording', () => {
+  const env = world(), words = 'I finished building the wooden gate all by myself today.';
+  const r = env.rec(T0 - 30 * HOUR, '[00:00:01] Pat: What did you manage to get done yesterday in the garden?\n[00:00:07] S2: ' + words);
+  env.settled(); env.who_ = () => ({ ...WHO, me: '', me_sure: 0.2 }); tell(env, win(words));
+  env.mine = t => /speaks first is somebody else/.test(t) ? { mine: '2', sure: 0.97, proof: words, played: false } : { mine: '', sure: 0, proof: '', played: false };
+  env.go();
+  const item = env.fsVal('brief_today').asks.find(q => /^rec:/.test(q.id)).id;
+  const tap = (id, answer, value) => {
+    env.fsPut('brief_answers', { entries: [{ id, at: new Date(env.ctx.Date.now()).toISOString(), item, answer, value }] });
+    D.next(env);
+    return env.fsVal('brief_answers').entries[0].result;
+  };
+  assert.equal(tap('voice', 'somebody else'), 'it is read again');
+  const mark = r.mark(), before = joys(env);
+  assert.match(mark, /^here,done,/);
+  assert.equal(before.length, 1);
+  assert.equal(Object.keys(JSON.parse(state(env, 'rec:open')).other).length, 1);
+  assert.equal(tap('u', 'undo', 'voice'), 'undone');
+  D.next(env);
+  assert.deepEqual(JSON.parse(state(env, 'rec:open')).other, {});
+  assert.equal(r.mark(), mark);
+  assert.deepEqual(joys(env), before);
 });
 test('one without speech, a copy, a memo that begins with work or private, and what was read already are settled without a question to a model', () => {
   const env = world(); env.rec(T0 - 40 * HOUR, null, { id: 'AAAA1111', desc: ['NW Inbox processed: Skipped: under 3 seconds or no intelligible speech. Nothing was written. Source retained.'] }); env.rec(T0 - 39 * HOUR, null, { id: 'BBBB2222', desc: ['NW Inbox processed: the same recording was already transcribed and filed. Nothing was filed again. Source retained.'] });

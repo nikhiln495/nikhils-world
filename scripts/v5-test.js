@@ -729,6 +729,18 @@ async function part5() {
     await page.locator('[data-nw-keep-way-back]').click();
     await wait(page, 600);
     ok(await page.locator('[data-nw-return]').count() === 1 && /^Back to: Call the bank\./.test(await card(page) || ''), 'of two kept lines only the newer shows');
+    const front = page.locator('[data-nw-return]');
+    const undo = page.locator('[data-nw-savedbar]').getByRole('button', { name: 'Undo' });
+    await front.getByRole('button', { name: 'Edit card' }).click();
+    await front.getByLabel('Edit return card').fill('Call the library');
+    await front.getByRole('button', { name: 'Save edit' }).click(); await wait(page, 800);
+    ok(/^Back to: Call the library\./.test(await card(page) || ''), 'the card can be corrected offline');
+    await undo.click(); await wait(page, 800);
+    ok(/^Back to: Call the bank\./.test(await card(page) || ''), 'Undo restores the original line');
+    await front.getByRole('button', { name: 'Done' }).click(); await wait(page, 800);
+    ok(await front.count() === 0, 'Done takes the card away');
+    await undo.click(); await wait(page, 800);
+    ok(/^Back to: Call the bank\./.test(await card(page) || ''), 'Undo after Done brings the card back');
     await page.locator('[data-nw-return]').getByRole('button', { name: 'Hide' }).click();
     await wait(page, 600);
     ok(await page.locator('[data-nw-return]').count() === 0, 'Hide removes it');

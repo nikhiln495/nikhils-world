@@ -246,13 +246,39 @@ manifest and pieces. Offline, the save waits on the device and goes through the 
 - A removed entry (Undo) stays as `{ "id", "deleted": true, "u" }`, so an older copy from another device
   cannot bring it back. Readers leave these out (`pRead`, `pLive`); a backup keeps them.
 
+### Correcting writing in Practice
+
+The question and Claude's answer stay separate. In `practice:asks`, `words`, `myTry`,
+`feedback` and `myNote` are his. The answer is in `text` or the reasons inside
+`tools[].input.picks[]`. An answer that came back as JSON stays JSON inside `text`.
+In `practice:ramp` the answer lives in `result`. Editing the wording leaves the
+original `prompt`, citations, model, usage, practice ids and Ledger references alone.
+
+An edited answer, ramp, Today's three entry or Went wrong turn keeps
+`edits: [{ at, writing: true, from }]`. The `from` object holds only the previous
+values of changed fields, including the whole original answer field if it changed.
+Original wording in the app comes from these records. Undo restores those fields
+and the preceding edit list. The app checks the saved values again on both writes.
+An edit to a date uses `happenedAt` and `time`. A Went wrong turn uses its existing
+`at` and adds `time`. A personal note is `myNote` on an entry or `note` on a turn.
+
+The same writing history can occur on objects in the playbook and its status
+history, today's plan, progress, homework and its updates, the session queue and
+the gaps list. A dated update keeps its `date` in step with its edited time.
+Queue items and gaps use `since`. Old list items that were plain strings stay strings.
+These documents still use the ordinary document save. The editor checks the
+selected item again even when the list has been reordered. The editable WhatsApp
+message is a draft for the current set of requests and queue items. Copying the
+draft leaves the underlying items alone.
+
 ## Practice log entries (practice:log:<YYYY_MM_DD>)
 
 New entries also carry `id` (for Undo and edits), `at` (ISO time it was logged), and when given `myNote`
 (his own note: "Anything else?", the Saved bar's Add note, or an edit) and `stepNotes:
 [{ step: <1-based>, text: <step text>, note }]` (only steps with a note; for Waking up, Q1 = 1, Q2 = 2,
 steps from 3). `note` keeps its old meaning (e.g. the "Asked Claude" context). An edit of `time` or `myNote`
-keeps the old value in `edits: [{ at, field, from }]`. Entries are stored in the order logged; screens show
+keeps the old value in `edits: [{ at, field, from }]`. Changes to `stepNotes`, `wakeDone`,
+`inTheWay`, `place` and `situation` also use this history. Entries are stored in the order logged; screens show
 them in time order (no time last).
 
 ### Fields added in build v3 (Nov 2026)
@@ -346,17 +372,21 @@ Practice log entries may also carry (all optional, copied as given):
 ### Later updates on a prediction (Dec 21, 2026)
 
 A prediction keeps evolving after its first outcome. `outcome`, `result`, `after`, `outcomeAt` and `outcomeBd` stay the first
-outcome; everything after it is one item of `updates`: `{ id, at, happenedAt, source: { kind, ref?, file?, captureId?, link? },
-speaker: "mine" | "to_me" | "other", quote?, outcome?, result?, wentBetter?, fear? (his own 0 to 10), consequences?: [{ text,
+outcome. Later evidence and corrections are separate items of `updates`. Each one has `{ id, at, happenedAt, time?, source: { kind, ref?, file?, captureId?, link? },
+speaker: "mine" | "to_me" | "other", quote?, outcome?, result?, wentBetter?, myNote?, fear? (his own 0 to 10), consequences?: [{ text,
 severity (how bad, 0 to 10, or null) }], corrects?: { update, field, index?, from, to }, conflict?, reviewed?, deleted?, u }`.
 
 - `id` is stable for the source and excerpt (`upd:<hash>` from the Inbox, `voice:<file>:<hash>` from the voice sorter, `pu_<…>` typed
   in the app), so a retry, a replay or a mirrored copy adds nothing twice.
-- A correction is its own update: `corrects.update` is the update it corrects (or `entry` for the entry's own `before`, `after` or
-  `consequenceBad`, which also gets an edit, `wasGuess` when the old value was a guess), `field` is `fear`, `severity`, `before`,
-  `after` or `consequenceBad`, and `from` and `to` keep both values. The value now is the newest live correction.
-- `conflict: true` marks a result that differs from the saved one; it is kept for review (Review guesses lists it until **Keep both**
-  sets `reviewed: true`). Removing an update sets `deleted: true` (Undo clears it); it is never taken out.
+- Each correction names the source update in `corrects.update`. Its `field` can be `quote`, `outcome`, `result`, `wentBetter`,
+  `myNote`, `fear`, `happenedAt`, `time`, or a consequence's `text` or `severity` with its zero-based `index`. For the prediction's
+  own `before`, `after` or `consequenceBad` it names `entry` and also records an edit, with `wasGuess` if the old value was a guess.
+  `from` and `to` keep both values. The timeline uses the newest live correction of each field. It labels an edited quote as
+  the user's wording and keeps the original source, speaker and quote. New app updates record the clock's `time` alongside `happenedAt`.
+- One save can append several corrections. Undo marks just those corrections deleted. The original update and other edits stay intact.
+  Removing a whole update sets `deleted: true`. Undo clears that flag.
+- `conflict: true` marks a result that differs from the saved one. Review guesses lists it until **Keep both** sets `reviewed: true`
+  or the user corrects that result. Undo brings back the review when the result is again unresolved.
 - Ratings in an update are his only (`speaker: "mine"`); someone else's message can add what happened, never a number.
 - Two copies of an entry merge `updates` by `id` (the newer `u` wins), in the storage layer and in the Inbox writer.
 
@@ -436,7 +466,8 @@ consolidator can add either one by itself (`edits: [{ field: "facets", inboxFace
 written, saved together; one Undo takes all of them back. Several predictions each have their own rating.
 
 **`wins:` lines (Dec 22, 2026).** The Wins tab also lists Brain Dump captures tagged `wins:` that have no entry yet: none came from the
-capture (`bd`) and none holds its words. They can't be edited there. The consolidator gives each its entry, and then only that shows.
+capture (`bd`) and none holds its words. Edit capture opens the original Brain Dump entry, including its tags, speaker and
+time. If several lines share that capture, they share one editor and one Undo. Once the consolidator files a line, only its Win entry shows.
 
 - The editor keeps earlier field values in `edits: [{ at, from: { field: old } }]`. A category change records the
   previous `facets` array (or `null` if absent) and any affected `win` or `kind` values. Undo appends a restoring edit.
@@ -456,7 +487,7 @@ capture (`bd`) and none holds its words. They can't be edited there. The consoli
 
 ## What now? (practice:ramp:<YYYY_MM_DD>)
 
-`{ "entries": [{ id, at, time, words, result, ... }] }`. Append-only, merged by `id` like the practice log.
+`{ "entries": [{ id, at, time, words, result, ... }] }`. Each new answer gets its own entry, merged by `id` like the practice log.
 Holds what he typed and Claude's answer (patterns, options, parked worries, new tasks). Only rows the work
 filter allows are ever in it (see Ledger below). A step's `kind` is `academic`, `other` or `nourishment`; an older result
 may say `recovery`, which is shown as Self-nourishment. Claude's answer is requested as structured output
@@ -645,7 +676,9 @@ Since Nov 26, 2026 Compare is one conversation and the whole of it is kept as `t
 oldest first: `kind` is `try` (a "Left to myself, I'd" try), `ways` ("Show me ways" after an Ask-me-first answer) or `reply`
 (a typed reply, answered as `{ answer, first_step }`). Every call sends the situation, `who` and every earlier turn and answer.
 An entry with no `thread` gets its earlier turns from `practice:asks:<day>` (records with `of: "wrong"` and the same `entry`
-or `words`, from its day up to 14 days on) when Compare opens; they are written into `thread` with the next answer. Asks made
+or `words`, from its day up to 14 days on) when Compare opens. The next answer or edit saves the turns
+in `thread`. Correcting the last try updates `myTry` and `compare` together. A conversation edit
+leaves the separate saved ask intact. Asks made
 in a conversation also carry `entry` (the entry's id) and `turn` (its place, from 1). `bd` is the id of its Brain Dump capture. An edit keeps what it said before in
 `edits: [{ at, from }]`. A work entry (work:, VINE, ASMP, STARR, RTI) is
 written here like any other since Nov 25, 2026. Before that it stayed in `__nw_wrong_work` (NW-DEVICE-CACHE) on the device that
@@ -1045,6 +1078,8 @@ and nothing is written here by the app). `from`: `flow`, `what-now`, `ledger`, `
 `{ type: "flow", practiceId }` (Open returns to the guided flow; its draft resumes at the step), `{ type: "practice" }`
 (Practice, Today) or `{ type: "quick", id }` (opens that quick panel). One card only; Hide and Done set `card` to null. How
 often Open was tapped is counted on the device only (`__nw_return_opens`) and shown on the System tab.
+Edit card changes `text` while keeping the destination and original time. Undo after editing, keeping, hiding, finishing
+or switching the card restores the previous card and switch setting, provided a newer card has not replaced it.
 
 ## The brief (brief:today, brief:answers, brief:talk, brief:days)
 
@@ -1124,7 +1159,10 @@ entry itself stays as it was written. **The status now is the last revision that
 entries. Undo from the Saved bar appends another revision with the previous status.
 
 A build session closes an entry with a revision `{ status, answer, at }` (Dec 22, 2026). `answer` is one short, plain sentence: where the
-change is, the answer to a question, or why it was skipped. The System tab shows it under the entry.
+change is, the answer to a question, or why it was skipped. The System tab shows it under the entry. He can edit that
+answer, including an older answer stored as `resolution`. A later empty `answer` clears it. Undo appends another revision.
+Undo immediately after adding feedback appends `{ status: "wontdo", withdrawn: true, at }` to each new entry in the batch.
+The System tab and Inbox skip withdrawn entries. If an entry has since acquired a revision, Undo leaves the batch alone.
 
 ## One-time seeds (practice:seeds)
 
@@ -1148,7 +1186,20 @@ entries in the log; clearing the log leaves it alone). It replaces `creative-str
 ## Kaizen tasks
 
 A task or subtask marked done in the app gets `doneAt` (ISO time); reopening it (or Undo) removes it. Tasks
-finished before this have no `doneAt`.
+finished before this have no `doneAt`. Undo of a project change also restores its tasks. It won't overwrite
+a list edited since that change. In `kaizen4:logs` Undo of day removal restores the current copy, removing the deleted
+marker if an older copy is sealed. A typing burst in a day field takes one Undo.
+
+### Corrections in Arc, Fuel and Vitals
+
+- In Arc, a session’s `notable_quotes` in `session-summaries` are edited one per line. The generated `trajectory-foci`
+  record can be corrected in place, including the list of foci, assignments, cross-session pattern, nervous system
+  note, next edge and update date. Undo restores the previous record, including after generation.
+- In Fuel, Undo on a day label or health value changes that field. Undo after removing a meal restores its position
+  and details. Adding or removing a day can be undone too.
+- In Vitals, `apple-health-import` keeps daily measurements under `daily[YYYY-MM-DD]` and workouts in `workouts`.
+  Each can be corrected after import. A day can be moved only to an unused date. Undo restores the previous import
+  or entry. Undo after unchecking a medication restores the original timing.
 
 ## Claude answers (practice:asks:<YYYY_MM_DD>)
 
@@ -1177,6 +1228,9 @@ moved once (copy, read back, compare, then remove). How it works, what is a cach
 - `__nw_cloud_seen` — `{ docId: { at, parts } }`: the cloud `updatedAt` each device copy matches, and how
   many parts the doc had.
 - `__nw_deleted` — `{ key: [markers] }`: this device's copy of each sealed log's `deleted` list.
+- `__nw_review:<source>:<id>` holds a correction to Voice recovery text on this device, `{ text, title? }` or `null`
+  for the original. Sources are `archive` (audio ID), `recly` (recording folder ID), `job` (job ID and part number)
+  and `comparison` (job ID). The draft is also local. Neither changes Drive files, queues, billing or Inbox processing.
 - `__nw_last_cloud_save`, `__nw_conflicts`, `__nw_dismissed_sizes` — for the status line and banners.
 - `__nw_open_times` — `[{ at (ISO), ms }]`, oldest first, the last 20 opens of the app on this device (Phase 0, Nov 30, 2026):
   `ms` is measured from the start of loading (`performance.timeOrigin`) to the first screen drawn. An open that was hidden at
@@ -1275,7 +1329,7 @@ save at the same moment both keep their entries. Undo from the Saved bar removes
 Mirror reads with `listPrefix('practice:three:')` and should skip them.
 
 - `kind`: `checkin` (the optional two-minute check-in), `pick` (a slot was filled or changed; the last pick for a slot on a day
-  is the current one), `done` (the slot's step was marked done), `appreciate` ("I appreciate that I…", same `slot`), `park`
+  is the current one), `done` (the slot's step was marked done), `undone` (reopened), `appreciate` ("I appreciate that I…", same `slot`), `park`
   (a parked thought), `ack` (the Acknowledge box).
 - `slot`: `academic`, `other` or `nourishment` (shown as "Self-nourishment"). Absent for `checkin`, `park` and `ack`.
 - `text`: what he typed, or the step's text. For a `pick` from the Ledger it is the row's First_Physical_Step (else Step_Action).
@@ -1341,6 +1395,9 @@ For work or a worry in someone else's words, the app gets the day and a plain �
 - On an entry of `practice:joy:<month>` (a challenge) and `practice:wrong:<month>` it is one such object without `l`. On an item of `practice:shobha-queue` too, next to `status: "covered"` and `coveredOn`.
 - `how`: `worked on it` (shown as "Addressed"), `settled` or `talked about`. `at` when it closed, `day` the day of the proof, `say` one plain line about it, `words` his own words (missing when the proof is
   somebody else's), `sure` 0 to 1, `by` `consolidator`. `off` is when he opened it again ("Open again" in the app, "undo" in the brief): the entry counts as open from then on, and older proof never closes it again.
+- Edit result under a worry, a challenge or Went wrong can correct `day`, `say` and `words`. For a worry it can also
+  change `how` between addressed and settled. The original `at` and line identifier do not move. Undo restores
+  the previous mark only if it still matches the one just saved.
 - An outcome of a prediction that was found this way is a normal outcome (`outcome`, `result`, `outcomeAt`).
 - The mark he sets himself (` - ADDRESSED`) stays what it was and wins.
 - In `brief:today`: a closed thing is in `marked` as `{ id: "close:<hash>", t, s, q, at, n, closed: 1 }` (answer `undo`). `asks` is the list of questions that wait (see "The brief"). These include
@@ -1358,12 +1415,18 @@ For work or a worry in someone else's words, the app gets the day and a plain �
 - `settings:recordings` = `{ by: "elevenlabs" | "gemini", at }` in the app: who writes his recordings down (the switch on the System tab). Missing: `elevenlabs`. The script reads it before each voice run; Script Property
   `VOICE_TEXT_BY` holds the last value for when the app's data can't be read.
 - In the transcript Doc a memo that the recorder wrote down has "Automatic draft — written down by the recorder (ElevenLabs), …" as its second line. Everything else about its shape is the same as the worker's.
-- In the private log, sheet `State`: `voice:<hash>` with Hashes `here,done,<n>` is a recording that Recorder.gs has read; `rec:open` = `{ from, bad: { "<recording>": { n, why, at, end, waiting?, looked?, tried?, names?, group?, firstNamed? } }, k, hint, other? }`: up to when everything is
+- In the private log, sheet `State`: `voice:<hash>` with Hashes `here,done,<n>` is a recording that Recorder.gs has read; `rec:open` = `{ from, bad: { "<recording>": { n, why, at, end, waiting?, looked?, tried?, names?, group?, firstNamed? } }, k, hint, other?, tap? }`: up to when everything is
   settled, what did not work and how often, how far a long memo has been read, and his answers to "Who spoke first?" (`first`, `other`).
   `looked` and `tried` record the last check and last attempt in milliseconds. `names` and `group` are hashes. A group needs one unnamed voice and a stable set of names.
-  `firstNamed` records whether the first voice had a name. `other[group]` holds `{ b, at, answer, named }` for another try when he answers for a different recording.
+  `firstNamed` records whether the first voice had a name. `other[group]` holds `{ b, at, answer, named, tap? }` for another try when he answers for a different recording.
   Neither speaker numbers nor the order of speakers identify him across recordings.
   `waiting` is the last check for missing text in epoch milliseconds. Only a second field of `done` in a voice receipt signals completion. A numeric position is progress.
+- An applied answer about who was in a talk or whose voice came first has a private `brief:undo:<hash>` receipt.
+  The tap hash in `talk:log` or `rec:open.tap[recording]` distinguishes a new decision from a retry. Undo restores the
+  previous people or pending question if unchanged. Once a recording has been read, only a remaining voice hint can
+  be withdrawn. Already filed entries and generated drafts stay in place.
+- Skip writes `here,done,0,skip:<tap hash>` only when there is no existing receipt for that recording. Undo moves
+  that exact row to `rec:undone:<tap hash>` and reopens its question. A later receipt always wins.
 - In `brief:today` the line "Not read yet" has the item `rec:<hash>`; its answers are `I did`, `somebody else`, `skip it`, `try again`.
 
 ### Private Calendar actions from NW Inbox (the older rules, `CONSOLIDATE_CALENDAR_ALL=false`)
@@ -1545,7 +1608,7 @@ never the current time. `happenedAt` (and `time` on Practice entries) is written
 in the form was changed, so an entry with no stored time keeps none.
 
 Feedback keeps its original text and status. Saving an edit appends a revision with `at`, `text`
-and, only when the date was changed, `happenedAt` to the same entry's `revisions` array. Readers
+and the changed `answer` or `happenedAt`, if any, to the same entry's `revisions` array. Readers
 show the entry with every revision's fields applied in order. Undo appends a revision with the
 previous values.
 
@@ -1570,12 +1633,18 @@ one doc, then only the docs its pointers name (8 reads for one day, where #36's 
 listed every doc of each kind). An outside writer that puts each entry in the doc of its own day
 (NW Inbox does) needs no pointer.
 
-A Ledger completion remembers the previous values of the cells it changed under
-`__nw_ledger_undo` on the device. An undo checks the sheet and row identity again and refuses
-to overwrite a cell changed since Done. A completion waiting to send can be taken out of
-`__nw_ledger_pending` with Undone. Today's three appends an `undone` event and retains the
-original `done` event.
+Before marking a Ledger step done, the app saves and checks the previous raw cell values under
+`__nw_ledger_undo` on the device. These include `Actual_Mins` when supplied and all affected
+`Bucket` cells when moving the last step to Done Log. Undo checks the sheet, step identity and
+current values before restoring the cells. A queued completion can be cancelled in
+`__nw_ledger_pending`. Undo of Undone restores the original completion timestamp and values.
 
+For a linked step, Saved bar Undo reverses the Ledger change and the same action's app entries.
+In What now? it reopens the plan step too. A retry after a failed Practice log write keeps
+the same Ledger change. Today's three appends an `undone` event and retains the original
+`done` event when you tap Undone. A `done` event may carry `ledgerChangeId`, an opaque reference
+to the change on the device, or `ledgerAlreadyDone: true` if the Ledger was already done or
+queued. In that case Undo changes only the app entry. The before and after cells stay on the device.
 
 ### Brief replies and source checks (Job 12 A)
 
@@ -1595,3 +1664,11 @@ The State row `owners:open` maps a stable Ledger step, question or worry id to a
 The private State entry `look:batch` holds the Sheet id, fingerprint, cursor, counts and reasons per kind, row numbers found or filed and at most one pending verified find. Large values use the existing split-cell State format. An interrupted append is recognized by its marker, calendar id or app id before another write is attempted. Log Plan includes the checked quote, source, reason, date and destination receipt. Only new entries are created. A missing or changed destination cannot authorize deleting another one.
 
 `NVB_BATCH` is a temporary Script Property for active filing or undo. `NVB_TOTALS` holds the completion time and one brief line of counts without quotes, names or file ids. Undo leaves a corrected log row and a tombstone for a removed app record. Earlier tellings and edited history paragraphs survive.
+
+### Brief edits and action receipts
+
+- `brief:edits:<YYYY_MM>` has a month and entries keyed by id. Each entry records the brief day, item, changed fields, at and u. A later version includes only overrides. Undo tombstones the latest version. A new daily brief can still refresh the other fields. The original line and supporting evidence do not change. Ledger lines, whole lines, work and private edits stay in `__nw_brief_edits:<YYYY_MM>` on the device.
+- The app checks a message version before saving a thread edit. A change to a suggestion that has already run cannot change what ran. A corrected draft keeps the record of any earlier send. Withdrawing an explicit completion or voice reply is matched by reply id or voiceTap to the original action.
+- `brief:answers` carries the tap id and later result. Undo points to that answer. A `canRestore` flag on a decision about a deleted passage says a guarded inverse is available. An unchanged private log Plan may hold a dismissed question id, a removal receipt or a mineTap. The original cells or entries stay in the private log. An old request cannot authorize undoing a later one.
+- `brief:undo:<hash>` in private State keys the item and the tap. The record includes the previous values, an identity and the expected result. A used record has an undone timestamp. For a provider rewrite the private receipt can include the preceding reviewed comparison, the earlier most-in-the-way list, fingerprints and named marks. NWP_ASKED holds a pending item and tap, or the original manual flag. A newer draft, copy or edit wins.
+- **Actions** keeps the last 30 reversible saves in order in memory while the page stays open. No old values or callbacks are serialized for this menu. Reload clears it. The brief uses the separate answer history for up to 14 days. Undo of a backup import can restore known replaced values for supported keys. It leaves new keys and raw archive files alone.

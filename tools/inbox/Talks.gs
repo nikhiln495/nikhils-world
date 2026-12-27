@@ -38,7 +38,11 @@ function nwkArrived_(f) {
 // [{ id: the transcript's file, b: the recording's name, g: its key in VOICE_FACETS (a hash), at, end, me: his voice, ps: [{ l: voice, n: name, s: how sure,
 //    p: which of the people who treat him, or -1 }], how: call | together | played | '', st: who | read | seen, k: calls made, ask: 1 while it waits for his answer }], the oldest first
 function nwkLog_() {
-  if (!NWC.talks) { try { NWC.talks = JSON.parse(nwcStateRead_('talk:log').list.join(',') || '[]'); } catch (e) { NWC.talks = []; } if (!Array.isArray(NWC.talks)) NWC.talks = []; }
+  if (!NWC.talks) {
+    var talks = JSON.parse(nwcStateRead_('talk:log').list.join(',') || '[]');
+    if (!Array.isArray(talks)) throw new Error('the recorded talks could not be read');
+    NWC.talks = talks;
+  }
   return NWC.talks;
 }
 function nwkLogSave_() {
@@ -371,11 +375,36 @@ function nwkBrief_(now) {
   });
   return out;
 }
-function nwkAnswer_(item, answer) {
-  var t = nwkLog_().filter(function (x) { return nwkKey_(x) === item; })[0], of = t && t.ps.filter(function (p) { return p.p >= 0; }).sort(function (a, b) { return b.s - a.s; })[0];
-  if (!of || !/^(?:it was|it was not|not)$/.test(answer)) return '';
-  delete t.ask;
-  if (answer === 'it was') of.s = 1; else { of.s = 0; of.n = ''; of.p = -1; t.no = 1; }
-  nwkLogSave_();
-  return answer === 'it was' ? 'added: that was ' + of.n : 'left out: it was somebody else';
+// A decision changes only the people and the open question. Keep these privately so that
+// taking it back does not rewind later reading progress or resubmit a recording.
+function nwkDecision_(t) { return { b: t.b, file: t.id, ps: t.ps, ask: t.ask, no: t.no, tap: t.tap }; }
+function nwkAnswer_(item, answer, e, value) {
+  if (!(typeof nwcBriefReceipt_ === 'function' && typeof nwcBriefConsumed_ === 'function')) throw new Error('waiting for Consolidate.gs');
+  var undo = answer === 'undo', id = undo ? value : e && e.id;
+  var list = nwkLog_().filter(function (x) { return nwkKey_(x) === item; }), t = list.length === 1 && list[0];
+  if (!t || !(undo || /^(?:it was|it was not|not)$/.test(answer))) return '';
+  var before = nwkDecision_(t), saved = id && nwcBriefReceipt_(item, id), stale = 'a later change was kept';
+  if (!saved) {
+    if (undo) return 'no matching change';
+    // Match the very same person that the question (or the Heard line) names.
+    // A late answer after a rejection cannot silently move to a second voice.
+    var named = t.ps.filter(function (p) { return p.p >= 0 && nwkSure_(p); })[0];
+    var of = answer === 'not' ? named : t.ask && !named &&
+      t.ps.filter(function (p) { return p.p >= 0; }).sort(function (a, b) { return b.s - a.s; })[0];
+    if (t.no || t.how === 'played' || !of) return stale;
+    var yes = answer === 'it was', after = Object.assign({}, before, {
+      ps: t.ps.map(function (p) { return p !== of ? p : Object.assign({}, p, yes ? { s: 1 } : { s: 0, n: '', p: -1 }); }),
+      ask: undefined, no: yes ? t.no : 1, tap: id ? nwcHash_(id, 16) : undefined
+    });
+    saved = { before: before, after: after, result: yes ? 'added: that was ' + of.n : 'left out: it was somebody else' };
+    if (id) saved = nwcBriefReceipt_(item, id, saved);
+  }
+  if (saved.undone) return 'undone';
+  var next = undo ? saved.before : saved.after;
+  if (JSON.stringify(before) !== JSON.stringify(next)) {
+    if (JSON.stringify(before) !== JSON.stringify(undo ? saved.after : saved.before)) return stale;
+    ['ps', 'ask', 'no', 'tap'].forEach(function (k) { if (next[k] === undefined) delete t[k]; else t[k] = next[k]; });
+    nwkLogSave_();
+  }
+  return undo ? nwcBriefConsumed_(saved) : saved.result;
 }

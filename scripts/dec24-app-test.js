@@ -161,6 +161,22 @@ const parts = {
     ok((await answers(page)).filter(e => e.item === 'row:aa1').length === 1, 'back online it is sent once');
     await ctx.browser.close();
   },
+  async applied() {
+    const opts = [
+      ['it_rule','no','left open'],['mine:x','yes','saved'],['check:x','seen','seen'],['gone:x','keep it','kept'],
+      ['provider:x','again','asked for it to be written again'],['row:aa1','time','moved to Friday'],
+      ['gone:y','take it off','taken off'],['row:cc3','drop','cannot write that cell']
+    ];
+    const entries = opts.map(([item,answer,result],i)=>({id:'test'+i,item,answer,result,at:AT,applied:AT,u:i+100,canRestore:item==='gone:x'}));
+    const ctx = await open(BRIEF(),{'brief:answers':JSON.stringify({entries})}), {page} = ctx;
+    const history = page.locator('[data-nw-actions]');
+    await btn(history,'Recent actions').click(); await wait(page,500);
+    ok(await btn(history,'Undo').count()===6,'applied answers with receipts can be reversed. Failed and unsupported changes have no Undo');
+    await btn(history,'Undo').first().click(); await wait(page,1000);
+    const sent = (await answers(page)).at(-1);
+    ok(sent.answer==='undo' && entries.some(e=>e.id===sent.value && e.item===sent.item),'a request names the original decision, even after its line is gone');
+    await finish(ctx,'applied decisions');
+  },
   async care() {
     console.log('\n[6. People to call: by itself, before anything else, with the time only]');
     const first = [{ at: '2026-12-24T21:20:00.000Z', id: 'f1' }];
@@ -183,6 +199,9 @@ const parts = {
     ok(await card.count() === 0 && await page.locator('[data-nw-care-line]').count() === 0, '"I\'m safe" closes it');
     const list = await answers(page);
     ok(list.length === 1 && list[0].item === 'first:f1' && list[0].answer === 'seen', 'the script hears only that it was seen → ' + JSON.stringify(list[0]));
+    await btn(page.locator('[data-nw-savedbar]'), 'Undo').click(); await wait(page, 900);
+    ok(await card.isVisible(), 'Undo restores the card and retracts its acknowledgement');
+    await page.locator('[data-nw-care-safe]').click(); await wait(page, 900);
     const everything = await page.evaluate(() => JSON.stringify([...window.__fakeDocs.entries()]));
     ok(!/Pat Example|010-2345|5550102345/.test(everything), 'the person is not in the database');
     await page.reload(); await wait(page, 2500);

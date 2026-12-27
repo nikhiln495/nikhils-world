@@ -134,10 +134,21 @@ function nwtTalk_(blocks, text) { return blocks.some(function (b) { return NWT_H
 // ── Every recording is read ──
 function nwtMark_(id) { return 'voice:' + nwiSortHash_(id).slice(0, 24); }
 function nwtState_() {
-  if (!NWC.recState) { var s = null; try { s = JSON.parse(nwcStateRead_(NWT_STATE).list.join(',') || 'null'); } catch (e) { s = null; } NWC.recState = s && s.bad ? s : { from: nwiProp_('RECORDINGS_FROM') || NWT_FROM, bad: {}, k: {} }; }
+  // A failed read isn't an empty queue. Let the next run retry with the original
+  // questions, voice hints and progress intact.
+  if (!NWC.recState) {
+    var s = JSON.parse(nwcStateRead_(NWT_STATE).list.join(',') || 'null');
+    NWC.recState = s && s.bad ? s : { from: nwiProp_('RECORDINGS_FROM') || NWT_FROM, bad: {}, k: {} };
+  }
   return NWC.recState;
 }
-function nwtSave_() { var s = nwtState_(), text = JSON.stringify(s); if (text !== NWC.recWas) { nwcStateText_(NWT_STATE, text); NWC.recWas = text; } }
+function nwtSave_() {
+  var s = nwtState_();
+  // A retry can replace its error record. Retain the current tap only while the question is unresolved.
+  Object.keys(s.tap || {}).forEach(function (b) { if (!s.bad[b]) delete s.tap[b]; });
+  var text = JSON.stringify(s);
+  if (text !== NWC.recWas) { nwcStateText_(NWT_STATE, text); NWC.recWas = text; }
+}
 // Every recording since then, the newest first: [{ b: its name, at, end: when its last part came in, dir, ids: { <part>: file id }, said: { <part>: what its file says } }]
 function nwtList_(since, alerts, probe) {
   var by = {}, token = '', from = since;
@@ -428,22 +439,106 @@ function nwtBrief_(now) {
   });
   return out;
 }
-function nwtAnswer_(item, answer) {
-  var s = nwtState_(), b = Object.keys(s.bad).filter(function (k) { return 'rec:' + nwcHash_(k, 10) === item; })[0];
-  if (!b) return 'it was read meanwhile';
-  if (answer === 'skip it') { var r = nwtList_(nwiRecBegan_(b) - 1000).filter(function (x) { return x.b === b; })[0]; if (r) nwtDone_(r, 0); else delete s.bad[b]; nwtSave_(); return 'left as it is'; }
-  if (!/^(?:I did|somebody else|try again)$/.test(answer)) return '';
-  s.hint = s.hint || {};
-  if (answer !== 'try again') {
-    s.hint[b] = answer === 'I did' ? 'first' : 'other';
-    var voice = s.bad[b];
-    if (voice.group) {
-      s.other = s.other || {};
-      s.other[voice.group] = { b: b, at: Date.now(), answer: s.hint[b], named: !!voice.firstNamed };
-    }
+// A skipped recording gets a distinct receipt. Only that exact receipt can be
+// retired. Never remove a receipt for actual work, even on the same audio.
+function nwtSkipKey_(b) {
+  var found = nwtList_(nwiRecBegan_(b) - 1000).filter(function (x) { return x.b === b; });
+  if (found.length !== 1 || nwtSettled_(found[0])) return '';
+  var key = nwtMark_(nwtFirstId_(found[0]));
+  return nwcStateIndex_()[key] ? '' : key;
+}
+function nwtSkipChange_(saved, undo) {
+  var key = saved.mark, receipt = ['here', 'done', '0', 'skip:' + saved.tap], inactive = 'rec:undone:' + saved.tap;
+  var row = nwcStateRead_(key), index = nwcStateIndex_();
+  if (!row.exists) {
+    if (undo) return !!index[inactive];
+    if (index[inactive]) return false;
+    nwcStateWrite_(key, 'Voice memo', receipt);
+    return true;
   }
-  s.bad[b] = Object.assign({}, s.bad[b], { n: 0 }); s.from = new Date(Math.min(Date.parse(s.from), nwiRecBegan_(b))).toISOString();
-  nwtSave_(); return 'it is read again';
+  if (row.list.join(',') !== receipt.join(',')) return false;
+  if (undo) {
+    nwcPost_(nwcSheetUrl_(nwcLogId_(), '/values:batchUpdate'), { valueInputOption: 'RAW', data: [
+      { range: 'State!A' + row.row, values: [[inactive]] }
+    ] });
+    delete index[key]; index[inactive] = row.row;
+  }
+  return true;
+}
+function nwtRestoreAnswer_(s, saved) {
+  var b = saved.b, bad = s.bad[b], group = saved.bad.group, stale = 'a later change was kept';
+  var other = group && s.other && s.other[group], mine = other && other.tap === saved.tap;
+  if (saved.mark) {
+    if (bad && ((s.tap || {})[b] !== saved.previous || JSON.stringify(bad) !== JSON.stringify(saved.bad))) return stale;
+    if (!nwtSkipChange_(saved, true)) return stale;
+    s.bad[b] = saved.bad;
+    if (saved.progress !== undefined) s.k[b] = saved.progress;
+  } else if (bad && (s.tap || {})[b] === saved.tap) {
+    // The retry may already have tried and failed. Stop retrying and show the
+    // earlier question again, without disturbing any progress through the audio.
+    if (bad.end === saved.bad.end && (!bad.n || bad.why === saved.bad.why)) s.bad[b] = saved.bad;
+    else if (saved.answer === 'try again') return stale;
+    // A different failure may have arrived since he told us who spoke first.
+    // Withdraw his hint, but leave that new failure (and its retry count) alone.
+  } else if (bad) {
+    if ((s.tap || {})[b] !== saved.previous || JSON.stringify(bad) !== JSON.stringify(saved.bad)) return stale;
+  } else if (!mine) return 'it was read meanwhile';
+  if (s.bad[b]) {
+    if (saved.previous) { s.tap = s.tap || {}; s.tap[b] = saved.previous; } else if (s.tap) delete s.tap[b];
+    if (saved.hint) { s.hint = s.hint || {}; s.hint[b] = saved.hint; } else if (s.hint) delete s.hint[b];
+  }
+  // A completed reading stays filed. A still-current hint about these voices
+  // can be withdrawn for the next recording without changing another answer.
+  if (mine) { if (saved.other) s.other[group] = saved.other; else delete s.other[group]; }
+  nwtSave_();
+  return nwcBriefConsumed_(saved);
+}
+function nwtAnswer_(item, answer, e, value) {
+  if (!(typeof nwcBriefReceipt_ === 'function' && typeof nwcBriefConsumed_ === 'function')) throw new Error('waiting for Consolidate.gs');
+  var s = nwtState_(), undo = answer === 'undo', id = undo ? value : e && e.id;
+  if (!id) return 'no matching change';
+  var saved = nwcBriefReceipt_(item, id);
+  if (saved && saved.undone) return 'undone';
+  if (undo) return saved && saved.bad ? nwtRestoreAnswer_(s, saved) : 'no matching change';
+  if (!/^(?:I did|somebody else|try again|skip it)$/.test(answer)) return '';
+  var matches = Object.keys(s.bad).filter(function (k) { return 'rec:' + nwcHash_(k, 10) === item; });
+  if (!matches.length) return saved ? saved.result : 'it was read meanwhile';
+  var stale = 'a later change was kept';
+  if (matches.length !== 1) return stale;
+  var b = matches[0], bad = s.bad[b], group = bad.group, skip = answer === 'skip it', replay = !!saved;
+  if (!saved && !skip && /which voice/.test(bad.why) !== (answer !== 'try again')) return stale;
+  if (!saved) {
+    var mark = skip ? nwtSkipKey_(b) : '';
+    if (skip && !mark) return stale;
+    saved = nwcBriefReceipt_(item, id, { b: b, bad: bad, progress: s.k[b], mark: mark, previous: (s.tap || {})[b],
+      hint: (s.hint || {})[b], other: group && (s.other || {})[group], answer: answer,
+      tap: nwcHash_(JSON.stringify([b, id]), 24), result: skip ? 'left as it is' : 'it is read again' });
+  }
+  if (saved.b !== b || saved.answer !== answer) return stale;
+  if ((s.tap || {})[b] === saved.tap) return saved.result;
+  if ((s.tap || {})[b] !== saved.previous || JSON.stringify(bad) !== JSON.stringify(saved.bad)) return stale;
+  if (skip) {
+    // Interrupted after saving the intention to skip: the recording may have
+    // been replaced, or the other reader may have finished it in the meantime.
+    if (replay && !nwcStateIndex_()[saved.mark] && nwtSkipKey_(b) !== saved.mark) return stale;
+    if (!nwtSkipChange_(saved, false)) return stale;
+    delete s.bad[b]; delete s.k[b];
+  } else {
+    if (answer !== 'try again') {
+      if (group && JSON.stringify(saved.other) !== JSON.stringify((s.other || {})[group])) return stale;
+      s.hint = s.hint || {};
+      s.hint[b] = answer === 'I did' ? 'first' : 'other';
+      if (group) {
+        s.other = s.other || {};
+        s.other[group] = { b: b, at: saved.at, answer: s.hint[b], named: !!bad.firstNamed, tap: saved.tap };
+      }
+    }
+    s.tap = s.tap || {};
+    s.tap[b] = saved.tap;
+    s.bad[b] = Object.assign({}, bad, { n: 0 });
+    s.from = new Date(Math.min(Date.parse(s.from), nwiRecBegan_(b))).toISOString();
+  }
+  nwtSave_(); return saved.result;
 }
 
 // ── By hand, from the editor ──

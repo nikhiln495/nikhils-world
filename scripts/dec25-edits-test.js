@@ -334,6 +334,28 @@ test('the paragraphs of a note are worked out as the app writes them', () => {
   assert.deepEqual(shape({ tag: 'worry:', text: 'a - ADDRESSED' }), [`worry: a ${s} - ADDRESSED`]);
   assert.deepEqual(shape({ tag: 'note:', text: 'x'.repeat(1600) }), [`note: paste: 1 lines, 1,600 characters, starts '${'x'.repeat(60)}…' ${s}`]);
 });
+test('Undo after keep or take off restores the removed task, untouched app entry and original question. Later edits win', () => {
+  for (const which of ['task','win','keep','edited']) {
+    const env = world(), n = { id:'n1', at:T('23:20'), text:'buy red string. I juggled at the fair. call the lamp shop' };
+    note(env,'notes_2026_11_29',n); tell(env,task('buy red string'),win('I juggled at the fair'),task('call the lamp shop')); run(env);
+    note(env,'notes_2026_11_29',edit(env,n,'call the lamp shop')); tell(env); run(env);
+    const id = brief(env).find(x=>(which==='win'?/fair/:/string/).test(x.t)).id;
+    const old = of(env,'Buy red string').Bucket;
+    tap(env,id,which==='keep'?'keep it':'take it off'); run(env);
+    const doc = env.fsVal('brief_answers'), e = doc.entries[0];
+    assert.equal(e.canRestore,true,JSON.stringify(e));
+    if (which==='win') assert.equal(joys(env).length,0);
+    if (which==='task') assert.equal(of(env,'Buy red string').Bucket,STALE);
+    if (which==='edited') env.ledger()[of(env,'Buy red string').row-1][2] = 'changed by hand';
+    doc.entries.push({id:'back',at:env.at(),item:id,answer:'undo',value:e.id}); env.fsPut('brief_answers',doc);
+    run(env,2);
+    assert.equal(env.fsVal('brief_answers').entries[1].result,which==='edited'?'a later change was kept':'undone',JSON.stringify(env.ctx.NWC.notes));
+    assert.equal(of(env,'Buy red string').Bucket,which==='edited'?'changed by hand':old);
+    assert.equal(joys(env).length,1);
+    if (which!=='edited') assert.ok(brief(env).some(x=>x.id===id),which);
+    assert.equal(env.fsVal('notes_2026_11_29').notes[0].text,'call the lamp shop');
+  }
+});
 
 console.log(`\n${passed} passed, ${failed} failed`);
 process.exit(failed ? 1 : 0);

@@ -33,6 +33,7 @@
 
 var NWP_DOC = 'NW Provider update (private draft)', NWP_HOUR = 17, NWP_NEED_MS = 75000, NWP_ROOM = 110000;
 var NWP_BACKGROUND = /^(From earlier|Health|What I'm like)$/;
+var NWP_VERSION_FIELDS = ['at', 'period', 'con', 'sig', 'kept', 'mine', 'fresh', 'reviewed', 'historyFor'];
 
 function nwpSet_() {
   var st = nwcStateRead_('provider:set'), set = null;
@@ -678,9 +679,10 @@ function nwpText_(set, ses, d, first, now) {
 }
 // Writes it. A version he changed, or the one of an earlier session, stays below under its own heading.
 function nwpHead_(el) { return el.getType() === DocumentApp.ElementType.PARAGRAPH ? el.asParagraph().getText() : ''; }
-function nwpWrite_(set, ses, parts, now) {
-  var id = set.doc, doc = null;
-  if (id) { try { doc = DocumentApp.openById(id); } catch (e) { doc = null; } }
+function nwpWrite_(set, ses, parts, now, request) {
+  // An inaccessible existing Doc can be temporary. Keep the request and its
+  // original target; silently replacing that Doc loses his edits and breaks Undo.
+  var id = set.doc, doc = id ? DocumentApp.openById(id) : null;
   if (!doc) { doc = DocumentApp.create(NWP_DOC); set.doc = doc.getId(); set.sig = ''; try { nwcStateText_('drive:own', nwcStateRead_('drive:own').list.concat([set.doc]).join(',')); } catch (e) { /* the Drive reader leaves out this project's Docs by name too */ } }
   // The second look can take a while. Check both Docs right before changing
   // the draft, before saving that this person has had the first update.
@@ -689,7 +691,15 @@ function nwpWrite_(set, ses, parts, now) {
   if (parts.some(function (p) { return p[0] === 'h2' && NWP_BACKGROUND.test(p[1]); }) &&
       (!nwjPrivate_(history) || !nwjPrivate_(set.doc, true))) throw new Error('the provider draft waits for private access');
   var body = doc.getBody(), was = body.getText(), sig = nwpSig_, edited = !!was.trim() && !!set.sig && !nwpSame_(was.slice(0, Math.max(0, was.length - (set.kept || 0))), set.sig), moved = !!was.trim() && !!set.sig && set.period !== ses.period;
-  var keep = was.trim() && (edited || moved || !set.sig);
+  var keep = was.trim() && (request || edited || moved || !set.sig);
+  if (request) {
+    if (!keep || body.getChild(0).getType() !== DocumentApp.ElementType.PARAGRAPH) throw new Error('the existing draft has no opening paragraph');
+    request.under = nwpCopySig_(body, 0, body.getNumChildren());
+    if (!request.under) throw new Error('the previous draft could not be checked for Undo');
+    // Save the intention before changing the Doc. If interrupted even before
+    // writing the two marks, the next run must not duplicate a partial draft.
+    nwpSaveReceipt_(request);
+  }
   if (keep) set.kept = was.length + 1;
   else if (set.kept) { // only the newest version is replaced; what was kept under it stays
     var n = body.getNumChildren(), stop = 0; for (var k = 0; k < n; k++) if (/^Kept: /.test(nwpHead_(body.getChild(k)))) { stop = k; break; }
@@ -703,6 +713,14 @@ function nwpWrite_(set, ses, parts, now) {
     if (p[0] === 'li') { add(body.insertListItem(at, p[1])).setGlyphType(DocumentApp.GlyphType.BULLET); return; }
     add(body.insertParagraph(at, p[1]), p[0] === 'h1' ? H.HEADING1 : p[0] === 'h2' ? H.HEADING2 : H.NORMAL);
   });
+  if (request) {
+    // The section and its Kept heading belong to this request; the previous
+    // version, including any changes he made himself, stays intact after it.
+    doc.addNamedRange(request.mark, doc.newRange().addElement(body.getChild(0)).build());
+    doc.addNamedRange(request.mark + '_end', doc.newRange().addElement(body.getChild(at + 1)).build());
+    request.sig = nwpCopySig_(body, 0, at + 1);
+    nwpSaveReceipt_(request);
+  }
   doc.saveAndClose();
   var full = DocumentApp.openById(set.doc).getBody().getText(), cut = full.search(/(?:^|\n)Kept: /);
   set.kept = cut < 0 ? 0 : full.length - cut; set.sig = sig(cut < 0 ? full : full.slice(0, cut)); set.period = ses.period; set.at = now.getTime();
@@ -714,7 +732,8 @@ function nwpSame_(t, sig) { return /^2:/.test(String(sig)) ? nwpSig_(t) === sig 
 // True when he typed in the version on top.
 function nwpEdited_(set) {
   if (!set.doc || !set.sig) return false;
-  try { var t = DocumentApp.openById(set.doc).getBody().getText(); return !!t.trim() && !nwpSame_(t.slice(0, Math.max(0, t.length - (set.kept || 0))), set.sig); } catch (e) { return false; }
+  var t = DocumentApp.openById(set.doc).getBody().getText();
+  return !!t.trim() && !nwpSame_(t.slice(0, Math.max(0, t.length - (set.kept || 0))), set.sig);
 }
 function nwpDue_(set, ses, now) {
   var last = Number(set.at) || 0, ago = now.getTime() - last, soon = ses.next ? ses.next.at - now.getTime() : Infinity, today = nwcDay_(now);
@@ -732,7 +751,24 @@ function nwpRun_() {
   var set = nwpSet_(); if (!set) return;
   var now = new Date(), ses = nwpSessions_(set, now);
   var known = function () { nwcPut_('NWP_NEXT', JSON.stringify({ list: [ses.next, ses.main].filter(function (n, i) { return n && (!i || n.at !== ses.next.at || n.who !== ses.next.who); }), doc: set.doc || '', at: Number(set.at) || 0, mine: Number(set.mine) || 0, handoff: !!set.people[0].handoff, name: set.people[0].name, put: Number(set.put) || 0, fresh: Number(set.fresh) || 0, con: !!ses.con })); }; known();
-  if (!nwpDue_(set, ses, now)) return;
+  if (NWC.providerUndone || !nwpDue_(set, ses, now)) return;
+  var flag = nwiProp_('NWP_ASKED'), request = null;
+  if (flag && flag !== '1') {
+    var key = JSON.parse(flag);
+    request = nwcBriefReceipt_(key[0], key[1]);
+    if (!request || !request.again || request.undone || request.doc !== set.doc ||
+        (request.before.at !== set.at && request.version !== set.at)) { nwiPropDrop_('NWP_ASKED'); return; }
+    if (request.under) {
+      var doc = DocumentApp.openById(set.doc), body = doc.getBody(), end = nwpBoundary_(doc, request.mark + '_end');
+      if (request.sig && end > 0 && nwpBoundary_(doc, request.mark) === 0 && nwpCopySig_(body, 0, end) === request.sig) {
+        nwpFinishAgain_(set, request, body.getText()); known(); return;
+      }
+      if (request.under !== nwpCopySig_(body, 0, body.getNumChildren())) {
+        NWC.notes.push('the draft changed during a rewrite and was left as it is'); nwiPropDrop_('NWP_ASKED'); return;
+      }
+    }
+    now = new Date(Math.max(now.getTime(), Number(set.at) + 1));
+  }
   if (!nwiProp_('NWP_ASKED') && set.period === ses.period && nwpEdited_(set)) { if (!set.mine) { set.mine = now.getTime(); nwpKeep_(set); known(); } return; }
   if (NWC_DEADLINE && NWC_DEADLINE - Date.now() < NWP_NEED_MS) { NWC.notes.push('the provider update waits for the next run'); return; }
   var notes = nwpNotes_(set, ses, now);
@@ -751,10 +787,21 @@ function nwpRun_() {
   nwpTold_(set, d, notes, ses.con); nwpOnce_(d);
   if (typeof nwjProvider_ === 'function') nwjProvider_(set, ses, d);
   nwpOthers_(set, d, base); set.model = model;
-  nwpWrite_(set, ses, nwpText_(set, ses, d, nwpCareTimes_(ses.last), now), now);
-  set.mine = 0; set.fresh = NWP.fresh; nwpKeep_(set); nwiPropDrop_('NWP_ASKED');
-  nwcStateText_('provider:last', JSON.stringify({ period: ses.period, base: base, cur: { at: nwcDay_(now), now: d.now.map(function (x) { return x.t; }), harder: d.harder.map(function (x) { return x.t; }).slice(0, 12), compare: d.compare.map(function (x) { return [x.what, x.now]; }), watch: d.watch.map(function (x) { return [x.t, x.look]; }) } }));
-  nwiSetBigJson_('NWP_WAY', d.way ? { t: nwcClip_(d.way.t, 110), step: nwcClip_(d.way.step, 110), worked: nwcClip_(d.way.worked, 140), at: now.getTime(), id: 'way:' + nwcHash_(nwcNorm_(d.way.t), 8) } : null);
+  var parts = nwpText_(set, ses, d, nwpCareTimes_(ses.last), now);
+  var last = { period: ses.period, base: base, cur: { at: nwcDay_(now), now: d.now.map(function (x) { return x.t; }), harder: d.harder.map(function (x) { return x.t; }).slice(0, 12), compare: d.compare.map(function (x) { return [x.what, x.now]; }), watch: d.watch.map(function (x) { return [x.t, x.look]; }) } };
+  var way = d.way ? { t: nwcClip_(d.way.t, 110), step: nwcClip_(d.way.step, 110), worked: nwcClip_(d.way.worked, 140), at: now.getTime(), id: 'way:' + nwcHash_(nwcNorm_(d.way.t), 8) } : null;
+  if (request) {
+    request.version = now.getTime();
+    request.next = { last: last, way: way, con: set.con, fresh: NWP.fresh, historyFor: set.historyFor };
+  }
+  nwpWrite_(set, ses, parts, now, request);
+  set.mine = 0; set.fresh = NWP.fresh; set.reviewed = nwcHash_(JSON.stringify([last, way]), 32);
+  if (request) nwpFinishAgain_(set, request);
+  else {
+    nwcStateText_('provider:last', JSON.stringify(last));
+    nwiSetBigJson_('NWP_WAY', way);
+    nwpKeep_(set); nwiPropDrop_('NWP_ASKED');
+  }
   known();
   nwcLogRow_({ label: 'Provider update', link: 'https://docs.google.com/document/d/' + set.doc + '/edit' }, null, { kind: 'note', quote: '', status: 'filed', went: 'the private draft was written: ' + notes.length + ' notes, ' + d.easier.length + ' easier, ' + d.harder.length + ' hard, ' + d.left.length + ' more hard ones listed' + (d.dropped ? ', ' + d.dropped + ' lines left out (not in his notes)' : '') + (d.others ? ', ' + d.others + ' left out (about other people)' : '') + (d.providers ? ', ' + d.providers + ' left out (about providers)' : ''), id: 'provider:' + now.getTime() });
 }
@@ -763,7 +810,7 @@ function nwpRun_() {
 // The one open thing that weighs most, and the draft in the two days before a session. Names that are in no list of the app stay out of it.
 function nwpBrief_(now) {
   var out = [], w = nwiBigJson_('NWP_WAY', null), no = nwiBigJson_('NWP_WAY_NO', []);
-  if (w && w.t && now.getTime() - w.at < 3 * 86400000 && no.indexOf(w.id) < 0 && !nwcWorkText_([w.t, w.step, w.worked].join('\n'))) out.push({ rank: 1.5, key: '0', line: { k: 'Most in the way', id: w.id, t: nwcHandoffClean_(w.t), first: nwcHandoffClean_(w.step), helped: nwcHandoffClean_(w.worked), taps: ['not'] } });
+  if (w && w.t && now.getTime() - w.at < 3 * 86400000 && !no.some(function (x) { return (x.item || x) === w.id; }) && !nwcWorkText_([w.t, w.step, w.worked].join('\n'))) out.push({ rank: 1.5, key: '0', line: { k: 'Most in the way', id: w.id, t: nwcHandoffClean_(w.t), first: nwcHandoffClean_(w.step), helped: nwcHandoffClean_(w.worked), taps: ['not'] } });
   // A line for each session in the next two days. Its id has the day, the version it is about, and the person when it is not the first one.
   var p = nwcGetJson_('NWP_NEXT', {});
   var soon = (p.list || []).some(function (n) { return n.main && n.at > now.getTime() && n.at - now.getTime() < 48 * 3600000; });
@@ -776,20 +823,221 @@ function nwpBrief_(now) {
   return out;
 }
 // "Not this", "Put it in the handoff", "Write it again".
-function nwpAnswer_(item, answer) {
-  if (item.indexOf('way:') === 0) { if (answer !== 'not') return ''; nwiSetBigJson_('NWP_WAY_NO', nwiBigJson_('NWP_WAY_NO', []).filter(function (x) { return x !== item; }).concat([item]).slice(-40)); return 'left out'; }
-  if (answer === 'again') { nwiSet_('NWP_ASKED', '1'); return 'written again with this check'; }
-  return answer === 'put' ? nwpPut_(item) : '';
+function nwpAnswer_(item, answer, e, value) {
+  var tap = e && e.id;
+  if (item.indexOf('way:') === 0) {
+    // Old dismissals were just the item id. Track which tap hid it so Undo cannot
+    // bring back a later dismissal, or undo another suggestion with the same text.
+    if (answer !== 'not' && answer !== 'undo') return '';
+    var list = nwiBigJson_('NWP_WAY_NO', []), was = null, rest = list.filter(function (x) {
+      if ((x.item || x) !== item) return true;
+      was = x; return false;
+    });
+    var undo = answer === 'undo', saved = nwcBriefReceipt_(item, undo ? value : tap, undo ? null : { way: true, was: was });
+    if (!saved || !saved.way) return 'no matching change';
+    if (saved.undone) return 'undone';
+    if (undo) {
+      if (was && was.id === value) nwiSetBigJson_('NWP_WAY_NO', saved.was ? rest.concat([saved.was]) : rest);
+      else if (JSON.stringify(saved.was) !== JSON.stringify(was)) return 'a later change was kept';
+      return nwcBriefConsumed_(saved);
+    }
+    if (was && was.id === tap) return 'left out';
+    if (JSON.stringify(saved.was) !== JSON.stringify(was)) return 'a later change was kept';
+    nwiSetBigJson_('NWP_WAY_NO', rest.concat([{ item: item, id: tap }]).slice(-40));
+    return 'left out';
+  }
+  if (answer === 'undo') {
+    var r = nwcBriefReceipt_(item, value);
+    return r && r.again ? nwpUndoAgain_(r) : nwpUndoPut_(r);
+  }
+  if (answer === 'again') return nwpAgain_(item, tap);
+  return answer === 'put' ? nwpPut_(item, tap) : '';
+}
+// "Write it again" is a request. The model budget or the required check for
+// lines about providers can postpone it. One tap owns just one new version.
+function nwpAgain_(item, id) {
+  var asked = 'asked for it to be written again', stale = 'a later change was kept';
+  var set = nwpSet_(), m = /^provider:[\d-]+(?::([0-9a-z]+)(?::\d+)?)?$/.exec(item);
+  if (!id || !set || !set.doc || !m) return 'no matching change';
+  var key = JSON.stringify([item, id]), flag = nwiProp_('NWP_ASKED'), r = nwcBriefReceipt_(item, id);
+  if (r && r.undone) return 'undone';
+  if (r && r.again && (r.version || key === flag)) return asked;
+  if ((m[1] && m[1] !== Number(set.at).toString(36)) || flag) return stale;
+  if (!r) {
+    var before = {}, last = JSON.parse(nwcStateRead_('provider:last').list.join(',') || '{}'), way = nwiBigJson_('NWP_WAY', null);
+    // Never reintroduce unreviewed material from a draft made before the
+    // exclusions, or values someone edited directly in the private log.
+    if (set.reviewed !== nwcHash_(JSON.stringify([last, way]), 32)) { last = {}; way = null; }
+    NWP_VERSION_FIELDS.forEach(function (k) { before[k] = set[k]; });
+    r = nwcBriefReceipt_(item, id, { again: true, doc: set.doc, mark: 'nwp_again_' + nwcHash_(key, 32), before: before, last: last, way: way });
+  }
+  if (!r.again || r.doc !== set.doc || r.before.at !== set.at) return stale;
+  nwiSet_('NWP_ASKED', key);
+  return asked;
+}
+// If the write succeeded but its acknowledgement was lost, finish from the
+// reviewed values in private State. Never run an unchecked replacement.
+function nwpFinishAgain_(set, r, full) {
+  var next = r.next;
+  if (full !== undefined) {
+    var cut = full.search(/(?:^|\n)Kept: /);
+    if (cut < 0) throw new Error('the draft boundary could not be confirmed');
+    set.sig = nwpSig_(full.slice(0, cut)); set.kept = full.length - cut;
+    set.period = next.last.period; set.at = r.version; set.con = next.con;
+    set.mine = 0; set.fresh = next.fresh; set.historyFor = next.historyFor;
+    set.reviewed = nwcHash_(JSON.stringify([next.last, next.way]), 32);
+  }
+  nwcStateText_('provider:last', JSON.stringify(next.last));
+  nwiSetBigJson_('NWP_WAY', next.way);
+  nwpKeep_(set); nwiPropDrop_('NWP_ASKED');
+  delete r.next; nwpSaveReceipt_(r);
+}
+function nwpUndoAgain_(r) {
+  if (r.undone) return 'undone';
+  var set = nwpSet_(), stale = 'a later change was kept', flag = nwiProp_('NWP_ASKED');
+  if (!set || set.doc !== r.doc || flag && flag !== JSON.stringify([r.item, r.id])) return stale;
+  if (r.under && !r.sig) {
+    var body = DocumentApp.openById(r.doc).getBody();
+    if (nwpCopySig_(body, 0, body.getNumChildren()) !== r.under) return stale;
+  }
+  if (r.sig) {
+    if (set.put === r.version || set.at !== r.version && !(set.at === r.before.at && (r.removing || flag))) return stale;
+    if (!nwpRemove_(r, r.doc)) return stale;
+    NWP_VERSION_FIELDS.forEach(function (k) {
+      if (r.before[k] === undefined) delete set[k]; else set[k] = r.before[k];
+    });
+    nwcStateText_('provider:last', JSON.stringify(r.last));
+    nwiSetBigJson_('NWP_WAY', r.way);
+    nwpKeep_(set);
+  } else if (set.at !== r.before.at) return stale;
+  if (flag) nwiPropDrop_('NWP_ASKED');
+  NWC.providerUndone = true;
+  return nwcBriefConsumed_(r);
+}
+// Fingerprint only the copied blocks, including spaces, paragraph and list styles,
+// table cells and rich text. Never keep the contents of the handoff in the receipt.
+function nwpCopySig_(body, start, end) {
+  var rows = [], ok = true;
+  function attrs(o) { return Object.keys(o || {}).sort().map(function (k) { return [k, String(o[k])]; }); }
+  function part(el) {
+    var type = String(el.getType()), a = [type, attrs(el.getAttributes && el.getAttributes())];
+    if (type === 'PARAGRAPH') a.push(String(el.asParagraph().getHeading()));
+    if (type === 'LIST_ITEM') a.push(String(el.asListItem().getGlyphType()), el.asListItem().getNestingLevel());
+    if (type === 'TABLE') {
+      var table = el.asTable();
+      for (var r = 0; r < table.getNumRows(); r++) {
+        var row = table.getRow(r), cells = [];
+        for (var j = 0; j < row.getNumCells(); j++) cells.push(row.getCell(j).getText());
+        a.push(cells);
+      }
+    }
+    if (el.getNumChildren) {
+      for (var i = 0; i < el.getNumChildren(); i++) a.push(part(el.getChild(i)));
+    } else if (el.getText) {
+      a.push(el.getText());
+      if (el.getTextAttributeIndices) el.getTextAttributeIndices().forEach(function (k) { a.push([k, attrs(el.getAttributes(k))]); });
+    } else ok = false;
+    return a;
+  }
+  for (var i = start; i < end; i++) rows.push(part(body.getChild(i)));
+  return ok && rows.length ? nwcHash_(JSON.stringify(rows), 32) : '';
+}
+function nwpPutState_(set, version, tap) {
+  set.put = version; set.putBy = tap; nwpKeep_(set);
+  var next = nwcGetJson_('NWP_NEXT', {}); next.put = version; nwcPut_('NWP_NEXT', JSON.stringify(next));
+}
+function nwpBoundary_(doc, name) {
+  var ranges = doc.getNamedRanges(name);
+  if (ranges.length !== 1) return -1;
+  var parts = ranges[0].getRange().getRangeElements(), el = parts.length === 1 && parts[0].getElement();
+  if (!el) return -1;
+  if (el.getType() === DocumentApp.ElementType.TEXT) el = el.getParent();
+  return el.getType() === DocumentApp.ElementType.PARAGRAPH ? doc.getBody().getChildIndex(el) : -1;
+}
+function nwpSaveReceipt_(r) {
+  var data = JSON.stringify(r);
+  if (data.length > 48000) throw new Error('too much to keep for Undo');
+  nwcStateText_('brief:undo:' + nwcHash_(JSON.stringify([r.item, r.id]), 32), data);
+}
+// A request can reach Docs and then time out. Before removing the marked blocks
+// keep just their position and the adjacent blocks' fingerprints. On retry two
+// missing marks alone do not prove that the intended span was removed.
+function nwpAround_(body, a, b) {
+  var n = body.getNumChildren();
+  if (a < 0 || b < a || b >= n) return '';
+  var before = !a || nwpCopySig_(body, a - 1, a), after = nwpCopySig_(body, b, b + 1);
+  return before && after ? [a, n - b, before, after].join('|') : '';
+}
+function nwpRemove_(r, id) {
+  // Read the revision first. Docs refuses the single deletion if anything changes
+  // during the checks, including edits made by somebody else in the same document.
+  var url = 'https://docs.googleapis.com/v1/documents/' + encodeURIComponent(id);
+  var d = nwcFetch_(url + '?fields=revisionId,namedRanges,body/content(startIndex,endIndex,paragraph(paragraphStyle(namedStyleType)))');
+  if (!d.revisionId || !d.body || !d.body.content) return false;
+  var doc = DocumentApp.openById(id), body = doc.getBody();
+  if (r.removing && !doc.getNamedRanges(r.mark).length && !doc.getNamedRanges(r.mark + '_end').length) {
+    return !!r.removing.around && r.removing.around === nwpAround_(body, r.removing.at, r.removing.at);
+  }
+  if (!d.namedRanges) return false;
+  function boundary(name) {
+    var a = d.namedRanges[name], n = a && a.namedRanges;
+    var ranges = n && n.length === 1 && n[0].ranges, range = ranges && ranges.length === 1 && ranges[0];
+    if (!range || range.segmentId || !(range.startIndex > 0)) return -1;
+    return d.body.content.some(function (x) { return x.startIndex === range.startIndex && x.paragraph; }) ? range.startIndex : -1;
+  }
+  var start = boundary(r.mark), end = boundary(r.mark + '_end');
+  if (start < 0 || end <= start) return false;
+  var a = nwpBoundary_(doc, r.mark), b = nwpBoundary_(doc, r.mark + '_end');
+  if (a < 0 || b <= a || !r.sig || nwpCopySig_(body, a, b) !== r.sig) return false;
+  if (r.again && (a !== 0 || nwpCopySig_(body, b, body.getNumChildren()) !== r.under)) return false;
+  r.removing = { at: a, around: nwpAround_(body, a, b) }; nwpSaveReceipt_(r);
+  try {
+    nwcPost_(url + ':batchUpdate', { writeControl: { requiredRevisionId: d.revisionId }, requests: [
+      { deleteNamedRange: { name: r.mark } }, { deleteNamedRange: { name: r.mark + '_end' } },
+      { deleteContentRange: { range: { startIndex: start, endIndex: end } } }
+    ] });
+  } catch (err) {
+    if (err.code === 400 || err.code === 409 || err.code === 412) return false;
+    throw err;
+  }
+  return true;
+}
+function nwpUndoPut_(r) {
+  var set = nwpSet_(), refused = 'a later change was kept';
+  if (!r || !r.handoff || !r.sig) return 'no matching change';
+  if (r.undone) return 'undone';
+  if (!set || set.people[0].handoff !== r.handoff) return refused;
+  if (set.putBy !== r.id || set.put !== r.version) {
+    if (!r.removing || set.put !== r.previous || set.putBy !== r.previousTap) return refused;
+  }
+  if (!nwpRemove_(r, r.handoff)) return refused;
+  nwpPutState_(set, r.previous, r.previousTap);
+  return nwcBriefConsumed_(r);
 }
 // Copies the version his tap was about into the rolling handoff of the first person: under its opening lines, above the session that is there on top.
-function nwpPut_(item) {
+function nwpPut_(item, tap) {
   var set = nwpSet_(), id = set && set.people[0].handoff, m = /^provider:[\d-]+:([0-9a-z]+)(:\d+)?$/.exec(item || ''); if (!id || !set.doc) return 'there is no handoff Doc in the settings';
   if (m && m[2]) return 'not copied: that line was not about a session with ' + set.people[0].name;
+  var old = tap && nwcBriefReceipt_(item, tap);
+  if (old && old.undone) return 'undone';
+  // The answer acknowledgement may have been lost before another draft was
+  // written. The earlier copy still belongs to this same tap in the handoff.
+  if (old && old.handoff === id && old.version === set.put && set.putBy === tap) return 'in the handoff, on top';
   if (!m || m[1] !== Number(set.at || 0).toString(36)) return 'not copied: it was written again after that line. Open the new one and tap there';
   if (Number(set.put) && Number(set.put) === Number(set.at)) return 'this version is already in the handoff';
   var from = DocumentApp.openById(set.doc).getBody(), doc = DocumentApp.openById(id), to = doc.getBody(), n = from.getNumChildren(), at = -1, T = DocumentApp.ElementType, title = '';
   for (var i = 0; i < to.getNumChildren() && at < 0; i++) { var el = to.getChild(i); if (el.getType() === T.PARAGRAPH && el.asParagraph().getHeading() === DocumentApp.ParagraphHeading.HEADING1 && /^(?:Session on|Since our session on) /.test(el.asParagraph().getText())) at = i; }
   if (at < 0) return 'the handoff Doc has no "Session on …" heading to go above';
+  var start = at, mark = 'nwp_' + nwcHash_(JSON.stringify([item, tap]), 32);
+  if (tap) {
+    if (old) {
+      var left = nwpBoundary_(doc, mark), right = nwpBoundary_(doc, mark + '_end');
+      if (id !== old.handoff || left < 0 || right <= left || nwpCopySig_(to, left, right) !== old.sig) return 'a later change was kept';
+      nwpPutState_(set, old.version, tap);
+      return 'in the handoff, on top';
+    }
+    if (doc.getNamedRanges(mark).length || doc.getNamedRanges(mark + '_end').length) return 'a later change was kept';
+  }
   for (var k = 0; k < n; k++) {
     var c = from.getChild(k), type = c.getType(), text = nwpHead_(c);
     if (k && /^Kept: /.test(text)) break;
@@ -797,15 +1045,21 @@ function nwpPut_(item) {
     if (!k) { title = text; if (to.getChild(at).asParagraph().getText().indexOf(text) === 0) title = text + ', update of ' + nwpStamp_(Number(set.at) || Date.now()); }
     if (type === T.PARAGRAPH) { var p = to.insertParagraph(at++, c.asParagraph().copy()); if (!k && title !== text) p.setText(title); } else if (type === T.LIST_ITEM) to.insertListItem(at++, c.asListItem().copy()).setGlyphType(c.asListItem().getGlyphType()); else if (type === T.TABLE) to.insertTable(at++, c.asTable().copy());
   }
+  if (tap && start < at) {
+    doc.addNamedRange(mark, doc.newRange().addElement(to.getChild(start)).build());
+    doc.addNamedRange(mark + '_end', doc.newRange().addElement(to.getChild(at)).build());
+    nwcBriefReceipt_(item, tap, { handoff: id, mark: mark, sig: nwpCopySig_(to, start, at),
+      version: Number(set.at), previous: Number(set.put) || 0, previousTap: set.putBy || '' });
+  }
   doc.saveAndClose();
-  set.put = Number(set.at) || 0; nwpKeep_(set);
-  var next = nwcGetJson_('NWP_NEXT', {}); next.put = set.put; nwcPut_('NWP_NEXT', JSON.stringify(next));
+  nwpPutState_(set, Number(set.at) || 0, tap || '');
   return 'in the handoff, on top: "' + title + '"';
 }
 // By hand, in the editor: writes it now.
 function providerUpdateNow() {
   NWC = nwcFresh_(); NWC.byHand = true;
-  nwcLoadLog_(); nwcLoadRules_(); nwcReadLedger_(); nwiSet_('NWP_ASKED', '1');
+  nwcLoadLog_(); nwcLoadRules_(); nwcReadLedger_();
+  if (!nwiProp_('NWP_ASKED')) nwiSet_('NWP_ASKED', '1'); // keep the tap that owns a pending rewrite
   nwpRun_(); nwcFlush_(); nwcPutsFlush_();
   var set = nwpSet_(), said = NWC.notes.concat(set && set.doc ? ['https://docs.google.com/document/d/' + set.doc + '/edit'] : ['set the State row provider:set first']).join('; ');
   console.log(said); return said;

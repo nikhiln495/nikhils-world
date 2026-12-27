@@ -172,6 +172,8 @@ as Nikhil's own Google account.
 
 Every entry the app records can be edited later, including the date and time it happened, and can carry a note. A new entry type gets a date-and-time control, a note field and an edit path when it is added.
 
+**Everything should be editable and undoable.** Keep an edit path for writing regardless of who supplied it, including predictions, quoted results, the brief and AI suggestions. Preserve the original evidence. Each action needs an Undo that reverses its related changes together, including actions that leave the current screen. Cancel pending work by id. For applied work, check the identity and what was saved before restoring earlier values. Keep later edits intact. Say when something outside the app can no longer be reversed.
+
 - Sized for a 390-px phone screen; plain, literal words; fewest taps.
 - **Every text input uses the drafts hook** (`window.useDraft(tab, id, initial)`, or `window.useDraftForm`
   for a form; a flow in progress is one draft object). It saves about 1 s after typing stops into one small

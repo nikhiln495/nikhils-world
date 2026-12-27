@@ -111,6 +111,63 @@ test('when it may have been somebody who treats him, the brief asks once; yes an
     const last = JSON.parse(inCtx(env, 'NWC = nwcFresh_(); JSON.stringify(nwkLast_(0, 0))')); assert.equal(!!last, yes); if (yes) assert.equal(last.how, 'call');
   }
 });
+test('a late answer cannot identify another speaker, and Not this follows the named voice in Heard', () => {
+  const env = world(), t = { b: BASE, id: 'file', ask: 1, how: 'call', ps: [
+    {l: 'S2', p: 0, n: 'Dr. Fig', s: 0.6}, {l: 'S3', p: 1, n: 'Dr. Plum', s: 0.54}
+  ] };
+  state(env, 'talk:log', JSON.stringify([t]));
+  inCtx(env, 'NWC=nwcFresh_()');
+  const item = env.ctx.nwkKey_(t);
+  assert.match(env.ctx.nwkAnswer_(item, 'it was not', {id:'x1'}), /^left out/);
+  assert.equal(env.ctx.nwkAnswer_(item, 'it was', {id:'x2'}), 'a later change was kept');
+  assert.deepEqual(log(env)[0].ps[1], t.ps[1]);
+  assert.equal(env.ctx.nwkAnswer_(item, 'undo', {}, 'x1'), 'undone');
+  assert.deepEqual(log(env)[0], t);
+  const current = env.ctx.nwkLog_()[0];
+  current.ps[0].s = 0.92; current.ps[1].s = 0.97; delete current.ask;
+  assert.match(env.ctx.nwkAnswer_(item, 'not', {id:'x3'}), /^left out/);
+  assert.deepEqual(log(env)[0].ps.map(p=>p.p), [-1,1], 'the first named voice was shown');
+});
+test('a transient State read cannot drop a pending recording or answer', () => {
+  const env = world();
+  inCtx(env, 'NWC=nwcFresh_()');
+  const read = env.ctx.nwcStateRead_;
+  env.ctx.nwcStateRead_ = () => { throw new Error('unavailable'); };
+  assert.throws(() => env.ctx.nwkLog_(), /unavailable/);
+  assert.throws(() => env.ctx.nwtState_(), /unavailable/);
+  env.ctx.nwcStateRead_ = read;
+  assert.equal(env.ctx.nwkLog_().length, 0);
+  assert.deepEqual(Object.keys(env.ctx.nwtState_().bad), []);
+});
+test('Undo a decision about who was there, including a lost acknowledgement and a newer decision', () => {
+  for (const yes of [true, false]) {
+    const env = world({ who: () => ({ ...WHO, people: [{ ...WHO.people[0], sure: 0.6 }] }) });
+    env.ctx.setupHandoff(); env.record(CALL); tell(env); env.go();
+    const before = log(env)[0];
+    const item = env.fsVal('brief_today').asks.find(l => /^talk:/.test(l.id)).id;
+    const tap = (id, answer, value) => {
+      env.fsPut('brief_answers', { entries: [{ id, at: new Date(env.ctx.Date.now()).toISOString(), item, answer, value }] });
+      D.next(env);
+      return env.fsVal('brief_answers').entries[0].result;
+    };
+    const answer = yes ? 'it was' : 'it was not', result = tap('x1', answer);
+    assert.match(result, yes ? /^added/ : /^left out/);
+    assert.equal(tap('x1', answer), result, 'a retry does not replace the original');
+    assert.equal(tap('u0', 'undo', 'other'), 'no matching change');
+    if (yes) {
+      assert.match(tap('x2', 'not'), /^left out/);
+      assert.equal(tap('u1', 'undo', 'x1'), 'a later change was kept');
+      assert.equal(log(env)[0].no, 1);
+      assert.equal(tap('u2', 'undo', 'x2'), 'undone');
+      assert.equal(log(env)[0].ps[0].s, 1);
+    }
+    assert.equal(tap('u3', 'undo', 'x1'), 'undone');
+    assert.deepEqual(log(env)[0], before);
+    assert.ok(env.fsVal('brief_today').asks.some(q => q.id === item));
+    assert.equal(tap('u4', 'undo', 'x1'), 'undone');
+    assert.deepEqual(log(env)[0], before);
+  }
+});
 test('a voice that calls somebody Nikhil is not him, whatever the answer says', () => {
   const env = world(), calls = (t) => inCtx(env, `nwkCallsHim_(${JSON.stringify(t)})`);
   for (const t of ["No, because, um, Nikhil, he is late.\nIt was a long day, Nikhil.", 'Nikhil, look at this. Do you see it, Nikhil?']) assert.equal(calls(t), true, t);

@@ -494,6 +494,27 @@ test('the brief: the draft two days before a session with its buttons, and the o
   assert.ok(!env.fsVal('brief_today').lines.some(x => /^way:/.test(x.id)));
   assert.equal(env.fsVal('brief_answers').entries[0].result, 'left out');
 });
+function tapProvider(env, id, item, answer, value = '') {
+  env.fsPut('brief_answers', { entries: [{ id, at: new Date(env.ctx.Date.now()).toISOString(), item, answer, value }] });
+  env.go();
+  return env.fsVal('brief_answers').entries[0].result;
+}
+test('Undo of Not this targets only the named dismissal, across a second tap and a retry', () => {
+  const env = clinic({ memos: MEMOS, answer: ANSWER, props: { NWP_WAY_NO: '["way:old"]' } });
+  fill(env); env.run('setupHandoff'); env.go(); env.go();
+  const shown = () => env.fsVal('brief_today').lines.find(x => /^way:/.test(x.id));
+  const item = shown().id;
+  assert.equal(tapProvider(env, 'hide1', item, 'not'), 'left out');
+  assert.equal(shown(), undefined);
+  assert.equal(tapProvider(env, 'hide2', item, 'not'), 'left out');
+  assert.equal(tapProvider(env, 'stale', item, 'undo', 'hide1'), 'a later change was kept');
+  assert.equal(tapProvider(env, 'back2', item, 'undo', 'hide2'), 'undone');
+  assert.equal(shown(), undefined);
+  assert.equal(tapProvider(env, 'back1', item, 'undo', 'hide1'), 'undone');
+  assert.equal(shown().id, item);
+  assert.equal(tapProvider(env, 'retry', item, 'undo', 'hide1'), 'undone');
+  assert.deepEqual(JSON.parse(env.props.NWP_WAY_NO), ['way:old']);
+});
 test('a visit to somebody else comes first: a line for each, the handoff button only on the one it belongs to, and the draft keeps the name of the main session', () => {
   const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env); env.calendar.unshift({ id: 'e2', status: 'confirmed', summary: 'Dr. Teal, check-in', start: { dateTime: '2026-11-29T19:00:00-09:00' }, end: { dateTime: '2026-11-29T19:30:00-09:00' } });
   env.run('setupHandoff'); env.go(); env.go();
@@ -518,6 +539,183 @@ test('"Put it in the handoff" copies the newest version on top of the last sessi
   assert.ok(T[2] === 'Session on Mon, Nov 30' && T.indexOf('Session on November 26, 2026') > 20 && T[T.length - 1] === 'what was there' && h.children.some(c => c.table), T.join('\n'));
   assert.match(tap('a2'), /already in the handoff/);
   assert.equal(h.children.filter(c => c.text === 'Session on Mon, Nov 30').length, 1);
+});
+function copiedUpdate() {
+  const env = clinic({ memos: MEMOS, answer: ANSWER });
+  require('./bd-send-test').withDocsApi(env);
+  fill(env);
+  const d = env.docs.HANDOFF = { id: 'HANDOFF', name: 'Rolling', children: [] };
+  env.drive.files.HANDOFF = { id: d.id, name: d.name };
+  const row = (text, heading = 'NORMAL') => ({ text, heading, attrs: {}, doc: d });
+  d.children = [row('Keep this'), row('Session on November 26, 2026', 'HEADING1'), row('Original session')];
+  env.go();
+  const item = 'provider:2026-11-30:' + Number(env.set().at).toString(36);
+  assert.match(tapProvider(env, 'copy1', item, 'put'), /^in the handoff/);
+  assert.ok(d.children.some(x => x.table));
+  return { env, d, row, item, undo: () => tapProvider(env, 'back', item, 'undo', 'copy1') };
+}
+function rewrite(o = {}) {
+  const env = clinic({ memos: MEMOS, answer: ANSWER, ...o });
+  require('./bd-send-test').withDocsApi(env);
+  fill(env); env.go();
+  const initial = env.set(), item = 'provider:2026-11-30:' + Number(initial.at).toString(36);
+  env.advance(60000);
+  return { env, initial, item, again: () => tapProvider(env, 'write', item, 'again'),
+    undo: () => tapProvider(env, 'takeback', item, 'undo', 'write') };
+}
+test('Undo of Write it again cancels a pending provider check, or restores the earlier draft after a successful retry', () => {
+  for (const cancel of [true,false]) {
+    let failed = false;
+    const { env, again, undo, initial } = rewrite({review: v => failed ? {others:[]} : v});
+    const d = env.draft(), way = env.props.NWP_WAY;
+    d.children[2].text += ' typed by hand';
+    const text = env.text(), table = JSON.stringify(d.children.find(x=>x.table).table);
+    failed = true;
+    assert.equal(again(), 'asked for it to be written again');
+    assert.equal(env.text(), text); assert.ok(env.props.NWP_ASKED);
+    if (!cancel) {
+      failed = false; env.advance(60000); env.ctx.providerUpdateNow(); // this manual retry still belongs to the original tap
+      assert.equal(env.providerChecks.length, 3);
+      assert.match(env.text(), /Kept: the version you changed/); assert.ok(env.set().at > initial.at);
+      assert.equal(again(), 'asked for it to be written again');
+      assert.equal(env.asked.length, 3, 'an unacknowledged tap cannot trigger another rewrite');
+    }
+    assert.equal(undo(), 'undone');
+    assert.ok(!env.props.NWP_ASKED); assert.equal(env.set().at, initial.at);
+    assert.equal(env.text(), text); assert.equal(env.props.NWP_WAY, way);
+    assert.equal(JSON.stringify(d.children.find(x=>x.table).table), table);
+    assert.equal(undo(), 'undone'); failed = false; env.go();
+    assert.equal(env.text(), text); assert.equal(env.asked.length, cancel ? 2 : 3);
+    assert.equal(env.docsCalls.filter(x=>x.write && x.id === d.id).length, cancel ? 0 : 1);
+  }
+});
+test('Write it again preserves review exclusions on retry and will not bring back an unreviewed cache', () => {
+  const phrase = 'Their reception never answers my calls.';
+  const { env, again, undo } = rewrite({ providers: /never answers/, answer: note => ({...ANSWER(note), harder:[{ t:phrase, notes:[note(/quilt/)] }]}) });
+  const row = env.gs[env.logId()].tabs.State.find(r=>r[0]==='provider:last');
+  row[4] = JSON.stringify({period:'old',cur:{now:[phrase]}});
+  env.props.NWP_WAY = JSON.stringify({t:phrase});
+  const open = env.ctx.DocumentApp.openById, draft = env.set().doc;
+  env.ctx.DocumentApp.openById = id => { if (id === draft) throw new Error('temporary read failure'); return open(id); };
+  assert.equal(again(), 'asked for it to be written again'); assert.ok(env.props.NWP_ASKED);
+  assert.equal(env.set().doc, draft);
+  env.ctx.DocumentApp.openById = open; env.advance(60000); env.go();
+  assert.ok(!env.props.NWP_ASKED); assert.equal(env.set().doc, draft);
+  assert.equal(env.providerChecks.length, 3);
+  assert.doesNotMatch(env.text()+row[4], /never answers/);
+  assert.equal(undo(), 'undone');
+  assert.doesNotMatch(env.text()+row[4]+env.props.NWP_WAY, /never answers/);
+});
+test('a reviewed draft survives an interrupted State write with one rewrite and one review', () => {
+  const { env, again, undo, initial } = rewrite();
+  const original = env.text(), save = env.ctx.nwcStateText_;
+  let interrupted = false;
+  env.ctx.nwcStateText_ = (key, value) => {
+    if (key === 'provider:last' && !interrupted) { interrupted = true; throw new Error('try later'); }
+    return save(key, value);
+  };
+  assert.equal(again(), 'asked for it to be written again');
+  assert.ok(interrupted && env.props.NWP_ASKED); assert.equal(env.set().at, initial.at);
+  const completed = env.text();
+  assert.match(completed, /Kept: the version before this one/);
+  env.advance(60000); env.go();
+  assert.equal(env.text(), completed); assert.ok(!env.props.NWP_ASKED);
+  assert.equal(env.asked.length, 2); assert.equal(env.providerChecks.length, 2);
+  assert.ok(env.set().at > initial.at);
+  assert.equal(undo(), 'undone'); assert.equal(env.text(), original);
+});
+test('Undo of a rewrite preserves new edits to either version, future drafts and the version already put in the handoff', () => {
+  for (const change of ['draft', 'previous', 'new', 'copied']) {
+    const { env, again, undo } = rewrite();
+    assert.equal(again(), 'asked for it to be written again');
+    if (change === 'draft') env.draft().children[2].text += ' new change';
+    if (change === 'previous') env.draft().children.at(-1).text += ' new change';
+    if (change === 'new') { env.props.NWP_ASKED = '1'; env.advance(60000); env.go(); }
+    if (change === 'copied') {
+      const h = env.docs.HANDOFF = {id:'HANDOFF', name:'Rolling', children:[]};
+      env.drive.files.HANDOFF = {id:h.id, name:h.name};
+      h.children.push({text:'Session on November 20', heading:'HEADING1', attrs:{}, doc:h});
+      const id = 'provider:2026-11-30:' + Number(env.set().at).toString(36);
+      assert.match(tapProvider(env, 'copy', id, 'put'), /^in the handoff/);
+      assert.ok(!h.children.some(x=>/^Kept:/.test(x.text)));
+    }
+    const text = env.text();
+    assert.equal(undo(), 'a later change was kept', change);
+    assert.equal(env.text(), text);
+  }
+});
+test('a lost acknowledgement after Docs removes a draft or a handoff copy never causes a second deletion', () => {
+  for (const draft of [true,false]) {
+    const { env, again, undo, initial } = draft ? rewrite() : copiedUpdate();
+    if (draft) again();
+    const id = draft ? env.set().doc : 'HANDOFF', post = env.ctx.nwcPost_;
+    let lost = false;
+    env.ctx.nwcPost_ = (url, obj) => {
+      const result = post(url, obj);
+      if (!lost && url.includes('documents/' + id + ':batchUpdate')) { lost = true; throw new Error('no acknowledgement'); }
+      return result;
+    };
+    assert.equal(undo(), undefined); assert.ok(lost);
+    assert.equal(undo(), 'undone'); assert.equal(undo(), 'undone');
+    assert.equal(env.docsCalls.filter(x=>x.write && x.id === id).length, 1);
+    if (draft) assert.equal(env.set().at, initial.at);
+    else assert.equal(env.set().put, 0);
+  }
+});
+test('Undo of handoff copy removes exactly its blocks, keeps surrounding edits and lets him put it back', () => {
+  const { env, d, row, item, undo } = copiedUpdate();
+  const length = d.children.length;
+  assert.match(tapProvider(env, 'copy1', item, 'put'), /^in the handoff, on top/);
+  assert.equal(d.children.length, length, 'a retry still offers Undo without making a second copy');
+  d.children.unshift(row('Added above'));
+  d.children.push(row('Added below'));
+  assert.equal(tapProvider(env, 'wrong', item, 'undo', 'unrelated'), 'no matching change');
+  assert.equal(undo(), 'undone');
+  assert.deepEqual(d.children.map(x => x.text), ['Added above', 'Keep this', 'Session on November 26, 2026', 'Original session', 'Added below']);
+  assert.equal(d.named.length, 0);
+  assert.equal(env.set().put, 0);
+  assert.equal(env.docsCalls.filter(x => x.write).length, 1);
+  assert.equal(tapProvider(env, 'back2', item, 'undo', 'copy1'), 'undone');
+  assert.equal(env.docsCalls.filter(x => x.write).length, 1);
+  assert.match(tapProvider(env, 'copy2', item, 'put'), /^in the handoff/);
+  assert.equal(tapProvider(env, 'retry', item, 'undo', 'copy1'), 'undone');
+  assert.ok(d.children.some(x => x.table), 'a retry cannot take back the newer copy');
+});
+test('Undo of handoff copy preserves later text, table, formatting, markers and racing edits', () => {
+  for (const mutate of [
+    d => { d.children[2].text += ' क्या हुआ?'; },
+    d => { d.children.find(x => x.table).table[0][0] += ' extra'; },
+    d => { d.children[2].attrs.BOLD = true; },
+    d => { d.named.pop(); },
+  ]) {
+    const { env, d, undo } = copiedUpdate();
+    mutate(d);
+    const size = d.children.length;
+    assert.equal(undo(), 'a later change was kept');
+    assert.equal(d.children.length, size);
+    assert.equal(env.docsCalls.some(c => c.write), false);
+    assert.equal(env.set().put, env.set().at);
+  }
+  const { env, d, undo } = copiedUpdate();
+  env.beforeWrite = doc => { doc.children[2].text = 'Edited during Undo'; doc.rev++; };
+  assert.equal(undo(), 'a later change was kept');
+  assert.equal(d.children[2].text, 'Edited during Undo');
+  assert.equal(env.docsCalls.find(c => c.write).body.writeControl.requiredRevisionId, 'rev1');
+  assert.equal(env.set().put, env.set().at);
+});
+test('Undo of handoff copy refuses an older tap when a later version is on top', () => {
+  const { env, d, item, undo } = copiedUpdate();
+  env.props.NWP_ASKED = '1'; env.advance(60000); env.go();
+  const current = 'provider:2026-11-30:' + Number(env.set().at).toString(36);
+  assert.notEqual(current, item);
+  assert.equal(tapProvider(env, 'copy1', item, 'put'), 'in the handoff, on top', 'lost acknowledgement while the next draft was written');
+  assert.match(tapProvider(env, 'copy2', current, 'put'), /^in the handoff/);
+  const size = d.children.length;
+  assert.equal(undo(), 'a later change was kept');
+  assert.equal(d.children.length, size);
+  assert.equal(tapProvider(env, 'second', current, 'undo', 'copy2'), 'undone');
+  assert.equal(env.set().putBy, 'copy1');
+  assert.ok(d.children.some(x => x.table));
 });
 test('a model that Google does not have falls back to the usual one', () => {
   const env = clinic({ memos: MEMOS, answer: ANSWER, set: { model: 'gemini-none' } }); fill(env);

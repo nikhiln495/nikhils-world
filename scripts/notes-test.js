@@ -249,6 +249,12 @@ async function part3() {
   const shown = await bar(page).count();
   await page.waitForTimeout(30500);
   ok(shown === 1 && (await bar(page).count()) === 0, 'the bar shows for 30 s, then goes');
+  const history = page.locator('[data-nw-history]');
+  await click(history,'Actions'); await click(history,'Undo last action');
+  await page.waitForTimeout(700);
+  log = await cloud(page, 'practice_log_' + DAY);
+  ok(log.entries.filter(e => !e.deleted).map(e=>e.level).join() === '2', 'after the bar expires, Actions takes back only the most recent entry');
+  await click(history,'Close');
   // Vitals: a med entry.
   await nav(page, 'Vitals');
   await click(page, 'Medications');
@@ -484,6 +490,19 @@ async function part8() {
   const saved = await cloud(page, `practice_asks_${DAY}`);
   const rec = saved && saved.entries[0];
   ok(rec && rec.kind === 'kaizen-foci' && rec.usage.input_tokens === 3000 && rec.usage.output_tokens === 1000 && rec.model === 'claude-sonnet-5-5', 'the Kaizen analysis call is saved to practice:asks:<today> with its usage, kind "kaizen-foci"');
+  await click(page, 'Edit foci');
+  const editor = page.locator('[data-kz-foci-edit]');
+  await editor.getByLabel('Theme').fill('Edited theme');
+  await editor.getByLabel('Next edge').fill('Edited next edge');
+  await click(editor, 'Save foci');
+  await editor.waitFor({ state: 'hidden' });
+  await page.waitForTimeout(900);
+  const updated = await cloud(page, 'trajectory-foci');
+  ok(updated?.foci?.[0]?.theme === 'Edited theme' && updated.next_edge === 'Edited next edge' && updated.foci[0].latest_assignment === 'a', 'a generated focus and summary are editable without losing untouched fields');
+  await click(bar(page), 'Undo');
+  await page.waitForTimeout(900);
+  const restored = await cloud(page, 'trajectory-foci');
+  ok(restored?.foci?.[0]?.theme === 'Ground' && restored.next_edge === 'e', 'Undo restores the generated focus and summary');
   await nav(page, 'System');
   await page.waitForTimeout(1200);
   const txt = (sel) => page.locator(sel).innerText();
