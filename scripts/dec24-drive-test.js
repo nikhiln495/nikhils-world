@@ -160,7 +160,7 @@ test('Job 12C: recorder transcripts accept named or verified voices, never the o
   }
   for (const f of [unknown, played]) assert(!lookSource(env, f.id, 'I installed the gate.').ok, f.name);
 });
-test('Job 12: an AI folder and its subfolders hold no personal items, and a pending answer survives a restart', () => {
+test('Job 12: unattributed AI folder content stays out of personal filing across subfolders, and a pending answer survives a restart', () => {
   const env = world({ props: { AI_FOLDER_IDS: 'foo, foAi ' } }), G = env.gd;
   G.folder('foAi', 'Drafts'); G.folder('sub', 'Later', 'foAi'); G.folder('other', 'Drafts');
   const lines = ['I have to design a test on ten recordings.', 'I paid my rent.', 'For Claude', 'The garden check passed.', 'private: not a model input'];
@@ -234,6 +234,136 @@ test('Job 12: in a saved assistant chat only the instructions disappear, not a l
   assert(!calls(env).some(t => /another person as my win|Test both sides|Fix the scanner/i.test(t)));
 });
 const answers = env => JSON.parse(JSON.stringify(env.ctx.nwdAiAnswers_()));
+const aiReports = env => env.rows().filter(r => /AI paraphrase/i.test(r.Went_To));
+test('Mixed AI: a nested answer still matches its task, but only his own turn starts another task. A retry preserves the paraphrase once', () => {
+  const env = world({ props: { AI_FOLDER_IDS: 'tools' } }), G = env.gd;
+  G.folder('tools', 'ChatGPT'); G.folder('nested', 'November', 'tools');
+  const lines = [
+    'User: I need to buy my new bicycle tomorrow.',
+    'ChatGPT: You told me you wanted a red helmet.',
+    'ChatGPT: You should buy a cargo trailer.',
+    'ChatGPT: I booked the dentist.',
+    'For Claude: Monday is available.'
+  ];
+  G.put({ id: 'bikeDoc', name: 'Book the dentist', parent: 'nested', mime: F.DOC, tabs: [{ lines }] });
+  env.say(/new bicycle/, [
+    taskItem({ quote: 'I need to buy my new bicycle tomorrow', title: 'Buy a bicycle', steps: [{ action: 'Buy a bicycle' }] }),
+    taskItem({ quote: 'You told me you wanted a red helmet', title: 'Buy a helmet' }),
+    taskItem({ quote: 'You should buy a cargo trailer', title: 'Buy a trailer' })
+  ]);
+  const save = env.ctx.nwcDriveStateSave_;
+  let interrupted = false;
+  env.ctx.nwcDriveStateSave_ = (key, text) => {
+    if (key === 'drive:answers' && text.includes('Monday is available.')) {
+      interrupted = true;
+      throw new Error('lost connection saving the answer');
+    }
+    return save(key, text);
+  };
+  next(env); assert(interrupted);
+  env.ctx.nwcDriveStateSave_ = save; next(env); next(env);
+  const dentist = env.ledgerObjs().find(r => r.Parent_Task === 'Book the dentist');
+  assert.match(dentist.Comments, /answered by ChatGPT.*\/bikeDoc\/edit/); assert.equal(dentist.Done, false);
+  assert.equal(answers(env).find(a => a.id === 'bikeDoc').line, 'Monday is available.');
+  assert.equal(tasks(env).filter(name => name === 'Buy a bicycle').length, 1);
+  assert(!tasks(env).some(name => /helmet|trailer/i.test(name)));
+  assert.equal(aiReports(env).length, 1);
+  const report = aiReports(env)[0];
+  assert.equal(report.Quote, 'You told me you wanted a red helmet.'); assert.match(report.Source_Link, /bikeDoc/);
+  assert.equal(report.Kind, 'ai_context'); assert.equal(report.Status, 'ignored');
+  assert.doesNotMatch(JSON.stringify(env.fs), /red helmet|cargo trailer/);
+  G.put({ id: 'bikeDoc', tabs: [{ lines: [...lines.slice(0, -1), 'For Claude: Tuesday instead.'] }] });
+  next(env);
+  assert.equal(answers(env).find(a => a.id === 'bikeDoc').line, 'Tuesday instead.');
+  assert.equal(aiReports(env).length, 1); assert.equal(tasks(env).filter(name => name === 'Buy a bicycle').length, 1);
+});
+test('Mixed AI: a standalone job Doc keeps a personal turn and a report, while the job, unsafe words and suggestions stay out', () => {
+  const env = world();
+  env.gd.put({ id: 'mixedDoc', name: 'Garden notes', mime: F.DOC, tabs: [{ lines: [
+    'Job 21, for Codex', 'I have to design a test on ten recordings.',
+    'User: Test both sides.', '1. Fix the scanner.', '2. Read the list.',
+    'ChatGPT: You should hire a gardener.',
+    'User: private: I need to replace my attic lock.',
+    'ChatGPT: You told me the teachers sent the study data.',
+    'User: I have to call the electrician about the porch light.',
+    'ChatGPT: You told me your garden gate was jammed.'
+  ] }] });
+  env.say(/porch light/, [taskItem({ title: 'Call the electrician', quote: 'I have to call the electrician about the porch light' })]);
+  next(env); next(env);
+  assert.ok(tasks(env).includes('Call the electrician'));
+  assert.equal(aiReports(env).length, 1); assert.match(aiReports(env)[0].Quote, /gate was jammed/);
+  const inputs = [...env.gemCalls, ...env.whoCalls].map(c => c.body.contents[0].parts[0].text.split('<<<CONTENT')[1]);
+  assert.doesNotMatch(JSON.stringify([inputs, env.gs[env.logId()].tabs, env.fs]),
+    /attic lock|study data|ten recordings|hire a gardener|fix the scanner/i);
+});
+test('Mixed AI: a queued plan needs the same speaker and words on replay and before a calendar write, even after moving an answer', () => {
+  const env = world({ props: { AI_FOLDER_IDS: 'tools' } }), G = env.gd, c = env.ctx;
+  G.folder('tools', 'ChatGPT');
+  const quote = 'I have to call the electrician about the porch light';
+  const write = (speaker, parent) => G.put({ id: 'changingDoc', name: 'Porch lights', parent, mime: F.DOC,
+    tabs: [{ lines: [speaker + ': ' + quote, 'ChatGPT: You should call the gardener.'] }] });
+  write('User', 'tools');
+  env.say(/porch light/, [taskItem({ title: 'Call the electrician', quote })]);
+  next(env);
+  const saved = env.rows().find(r => r.Kind === 'task' && r.Status === 'filed');
+  assert.ok(saved, 'the direct statement filed');
+  const { u, it } = JSON.parse(saved.Plan);
+  assert.equal(u.aiPersonal, true);
+  const check = expected => {
+    inCtx(env, 'NWC = nwcFresh_(); nwdStart_()');
+    const read = {}, suggestion = { ...it, quote: 'You should call the gardener' };
+    assert.equal(c.nwcSupplementCurrent_(u, it), expected);
+    assert.equal(c.nwgCurrent_({ u, it }, read, false, true), expected);
+    assert.equal(c.nwcSupplementCurrent_(u, suggestion), false, 'cache cannot approve the entire file');
+    assert.equal(c.nwgCurrent_({ u, it: suggestion }, read, false, true), false);
+  };
+  check(true); write('ChatGPT', 'tools'); check(false);
+  write('ChatGPT', 'ROOT'); next(env); check(false);
+});
+test('Mixed AI: previewing an older find accepts only the original human turn inside an answer or a standalone job Doc', () => {
+  const env = world({ props: { AI_FOLDER_IDS: 'tools' } });
+  env.drive.folders.tools = { id: 'tools', name: 'Answers', parent: 'root' };
+  const lines = ['I repaired the shed.', 'User: I painted my gate.', 'ChatGPT: You told me you painted the fence.', 'ChatGPT: I planted the roses.'];
+  for (const doc of [env.newDoc('Paint', lines, { parent: 'tools' }), env.newDoc('Notes', ['For ChatGPT', ...lines])]) {
+    assert.ok(lookSource(env, doc.id, 'I painted my gate.').ok);
+    for (const phrase of ['I repaired the shed.', 'You told me you painted the fence.', 'I planted the roses.']) {
+      assert(!lookSource(env, doc.id, phrase).ok, phrase);
+    }
+  }
+  assert.equal(env.gemCalls.length, 0);
+});
+test('Mixed AI: a summary outside a jobs folder preserves attributed context without promoting reported speech to proof', () => {
+  const env = world(), before = tasks(env);
+  env.who = () => ({ who: 'ai', sure: 0.99 });
+  env.gd.put({ id: 'recapDoc', name: 'Walking notes', mime: F.DOC, tabs: [{ lines: [
+    'You told me you miss the river at sunset.', 'Pat told me she fixed the pier.',
+    'I booked the dentist.', 'You should book a cabin.'
+  ] }] });
+  next(env); next(env);
+  assert.equal(aiReports(env).length, 1); assert.match(aiReports(env)[0].Quote, /river at sunset/);
+  assert.deepEqual(tasks(env), before); assert.equal(calls(env).length, 0);
+  assert.equal(env.ledgerObjs().find(r => r.Parent_Task === 'Book the dentist').Done, false);
+  assert.doesNotMatch(JSON.stringify(env.fs), /river at sunset|fixed the pier|book a cabin/);
+  const log = env.gs[env.logId()].tabs.Log, row = aiReports(env)[0];
+  log.find(r => r[log[0].indexOf('Item_Id')] === row.Item_Id)[log[0].indexOf('Correct_To')] = 'ignore';
+  const start = env.gemCalls.length;
+  env.gd.put({ id: 'otherNote', name: 'To do', mime: F.DOC, tabs: [{ lines: NOTE.split('\n') }] });
+  next(env);
+  assert.equal(aiReports(env)[0].Status, 'ignored'); assert.equal(calls(env).length, 1);
+  assert.doesNotMatch(JSON.stringify([env.gemCalls.slice(start), env.fs]), /river at sunset/);
+  assert.deepEqual(tasks(env), before);
+});
+test('Mixed AI: a Markdown chat under a configured folder retains the human turn and the assistant’s account separately', () => {
+  const env = world({ props: { AI_FOLDER_IDS: 'tools' } });
+  env.gd.folder('tools', 'ChatGPT');
+  env.gd.put({ id: 'chatMD', parent: 'tools', name: 'Kitchen.md', mime: 'text/markdown', text: [
+    'User: I have to soak the beans.', 'ChatGPT: You told me your soup was too salty.', 'ChatGPT: I made the soup.'
+  ].join('\n') });
+  env.say(/soak the beans/, [taskItem({ title: 'Soak the beans', quote: 'I have to soak the beans' })]);
+  next(env); next(env);
+  assert.ok(tasks(env).includes('Soak the beans')); assert.equal(aiReports(env).length, 1);
+  assert.match(aiReports(env)[0].Quote, /too salty/); assert.equal(answers(env).length, 0);
+});
 const oldDoc = (G, id, parent, name, lines, more = {}) => G.put({
   id, parent, name, mime: F.DOC, modified: '2026-11-08T05:00:00.000Z', tabs: [{ lines }], ...more
 });
@@ -1014,6 +1144,36 @@ test('a missed or failed turn is made up by the next run; after two failures in 
   env.go(); assert.equal(G.moves.length, 0); assert.ok(!said());
   next(env); assert.match(said().t, /could not be moved into their folder 2 times in a row \(500: Internal error\)/);
   G.busy = null; next(env); assert.equal(G.moves.length, 1); next(env); assert.ok(!said());
+});
+
+test('Mixed AI: a long private report can be edited, ignored and restored as context. It never prevents importing his evidence', () => {
+  const env = world({dry:true}), c = env.ctx;
+  const doc = {id:'testReport', webViewLink:'https://docs.google.com/document/d/testReport/edit', modifiedTime:SINCE};
+  const report = {by:'ai', reported:true, t:'You mentioned ' + 'a long morning walk, '.repeat(18) + 'then painting the garden fence blue.'};
+  const reload = () => inCtx(env, 'NWC = nwcFresh_(); nwcLoadLog_(); nwcLoadRules_()');
+  const say = () => { c.nwcAiReported_(doc,report); c.nwcFlush_(); };
+  reload(); say(); assert.equal(env.rows().length,0);
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  reload(); say(); reload(); say();
+  assert.equal(env.rows().length,1);
+  assert.equal(env.rows()[0].Quote,report.t);
+  const cells = env.gs[env.logId()].tabs.Log;
+  const related = (quote,link = doc.webViewLink) => c.nwcAiRelated_({own:true,link}, {quote});
+  assert.match(related('I painted the garden fence blue.'), /AI context in Log row 2/);
+  assert.equal(related('I painted the garden fence blue.', 'different source'), '');
+  assert.equal(c.nvbAlready_({seen:[],batch:'look:test:'},{},
+    {id:'look:test:1',kind:'win',words:report.t,line:report.t,day:'2026-11-29'}), '');
+  cells[1][4] = 'You mentioned entering the canoe race.';
+  cells[1][8] = 'ignore';
+  reload(); c.nwcApplyCorrections_(); say();
+  assert.equal(related('I entered the canoe race.'), '');
+  assert.equal(c.nwcCorrections_().length,0);
+  cells[1][8] = '';
+  reload(); say();
+  assert.equal(related('I painted the garden fence blue.'), '');
+  assert.match(related('I entered the canoe race.'), /AI context in Log row 2/);
+  assert.equal(env.rows().length,1);
+  assert.equal(env.gemCalls.length,0);
 });
 
 console.log(`\n${passed} passed, ${failed} failed`);

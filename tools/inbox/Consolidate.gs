@@ -360,7 +360,13 @@ function nwcLoadLog_() {
     NWC_LOG_HEAD.forEach(function (h, j) { if (h !== 'Plan') o[h] = r[j] === undefined ? '' : r[j]; });
     return o;
   });
-  NWC.logRows.forEach(function (r) { if (r.Item_Id) NWC.ids[r.Item_Id] = r; });
+  NWC.logRows.forEach(function (r) {
+    if (r.Item_Id) NWC.ids[r.Item_Id] = r;
+    if (r.Kind === 'ai_context' && !r.Correct_To && r.Quote && r.Source_Link) {
+      var by = NWC.aiReports || (NWC.aiReports = Object.create(null));
+      (by[r.Source_Link] || (by[r.Source_Link] = [])).push(r);
+    }
+  });
 }
 var NWC_WHOLE_DRIVE_RE = /^my drive$/i;
 function nwcLoadRules_() {
@@ -390,6 +396,33 @@ function nwcRuleHit_(u) {
 }
 function nwcRuleWhy_(r) { return r.type === 'topic' && r.value === 'union' ? 'ignored: union rule' : 'ignored: newsletter'; }
 
+// Preserve a restatement in the private Log. Its source and wording identify it through retries
+// and unrelated edits. A report has no filing plan, even if it describes a completed action.
+function nwcAiReported_(f, seg) {
+  if (!nwcIsLive_() || !seg.reported || seg.by !== 'ai' || !nwcEvidenceOk_(seg.t) || nwcWorkText_(seg.t) ||
+      NWD_SECRET_LINE.test(seg.t) || NWA_MARK_RE.test(seg.t) || nwcRuleHit_({ head: seg.t, folder: f.folder, folderId: f.folderId })) return true;
+  var id = 'ai-context:' + nwcHash_(JSON.stringify([f.id, seg.t.replace(/\s+/g, ' ').trim()]), 32);
+  if (NWC.ids[id]) return true;
+  var source = { label: 'Drive · AI', link: f.webViewLink || 'https://drive.google.com/open?id=' + encodeURIComponent(f.id) };
+  var when = new Date(seg.at || f.modifiedTime), date = isFinite(+when) ? (seg.at ? ' · said ' : ' · source changed ') + nwcDay_(when) : '';
+  nwcLogRow_(source, null, { kind: 'ai_context', status: 'ignored', id: id, quote: seg.t,
+    went: 'AI paraphrase · private context only' + date });
+  return true;
+}
+// A later filing from his own words may point back to a related report in that file.
+// This runs after the decision. No report is sent to a model or used as proof.
+function nwcAiRelated_(u, it) {
+  var rows = NWC.aiReports && NWC.aiReports[u.link];
+  if (!rows || !u.own || !it.quote || nwcIsWork_(u, it) || !nwcEvidenceOk_(it.quote)) return '';
+  var words = Object.keys(nwcStems_(it.quote)).filter(function (w) { return !NWC_GENERIC[w]; });
+  if (words.length < 2) return '';
+  for (var i = rows.length - 1; i >= 0; i--) {
+    var r = rows[i], stems = nwcStems_(r.Quote);
+    if (words.filter(function (w) { return stems[w]; }).length >= Math.max(2, words.length * 0.7)) return ' · AI context in Log row ' + r.row;
+  }
+  return '';
+}
+
 // ── The log: one row per item. Rows are held and appended in one call. ──
 function nwcLogRow_(u, it, o) {
   // What the script has to say (where it went, or why it waits) is in Went_To. The Note column is his, and is left empty.
@@ -400,8 +433,10 @@ function nwcLogRow_(u, it, o) {
   }
   if (o.note) went = went ? went + ' — ' + o.note : (o.status === 'check' ? 'check: ' : '') + o.note;
   if (it && it.replyTo) went = (went ? went + ' · ' : '') + nwcReplyNote_(it); // Dec 22, 2026
+  if (it && u.srcKey === 'drive' && o.status === 'filed') went += nwcAiRelated_(u, it);
   var plan = o.plan ? nwcPlanCell_(o.id, o.plan) : '';
-  var row = [nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm:ss'), u.label, u.link || '', o.kind || (it && it.kind) || '', nwcClip_((it && it.quote) || o.quote || '', 300), went,
+  var quote = o.kind === 'ai_context' ? o.quote : nwcClip_((it && it.quote) || o.quote || '', 300);
+  var row = [nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm:ss'), u.label, u.link || '', o.kind || (it && it.kind) || '', quote, went,
     it && it.confidence !== undefined ? Math.round(Number(it.confidence) * 100) / 100 : '', o.status, o.correct || '', '', o.id, plan];
   NWC.rows.push(row);
   if (typeof nwjRow_ === 'function' && nwjRow_({ Went_To: went })) (NWC.historyNew = NWC.historyNew || []).push(row[4]);
@@ -1544,7 +1579,7 @@ var NWC_FEARS_IT = /\b(?:worr(?:y|ied|ies|ying)|afraid|scared|anxious|nervous|te
 // mode 'run': a fresh item; 'replay': a dry-run plan now that the dry run is off; 'corrected': Nikhil named its kind (his word is the bar).
 function nwcSupplementCurrent_(u, it) {
   if (u.otherChat) return nwcOtherChatCurrent_(u, it);
-  if (u.srcKey === 'drive' && typeof nwdAiSource_ === 'function') return !nwdAiSource_(u, NWC.aiSources || (NWC.aiSources = {}));
+  if (u.srcKey === 'drive' && typeof nwdAiSource_ === 'function') return !nwdAiSource_(u, NWC.aiSources || (NWC.aiSources = {}), it);
   if (u.srcKey === 'voice') return nwiVoiceReplayCurrent_(u) && nwiVoiceAllows_(u, it.kind, it) && nwiVoiceEvidence_(u, it);
   if (u.srcKey === 'sheet') return nwcSheetCurrent_(u);
   if (u.srcKey === 'fireflies') return nwcFirefliesCurrent_(u);
@@ -4465,7 +4500,7 @@ function nwcFirstAdd_(u, when, id) {
 // u: { label, from_label, srcKey, link, desc, text, when, idBase, from?, domain?, folder?, head, work, openLines, paras? }
 function nwcUnitPlan_(v) {
   return { speakerChecked: !!v.paras, mixedChat: !!v.mixedChat, label: v.label, from_label: v.from_label, srcKey: v.srcKey, link: v.link, idBase: v.idBase, from: v.from || '', domain: v.domain || '', folder: v.folder || '', folderId: v.folderId || '',
-    work: !!v.work, own: !!v.own, automated: !!v.automated, proven: !!v.proven, chatTurn: !!v.chatTurn, srcId: v.srcId || '', appOrigin: v.appOrigin, voiceOrigin: v.voiceOrigin,
+    work: !!v.work, own: !!v.own, automated: !!v.automated, proven: !!v.proven, chatTurn: !!v.chatTurn, aiPersonal: v.aiPersonal || undefined, srcId: v.srcId || '', appOrigin: v.appOrigin, voiceOrigin: v.voiceOrigin,
     inChat: v.inChat, turn: v.inChat ? v.turn : undefined, before: v.before, question: v.question,
     speaker: v.speaker, speakerUncertain: v.speakerUncertain, otherChat: v.otherChat, reviewOnly: !!v.reviewOnly, pasted: !!v.pasted,
     threadId: v.threadId, sheetOrigin: v.sheetOrigin, ffOrigin: v.ffOrigin, recap: v.recap || undefined, talk: v.talk || undefined, phoneCall: v.phoneCall || undefined, hisDone: v.hisDone || undefined, chat: v.chat || undefined, saved: v.saved || undefined, dated: v.dated || undefined, mailPart: v.mailPart, said: v.said || undefined, undated: !!v.undated, ticked: !!v.ticked, when: v.when.toISOString(), text: nwcClip_(v.text, 600) };
@@ -9399,6 +9434,7 @@ function nwcApplyCorrections_() {
   // A pending row whose Correct_To he cleared goes back to what it was before. A stale row is never corrected itself, but what he typed
   // on it is the item's.
   NWC.logRows.filter(function (r) {
+    if (r.Kind === 'ai_context') return false; // Correct_To hides this reference until cleared. Never learn from the assistant's words.
     if (String(r.Item_Id).indexOf('drive:ask:') === 0) return false; // a question about a file: Drive.gs reads his answer (nwdAnswers_)
     if (r.Status === 'stale') return !!r.Correct_To && !!nwcPrimary_(r);
     if (r.Status === 'pending' && !r.Correct_To) return true;

@@ -289,5 +289,55 @@ test('reference numbers stay out of the brief; years, courses and clock times st
   assert.equal(clean('order number 55012345 came'), 'order number (number in the Ledger) came');
   assert.equal(clean('GEOG 111 exam, FY2026, 12:45 PM, in 2026, row 1081, order 2 pizzas'), 'GEOG 111 exam, FY2026, 12:45 PM, in 2026, row 1081, order 2 pizzas');
 });
+test('Mixed AI: the words of a person, the assistant’s restatement and an exact quote have different authorship', () => {
+  const c = world().ctx;
+  const first = "I can't get a wink of sleep since Monday.", second = "So you've had trouble sleeping since the start of the week.";
+  const lines = c.nwdLines_(['For ChatGPT', 'I must design a new test.', 'User: ' + first, 'ChatGPT: ' + second,
+    'Assistant: So you should call the clinic.', 'You said: you had a hard week.',
+    'Claude: You said “I called the clinic after breakfast.”', 'You told me you liked the word “green”.',
+    'Gemini: What I heard from you is that the line was busy.', 'In other words, you tried twice.',
+    'AI: Did you send the form?', 'You: Yes.', 'Pat: I booked the visit.'].join('\n'));
+  lines.forEach((l,i) => { l.h = ['h' + i]; });
+  const original = JSON.stringify(lines), segs = c.nwdAiPersonal_(lines);
+  assert.equal(JSON.stringify(lines), original);
+  assert.deepEqual(Array.from(segs, g => [g.t, g.by, !!g.reported, !!g.quoted, g.h[0]]), [
+    [first,'me',false,false,'h2'], [second,'ai',true,false,'h3'],
+    ['You said: you had a hard week.','ai',true,false,'h5'],
+    ['I called the clinic after breakfast.','me',false,true,'h6'],
+    ['You told me you liked the word “green”.','ai',true,false,'h7'],
+    ['What I heard from you is that the line was busy.','ai',true,false,'h8'],
+    ['In other words, you tried twice.','ai',true,false,'h9'],
+    ['Did you send the form?','ai',false,false,'h10'], ['Yes.','me',false,false,'h11']
+  ]);
+});
+test('Mixed AI: a reply can restate his last turn without introducing it. Advice, guesses and unrelated replies stay out', () => {
+  const c = world().ctx;
+  const me = 'User: My wrist was sore after swimming.';
+  const reports = reply => Array.from(c.nwdAiPersonal_(c.nwdLines_(me + '\nChatGPT: ' + reply)).filter(s => s.reported), s => s.t);
+  const reflection = 'Swimming left your wrist aching.';
+  assert.deepEqual(reports(reflection), [reflection]);
+  for (const text of ['You should rest your wrist after swimming.', 'Maybe swimming hurt your wrist.',
+    'Was your wrist sore after swimming?', 'Your shoulder is still aching.', 'I like swimming with a wrist band.'])
+    assert.deepEqual(reports(text), []);
+});
+test('Mixed AI: separate tabs, private turns, examples, instructions and suggestions cannot give personal evidence', () => {
+  const c = world().ctx, tab = (...lines) => [{tab:'page'}, ...c.nwdLines_(lines.join('\n'))];
+  const found = c.nwdAiPersonal_([
+    ...tab('User: The boat sailed at noon.'),
+    ...tab('I have to call the marina.', 'AI: So you should visit.', 'You could have said “I booked the crossing.”'),
+    ...tab('private:', 'User: I missed the bus.', 'AI: You mentioned the delay.'),
+    ...tab('User: confidential: I lost my key.', 'AI: You told me you could not get in.'),
+    ...tab('User: Test both sides.', '1. Read the file.', '2. Fix the scanner.', 'Assistant: Done.'),
+    ...tab('User: Please create a test.', 'Claude: Are you safe?', 'User: No.'),
+    ...tab('Examples below are made up.', 'Nikhil: I won the race.', 'AI: You said you won.'),
+    ...tab('You said:', 'I took the train.', 'ChatGPT said:', 'So you went by rail.')
+  ]);
+  assert.deepEqual(Array.from(found, g => g.t), ['The boat sailed at noon.', 'I took the train.', 'So you went by rail.']);
+  const summary = c.nwdAiPersonal_(c.nwdLines_('Written by Gemini\nYou mentioned the rain. You should get a coat.\nWhat I heard from you:\n- Your shoes got wet.\n- You should buy boots.'));
+  assert.deepEqual(Array.from(summary, g => [g.t, g.by, g.reported]), [
+    ['You mentioned the rain.', 'ai', true], ['- Your shoes got wet.', 'ai', true]
+  ]);
+});
+
 console.log(`\n${passed} passed, ${failed} failed`);
 if (failed) process.exitCode = 1;

@@ -11,7 +11,7 @@
 // RTF, plain text, WhatsApp exports, Siri recaps and pictures of text. In My Drive, shared with him, and in shared drives he uses.
 // Every file gets a line in the Files tab of the private log sheet: read whole, read partly (which part) or left out (why), whose words they
 // are and what was filed from it.
-// Whose words: his own count as his. What an AI wrote gives nothing, except a line of his that it quotes. Someone else's words are never his.
+// Whose words: his own count as his. AI paraphrases stay attributed in the private log. Only his words can support a filing. Someone else's words are never his.
 // Left out: this project's own files (by their id or folder, State row drive:own, never by how a name starts), work files (they can name
 // teachers, and a model outside his plan never sees those), and union documents for now. In a file that is read, a private line, a work line
 // or a line about the union is taken out by itself.
@@ -136,9 +136,29 @@ function nwdAiFolder_(chain) {
 }
 // Old plans may have been made before the folder was configured or a Doc was changed.
 // A recorded talk uses Drive's reader but its id belongs to the recorder, not to a file.
-function nwdAiSource_(u, read) {
+function nwdAiSource_(u, read, it) {
   if (u.talk || !/^drive:/.test(u.srcId || '')) return false;
   var id = u.srcId.slice(6), key = 'ai:' + id;
+  // Only plans made from an identified user turn may survive in mixed documents.
+  // Cache the eligible turns per file, never a yes/no verdict for a different quote.
+  if (u.aiPersonal) {
+    if (!it || !it.quote || !u.own) return true;
+    var check = 'mixed:' + id;
+    if (!read[check]) {
+      var doc;
+      try {
+        doc = nwdGet_('files/' + encodeURIComponent(id) + '?fields=' + NWD_META);
+        var place = !doc.trashed && nwdStart_() && nwdPlace_(doc);
+        if (!place || (!place.ai && !place.kind) || !nwdHis_(doc) || !nwdAiKind_(doc)) return true;
+        if (!place.ai && NWC.drive.answers && NWC.drive.answers.docs[id]) return true;
+        read[check] = nwdAiPersonal_(nwdAiLines_(doc)).filter(function (seg) { return seg.by === 'me'; });
+      } catch (e) {
+        if (e.retry || (e.code !== 404 && e.code !== 403)) throw e;
+        return true;
+      }
+    }
+    return !read[check].some(function (seg) { return !!nwcSourceSpan_(seg.t, it.quote); });
+  }
   if (NWC.drive && NWC.drive.answers && NWC.drive.answers.docs[id]) return true;
   if (Object.prototype.hasOwnProperty.call(read, key)) return read[key];
   var f;
@@ -176,6 +196,98 @@ function nwdWithoutJobs_(lines) {
   var kept = nwcAiTurns_(text, false);
   return lines.filter(function (l, i) { return kept[i] === text[i] || l.tab; });
 }
+// A job, an answer and his own messages can be in the same Doc. A speaker label is
+// evidence for a turn only. A restatement keeps its author even if it uses "I".
+var NWD_REPORT = /^(?:(?:as |earlier,? )?(?:you|nikhil|the user) (?:had |have |previously |earlier |also |just )?(?:said|told me|shared|recalled|described|mentioned|explained|confirmed|reported|noted|wrote|told us|texted|expressed)|(?:your|nikhil['’]s) (?:own )?(?:words|message|account|description)|according to (?:you|nikhil)|what (?:you|nikhil) (?:told me|said|wrote|shared)|what i (?:hear|heard|understand) from you(?: is)?|paraphras(?:e|ing)(?: of)? (?:you|your (?:words|message)|nikhil))\b[\s:—–,-]+/i;
+var NWD_REFLECTION = /^(?:in other words|paraphras(?:e|ing)|to paraphrase|it sounds like|so)[\s:—–,-]+(?:that )?(?=(?:you|your|nikhil)\b)/i;
+var NWD_SAMPLE = /^(?:(?:made[- ]up|invented|fictional|hypothetical|test|fake|mock) +)?(?:examples?|scenarios?|samples?|test cases?|fixtures?|role[- ]?play|hypothetical|suppose|imagine|for example)\b|\b(?:examples?|names?|entries|records) (?:here |below )?(?:are|is) (?:made[- ]up|invented|fictional|fake)/i;
+function nwdAiRequest_(t) {
+  return nwcAiJob_(t, true) || NWC_AI_CHECK.test(t) || /^(?:(?:hi|hey)[, ]+)?(?:(?:can|could|will|would) you|please|i (?:need|want|would like) you to|help me|let['’]s (?:test|pretend|imagine)|(?:write|design|make|create|run) (?:a |the )?(?:prompt|draft|test|script|job|plan)s?)\b/i.test(t);
+}
+// A reply sometimes just recasts the previous turn. Require shared subject matter
+// and a personal statement. It still belongs to the assistant, even on an exact match.
+function nwdAiEcho_(before, body) {
+  if (!before || before.by !== 'me' || !/\b(?:you|your|nikhil)\b/i.test(body) ||
+      /\b(?:would|could|might|should|must|recommend|suggest|consider|try|please|if|maybe|perhaps|advice|how about|you need to|you can)\b|\?/i.test(body)) return false;
+  var said = nwcStems_(before.t);
+  return Object.keys(nwcStems_(body)).filter(function (w) {
+    return !NWC_GENERIC[w] && Object.prototype.hasOwnProperty.call(said, w);
+  }).length >= 2;
+}
+function nwdAiPersonal_(lines) {
+  if (!lines.length || nwdMostly_(lines)) return [];
+  var out = [], tab = [];
+  function read() {
+    if (!tab.length) return;
+    // "Written by Gemini" is a speaker boundary, unlike "For Gemini".
+    var labeled = tab.map(function (l) {
+      var title = (l.t || '').replace(/^[#>*_\s-]+|[*_]/g, '');
+      return /^(?:(?:prepared|generated|written|created) by|by|from) /i.test(title) && NWD_AI_HEAD.test(title) ?
+        Object.assign({}, l, { t: 'Assistant:' }) : l;
+    });
+    var kept = new Set(nwdWithoutJobs_(labeled)), voices = nwdVoices_(labeled).segs;
+    var sample = false, code = false, own = false, previous = null, hidden = false, summary = false;
+    nwdClean_(voices).segs.forEach(function (g, i) {
+      var l = tab[i], before = previous, raw = String(l.t || '').trim(), label = nwdLabel_(raw);
+      var plain = raw.replace(/^[#>*_\s-]+|[*_]/g, ''), t = g.t || '';
+      previous = null;
+      if (/^(?:\x60{3}|~~~)/.test(raw)) { code = !code; own = false; return; }
+      if (code) return;
+      if (/^(?:actual|real) (?:chat|conversation|messages?|transcript|notes?)\b/i.test(plain)) { sample = own = false; return; }
+      if (NWD_SAMPLE.test(plain) || NWD_SAMPLE.test(t)) { sample = true; own = false; return; }
+      if (label || /^#/.test(raw) || !t) summary = false;
+      if (sample || !kept.has(labeled[i]) || l.comment && l.by !== 'me') { own = false; return; }
+      // "You said: you needed …" is a report. A bare "You said:" on its own
+      // line is a speaker marker in exported chats.
+      var report = NWD_REPORT.test(plain) && !(label && !label.rest);
+      if (label && NWD_HIS_LABEL.test(label.name)) own = !report;
+      else if (label || g.by !== 'me' || report) own = false;
+      // Also withhold a response that could repeat a protected turn in other words.
+      if (voices[i].by === 'kept' || voices[i].t && (!t || !nwcEvidenceOk_(raw) || nwcWorkText_(raw) ||
+          NWD_SECRET_LINE.test(raw) || !nwcEvidenceOk_(t) || nwcWorkText_(t))) {
+        hidden = true; own = false; return;
+      }
+      if (!t) {
+        // A chat export can put the label on the line above the message.
+        if (label && !label.rest && !hidden && (NWD_AI_LABEL.test(label.name) || NWD_HIS_LABEL.test(label.name))) previous = before;
+        return;
+      }
+      if (own || l.comment && l.by === 'me') {
+        if (nwdAiRequest_(t) || NWD_AI_HEAD.test(t)) { own = false; return; }
+        if (before && before.by === 'ai' && nwcReplyShows_(before.t, t)) out.push(before);
+        previous = g; hidden = false; out.push(g);
+        return;
+      }
+      if (hidden || g.by === 'other' && !report) return;
+      if (report) t = plain;
+      if (g.by === 'ai' && /\?$/.test(t) && !NWC_ASKED_SAFE_RE.test(t)) previous = g;
+      var body = t.replace(/^[#>*•_\s-]+|[*_]/g, ''), prefix = NWD_REPORT.exec(body);
+      if (/^(?:what (?:you (?:said|told me|shared)|i (?:hear|heard) from you)|your words|paraphrase of your words):?$/i.test(body)) {
+        summary = true; return;
+      }
+      if (summary && /^(?:you|your|nikhil)\b/i.test(body)) prefix = [''];
+      if (!prefix && (!/^so\b/i.test(body) || before && before.by === 'me' && g.by === 'ai')) prefix = NWD_REFLECTION.exec(body);
+      if (!prefix && g.by === 'ai' && nwdAiEcho_(before, body)) prefix = [''];
+      if (!prefix || /\?$/.test(body)) return;
+      var rest = body.slice(prefix[0].length).trim();
+      if (!rest || nwdAiRequest_(rest) || NWD_SAMPLE.test(rest) || /^(?:that )?(?:you (?:could|should|might want to|need to consider)|try|suppose|imagine|for example)\b/i.test(rest)) return;
+      // Only a literal quote immediately after an explicit attribution is his.
+      // A quoted product name or somebody else's quote within a report is not.
+      var q = /^["“]/.test(rest) && !/paraphras|in other words/i.test(prefix[0]) && nwdQuoted_(body, true)[0];
+      if (q) {
+        if (nwcEvidenceOk_(q) && !nwcWorkText_(q) && !nwdAiRequest_(q) && !NWD_SAMPLE.test(q)) out.push(Object.assign({}, g, { by: 'me', t: q, quoted: true }));
+      } else {
+        var words = t.split(/(?<=[.!?])\s+(?=(?:you (?:should|could|might want to)|i (?:would|suggest|recommend)|try |please |my advice|next steps?)\b)/i)[0];
+        out.push(Object.assign({}, g, { by: 'ai', t: words, reported: true }));
+      }
+    });
+    tab = [];
+  }
+  lines.forEach(function (l) { if (l.tab) read(); else tab.push(l); });
+  read();
+  return out;
+}
+
 // drive:ai is the pending list from part A. drive:answers keeps just the result for each
 // Doc, its revision, its folder ids and a separate position for the one-time folder walk.
 // Without answer folders this needs no new State rows or calls.
@@ -185,7 +297,7 @@ function nwdAiStart_(D, own) {
   var text = row ? String((nwcValues_(nwcLogId_(), 'State!E' + row + ':E' + row)[0] || [])[0] || '') : '';
   var a = D.answers = row ? JSON.parse(nwcDriveStateRead_(row, text)) : { docs: {} };
   var skip = (NWC.rules || []).filter(function (r) { return r.type === 'folder'; }).map(function (r) { return r.value; }).sort();
-  var key = nwcHash_(JSON.stringify([roots, D.set.work, D.set.union, own.slice().sort(), Object.keys(D.folders).sort(), skip]), 24);
+  var key = nwcHash_(JSON.stringify(['mixed-1', roots, D.set.work, D.set.union, own.slice().sort(), Object.keys(D.folders).sort(), skip]), 24);
   if (a.key !== key) {
     // Old locations and old exclusions are no authority for what may be shared today.
     Object.keys(a.docs).forEach(function (id) { a.docs[id] = {}; });
@@ -201,16 +313,25 @@ function nwdAiSave_() {
 function nwdAiRevision_(f) {
   return nwcHash_(JSON.stringify([f.version, f.modifiedTime, f.name, f.chain]), 24);
 }
+function nwdAiKind_(f) {
+  var kind = nwdKind_(f).kind;
+  return /^(doc|text|word)$/.test(kind) ? kind : '';
+}
+function nwdAiLines_(f) {
+  var kind = nwdAiKind_(f);
+  if (kind === 'doc') return nwdDoc_(f, true);
+  return kind ? nwdContent_(f, kind).lines || [] : [];
+}
 function nwdAiWait_(f) {
   var D = NWC.drive, a = D.answers;
-  if (f.mimeType === NWC_MIME_DOC && a) {
+  if (a && (f.mimeType === NWC_MIME_DOC || typeof nwdAiAnswer_ === 'function' && nwdAiKind_(f))) {
     var was = a.docs[f.id];
     if (!was || was.rev !== nwdAiRevision_(f)) {
       if (!was || was.rev) { a.docs[f.id] = {}; D.aiDirty = true; }
       if (D.ai.indexOf(f.id) < 0) D.ai.push(f.id);
     }
   }
-  return { done: true, how: 'left out', what: 'an AI folder: no personal items' };
+  return { done: true, how: nwdAiKind_(f) ? 'queued' : 'left out', what: 'an AI folder: check speakers separately' };
 }
 // A move can be reported for just the folder. Drop any answers underneath it before
 // advancing the changes cursor. Walk the subtree if its new location is eligible.
@@ -233,13 +354,14 @@ function nwdAiMoved_(id, folder) {
   });
 }
 // Files older than Drive's changes cursor still need an answer. List one page of one
-// folder at a time, never broadening the ordinary Drive scan or opening a non-Doc.
+// folder at a time. Only Docs can supply answers. Saved text chats can also hold his words.
 function nwdAiPage_() {
   var D = NWC.drive, folders = D.answers.folders, at = folders[0], id = at.id, page = {}, f;
   try {
     f = nwdGet_('files/' + encodeURIComponent(id) + '?fields=' + NWD_META);
     if (!f.trashed && f.mimeType === NWD_FOLDER && nwdPlace_(f).ai) {
-      var q = "'" + id + "' in parents and trashed = false and (mimeType = '" + NWC_MIME_DOC + "' or mimeType = '" + NWD_FOLDER + "')";
+      var q = "'" + id + "' in parents and trashed = false and (mimeType = '" + NWC_MIME_DOC + "' or mimeType = '" + NWD_FOLDER +
+        "' or mimeType = 'text/plain' or mimeType = 'text/markdown' or mimeType = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document')";
       page = nwdGet_('files?q=' + encodeURIComponent(q) + '&includeItemsFromAllDrives=true&pageSize=100' +
         (f.driveId ? '&corpora=drive&driveId=' + encodeURIComponent(f.driveId) : '') +
         (at.page ? '&pageToken=' + encodeURIComponent(at.page) : '') + '&fields=nextPageToken,files(' + NWD_META + ')');
@@ -334,8 +456,11 @@ function nwdAiParse_(f, lines) {
     target: targets[0], targets: targets, line: nwcClip_(line, 320) };
 }
 function nwdAiAnswer_(f, safeLines) {
+  return nwdAiReceipt_(f, nwdAiParse_(f, safeLines));
+}
+function nwdAiReceipt_(f, value) {
   var D = NWC.drive;
-  D.answers.docs[f.id] = { rev: nwdAiRevision_(f), path: f.chain.map(function (x) { return x.id; }), drive: f.driveId, value: nwdAiParse_(f, safeLines) };
+  D.answers.docs[f.id] = { rev: nwdAiRevision_(f), path: f.chain.map(function (x) { return x.id; }), drive: f.driveId, value: value };
   D.aiDirty = true;
   return true;
 }
@@ -351,7 +476,46 @@ function nwdAiAnswers_() {
     return a && { id: id, tool: a.tool, date: a.date, link: a.link, target: a.target, targets: a.targets.slice(), line: a.line };
   }).filter(Boolean);
 }
-// A Doc in an AI folder is for the answer reader alone. Check the location again on delivery.
+// A file may supply both an answer and personal evidence. Only attributed user
+// turns reach the ordinary reader. Reports retain their provenance in the private log.
+function nwdAiReports_(f, segs) {
+  var reported = segs.filter(function (g) { return g.reported && !g.old; });
+  if (!reported.length) return true;
+  if (!(typeof nwcAiReported_ === 'function')) throw new Error('Install Consolidate.gs to keep AI reports');
+  for (var i = 0; i < reported.length; i++) {
+    if (NWC.stop || nwcOut_() || !nwcAiReported_(f, reported[i])) return false;
+  }
+  nwcFlush_();
+  return true;
+}
+function nwdAiMixed_(f, lines) {
+  var skip = { done: true, keep: false, how: 'left out', what: 'a document for or by an AI' };
+  if (!nwdHis_(f) || !lines.length) return skip;
+  var segs = nwdAiPersonal_(lines);
+  if (!segs.length) return skip;
+  if (!nwdAiReports_(f, segs)) return { done: false };
+  var mine = segs.filter(function (g) { return g.by === 'me'; });
+  var result = { done: true, keep: false, how: 'read partly', what: 'personal lines in a document for or by an AI', whose: 'several speakers' };
+  if (!mine.length) return result;
+  var m = nwdSeen_(nwcStateRead_('drive:f:' + f.id));
+  if (!nwdNames_(m, mine)) return { done: true, keep: false, how: 'left out', what: 'too many lines in a mixed document' };
+  nwdMemo_(mine);
+  mine.forEach(function (g) {
+    if (g.memo || g.h.every(function (h) { return m.has[h]; })) g.old = true;
+    if (!g.at && Date.now() - Date.parse(f.modifiedTime) > NWD_OLD_MS) g.at = new Date(f.modifiedTime);
+  });
+  if (!mine.some(function (g) { return !g.old; })) return result;
+  f.made = f.made || nwdMade_('drive:' + f.id);
+  var opt = { made: f.made, labels: true, aiPersonal: true, chatTurn: true,
+    desc: 'A conversation saved in Drive. Only HIS WORDS are personal evidence. Never infer a task from a file name, an example or instructions to an assistant.' + nwdMadeText_(f.made) };
+  result.done = nwdHandle_(f, opt, segs.filter(function (g) { return !g.reported && !g.memo; }), function (cur) {
+    nwcFlush_();
+    cur.forEach(function (g) { if (g.by === 'me') (g.h || []).forEach(m.add); });
+    if (nwcIsLive_()) nwdSeenSave_(f, m);
+  });
+  return result;
+}
+// Check the location again on delivery.
 // The reader accepts or defers each revision. nwdQueueSave_ saves the result before dropping its id.
 function nwdAiRun_() {
   var D = NWC.drive, answer = typeof nwdAiAnswer_ === 'function' && nwdAiAnswer_;
@@ -364,12 +528,15 @@ function nwdAiRun_() {
     var id = D.ai[i], f;
     try {
       f = nwdGet_('files/' + encodeURIComponent(id) + '?fields=' + NWD_META);
-      if (!f.trashed && f.mimeType === NWC_MIME_DOC && nwdPlace_(f).ai) {
+      if (!f.trashed && nwdAiKind_(f) && nwdPlace_(f).ai) {
         if (Date.now() - Date.parse(f.modifiedTime) < NWD_QUIET_MS) { i++; continue; }
         if ((D.answers.docs[id] || {}).rev !== nwdAiRevision_(f)) {
-          var lines = nwdDoc_(f, true);
-          var clean = nwdMostly_(lines) ? [] : nwdClean_(lines).segs.filter(function (l) { return l.t; }).map(function (l) { return l.t; });
-          if (answer(f, clean) !== true) { i++; continue; }
+          var lines = nwdAiLines_(f);
+          if (!nwdAiMixed_(f, lines).done) return;
+          if (f.mimeType === NWC_MIME_DOC) {
+            var clean = nwdMostly_(lines) ? [] : nwdClean_(lines).segs.filter(function (l) { return l.t; }).map(function (l) { return l.t; });
+            if (answer(f, clean) !== true) { i++; continue; }
+          } else nwdAiReceipt_(f, null);
         }
       } else nwdAiMoved_(id);
     } catch (e) {
@@ -996,7 +1163,7 @@ function nwdUnit_(f, o, segs) {
     var when = g.at ? '[' + nwiFmt_(g.at, 'EEE, MMM d, yyyy, h:mm a') + '] ' : '', on = g.on ? ' (about: "' + g.on + '")' : '';
     return when + (named || g.quoted || g.comment ? (g.by === 'me' ? (g.comment ? 'HIS COMMENT: ' : 'HIS WORDS: ') : g.by === 'ai' ? 'AN AI, not his words: ' : (g.name || 'SOMEONE ELSE') + (g.comment ? ', a comment' : '') + ': ') : '') + g.t + on;
   };
-  var title = nwcClip_(f.name.split('\n')[0].replace(/\.\w{2,5}$/, ''), 100), mine = segs.filter(function (g) { return g.by === 'me'; }), text = 'File name: ' + title + '\n\n' + segs.map(line).join('\n');
+  var title = o.aiPersonal ? 'Saved conversation' : nwcClip_(f.name.split('\n')[0].replace(/\.\w{2,5}$/, ''), 100), mine = segs.filter(function (g) { return g.by === 'me'; }), text = 'File name: ' + title + '\n\n' + segs.map(line).join('\n');
   var u = { label: o.label || 'Drive', from_label: o.label || 'Drive', srcKey: 'drive', srcId: 'drive:' + f.id, idBase: o.idBase || 'drive:' + f.id, link: f.webViewLink || '', folder: f.folder || '', folderId: f.folderId || '', from: '', domain: '', subject: title, head: '',
     desc: o.desc, text: text, chars: 12000, when: o.when || new Date(f.modifiedTime), undated: true, own: !!mine.length, saved: nwdHis_(f), work: false, kept: true, logEmpty: false, openLines: [], recap: !!o.recap, hisDone: mine.length > 0, kinds: o.recap ? NWD_RECAP_KINDS : mine.length ? nwdHisKinds_() : NWD_OTHER_KINDS };
   // Keep the actual turns with their times for Now.gs. Never infer a speaker from text someone typed.
@@ -1006,6 +1173,7 @@ function nwdUnit_(f, o, segs) {
     u.joinedMessages = segs.filter(function (g) { return g.messages; }).map(function (g) { return g.t; });
     u.turns = segs.reduce(function (all, g) { return all.concat(g.messages || [g]); }, []);
   }
+  if (o.aiPersonal) u.aiPersonal = true;
   if (o.talk) u.talk = true; // a talk his watch recorded (Talks.gs)
   if (o.unsure) { u.speakerUncertain = true; u.reviewOnly = true; }
   u.noRecall = !mine.length || !!o.recap || !!o.chat; // the second look for missed dates is for his own notes
@@ -1052,6 +1220,7 @@ function nwdSift_(u, o, it) {
     if (!NWC.ids[id]) nwcLogRow_(v, it, { status: status || 'ignored', went: status ? '' : why, note: status ? why : '', id: id, plan: { it: it, u: nwcUnitPlan_(v), where: null } });
     return false;
   };
+  if (o.aiPersonal && it.kind !== 'no_action' && (!v.own || v.notHis || !u.paras.some(function (p) { return !!nwcSourceSpan_(p.text, it.quote); }))) return false;
   if (it.kind === 'no_action' || v.notHis) return true;
   if (typeof nwgOn_ === 'function' && NWG_KIND.test(it.kind) && nwgOn_()) return true; // the calendar step looks at the day, whose it is and what is there already (Dec 26, 2026)
   if (!v.own && NWD_OTHER_KINDS.indexOf(it.kind) < 0) return drop("someone else's words: kept in this log only");
@@ -1254,7 +1423,7 @@ function nwdOne_(f, q) {
   if (NWC.drive.answers && NWC.drive.answers.docs[f.id]) return { done: true, how: 'left out', what: 'a former AI answer' };
   var kind = place.kind, m = nwdSeen_(nwcStateRead_('drive:f:' + f.id)), ms = Date.parse(f.modifiedTime), native = /^(?:doc|sheet|slides)$/.test(kind), md5 = String(f.md5Checksum || '').slice(0, 12), fresh = Date.parse(f.createdTime) >= D.since || q.force;
   f.kind = kind; f.made = nwdMade_('drive:' + f.id);
-  if (nwdAiDoc_(f.name)) return { done: true, how: 'left out', what: 'a document for or by an AI' };
+  if (nwdAiDoc_(f.name)) return nwdAiMixed_(f, nwdAiLines_(f));
   if (kind === 'picture' && f.chain.some(function (x) { return x.name === NWC_SCREENS_FOLDER; })) return { done: true, how: 'left out', what: 'a screenshot in "' + NWC_SCREENS_FOLDER + '": it has its own reader' };
   // Moved, renamed or opened, with the same content: it is still the same file, and there is nothing to read.
   var same = m.is && !m.p && !q.force && (native ? m.t === ms.toString(36) : !!md5 && m.v === md5);
@@ -1330,6 +1499,17 @@ function nwdRead_(f, kind, m, lines, o) {
   var w = lines.some(function (l) { return l.t; }) ? kind === 'pdf' ? { who: m.w, segs: lines.map(function (l) { return Object.assign({}, l, { by: m.w === 'h' ? 'me' : m.w === 'a' ? 'ai' : 'other' }); }) } : nwdWhose_(f, kind, m, o.all || lines) : { who: m.w || 'u', segs: [] };
   var is = {}; lines.forEach(function (l) { is[(l.h || []).join()] = 1; });
   if (o.all && o.all !== lines) w.segs = w.segs.map(function (g) { return g.tab || is[(g.h || []).join()] ? g : Object.assign({}, g, { old: true }); });
+  // In an ordinary saved conversation a label such as "You said:" can
+  // introduce a paraphrase. It must not become a turn in his voice.
+  if (w.who === 'a' && nwdHis_(f)) {
+    var withheld = {}, reports = nwdAiPersonal_(o.all || lines).filter(function (g) {
+      if (!g.reported || !g.h || !g.h.length) return false;
+      withheld[g.h.join()] = true;
+      return is[g.h.join()];
+    });
+    if (!nwdAiReports_(f, reports)) return { done: false, who: w.who, clean: nwdClean_([]) };
+    w.segs = w.segs.filter(function (g) { return !g.h || !withheld[g.h.join()]; });
+  }
   var clean = nwdClean_(w.segs), what = NWD_KIND_NAMES[kind], opt = { made: f.made, labels: !!w.labels, chatTurn: w.who === 'a', unsure: w.who === 'u' || (w.who === 't' && !w.labels) };
   if (w.who === 'd') return { done: true, who: 'd', about: w.about, clean: clean };
   clean.now.forEach(function (g) { if (!g.old && g.by === 'me') nwcFirstAdd_({ srcKey: 'drive', when: g.at || new Date(f.modifiedTime) }, g.at || new Date(f.modifiedTime), 'drive:' + f.id); });
@@ -1353,7 +1533,7 @@ function nwdMemo_(lines) {
 function nwdWords_(f, kind, m, fresh) {
   var got = nwdContent_(f, kind), D = NWC.drive;
   if (got.why) return { done: true, how: 'left out', what: got.why };
-  if (got.lines && nwdAiDoc_('', got.lines)) return { done: true, keep: false, how: 'left out', what: 'a document for or by an AI' };
+  if (got.lines && nwdAiDoc_('', got.lines)) return nwdAiMixed_(f, got.lines.filter(function (l) { return !/\(crossed out\)$/.test(l.t); }));
   if (got.text !== undefined && nwdIsChat_(got.text)) return nwdChat_(f, got.text);
   if (got.lines) {
     var kept = nwdWithoutJobs_(got.lines);
