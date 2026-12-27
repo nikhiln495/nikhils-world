@@ -320,7 +320,7 @@ test('an assistant’s list becomes context only for his direct answer, never an
     type(env, 'Sunday, Nov 29, 2026, Personal Support chat (verbatim)', '9:30 AM Nikhil: I need help with my list', '9:31 AM Claude: ' + question, ...(answer ? ['9:32 AM Nikhil: ' + answer] : [])); go(env); return env;
   };
   const list = '1. Send the atlas to Jo. 2. Check the mail.';
-  for (const [q, a] of [[list, 'done'], ['Did you send the atlas to Jo?', 'yes']]) {
+  for (const [q, a] of [[list, 'done'], ['Did you send the atlas to Jo?', 'yes'], [list, 'DONE, sent']]) {
     const env = run(q, a); assert.equal(env.ledgerObjs()[0].Done, true);
     assert.match(env.taskCheck[0], /He said this to: .*atlas/);
   }

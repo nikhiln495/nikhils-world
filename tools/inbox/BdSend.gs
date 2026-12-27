@@ -97,7 +97,7 @@ function nwiBdsLine_(c) {
   // check mark. With the stamp behind it the hourly run read the line as still open.
   var worry = /(?:^|\s)worry:/.test(c.tag || '') && !/(?:^|\s)task:/.test(c.tag || '');
   var m = /^([\s\S]*?)(\s+-\s*DONE)$/.exec(body) || (worry ? /^([\s\S]*?)(\s+-\s*ADDRESSED)$/.exec(body) : null);
-  var d = m ? null : typeof nwcDoneMark_ === 'function' ? nwcDoneMark_(body) : null, at = m ? m[1].length : d ? d.head.length : -1;
+  var d = m ? null : typeof nwcDoneMark_ === 'function' ? nwcDoneMark_(body) : null, at = m ? m[1].length : d && !d.top ? d.head.length : -1;
   return at > 0 ? body.slice(0, at) + ' ' + sfx + body.slice(at) : body + ' ' + sfx;
 }
 

@@ -848,7 +848,7 @@ function nwiVoiceBody_(o, found) {
     var lines = nwiBackfillLines_(block.text);
     if (nwcWorkText_(lines.join('\n')) || lines.some(function (line) {
       var m = speaker(line), words = (m ? line.slice(m[0].length) : line)
-        .replace(/^(?:(?:task|note|life|worry|done|wins|joy|challenge|reminder|event)\s*:\s*)+/i, '');
+        .replace(/^(?:(?:task|note|life|worry|done|wins|joy|challenge|reminder|event|comparison)\s*:\s*)+/i, '');
       return /^(?:private|work|confidential|restricted)\b/i.test(nwiOpeningWords_([line])) ||
         /^(?:private|work|confidential|restricted)\b/i.test(nwiOpeningWords_([words])) ||
         /^(?:private|work|confidential|restricted)\s*:/i.test(line);
@@ -1510,7 +1510,8 @@ function nwiPredHypothetical_(text, quote) {
 function nwiPredDetails_(entry, raw, history, set) {
   var prediction = nwiPredText_(entry), said = entry.outcome || nwiSortStepNote_(entry, 3);
   set('tags', nwiPredTags_(prediction), true);
-  if (nwiPredCanFill_(entry, 'before')) {
+  // Split scores replace the ambiguous legacy before rating, even after the user clears them.
+  if (!('likelihood' in entry || 'severity' in entry) && nwiPredCanFill_(entry, 'before')) {
     var before = nwiPredRating_(prediction, 'before');
     set('before', before === null ? nwiPredEstimate_(entry, 'before', null, history) : before, before === null);
   }
@@ -1746,7 +1747,9 @@ function nwiSortNames_(list) {
 function nwiPredLine_(e) {
   var est = e.est || {};
   return e.prediction + (est.prediction ? ' (guessed)' : '') +
-    (!est.before && e.before != null ? ' · how sure or bad: ' + e.before + '/10' : '');
+    (!est.before && e.before != null ? ' · how sure or bad: ' + e.before + '/10' : '') +
+    (!est.likelihood && e.likelihood != null ? ' · how sure: ' + e.likelihood + '/10' : '') +
+    (!est.severity && e.severity != null ? ' · how bad if it happens: ' + e.severity + '/10' : '');
 }
 function nwiPredOutcomeLine_(e) {
   var est = e.est || {}, cons = est.consequence ? '' : String(e.consequence || '').trim();

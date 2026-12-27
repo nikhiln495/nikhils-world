@@ -426,7 +426,7 @@ async function part3() {
     await wait(page, 600);
     await page.locator('[data-nw-quick="predict"]').click();
     await page.locator('textarea[aria-label="Prediction"]').fill('The meeting will run long');
-    await page.locator('[data-nw-predict]').getByRole('radio', { name: '6', exact: true }).click();
+    await page.locator('[data-nw-predict]').getByRole('radiogroup', { name: 'How sure, 0 to 10' }).getByRole('radio', { name: '6', exact: true }).click();
     await page.locator('[data-nw-predict]').getByRole('button', { name: 'Save prediction' }).click();
     await wait(page, 600);
     // Undo of a second joy takes its line back before it is sent.
@@ -440,7 +440,7 @@ async function part3() {
     await waitFor(page, () => window.nwBrainDump.captures().every(c => c.status === 'sent'), null, 15000);
     let lines = fake.doc.paras.map(p => p.text);
     ok(lines.filter(x => /^joy: Corky laughed at my joke · with Corky \(from Nikhil's World, 9:1\d AM\)$/.test(x)).length === 1, 'one joy: line, written after the reconnect');
-    ok(lines.filter(x => /^predict: The meeting will run long( · how sure or bad: \d+\/10)? \(from Nikhil's World/.test(x)).length === 1, 'one predict: line');
+    ok(lines.filter(x => /^predict: The meeting will run long · how sure: 6\/10 \(from Nikhil's World/.test(x)).length === 1, 'one predict: line');
     ok(!lines.some(x => /TEST joy to undo/.test(x)), 'Undo before sending: no line for that joy');
     // The outcome, online.
     await page.getByRole('button', { name: 'Practice', exact: true }).click();
@@ -775,7 +775,7 @@ async function part5() {
     await page.locator('[data-nw-joy]').getByRole('button', { name: 'Save joy' }).click(); await wait(page, 600);
     await page.locator('[data-nw-quick="predict"]').click();
     await page.locator('textarea[aria-label="Prediction"]').fill('Quiet evening');
-    await page.locator('[data-nw-predict]').getByRole('radio', { name: '3', exact: true }).click();
+    await page.locator('[data-nw-predict]').getByRole('radiogroup', { name: 'How sure, 0 to 10' }).getByRole('radio', { name: '3', exact: true }).click();
     await page.locator('[data-nw-predict]').getByRole('button', { name: 'Save prediction' }).click(); await wait(page, 600);
     await page.locator('[data-nw-quick="feedback"]').click();
     await page.locator('textarea[aria-label="Feedback for the app"]').fill('TEST feedback with the switch off');

@@ -347,6 +347,12 @@ const checks = {
     ok(paras.length === 5 && paras[0] === TODAY && paras[1] === 'task: TEST call the dentist' && paras[2] === 'task: TEST buy stamps' && /^task: TEST renew the pass \(from Nikhil's World, \d+:\d\d [AP]M\)$/.test(paras[3]) && paras[4] === 'TEST a line he typed in the Doc', 'the Doc: one paragraph per line, the stamp on the last → ' + JSON.stringify(paras));
     const c = (await cloud(page, 'dump_captures_2026_11')).entries[0];
     ok(c.tag === 'task:' && !c.taskSplit, 'the capture has no taskSplit (as before) → ' + JSON.stringify({ tag: c.tag, taskSplit: c.taskSplit }));
+    await btn(page, 'task:').click();
+    await box.fill('ALL DONE\nTEST fix the shed\nStack the crates');
+    ok(await btn(split, 'All one task').getAttribute('aria-pressed') === 'true', 'a typed ALL DONE heading belongs to the group below it');
+    await btn(page, 'Send').click(); await wait(page, 1800);
+    const group = (await cloud(page, 'dump_captures_2026_11')).entries.find(x => x.text.startsWith('ALL DONE'));
+    ok(group?.taskSplit === 'one' && docTexts(fake).some(t => t.startsWith('task: ALL DONE\vTEST fix the shed\vStack the crates')), 'the original group reaches one paragraph in the Doc');
     await finish(ctx, '2a');
   },
 

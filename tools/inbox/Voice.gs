@@ -48,7 +48,7 @@ function nwiApplyLabels_(lines, map) {
 // Tag words: a memo that begins with one is copied with "<tag>:" in front. Since Nov 16 every memo goes to the Brain Dump
 // (untagged ones as said), except one that begins with "work".
 // Dec 21, 2026: worry too ("Worry, what if I miss the train?" is a worry: line, like wins: or joy:).
-var NWI_TAGS = ['task', 'note', 'done', 'wins', 'joy', 'worry', 'coach', 'geog', 'stagecraft', 'life', 'private'];
+var NWI_TAGS = ['task', 'note', 'done', 'wins', 'joy', 'worry', 'coach', 'geog', 'stagecraft', 'life', 'private', 'comparison'];
 var NWI_LABEL_RE = /^(Speaker (?:\d+|unsure)|[A-Z][A-Za-z.'-]*(?: [A-Z][A-Za-z.'-]*)?):\s*/;
 
 // e: what a timer passes. A run by hand has none, and no limit on the day's run time.

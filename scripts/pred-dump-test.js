@@ -158,24 +158,38 @@ const checks = {
     // Predict, with a note from the Saved bar.
     await page.locator('[data-nw-quick="predict"]').click();
     await page.getByLabel('Prediction', { exact: true }).fill('TEST the class will run long');
-    await page.getByRole('radiogroup', { name: 'Before, 0 to 10' }).getByRole('radio', { name: '7', exact: true }).click();
+    await rate(page, 'How sure, 0 to 10', 7).click();
+    await rate(page, 'How bad if it happens', 2).click();
     await page.getByRole('button', { name: 'Save prediction' }).click();
     await wait(page, 1500);
     const pred = await page.evaluate(() => window.nwBrainDump.captures().find(c => c.tag === 'predict:'));
-    ok(pred && pred.text === 'TEST the class will run long · how sure or bad: 7/10', 'predict: "<prediction> · how sure or bad: <before>/10" → ' + (pred && pred.text));
+    ok(pred && pred.text === 'TEST the class will run long · how sure: 7/10 · how bad if it happens: 2/10', 'predict: both expectations shown separately → ' + (pred && pred.text));
     await btn(page.locator('[data-nw-savedbar]'), 'Add note').click();
     await page.getByLabel('Note for this entry').fill('TEST because the last one did');
     await btn(page.locator('[data-nw-savedbar]'), 'Save note').click();
     await wait(page, 1500);
     const e = (await cloud(page, 'practice_log_2026_12_11')).entries.find(x => x.prediction === 'TEST the class will run long');
     ok(e && e.myNote === 'TEST because the last one did', 'the note is on the entry');
-    ok(await capText(page, pred.id) === 'TEST the class will run long · how sure or bad: 7/10 · note: TEST because the last one did', 'and on its line → ' + await capText(page, pred.id));
+    ok(await capText(page, pred.id) === 'TEST the class will run long · how sure: 7/10 · how bad if it happens: 2/10 · note: TEST because the last one did', 'and on its line → ' + await capText(page, pred.id));
     // Outcome, every part.
     await page.getByRole('button', { name: 'Practice', exact: true }).click();
     await page.waitForSelector('.pr-root h1');
     await page.getByRole('tab', { name: 'Predictions', exact: true }).click();
     await wait(page, 1000);
     const w = page.locator('[data-pr-pred-waiting]').filter({ hasText: 'TEST the class will run long' });
+    ok(/How sure 7\/10 · How bad if it happens 2\/10/.test(await w.innerText()), 'both scores are on the waiting card');
+    await btn(w, 'Edit prediction').click();
+    ok(!await w.getByRole('radiogroup', { name: 'Before rating' }).count(), 'a split prediction has no legacy rating');
+    await rate(w, 'How sure', 0).click();
+    await rate(w, 'How bad if it happens', 2).click();
+    await btn(w, 'Comparison').click();
+    await btn(w, 'Save').click(); await wait(page, 1200);
+    const revised = (await cloud(page, 'practice_log_2026_12_11')).entries.find(x => x.id === e.id);
+    ok(revised.likelihood === 0 && revised.severity === null && revised.tags[0] === 'Comparison', 'edit can set zero, clear the other score and add Comparison');
+    ok(await capText(page, pred.id) === 'TEST the class will run long · how sure: 0/10 · note: TEST because the last one did', 'the linked line follows both edits');
+    await btn(page.locator('[data-nw-savedbar]'), 'Undo').click(); await wait(page, 1200);
+    const restored = (await cloud(page, 'practice_log_2026_12_11')).entries.find(x => x.id === e.id);
+    ok(restored.likelihood === 7 && restored.severity === 2 && !restored.tags?.length && await capText(page, pred.id) === pred.text + ' · note: TEST because the last one did', 'Undo recovers both ratings, the tags and the line');
     await btn(w, 'Add what happened').click();
     await w.getByLabel('What happened', { exact: true }).fill('TEST it ran ten minutes over');
     await rate(w, 'After rating', 5).click();
@@ -190,13 +204,12 @@ const checks = {
     // An outcome with only the words and the result: nothing else on the line.
     await page.locator('[data-nw-quick="predict"]').click();
     await page.getByLabel('Prediction', { exact: true }).fill('TEST the shop will be shut');
-    await page.getByRole('radiogroup', { name: 'Before, 0 to 10' }).getByRole('radio', { name: '3', exact: true }).click();
+    await page.getByRole('radiogroup', { name: 'How sure, 0 to 10' }).getByRole('radio', { name: '3', exact: true }).click();
     await page.getByRole('button', { name: 'Save prediction' }).click();
     await wait(page, 1200);
-    await page.getByRole('tab', { name: 'Today', exact: true }).click();
-    await page.getByRole('tab', { name: 'Predictions', exact: true }).click();
-    await wait(page, 1000);
     const w2 = page.locator('[data-pr-pred-waiting]').filter({ hasText: 'TEST the shop will be shut' });
+    await w2.waitFor();
+    ok((await w2.innerText()).includes('How sure 3/10'), 'quick add refreshes Predictions without leaving this screen');
     await btn(w2, 'Add what happened').click();
     await w2.getByLabel('What happened', { exact: true }).fill('TEST it was open');
     await btn(w2, "Didn't").click();

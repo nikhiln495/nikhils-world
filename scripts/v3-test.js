@@ -714,6 +714,16 @@ async function part3() {
     await undo.click();
     await undo.waitFor({ state: 'hidden' });
     ok(JSON.stringify(fake.sheets.Ledger[1]) === JSON.stringify(before), 'Undone restores Done, Completed_At and Actual_Mins exactly');
+    const prior = structuredClone(fake.sheets.Ledger);
+    await page.locator('[data-pr-now-plan]').getByRole('button', { name: 'Start', exact: true }).click();
+    await page.locator('[data-pr-now-run]').getByRole('button', { name: '+ Note' }).click();
+    await page.locator('[data-pr-now-run] textarea[aria-label="Note for this step"]').fill('ALL DONE');
+    await page.locator('[data-pr-now-run]').getByRole('button', { name: /Mark all done · File the tax form/ }).click();
+    await undo.first().waitFor();
+    ok(await undo.count() === 2 && [1,2].every(i => fake.sheets.Ledger[i][0] === true) && fake.sheets.Ledger[4][0] === false, 'ALL DONE marks just this task, including both of its steps in the plan');
+    await undo.first().click();
+    await undo.first().waitFor({ state: 'hidden' });
+    ok(JSON.stringify(fake.sheets.Ledger) === JSON.stringify(prior), 'one Undo restores all the Ledger cells');
     await finish(ctx, 'what now run');
   }
 
@@ -836,7 +846,8 @@ async function part4() {
     await page.getByRole('button', { name: 'Kaizen', exact: true }).click();
     await page.locator('[data-nw-quick="predict"]').click();
     await page.locator('textarea[aria-label="Prediction"]').fill('Class will be too loud');
-    await page.locator('[data-nw-predict]').getByRole('radio', { name: '7', exact: true }).click();
+    await page.getByRole('radiogroup', { name: 'How sure, 0 to 10' }).getByRole('radio', { name: '7', exact: true }).click();
+    await page.getByRole('radiogroup', { name: 'How bad if it happens' }).getByRole('radio', { name: '0', exact: true }).click();
     ok(await page.locator('[data-nw-predict]').getByRole('button', { name: 'dinner', exact: true }).count() === 1 && await page.locator('[data-nw-predict]').getByRole('button', { name: 'call', exact: true }).count() === 1, 'past tags are offered');
     await page.locator('input[aria-label="New tag"]').fill('class');
     await page.locator('[data-nw-predict]').getByRole('button', { name: 'Add tag' }).click();
@@ -845,7 +856,7 @@ async function part4() {
     await wait(page, 600);
     const lg = await memJSON(page, 'practice:log:2026_10_30');
     const e = lg && lg.entries[0];
-    ok(e && e.practiceId === 'prediction-log' && e.before === 7 && e.prediction === 'Class will be too loud' && JSON.stringify(e.tags) === '["class"]' && e.time === '14:05' && /^2026-10-30T/.test(e.happenedAt) && /^2026-11-04T/.test(e.at) && e.stepNotes[0].step === 1 && e.stepNotes[0].note === 'Class will be too loud', 'saved on the past date with fields, tags and the step note (stepNotes kept)');
+    ok(e && e.practiceId === 'prediction-log' && e.likelihood === 7 && e.severity === 0 && e.before === undefined && e.prediction === 'Class will be too loud' && JSON.stringify(e.tags) === '["class"]' && e.time === '14:05' && /^2026-10-30T/.test(e.happenedAt) && /^2026-11-04T/.test(e.at) && e.stepNotes[0].step === 1 && e.stepNotes[0].note === 'Class will be too loud', 'saved on the past date with fields, tags and the step note (stepNotes kept)');
     ok(/Saved/.test(await page.locator('[data-nw-savedbar]').first().innerText()), 'the Saved bar');
     await page.getByRole('button', { name: 'Practice', exact: true }).click();
     await page.getByRole('tab', { name: 'Predictions', exact: true }).click();
@@ -859,7 +870,7 @@ async function part4() {
     await wait(page, 800);
     const lg2 = await memJSON(page, 'practice:log:2026_10_30');
     const e2 = lg2.entries[0];
-    ok(e2.id === e.id && e2.outcome === 'It was loud but I stayed' && e2.after === 4 && e2.result === 'partly' && e2.prediction === 'Class will be too loud' && e2.edits.some(x => x.field === 'outcome') && e2.stepNotes.some(s => s.step === 3) && e2.stepNotes.some(s => s.step === 4), 'the outcome is an edit of the same entry (same id, edits list, step notes kept)');
+    ok(e2.id === e.id && e2.likelihood === 7 && e2.severity === 0 && e2.outcome === 'It was loud but I stayed' && e2.after === 4 && e2.result === 'partly' && e2.prediction === 'Class will be too loud' && e2.edits.some(x => x.field === 'outcome') && e2.stepNotes.some(s => s.step === 3) && e2.stepNotes.some(s => s.step === 4), 'the outcome is an edit of the same entry (same id, edits list, step notes kept)');
     ok(await page.locator('[data-pr-pred-waiting]').count() === 1, 'it leaves the waiting list');
     ok((await page.locator('[data-pr-pred-record]').innerText()).includes('Waiting for what happened: 1'), 'the record updates');
     await finish(ctx, 'predictions quick add');
@@ -873,6 +884,9 @@ async function part4() {
     await page.locator('input[aria-label="Search practices"]').fill('Prediction log');
     await page.getByText('Prediction log', { exact: true }).first().click();
     await clickName(page, 'Start');
+    await page.getByRole('radiogroup', { name: 'How sure, 0 to 10' }).getByRole('radio', { name: '6', exact: true }).click();
+    await page.getByRole('radiogroup', { name: 'How bad if it happens' }).getByRole('radio', { name: '8', exact: true }).click();
+    await clickName(page, 'Comparison');
     await clickName(page, 'Begin');
     const note = async (txt) => { await page.getByRole('button', { name: '+ Note' }).click(); await page.locator('textarea[aria-label="Note for this step"]').fill(txt); };
     await note('The meeting will go badly'); await clickName(page, 'Next');
@@ -883,7 +897,7 @@ async function part4() {
     await clickName(page, 'Save rep');
     await wait(page, 600);
     const e = (await todayLog(page, 'practice:log:2026_11_04')).entries.find(x => x.practiceId === 'prediction-log');
-    ok(e && e.prediction === 'The meeting will go badly' && e.outcome === 'It went fine' && e.result === "didn't" && e.stepNotes.length === 3, 'prediction, outcome and result saved as fields; stepNotes kept → ' + JSON.stringify({ p: e && e.prediction, o: e && e.outcome, r: e && e.result }));
+    ok(e && e.likelihood === 6 && e.severity === 8 && e.tags?.[0] === 'Comparison' && e.prediction === 'The meeting will go badly' && e.outcome === 'It went fine' && e.result === "didn't" && e.stepNotes.length === 3, 'prediction, outcome and result saved as fields; stepNotes kept → ' + JSON.stringify({ p: e && e.prediction, o: e && e.outcome, r: e && e.result }));
     await finish(ctx, 'prediction flow');
   }
 

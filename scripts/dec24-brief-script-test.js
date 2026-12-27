@@ -199,6 +199,104 @@ test('a brief reply completes its exact step once, with evidence, and an undo st
   say(env, [{ ...c, id: 'again' }]); later(env);
   assert.equal(L(env)[0].Done, false);
 });
+test('DONE, sent closes the linked step and ALL DONE closes its parent with one reversible proof', () => {
+  for (const text of ['DONE, sent', 'ALL DONE', 'All complete!', 'completed.']) {
+    const env = world(), c = me(env, 'After the bike class', text);
+    say(env, [c]); later(env); later(env);
+    const whole = text !== 'DONE, sent';
+    assert.deepEqual(L(env).map(x => x.Done), [true, whole, false, false], text);
+    assert.equal(L(env)[0].Comments.split(text).length, 2);
+    const proof = env.rows().filter(x => x.Kind === 'done' && x.Quote === text);
+    assert.equal(proof.length, 1); assert.equal(proof[0].Status, 'filed');
+    assert.equal(JSON.parse(proof[0].Plan).where.ledger.keys.length, whole ? 2 : 1);
+    say(env, [{ ...talk(env)[0], deleted: true }]); later(env); later(env);
+    assert.ok(L(env).every(r => !r.Done), text);
+    assert.ok(L(env).slice(0, 2).every(r => !r.Completed_At && r.Bucket === WEEK));
+  }
+});
+const bikeGroup = env => ROWS.slice(0, 2).map(r => env.ctx.nwcKeyTag_({ task: r.Parent_Task, step: r.Step_Num, action: r.Step_Action })).sort().join(',');
+test('changing the scope of a filed reply replaces its exact mark once, including Undo, re-edit and deletion', () => {
+  const env = world(), group = bikeGroup(env), c = me(env, 'After the bike class', 'ALL DONE', { group });
+  const done = () => L(env).map(r => r.Done);
+  const edit = (text, extra = {}) => {
+    const old = talk(env)[0];
+    say(env, [{ ...old, text, group: text === 'ALL DONE' ? group : null, edits: [...(old.edits || []), { text: old.text, at: old.at }], ...extra }]);
+    later(env); later(env);
+  };
+  say(env, [c]); later(env);
+  assert.deepEqual(done(), [true, true, false, false]);
+  edit('DONE, sent'); assert.deepEqual(done(), [true, false, false, false]);
+  edit('ALL DONE'); assert.deepEqual(done(), [true, true, false, false]);
+  edit('DONE, sent'); assert.deepEqual(done(), [true, false, false, false]);
+  edit('ALL DONE', { group: 'stale' }); assert.deepEqual(done(), [true, false, false, false]);
+  edit('Not yet'); assert.ok(done().every(d => !d));
+  edit('DONE, sent'); assert.deepEqual(done(), [true, false, false, false]);
+  const receipts = () => env.rows().filter(r => r.Item_Id.startsWith('reply:' + c.id));
+  assert.equal(receipts().length, 5);
+  assert.equal(receipts().filter(r => r.Status === 'filed').length, 1);
+  say(env, [{ ...talk(env)[0], deleted: true }]); later(env); later(env);
+  assert.ok(done().every(d => !d));
+  assert.ok(receipts().every(r => r.Status === 'corrected'));
+});
+test('a changed scope cannot undo a later Ledger edit or write in a dry run', () => {
+  const env = world(), c = me(env, 'After the bike class', 'ALL DONE');
+  say(env, [c]); later(env);
+  say(env, [{ ...talk(env)[0], text: 'DONE, sent', edits: [{ at: c.at, text: c.text }] }]);
+  env.props.CONSOLIDATE_DRY_RUN = 'true';
+  const ledger = JSON.stringify(L(env)), before = JSON.stringify(talk(env));
+  later(env);
+  assert.equal(JSON.stringify(L(env)), ledger); assert.equal(JSON.stringify(talk(env)), before);
+  env.props.CONSOLIDATE_DRY_RUN = 'false';
+  env.ledger()[2][HEAD.indexOf('Completed_At')] = '2026-11-29 14:15';
+  later(env); later(env);
+  assert.deepEqual(L(env).map(r => r.Done), [true, true, false, false]);
+  assert.equal(L(env)[1].Completed_At, '2026-11-29 14:15');
+});
+test('a lost Undo acknowledgement does not swallow the next Done on a step or a group', () => {
+  for (const group of [false, true]) {
+    const env = world(), item = lineOf(env, 'After the bike class').id, all = 'all:' + bikeGroup(env);
+    const at = () => new Date(env.ctx.Date.now()).toISOString();
+    const answers = () => appOf(env, 'brief_answers').entries;
+    put(env, 'brief_answers', { entries: [{ id: 'one', at: at(), item, answer: 'yes' }] }); later(env);
+    const undo = { id: 'back', at: at(), item: 'tap:one', answer: 'undo' };
+    put(env, 'brief_answers', { entries: [answers()[0], undo] }); later(env);
+    assert.ok(L(env).every(r => !r.Done));
+    // The correction reached the Ledger. A failed sync left the Undo pending in the app.
+    put(env, 'brief_answers', { entries: [answers()[0], undo, { id: 'again', item, at: at(), answer: 'yes', value: group ? all : '' }] });
+    later(env); later(env);
+    assert.deepEqual(L(env).map(r => r.Done), [true, group, false, false]);
+    assert.deepEqual(answers().map(e => e.result), ['marked done', 'undone', 'marked done']);
+  }
+});
+test('an anonymous replacement waits for the old receipt, even when both arrive in one sync', () => {
+  const env = world(), item = lineOf(env, 'After the bike class').id, all = 'all:' + bikeGroup(env);
+  const tap = (id, old, value) => ({ id, item: old ? 'tap:' + old : item, at: new Date(env.ctx.Date.now()).toISOString(), answer: old ? 'undo' : 'yes', value });
+  const list = () => (appOf(env, 'brief_answers') || { entries: [] }).entries;
+  const post = (...entries) => put(env, 'brief_answers', { entries: list().concat(entries) });
+  post(tap('one')); later(env);
+  assert.deepEqual(L(env).map(r => r.Done), [true, false, false, false]);
+  post(tap('cancel', 'one'), tap('two', null, all));
+  env.props.CONSOLIDATE_DRY_RUN = 'true'; later(env);
+  assert.ok(list().slice(1).every(e => !e.applied));
+  assert.deepEqual(L(env).map(r => r.Done), [true, false, false, false]);
+  env.props.CONSOLIDATE_DRY_RUN = 'false'; later(env); later(env);
+  assert.deepEqual(L(env).map(r => r.Done), [true, true, false, false]);
+  post(tap('back', 'two'), tap('three')); later(env); later(env);
+  assert.deepEqual(L(env).map(r => r.Done), [true, false, false, false]);
+  assert.deepEqual(list().map(e => e.result), ['marked done', 'undone', 'marked done', 'undone', 'marked done']);
+  post(tap('withdraw', 'three')); later(env); later(env);
+  assert.ok(L(env).every(r => !r.Done));
+  post({ ...tap('lost'), applied: GO, result: 'marked done' }, tap('old', 'lost'), tap('independent')); later(env);
+  assert.equal(list().find(e => e.id === 'independent').result, 'marked done');
+  assert.deepEqual(L(env).map(r => r.Done), [true, false, false, false]);
+});
+test('an old group, a question and a negative comment cannot close any steps', () => {
+  const env = world(), bike = lineOf(env, 'After the bike class');
+  say(env, ['not all done', 'ALL DONE?', 'all done except one', 'done, sent?', 'complete this later'].map(t => me(env, bike, t))
+    .concat([me(env, bike, 'ALL DONE', { group: 'changed' }), me(env, bike, 'ALL DONE', { row: bike.row + 1 })]));
+  later(env);
+  assert.ok(L(env).every(r => !r.Done));
+});
 test('a connected app already wrote the comment, and two identical replies can complete two distinct steps', () => {
   const env = world({rows:['Pat','Sol'].map((p,i)=>row({Parent_Task:'Pick a time',Step_Num:'Step '+(i+1), Step_Action:'Ask '+p+' for a time', Deadline:'2026-11-29'}))});
   for(const i of [0,1]) {

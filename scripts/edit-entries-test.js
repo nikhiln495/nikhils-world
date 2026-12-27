@@ -129,10 +129,12 @@ const checks = {
     await click(page, 'Projects');
     await click(page, 'New');
     await page.getByPlaceholder('Project name').fill('Invented project');
+    await click(page, 'Comparison');
     await click(page, 'Create + auto-build tasks');
     await page.waitForTimeout(850);
     const project = (await storedValue(page, 'kaizen3:projects')).find(p => p.name === 'Invented project');
     assert.ok(project);
+    assert.deepEqual(project.tags, ['Comparison']);
     const attached = t => t.projectId === project.id;
     assert.ok((await storedValue(page, 'kaizen3:tasks')).some(attached));
     await undoLast(page);
@@ -182,11 +184,13 @@ const checks = {
     await page.getByPlaceholder('What just got done?').press('Enter');
     const entry = page.locator('[title="Click to edit"]').filter({ hasText: 'Invented completed entry' });
     await entry.click();
+    await click(page, 'Comparison');
     await page.getByLabel('Edit Ta-da date and time').fill('2026-11-26T10:00');
     await click(page, 'Save edit');
     await entry.waitFor();
     const stored = await page.evaluate(async () => JSON.parse((await window.storage.get('kaizen4:logs')).value));
     const edited = Object.values(stored).flatMap(d => d.done || []).find(e => e.text === 'Invented completed entry');
+    assert.deepEqual(edited.tags, ['Comparison']);
     assert.equal(edited.happenedAt, '2026-11-26T19:00:00.000Z');
   },
   async 'Arc session date'(page) {
@@ -227,6 +231,24 @@ const checks = {
     assert.equal(original.text, 'Withdraw this invented feedback');
     assert.equal(original.status, 'new');
     assert.equal(original.revisions[0].withdrawn, true);
+  },
+  async 'Feedback tag protects newer writing on save and Undo'(page) {
+    await click(page, 'System');
+    const list = page.locator('[data-nw-feedback-list]');
+    await list.getByLabel('Feedback for the app (System tab)').fill('Invented feedback');
+    await click(list, 'Save feedback');
+    const row = list.locator('[data-nw-feedback-item]');
+    await click(row, 'Edit');
+    await click(row, 'Comparison');
+    await page.evaluate(async () => nwFeedbackRevise((await nwFeedbackRead())[0].id, { text: 'Invented newer feedback' }));
+    await click(row, 'Save edit');
+    await row.getByRole('button', { name: 'Edit', exact: true }).waitFor();
+    const read = async () => page.evaluate(async () => nwFeedbackLatest((await nwFeedbackRead())[0]));
+    assert.equal((await read()).text, 'Invented newer feedback');
+    assert.deepEqual((await read()).tags, ['Comparison']);
+    await undoLast(page);
+    assert.deepEqual((await read()).tags, []);
+    assert.equal((await read()).text, 'Invented newer feedback');
   },
   async 'Feedback append-only edit'(page) {
     await click(page, 'System');
@@ -338,6 +360,131 @@ const checks = {
     await undo();
     assert.deepEqual((await read(wrong)).thread, [turn]);
   },
+  async 'Homework editing, deletion, recovery and stale actions'(page) {
+    const key = 'practice:homework', read = () => storedValue(page, key);
+    const seed = await read();
+    seed.items[0].tags = ['routine'];
+    delete seed.items[0].due;
+    delete seed.items[0].status;
+    seed.items.push({ title: 'Old assignment', status: 'done: in session' });
+    await page.evaluate(([key, doc]) => window.storage.set(key, JSON.stringify(doc)), [key, seed]);
+    await click(page, 'Practice');
+    const active = page.locator('[data-pr-homework="open"]');
+    const one = active.filter({ hasText: seed.items[0].title });
+    const two = active.filter({ hasText: seed.items[1].title });
+    await click(one, 'Edit homework');
+    assert.equal(await active.count(), 2);
+    const form = one.locator('[data-pr-writing-edit]');
+    await form.getByLabel('Homework', { exact: true }).fill('Read a chapter');
+    await form.getByLabel('Due').fill('Next Friday');
+    await form.getByLabel('Status').fill('started');
+    await form.getByLabel('Entry note').fill('By the window');
+    await picker(form).fill(when);
+    await click(form, 'Comparison');
+    await click(form, 'Save');
+    await form.waitFor({ state: 'hidden', timeout: 3500 });
+    await active.getByText('Read a chapter', { exact: true }).waitFor();
+    const changed = (await read()).items[0];
+    assert.deepEqual(changed.tags, ['routine', 'Comparison']);
+    assert.equal(changed.due, 'Next Friday');
+    assert.equal(changed.status, 'started');
+    assert.equal(changed.note, 'By the window');
+    assert.equal(changed.assigned, '2026-11-27');
+    assert.equal(changed.happenedAt, '2026-11-27T17:15:00.000Z');
+    assert.equal(changed.edits[0].from.title, seed.items[0].title);
+    assert.equal(changed.source, seed.items[0].source);
+    await undoLast(page);
+    assert.deepEqual(await read(), seed);
+    await click(two, 'Delete');
+    assert.deepEqual(await read(), seed);
+    await click(two, 'Tap again to delete');
+    await two.waitFor({ state: 'hidden' });
+    const deleted = await read();
+    assert.ok(Date.parse(deleted.items[1].deletedAt));
+    delete deleted.items[1].deletedAt;
+    assert.deepEqual(deleted, seed);
+    await page.getByRole('tab', { name: 'Dr. Shobha' }).click();
+    await click(page, 'Deleted homework (1)');
+    const removed = page.locator('[data-pr-homework="deleted"]');
+    await click(removed, 'Restore');
+    await two.waitFor();
+    assert.deepEqual(await read(), seed);
+    await undoLast(page);
+    assert.ok((await read()).items[1].deletedAt);
+    await click(page.locator('[data-nw-savedbar]'), 'OK');
+    await page.locator('[data-nw-history] button').first().click();
+    await click(page, 'Undo last action');
+    await two.waitFor();
+    assert.deepEqual(await read(), seed);
+    // The weekly review may reorder items, then a second device may change one before Undo.
+    await click(one, 'Delete');
+    await page.evaluate(async k => {
+      const doc = JSON.parse((await window.storage.get(k)).value);
+      doc.items.reverse();
+      await window.storage.set(k, JSON.stringify(doc));
+    }, key);
+    await click(one, 'Tap again to delete');
+    await one.waitFor({ state: 'hidden' });
+    assert.ok((await read()).items[2].deletedAt);
+    const later = await read();
+    later.items[2].title = 'Edited on another device';
+    await page.evaluate(([k, doc]) => window.storage.set(k, JSON.stringify(doc)), [key, later]);
+    await undoLast(page);
+    assert.deepEqual(await read(), later);
+  },
+  async 'Homework dismissal uses the local clock and returns without a reload'(page) {
+    const key = 'practice:homework', read = () => storedValue(page, key);
+    await click(page, 'Practice');
+    const card = page.locator('[data-pr-homework="open"]').filter({ hasText: F.homework.items[0].title });
+    await card.waitFor();
+    const wake = () => page.evaluate(() => window.dispatchEvent(new Event('nw-open-waking')));
+    await wake();
+    await click(page, 'Standing');
+    await click(page, 'Next');
+    const first = page.getByText(/^First thing on today's plan:/);
+    assert.match(await first.innerText(), /Self-forgiveness sentence/);
+    await click(page, '✕ Close');
+    await click(card, 'Dismiss until');
+    const time = card.getByLabel('Show again at (local time)');
+    await time.fill(when);
+    await click(card, 'Dismiss');
+    await card.getByRole('alert').waitFor();
+    assert.deepEqual(await read(), F.homework);
+    await time.fill('2026-11-29T08:23');
+    await click(card, 'Dismiss');
+    await card.waitFor({ state: 'hidden' });
+    const hidden = await read();
+    assert.equal(hidden.items[0].dismissedUntil, '2026-11-29T17:23:00.000Z');
+    delete hidden.items[0].dismissedUntil;
+    assert.deepEqual(hidden, F.homework);
+    await wake();
+    await page.getByText(/^First thing on today's plan: Count to 60/).waitFor();
+    await click(page, '✕ Close');
+    await undoLast(page);
+    assert.deepEqual(await read(), F.homework);
+    await page.clock.install({ time: new Date(now) });
+    await page.evaluate(() => Object.defineProperty(navigator, 'onLine', { get: () => false, configurable: true }));
+    await click(card, 'Dismiss until');
+    await time.fill('2026-11-28T12:03');
+    await click(card, 'Dismiss');
+    await card.waitFor({ state: 'hidden' });
+    assert.match(await page.locator('[data-nw-savedbar]').innerText(), /On this device only/);
+    await page.getByRole('tab', { name: 'Dr. Shobha' }).click();
+    await click(page, 'Dismissed homework (1)');
+    const hiddenCard = page.locator('[data-pr-homework="dismissed"]');
+    assert.match(await hiddenCard.innerText(), /2026-11-28 12:03/);
+    await click(hiddenCard, 'Show now');
+    await card.waitFor();
+    assert.deepEqual(await read(), F.homework);
+    await undoLast(page);
+    await card.waitFor({ state: 'hidden' });
+    await page.clock.fastForward(60000);
+    assert.equal(await card.count(), 0);
+    await page.clock.fastForward(120000);
+    await card.waitFor({ timeout: 3500 });
+    assert.equal(await hiddenCard.count(), 0);
+    assert.equal((await read()).items[0].status, 'open');
+  },
   async 'Practice lists keep sources and undo'(page) {
     const item = (key, index) => page.evaluate(async ([k, i]) => JSON.parse((await window.storage.get(k)).value).items[i], [key, index]);
     const hw = 'practice:homework', queue = 'practice:shobha-queue', gaps = 'practice:outside-map';
@@ -347,6 +494,7 @@ const checks = {
     await click(page, 'Edit update');
     const form = page.locator('[data-pr-writing-edit]');
     await form.getByLabel('Homework update').fill('Once, not twice');
+    await click(form, 'Comparison');
     await form.getByLabel('Entry note').fill('After lunch');
     await picker(form).fill(when);
     await click(form, 'Save');
@@ -354,6 +502,7 @@ const checks = {
     const update = (await item(hw, 1)).updates[0];
     assert.equal(update.by, 'Nikhil (app)');
     assert.equal(update.text, 'Once, not twice');
+    assert.deepEqual(update.tags, ['Comparison']);
     assert.equal(update.note, 'After lunch');
     assert.equal(update.date, '2026-11-27');
     await undo();
