@@ -372,7 +372,7 @@ function nwcLoadRules_() {
       if (m) out.push({ type: m[1].toLowerCase(), value: m[2].toLowerCase(), text: String(r[1]) });
       else if (r[1]) out.push({ type: 'hint', value: '', text: String(r[1]) });
     });
-  } catch (e) { out = [{ type: 'topic', value: 'union', text: 'ignore topic: union' }]; }
+  } catch (e) { NWC.rulesReadFailed = true; out = [{ type: 'topic', value: 'union', text: 'ignore topic: union' }]; }
   NWC.rules = out;
 }
 // A learned or standing "ignore" rule that fits this source, or null. Applied before the model call.
@@ -8482,6 +8482,8 @@ function nwcBrief_(L, now) {
   if (typeof nwyBrief_ === 'function') nwyBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Now.gs: an old idea of his at the weekend
   var marked = nwcBriefMarked_(now), tail = [];
   if (marked.length) tail.push({ k: marked.some(function (m) { return m.closed; }) ? 'Marked done or closed since yesterday' : 'Marked done since yesterday', id: 'marked', t: String(marked.length), n: marked.length });
+  var look = typeof nvbLine_ === 'function' && nvbLine_(now);
+  if (look) tail.push(look);
   list = list.filter(function (x) {
     if (!x.line.until) return true;
     asks.push(x.line); return false;
@@ -9355,6 +9357,11 @@ function nwcChangeCorrection_(r, value, plan, live) {
 // takeBack (Dec 13): a correction he changed: what was filed is taken back as for ignore, and the comment names the new value.
 function nwcCorrectFiled_(plan, value, row, takeBack) {
   var w = plan.where, ignore = takeBack || /^(ignore|not mine|someone else|cancelled)$/.test(value), undo = takeBack || /^(ignore|not mine|someone else|cancelled|wrong task)$/.test(value), out = 'corrected: ' + value;
+  if (plan.look) {
+    if (!undo) return out + ' (edit the entry in place)';
+    if (typeof nvbRemove_ !== 'function') throw new Error('Install LookBack.gs before reversing a find');
+    return out + (nvbRemove_(plan) ? ' (look back entry removed)' : ' (kept his later change)');
+  }
   if (w.fs && /^(my words|said to me)$/.test(value) && w.fs.added && w.fs.id) {
     var attr = value === 'my words' ? 'mine' : 'to_me';
     var changed = nwcFsWrite_(w.fs.key,null,function(v) {
@@ -9820,6 +9827,8 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
       NWC.older = false;
     } else if (fromTrigger && Date.now() < NWC_DEADLINE) NWC.notes.push('older mail, Brain Dump days and dry-run rows wait: the rest of today\'s run time is kept for what is new');
     third.forEach(function (s) { runStep(s, false, true); });
+    if (typeof nvbResume_ === 'function' && nwiProp_('NVB_BATCH') && (room = olderRoom()) >= enough)
+      runStep(['look back', nvbResume_], false, false, Date.now() + room);
     if (NWC.made !== made) handoff();
     if (nwcOut_()) NWC.notes.unshift('stopped at the time limit; the next run carries on from the cursors');
     nwcFlush_();

@@ -4,6 +4,7 @@ var NWJ_TITLE = 'My history, in my own words';
 var NWJ_PARTS = ['Childhood and school', 'College', 'Work', 'Health', 'People and home', 'Places and moves', "What I'm like"];
 
 function nwjRow_(r) {
+  if (r.Source === 'Look back') return false;
   return /kept for the history page|^(?:something from years ago|taken out by hand: (?:years ago|about himself in general))/i.test(r.Went_To || '');
 }
 // A recorded talk is also available as raw turns. Keep the past out of the
@@ -160,7 +161,7 @@ function nwjStories_(m) {
   var text = '';
   for (var i = 0; i < m.count; i++) text += nwjCell_('history:' + m.bank + ':' + i);
   var stories = JSON.parse(text || '[]');
-  if (!m.pending) stories.forEach(function (s) { s.was = nwjLine_(s); });
+  if (!m.pending) stories.forEach(function (s) { delete s.retire; s.was = nwjLine_(s); });
   return stories;
 }
 function nwjStage_(m, stories, through) {
@@ -183,7 +184,7 @@ function nwjRead_(doc, stories) {
   if (!doc.revisionId || !ps.length) throw new Error('could not check the history page');
   var found = {};
   stories.forEach(function (s) {
-    if (s.gone) return;
+    if (s.gone && !s.retire) return;
     var name = (doc.namedRanges || {})[s.mark], range = name && name.namedRanges[0].ranges[0], line = nwjLine_(s);
     var p = ps.filter(function (p) { return p.text === line || p.text === s.was; })[0];
     if (!p && range) p = ps.filter(function (p) { return range.startIndex >= p.start && range.startIndex < p.end; })[0];
@@ -204,12 +205,22 @@ function nwjRequests_(doc, stories) {
   function colour(a, b, c) {
     requests.push({ updateTextStyle: { range: range(a, b), textStyle: { foregroundColor: { color: { rgbColor: { red: c, green: c, blue: c } } } }, fields: 'foregroundColor' } });
   }
+  // Backfill undo can withdraw just one telling of an older story. The
+  // last telling removes only its original, unchanged paragraph.
+  var removed = {};
+  stories.forEach(function (s) {
+    var old = s.retire && !s.edited && page.found[s.mark];
+    if (!old || !old.plain || old.end > end || old.text !== s.was) return;
+    removed[old.start] = true;
+    change(old.start).remove = old.end;
+    if ((doc.namedRanges || {})[s.mark]) requests.push({ deleteNamedRange: { name:s.mark } });
+  });
   var visible = stories.filter(function (s) { return !s.gone; }).sort(nwjOrder_);
   NWJ_PARTS.forEach(function (title, i) {
     var here = visible.filter(function (s) { return s.part === i; }), h = heads[i], next = heads.slice(i + 1).filter(Boolean)[0];
     var at = next ? next.start : end;
     if (!here.length) {
-      if (h && h.plain && h.end <= end && !ps.some(function (p) { return p.start >= h.end && p.start < at && p.text.trim(); })) change(h.start).remove = h.end;
+      if (h && h.plain && h.end <= end && !ps.some(function (p) { return p.start >= h.end && p.start < at && !removed[p.start] && p.text.trim(); })) change(h.start).remove = h.end;
       return;
     }
     // Keep the user's paragraphs. Insert missing lines immediately before their
@@ -296,6 +307,30 @@ function nwjRun_() {
     m.doc = id;
     m = nwjStage_(m, stories, through);
   }
+  nwjWrite_(m, stories, doc, checked);
+}
+function nwjWithdraw_(prefix) {
+  var m = JSON.parse(nwjCell_('history') || '{}'), id = nwiProp_('HISTORY_DOC_ID');
+  if (!m.doc) return true;
+  if (m.doc !== id || !nwjPrivate_(id)) return false;
+  var stories = nwjStories_(m), doc = nwiDocsGet_(id), checked = Date.now(), changed = false;
+  // Resolve an interrupted Docs update before inspecting its resulting page.
+  if (m.pending) { nwjWrite_(m, stories, doc, checked); return false; }
+  nwjRead_(doc, stories);
+  stories.forEach(function (s) {
+    if (s.gone) return;
+    var remaining = s.told.filter(function (t) { return t.id.indexOf(prefix) !== 0; });
+    if (remaining.length === s.told.length) return;
+    changed = true;
+    if (remaining.length) s.told = remaining;
+    else { s.gone = true; s.retire = true; }
+  });
+  if (!changed) return true;
+  m = nwjStage_(m, stories, m.row);
+  return nwjWrite_(m, stories, doc, checked);
+}
+function nwjWrite_(m, stories, doc, checked) {
+  var id = m.doc;
   // A receipt on the heading survives deleting a new line before the next
   // run. If Docs accepted the batch but its answer was lost, never replay it.
   // Clearing the whole page also removes its receipt. After an uncertain
@@ -321,6 +356,7 @@ function nwjRun_() {
   }
   m.row = m.pending; m.checked = changed ? 0 : checked; delete m.pending; delete m.previous; delete m.attempt;
   nwcStateText_('history', JSON.stringify(m));
+  return true;
 }
 
 // Read the page again for the draft. A removed or newly private line must not

@@ -72,6 +72,165 @@ const mail = (env, o, items) => { const m = env.addMail({ from: 'Harbour Clinic 
 const CLINIC = 'Your visit with Dr. Rook is confirmed for Wednesday, Dec 2 at 4:00 PM, 12 Quay Road.';
 const clinic = (o) => ({ n: 1, what: 'plan', title: 'Visit with Dr. Rook', day: '2026-12-02', time: '16:00', place: '12 Quay Road', sure: 95, change: 'new', ...o });
 
+// The look back has already checked his quote, its date and its source. Exercise
+// the real Calendar writer with the same fake primary calendar and server ETags.
+const pastFind = (o = {}) => ({ id:'look:abc123:7', n:7, day:'2026-10-02', time:'14:30', kind:'event',
+  words:'I went to the kite workshop at 2:30 PM.', line:'Kite workshop', score:94, open:false,
+  source:'Test notebook', heading:'October visits', link:'https://example.org/notebook', ...o });
+function pastWorld(opts) {
+  const env = world(opts), route = env.route;
+  env.ctx.NWC = env.ctx.nwcFresh_();
+  env.route = call => {
+    const res = route(call);
+    if (call.method === 'post' && call.body?.id?.startsWith('nve') && res.code === 200) {
+      const ev = env.cal.get(call.body.id);
+      ev.etag = '"original"';
+      res.body = JSON.parse(JSON.stringify(ev));
+    }
+    if (env.lost === call.method && call.url.includes(BASE) && res.code < 300) {
+      env.lost = '';
+      return { code:503, body:{ error:{ message:'response lost' } } };
+    }
+    return res;
+  };
+  return env;
+}
+test('look back: a private October entry uses that day’s zone, his exact quote and score, with no alert or invite', () => {
+  const env = pastWorld({ props:{ TZ_SCHEDULE:JSON.stringify([{ from:'2026-11-01', tz:'Asia/Kolkata' }]) } });
+  const c = env.ctx, f = pastFind();
+  assert.equal(c.nveRecover_(f), null);
+  const result = c.nveFile_(f), [ev] = list(env);
+  assert.equal(result.status, 'filed');
+  assert.equal(result.where.id, ev.id);
+  assert.match(ev.id, /^[0-9a-v]+$/);
+  assert.equal(ev.summary, 'Kite workshop (from consolidator, 94% sure it happened)');
+  assert.deepEqual(ev.start, { dateTime:'2026-10-02T22:30:00.000Z', timeZone:'America/Anchorage' });
+  assert.equal(ev.end.dateTime, '2026-10-02T23:30:00.000Z');
+  assert.deepEqual(ev.reminders, { useDefault:false, overrides:[] });
+  assert.equal(ev.visibility, 'private');
+  for (const s of [f.words, f.source, f.heading, f.link]) assert.ok(ev.description.includes(s));
+  assert.ok(!ev.attendees && !ev.conferenceData);
+  assert.equal(c.nveRecover_(f).where.id, ev.id);
+  assert.equal(c.nveFile_(f).status, 'filed');
+  assert.equal(c.nveFile_(pastFind({ id:'look:abc123:8' })).status, 'there');
+  assert.equal(env.calls.filter(x => x.method === 'post').length, 1);
+  assert.equal(c.nveUndo_(f, result.where), true);
+  assert.equal(c.nveUndo_(f, result.where), true);
+  assert.equal(c.nveRecover_(f), null);
+  assert.equal(c.nveFile_(f).status, 'out');
+  assert.equal(list(env).length, 0);
+  const writes = env.calls.filter(x => x.method !== 'get');
+  assert.deepEqual(writes.map(w => w.method), ['post','delete']);
+  assert.ok(writes.every(w => w.url.endsWith('?sendUpdates=none')));
+  assert.equal(writes[1].headers['If-Match'], '"original"');
+});
+test('look back: a day without a time, past and future reminders, a stop during travel and a missing spring hour', () => {
+  const env = pastWorld({ props:{ TZ_WINDOWS:JSON.stringify([{ from:'2026-10-02T08:00:00Z', until:'2026-10-02T11:00:00Z', tz:'Asia/Kolkata' }]) } });
+  const add = o => { const r = env.ctx.nveFile_(pastFind(o)); assert.equal(r.status,'filed'); return env.cal.get(r.where.id); };
+  const all = add({ time:'', words:'Pinecone exhibition', line:'Imagined concert', score:100 });
+  assert.equal(all.summary, 'Pinecone exhibition (from consolidator, 100% sure it happened)');
+  assert.doesNotMatch(all.description, /\d:\d\d/);
+  assert.ok(env.ctx.nwgEntry_(all).mine, 'the ordinary Calendar reader still recognizes its own unchanged entry');
+  assert.deepEqual([all.start,all.end],[{ date:'2026-10-02' },{ date:'2026-10-03' }]);
+  assert.deepEqual(all.reminders, { useDefault:false, overrides:[] });
+  const past = add({ id:'look:abc123:9',kind:'reminder' });
+  assert.equal(past.start.timeZone,'Asia/Kolkata');
+  assert.equal(past.start.dateTime,'2026-10-02T09:00:00.000Z');
+  assert.equal(past.end.dateTime,'2026-10-02T09:10:00.000Z');
+  assert.deepEqual(past.reminders,{ useDefault:false, overrides:[] });
+  assert.match(past.summary,/94% sure it happened\)$/);
+  const future = add({ id:'look:abc123:10',day:'2026-12-03',kind:'reminder' });
+  assert.equal(future.summary,'Kite workshop (from consolidator, 94% sure)');
+  assert.deepEqual(future.reminders,{ useDefault:false, overrides:[{ method:'popup', minutes:0 }] });
+  assert.equal(future.transparency,'transparent');
+  assert.equal(env.ctx.nveFile_(pastFind({ id:'look:abc123:11',day:'2027-03-14',time:'02:30' })).status,'out');
+  assert.equal(list(env).length,3);
+  for (const opts of [{ dry:true }, { props:{ CONSOLIDATE_CALENDAR:'false' } }]) {
+    const off = pastWorld(opts);
+    assert.equal(off.ctx.nveFile_(pastFind()).status,'out');
+    assert.equal(off.calls.length,0);
+  }
+});
+test('look back: a matching entry even on page two stays his, while another event at the same hour is allowed', () => {
+  for (const match of [true,false]) {
+    const env = pastWorld(), f = pastFind();
+    his(env,'existing',{ summary:match ? 'Kite workshop' : 'Gardening class',start:{ dateTime:'2026-10-02T14:30:00-08:00' },end:{ dateTime:'2026-10-02T15:30:00-08:00' } });
+    let pages = 0;
+    env.calBreak = c => {
+      const q = new URL(c.url).searchParams;
+      if (q.has('timeMin') && ++pages === 1) return { code:200, body:{ kind:'calendar#events', nextPageToken:'next' } };
+      if (q.has('timeMin')) assert.equal(q.get('pageToken'),'next');
+    };
+    const result = env.ctx.nveFile_(f);
+    assert.equal(pages,2);
+    assert.equal(result.status,match ? 'there' : 'filed');
+    if (match) assert.equal(result.where,undefined);
+    else assert.equal(env.ctx.nveUndo_(f,result.where),true);
+    assert.deepEqual(list(env).map(x => x.id),['existing']);
+  }
+});
+test('look back: lost responses and a 409 retry recover only this row’s own marker', () => {
+  const env = pastWorld(), c = env.ctx, f = pastFind();
+  env.lost = 'post';
+  const first = c.nveFile_(f);
+  assert.equal(first.status,'filed');
+  const id = first.where.id;
+  assert.equal(c.nveRecover_(f).where.id,id);
+  let stale = true;
+  env.calBreak = call => {
+    if (stale && call.method === 'get' && call.url.includes(id)) { stale = false; return { code:404, body:{} }; }
+    if (call.method === 'get' && call.url.includes('timeMin')) return { code:200, body:{ kind:'calendar#events',items:[] } };
+  };
+  assert.equal(c.nveFile_(f).status,'filed');
+  assert.equal(env.calls.filter(x => x.method === 'post').length,2);
+  assert.equal(list(env).length,1);
+  env.lost = 'delete';
+  assert.throws(() => c.nveUndo_(f,first.where), /503/);
+  assert.equal(c.nveUndo_(f,first.where),true);
+  assert.equal(list(env).length,0);
+  const other = pastWorld();
+  his(other,id,{ summary:'His own appointment' });
+  assert.equal(other.ctx.nveRecover_(f),null);
+  assert.equal(other.ctx.nveFile_(f).status,'there');
+  assert.equal(other.ctx.nveUndo_(f,first.where),false);
+  assert.equal(list(other).length,1);
+});
+test('look back: a cancelled match is not restored and an incomplete duplicate search waits', () => {
+  const env = pastWorld(), c = env.ctx, f = pastFind();
+  his(env,'gone',{ summary:'Kite workshop', status:'cancelled', start:{ date:f.day }, end:{ date:'2026-10-03' } });
+  assert.equal(c.nveFile_(f).status,'out');
+  env.calBreak = call => call.url.includes('timeMin') && { code:200,body:{items:[],nextPageToken:'repeated'} };
+  assert.throws(() => c.nveFile_(f),/search was incomplete/);
+  assert.ok(!env.calls.some(x => x.method === 'post'));
+  env.calBreak = null;
+  assert.equal(c.nveFile_(pastFind({ day:'2026-10-03' })).status,'filed');
+});
+test('look back: edits, guests and a changed ETag keep the entry. A temporary failure waits for retry', () => {
+  for (const edit of [ev => ev.attendees = [{ email:'test@example.org' }], ev => ev.description = ev.description.replace('kite','boat'),
+    ev => ev.reminders = { useDefault:true }, ev => ev.summary += '!', ev => ev.etag = '"new"', ev => ev.extendedProperties.private.nve = 'other']) {
+    const env = pastWorld(), f = pastFind(), r = env.ctx.nveFile_(f);
+    edit(list(env)[0]);
+    assert.equal(env.ctx.nveUndo_(f,r.where),false);
+    assert.ok(!env.calls.some(c => c.method === 'delete'));
+  }
+  const env = pastWorld(), c = env.ctx, f = pastFind();
+  env.calBreak = call => call.method === 'post' && { code:503,body:{} };
+  assert.throws(() => c.nveFile_(f),/503/);
+  assert.equal(list(env).length,0);
+  env.calBreak = null;
+  const r = c.nveFile_(f);
+  env.calBreak = call => {
+    if (call.method === 'delete') {
+      assert.equal(call.headers['If-Match'],'"original"');
+      return { code:412,body:{} };
+    }
+  };
+  assert.equal(c.nveUndo_(f,r.where),false);
+  assert.equal(list(env).length,1);
+  env.calBreak = null;
+  assert.equal(c.nveUndo_(f),true,'no saved receipt yet, but the original signature is intact');
+});
+
 // ── In it goes ──
 test('a confirmed visit in a mail goes in: private, nobody invited, no mail to anyone, his own alerts, and how sure it is', () => {
   const env = world({ brief: true });

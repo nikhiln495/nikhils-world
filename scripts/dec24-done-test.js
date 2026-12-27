@@ -869,5 +869,162 @@ test("review 26.1: a run stopped between the two writes of a repeating task: the
   assert.equal(of(e,'fish tank')[0].Deadline,'2026-12-12 10:00')
 });
 
+console.log('\n[Look back destinations]');
+const lookFind = (kind, words, n = 1, extra = {}) => ({
+  id:'look:fakebatch:' + n, n, kind, words, line:'An unverified paraphrase', score:88, day:'2026-10-02', time:'14:30',
+  when:new Date('2026-10-02T22:30:00Z'), open:true, source:'Invented source', heading:'A heading', link:'https://private.example/file', ...extra
+});
+const lookEnv = () => {
+  const env = world();
+  inCtx(env, 'NWC = nwcFresh_(); nwcLoadLog_();');
+  env.fsPut('practice_playbook', { practices:[{ id:'countdown', name:'Count down' }, { id:'pause', name:'Pause' }] });
+  return env;
+};
+const lookSave = (env, f) => JSON.parse(JSON.stringify(env.ctx.nvfFile_(f)));
+test('look back app writes use his day and exact words, one native entry per source, and leave original notes and predictions alone', () => {
+  const env = lookEnv(), existing = { id:'old', practiceId:'prediction-log', prediction:'It may rain', at:'2026-10-02T12:00:00Z' };
+  env.fsPut('practice_log_2026_10_02',{ date:'2026-10-02', entries:[existing] });
+  const cases = [
+    ['joy','I loved the river','practice_joy_2026_10','what'], ['win','I sailed my first race','practice_joy_2026_10','what'],
+    ['challenge','The stairs were hard','practice_joy_2026_10','what'], ['went_wrong','The vase fell','practice_wrong_2026_10','what'],
+    ['prediction','I expect a quiet weekend','practice_log_2026_10_02','prediction'], ['rep','I did Count down after lunch','practice_log_2026_10_02','note'],
+    ['worry','I worry about the roof','dump_captures_2026_10','text'], ['question','How high is the pass?','dump_captures_2026_10','text'],
+    ['note','My spare bags are in the closet','notes_2026_10_02','text'], ['outcome','It snowed instead','notes_2026_10_02','text']
+  ];
+  cases.forEach(([kind,words,key,field], i) => {
+    const f = lookFind(kind,words,i+1), r = lookSave(env,f);
+    assert.equal(r.status,'filed',kind); assert.deepEqual(lookSave(env,f), r);
+    const doc = env.fsVal(key), found = (doc.entries || doc.notes).filter(x => x.id === r.where.fs.id);
+    assert.equal(found.length,1); const e = found[0];
+    assert.equal(e.at, f.when.toISOString()); assert.equal(e[field],words);
+    assert.doesNotMatch(JSON.stringify(e), /unverified|Invented source|heading|private\.example/i);
+    if (kind === 'win') assert.equal(e.win,true);
+    if (kind === 'challenge') assert.equal(e.kind,'challenge');
+    if (kind === 'rep') assert.equal(e.practiceId,'countdown');
+    if (kind === 'prediction') assert.equal(e.practiceId,'prediction-log');
+    if (kind === 'worry' || kind === 'question') {
+      assert.equal(e.day,f.day); assert.equal(e.status,'sent'); assert.ok(e.docKeep);
+      assert.equal(e.tag,kind === 'worry' ? 'worry:' : 'note:');
+    }
+    assert.equal(env.ctx.nvfUndo_(f, r.where),true); assert.equal(env.ctx.nvfUndo_(f, r.where),true);
+    const after = env.fsVal(key), removed = (after.entries || after.notes).find(x => x.id === e.id);
+    assert.ok(removed.deleted && removed.u > e.u); assert.ok(!JSON.stringify(removed).includes(words));
+    assert.equal(lookSave(env,f).status,'there');
+  });
+  assert.deepEqual(env.fsVal('practice_log_2026_10_02').entries[0],existing);
+  assert.equal(env.gemCalls.length,0); assert.equal(env.rows().length,0);
+});
+test('look back app retries recover interrupted writes, an edit before the receipt is saved is protected too', () => {
+  const env = lookEnv(), f = lookFind('joy','I loved skating outside');
+  inCtx(env, 'var saveBefore = nwcFsWrite_; nwcFsWrite_ = function () { saveBefore.apply(null, arguments); throw new Error("lost response"); };');
+  assert.throws(() => lookSave(env,f), /lost response/);
+  inCtx(env, 'nwcFsWrite_ = saveBefore; NWC = nwcFresh_();');
+  const key = 'practice_joy_2026_10', doc = env.fsVal(key);
+  assert.equal(doc.entries.length,1); doc.entries[0].what = 'My own edit'; env.fsPut(key,doc);
+  const saved = lookSave(env,f); assert.equal(saved.status,'filed');
+  assert.equal(env.ctx.nvfUndo_(f,saved.where),false);
+  assert.deepEqual(env.fsVal(key),doc);
+  const other = lookFind('joy','The yellow tulips opened',2), second = lookSave(env,other);
+  assert.equal(env.ctx.nvfUndo_(other,saved.where),false);
+  assert.equal(env.ctx.nvfUndo_(other,second.where),true);
+  assert.deepEqual(env.fsVal(key).entries[0],doc.entries[0]);
+});
+test('look back app duplicates, including removed words, stay put and a distinct entry can still be saved', () => {
+  const cases = [
+    ['win','practice_joy_2026_10','what'], ['went_wrong','practice_wrong_2026_10','what'],
+    ['worry','dump_captures_2026_10','text'], ['question','dump_captures_2026_10','text'],
+    ['note','notes_2026_10_02','text'], ['outcome','notes_2026_10_02','text'],
+    ['prediction','practice_log_2026_10_02','prediction'], ['rep','practice_log_2026_10_02','note']
+  ];
+  cases.forEach(([kind,key,field],i) => {
+    const env = lookEnv();
+    const words = kind === 'rep' ? 'I did the countdown' : 'I got the blue box from the attic';
+    const doc = { [key.startsWith('notes') ? 'notes' : 'entries']:[{ id:'old', [field]:words + '.', deleted:!!(i%2) }] };
+    env.fsPut(key,doc);
+    assert.equal(lookSave(env,lookFind(kind,words,i+1)).status,'there');
+    assert.deepEqual(env.fsVal(key),doc);
+  });
+  const env = lookEnv();
+  env.fsPut('practice_log_2026_10_02',{entries:[{id:'first', prediction:'I got the blue box from the attic'}]});
+  assert.equal(lookSave(env,lookFind('prediction','I got the blue box from the attic today',20)).status,'out');
+  assert.equal(lookSave(env,lookFind('prediction','The store might close early',21)).status,'filed');
+});
+test('look back recognizes his words under another app label and keeps distinct numbers and separate days', () => {
+  const env = lookEnv(), words = 'I repotted cactus number 1.';
+  env.fsPut('notes_2026_10_02',{notes:[{ id:'earlier',text: words,at:'2026-10-02T17:00:00Z' }]});
+  assert.equal(lookSave(env,lookFind('win', words)).status,'there');
+  assert.equal(lookSave(env,lookFind('done', words,2)).status,'there');
+  const second = 'I repotted cactus number 2.';
+  assert.equal(lookSave(env,lookFind('win',second,3)).status,'filed');
+  assert.equal(lookSave(env,lookFind('win','I repotted cactus number 3.',4)).status,'filed');
+  assert.equal(lookSave(env,lookFind('win',second,5,{day:'2026-10-03',when:new Date('2026-10-03T22:30:00Z')})).status,'filed');
+  assert.equal(env.fsVal('practice_joy_2026_10').entries.length,3);
+});
+test('look back practice reps need one real practice in his own words and an action, not the paraphrase', () => {
+  const env = lookEnv();
+  for (const words of ['I did the exercise', 'I did countdown and pause', 'I plan to do countdown', 'They did countdown', "I didn't do countdown"]) {
+    assert.equal(lookSave(env,lookFind('rep',words,1,{line:'I did countdown'})).status,'out');
+  }
+  assert.equal(lookSave(env,lookFind('rep','I did countdown')).status,'filed');
+  assert.equal(env.fsVal('practice_log_2026_10_02').entries.length,1);
+});
+test('look back app checks the live list inside the write and refuses a dry run', () => {
+  const env = lookEnv(), f = lookFind('note','Water valve under the stairs');
+  inCtx(env, 'NWC.previewOnly=true;'); assert.equal(lookSave(env,f).status,'out');
+  assert.ok(!env.fsVal('notes_2026_10_02'));
+  inCtx(env, 'NWC.previewOnly=false; nwcFsGet_("notes:2026_10_02");');
+  env.fsPut('notes_2026_10_02',{notes:[{id:'mine',text:f.words}]});
+  assert.equal(lookSave(env,f).status,'there');
+  assert.equal(env.fsVal('notes_2026_10_02').notes.length,1);
+});
+test('look back leaves malformed app documents alone and retries a transient failure during Undo', () => {
+  const env = lookEnv(), f = lookFind('note','Lamp shade in the attic');
+  env.fsPut('notes_2026_10_02',{notes:'not a list'});
+  assert.equal(lookSave(env,f).status,'out');
+  assert.deepEqual(env.fsVal('notes_2026_10_02'), {notes:'not a list'});
+  env.fsPut('notes_2026_10_02',{notes:[]});
+  const receipt = lookSave(env,f); assert.equal(receipt.status,'filed');
+  inCtx(env,'var oldWrite = nwcFsWrite_; nwcFsWrite_ = function () {throw new Error("offline");};');
+  assert.throws(() => env.ctx.nvfUndo_(f,receipt.where),/offline/);
+  inCtx(env,'nwcFsWrite_ = oldWrite;');
+  assert.equal(env.ctx.nvfUndo_(f,receipt.where),true);
+});
+test('look back appends the Done Log and open tasks separately, preserves dates and never marks a similar current task', () => {
+  const env = lookEnv(), rows = L(env), what = 'I paid the electricity bill last night';
+  const f = lookFind('done',what), task = lookFind('task','I need to pick up the lamp',2), closed = lookFind('task','I repaired the gate',3,{open:false,time:''});
+  const doneRow = lookSave(env,f), openRow = lookSave(env,task), finished = lookSave(env,closed);
+  assert.deepEqual(lookSave(env,f),doneRow);
+  assert.deepEqual(L(env).slice(0,rows.length), rows);
+  const [a,b,c] = L(env).slice(rows.length);
+  assert.equal(a.Parent_Task,what); assert.equal(a.Bucket,LOG); assert.equal(a.Done,true); assert.equal(a.Completed_At,'2026-10-02 14:30');
+  assert.ok(a.Comments.includes(what) && a.Comments.includes('88%')); assert.doesNotMatch(a.Comments,/unverified/);
+  assert.equal(b.Bucket,LIFE); assert.ok(!b.Done); assert.equal(b.Deadline,''); assert.match(b.Comments,/2026-10-02/);
+  assert.equal(c.Completed_At,'2026-10-02'); assert.equal(c.Bucket,LOG); assert.equal(c.Done,true);
+  assert.equal(lookSave(env,lookFind('task','Pay the electricity bill',4)).status,'there');
+  const sheet = env.ledger(); sheet.splice(1,0,sheet.pop());
+  assert.equal(env.ctx.nvfUndo_(closed,finished.where),true);
+  assert.equal(env.ctx.nvfUndo_(closed,finished.where),true);
+  assert.equal(env.ctx.nvfUndo_(task,openRow.where),true); assert.equal(env.ctx.nvfUndo_(f,doneRow.where),true);
+  assert.deepEqual(L(env).filter(x => x.Parent_Task),rows.map(r => ({...r,row:r.row+1})));
+});
+test('look back recovers the exact Ledger append after an interruption and protects later changes and formulas', () => {
+  const env = lookEnv(), f = lookFind('done','I hung the new curtains');
+  inCtx(env,'var appendBefore=nwcAppendRows_; nwcAppendRows_=function () { appendBefore.apply(null,arguments); throw new Error("lost append"); };');
+  assert.throws(() => lookSave(env,f), /lost append/);
+  const line = env.ledger().at(-1); line[HEAD.indexOf('My_Notes')] = 'A note I added';
+  inCtx(env,'nwcAppendRows_=appendBefore; NWC=nwcFresh_();');
+  const receipt = lookSave(env,f); assert.equal(receipt.status,'filed'); assert.equal(of(env,'curtains').length,1);
+  assert.equal(env.ctx.nvfUndo_(f,receipt.where),false);
+  line[HEAD.indexOf('My_Notes')]=''; line[HEAD.indexOf('Comments')]+=' updated';
+  assert.equal(env.ctx.nvfUndo_(f,receipt.where),false);
+  line[HEAD.indexOf('Comments')]='I rewrote the comment';
+  assert.equal(env.ctx.nvfUndo_(f,receipt.where),false);
+  assert.equal(of(env,'curtains').length,1);
+  env.ledger()[1][HEAD.indexOf('Comments')] = {f:'=A2',v:'formula'};
+  inCtx(env,'NWC=nwcFresh_();');
+  assert.equal(lookSave(env,lookFind('task','Pick up dinner',4)).status,'out');
+  assert.equal(of(env,'dinner').length,0);
+});
+
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exitCode = failed ? 1 : 0;
