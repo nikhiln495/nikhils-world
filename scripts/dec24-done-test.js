@@ -434,6 +434,91 @@ function withDoc(o = {}) {
   quiet(() => env.ctx.setupHandoff());
   return env;
 }
+function sentMail(o = {}) {
+  const name = 'Answer Pat', body = o.body || 'Yes, Thursday works for me.';
+  const env = withDoc({ rows: (o.steps || [name]).map((step, i) => row({ Bucket: o.bucket || LIFE, Parent_Task: name, Step_Num: 'Step ' + (i+1), Step_Action: step })) });
+  day(env);
+  env.labels = o.labels || ['SENT'];
+  const route = env.route, gem = env.gemReply;
+  env.route = c => {
+    const res = route(c);
+    if (/gmail\.googleapis\.com.*\/messages\/answer\?format=full/.test(c.url) && res.code === 200) {
+      res.body.labelIds = env.labels;
+      if (o.html) res.body.payload.mimeType = 'text/html';
+    }
+    return res;
+  };
+  env.looks = [];
+  env.gemReply = c => {
+    if (!/about to be marked as finished/.test(JSON.stringify(c.body.systemInstruction || {}))) return gem(c);
+    env.looks.push(c.body.contents[0].parts[0].text);
+    return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ finished: o.verdict || 'yes' }) }] } }], usageMetadata: {} } };
+  };
+  if (o.alias) env.props.CONSOLIDATE_OWN_ADDRESSES = 'me@elsewhere.example';
+  env.addMail({ id: 'answer', from: o.alias ? 'me@elsewhere.example' : 'Me <me@x.com>', headers: { To: 'Pat Page <p@example.org>', ...o.headers }, subject: 'Re: Thursday with Pat', body, draft: o.draft });
+  // The first reading can miss the reply, or insist on the wrong step or evidence.
+  if (!o.missed) env.say(/Re: Thursday with Pat/, [done({ what: name, said: o.said || 'proof', quote: o.quote || body, match_tasks: [name], done_steps: ['Send Pat the photos'] })]);
+  if (o.dry) env.props.CONSOLIDATE_DRY_RUN = 'true';
+  go(env);
+  return env;
+}
+test('a sent answer is the act, with its words, time, Gmail source and Undo. Only the answer step is done', () => {
+  const env = sentMail({ steps: ['Send Pat the photos', 'Reply to Pat'], quote: 'Yes, yesterday was the last day.', body: 'Yes, yesterday was the last day.\n\nOn Monday, Pat wrote:\n> Is it over?' });
+  const rows = L(env), app = appOf(env, 'brief_today');
+  assert.deepEqual(rows.map(r => r.Done), [false, true], JSON.stringify(env.rows().map(r => r.Went_To)));
+  assert.equal(rows[1].Completed_At, '2026-11-29 13:20');
+  assert.match(rows[1].Comments, /From email.*"Yes, yesterday was the last day\."/);
+  assert.match(log(env, /yesterday was/).Item_Id, /^gmail:answer:done:/);
+  assert.equal(env.looks.length, 1);
+  assert.match(env.looks[0], /Step: Reply to Pat/);
+  assert.doesNotMatch(env.looks[0], /photos|Is it over/);
+  assert.ok(!(app.asks || []).some(a => a.k === 'Probably done?'));
+  answer(env, [{ id:'undo-mail', item:app.marked[0].id, answer:'undo', at:'2026-11-29T22:31:00Z' }]);
+  go(env); go(env);
+  assert.deepEqual(L(env).map(r => [r.Done,r.Comments,r.Completed_At]), [[false,'',''],[false,'','']]);
+  const missed = sentMail({ missed:true, body:'My answer is tomorrow.', headers:{ To:'pat@example.org' } });
+  assert.equal(L(missed)[0].Done, true);
+  assert.equal(L(missed)[0].Bucket, LOG);
+  for (const pass of [true,false]) {
+    const alias = sentMail({ alias:true, labels:['INBOX'], headers:{ 'Authentication-Results': 'mx.google.com; dmarc=' + (pass ? 'pass' : 'fail') + ' header.from=elsewhere.example' } });
+    assert.equal(L(alias)[0].Done, pass);
+  }
+});
+test('a draft, wrong person, quoted answer or promise cannot finish his task even when the model says yes', () => {
+  for (const o of [
+    {draft:true}, {labels:['SENT','DRAFT']}, {labels:['INBOX']}, {bucket:STALE}, {bucket:'Dropped'}, {bucket:LOG},
+    {headers:{To:'Patty Page <patty@example.org>',Cc:'Pat <pat@example.org>'}},
+    {headers:{To:'Jo <jo@example.org>'},body:'Pat said yes, Thursday works for me.',said:'plain'},
+    {headers:{To:'Jo <jo@example.org>, Pat <pat@example.org>'}},
+    {body:"I'll answer tomorrow."}, {body:'I will get back to you later.'}, {body:'My response will follow.'}, {body:'The answer will come later.'},
+    {body:'> Yes, Thursday works for me.',missed:true}, {html:true,body:'<blockquote>Yes, Thursday works for me.</blockquote>',missed:true}, {body:'Can you call me tomorrow?'},
+    {steps:['Send Pat the photos']}, {steps:['Reply to Pat about the budget']}, {steps:['Answer Pat','Reply to Pat']}
+  ]) {
+    const env = sentMail(o);
+    assert.equal(env.looks.length, 0, JSON.stringify(o));
+    assert.ok(L(env).every(r => r.Done === false && !r.Comments), JSON.stringify(o));
+    assert.ok(!(appOf(env, 'brief_today').asks || []).some(a => a.k === 'Probably done?'));
+  }
+  for (const verdict of ['no','unsure']) {
+    const env = sentMail({verdict});
+    assert.equal(env.looks.length, 1);
+    assert.equal(L(env)[0].Done, false);
+    assert.ok(!(appOf(env, 'brief_today').asks || []).some(a => a.k === 'Probably done?'));
+  }
+});
+test('a planned answer checks the actual sent message and recipient again before writing', () => {
+  for (const changed of ['different recipient', 'gone', '']) {
+    const env = sentMail({ dry:true });
+    assert.equal(L(env)[0].Done, false);
+    assert.equal(log(env, /Thursday works/).Status, 'dry-run');
+    if (changed === 'different recipient') env.mail[0].headers.To = 'Jo <jo@example.org>';
+    if (changed === 'gone') env.mail.pop();
+    env.props.CONSOLIDATE_DRY_RUN = 'false';
+    go(env);
+    assert.equal(L(env)[0].Done, !changed);
+    assert.equal(env.looks.length, changed ? 0 : 1);
+  }
+});
 const docText = (env) => env.docs[env.props.HANDOFF_DOC_ID].children.map(c => c.text).join('\n');
 const part = (text, title) => { const t = text.split('\n'), i = t.findIndex(l => l.startsWith(title)); assert.ok(i >= 0, 'no part "' + title + '" in:\n' + text); const out = []; for (let k = i + 1; k < t.length && t[k].startsWith('- '); k++) out.push(t[k]); return out; };
 test('the Doc opens with the brief, then the handoff with his rules as they are; the app gets the same brief', () => {

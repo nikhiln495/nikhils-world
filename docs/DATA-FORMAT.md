@@ -1099,7 +1099,7 @@ emptied: `{ id, text: '', quiet: true, moved: true, deleted: true }`. An entry s
   id of the tap it became in `brief:answers` (`done`, `not_done`, `time`, `drop`); `go` (a time) says the consolidator should make it.
 - His comment stands in the row's `Comments` once (`Dec 24, 9:40 PM: <his words>`), and that line follows an edit or a delete. Since Dec 25, 2026 the app writes it
   itself the moment he sends it, when Google is signed in on that device (`nwbLedgerNow`, then `led: "app"`); else the consolidator does with its next run
-  (`nwcTalk_`), and it also makes the changes with `go`. `led` (`app`, a hash of the line, `kept`, `gone` or `none`) says who put it there; `done` (in words) is the
+  (`nwcTalk_`), and it also makes the changes with `go`. `led` (`app`, a hash of the line, `answered` for a recording reply, `kept`, `gone` or `none`) says who put it there; `done` (in words) is the
   consolidator's note. A line he took out in the sheet himself is not put back.
 - **Work stays on the device**: a comment on a work line is in `__nw_brief_talk` there, and goes into the Ledger row's `Comments` straight from the app.
 - The facts Claude gets are put together on the device (the Ledger rows of the task, lines he wrote in the last weeks with the same words). The saved
@@ -1575,3 +1575,10 @@ A Ledger completion remembers the previous values of the cells it changed under
 to overwrite a cell changed since Done. A completion waiting to send can be taken out of
 `__nw_ledger_pending` with Undone. Today's three appends an `undone` event and retains the
 original `done` event.
+
+
+### Brief replies and source checks (Job 12 A)
+
+A `brief:talk` thread keeps the original line id in `item` and its Ledger row in `row`. The reader keeps both on the plan. A short, explicit completion gets a `reply:` receipt in the log with the comment id, exact words, row key and previous values. A longer completion must pass a second check against that same step. No other step is a fallback. Existing Undo and rejection records apply. A linked Claude reply uses `to` to identify the question.
+
+`drive:ai` in the private State tab holds pending answer Doc ids. It uses the same split-cell format as the dry Drive position. It does not copy Doc text to the app. The treatment draft is checked before saving its comparison in `provider:last`. Excluded comments about providers are absent from both the new comparison and the prior comparison kept alongside it.

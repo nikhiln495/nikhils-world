@@ -131,13 +131,22 @@ function clinic(o = {}) {
     return base(c);
   };
   const reply = env.gemReply;
-  env.looked = []; env.heard = [];
+  env.looked = []; env.heard = []; env.providerChecks = [];
   env.gemReply = (c) => {
-    // The second look: which lines pass on something private about someone else.
+    // The provider draft always checks comments about the recipients. Its optional check of other people's news
+    // shares the call. Now.gs still asks only about other people's news.
     if (/^These numbered lines are from a draft update/.test(c.body.systemInstruction.parts[0].text)) {
-      const lines = c.body.contents[0].parts[0].text.split('\n'); env.looked.push({ lines, url: c.url, system: c.body.systemInstruction.parts[0].text });
+      const lines = c.body.contents[0].parts[0].text.split('\n'), schema = c.body.generationConfig.responseSchema;
+      const check = { lines, url: c.url, system: c.body.systemInstruction.parts[0].text, schema };
+      const ids = re => lines.filter(l => re && re.test(l)).map(l => Number(/^\[(\d+)\]/.exec(l)[1]));
+      let value = {};
+      if (schema.properties.others) { env.looked.push(check); value.others = ids(o.others); }
+      if (schema.properties.providers) {
+        env.providerChecks.push(check); value.providers = ids(o.providers);
+        if (o.review) value = o.review(value, lines);
+      }
       if (o.lookFails) return { code: 503, body: {} };
-      return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ others: lines.filter(l => o.others && o.others.test(l)).map(l => Number(/^\[(\d+)\]/.exec(l)[1])) }) }] } }], usageMetadata: {} } };
+      return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify(value) }] } }], usageMetadata: {} } };
     }
     // What was said in the talk: which of the lines came up in it.
     if (/^The numbered lines are from a draft update/.test(c.body.systemInstruction.parts[0].text)) {
@@ -188,21 +197,23 @@ const ANSWER = (note) => ({
 const fill = (env) => Object.keys(ENTRIES).forEach(k => env.fsPut(k, JSON.parse(JSON.stringify(ENTRIES[k]))));
 
 test('history is background in the first draft and never goes to the writer as something that happened this week', () => {
-  const env = clinic({ memos: MEMOS, answer: ANSWER, others: /said about my neighbour/ }); fill(env);
+  const env = clinic({ memos: MEMOS, answer: ANSWER, others: /said about my neighbour/, providers: /impossible to reach/ }); fill(env);
   require('./bd-send-test').withDocsApi(env);
   const rows = env.gs[env.logId()].tabs.Log, reply = env.gemReply;
-  for (const quote of ['I moved in 2007.', 'My knee healed in 2008.', 'I like to get up early.', 'I said about my neighbour that she had moved.']) {
-    rows.push(['2026-11-29 11:00:00', 'Recorded talk', '', 'win', quote, 'history, told in a talk: kept for the history page · your words', '', 'ignored', '', '', 'old' + rows.length, JSON.stringify({ u: { when: '2026-11-28T18:00:00Z' }, it: { quote } })]);
+  for (const quote of ['I moved in 2007.', 'My knee healed in 2008.', 'I like to get up early.', 'I said about my neighbour that she had moved.', 'My physio was impossible to reach in 2009.']) {
+    const when = /physio/.test(quote) ? '2026-11-25T18:00:00Z' : '2026-11-28T18:00:00Z';
+    rows.push(['2026-11-29 11:00:00', 'Recorded talk', '', 'win', quote, 'history, told in a talk: kept for the history page · your words', '', 'ignored', '', '', 'old' + rows.length, JSON.stringify({ u: { when }, it: { quote } })]);
   }
   env.gemReply = c => {
     if (!/^Sort these history/.test(c.body.systemInstruction?.parts[0].text)) return reply(c);
-    const items = [6, 4, 7, 5].map((part, i) => ({ n: i + 1, part, same: 0 }));
+    const items = [6, 4, 7, 5, 4].map((part, i) => ({ n: i + 1, part, same: 0 }));
     return { code: 200, body: { candidates: [{ content: { parts: [{ text: JSON.stringify({ items }) }] } }] } };
   };
   env.go();
   assert.doesNotMatch(env.asked[0].user, /I moved in 2007|My knee healed/);
   assert.match(env.text(), /From earlier\nI moved in 2007\.\nHealth\nMy knee healed in 2008\.\nWhat I'm like\nI like to get up early\./);
-  assert.doesNotMatch(env.text(), /said about my neighbour/);
+  assert.match(env.providerChecks[0].lines.join('\n'), /impossible to reach/);
+  assert.doesNotMatch(env.text(), /said about my neighbour|impossible to reach/);
   env.props.NWP_ASKED = '1'; env.advance(3600000); env.go();
   assert.match(env.text(), /From earlier[\s\S]*I moved in 2007/);
   assert.doesNotMatch(env.text(), /\nHealth\n|\nWhat I'm like\n/);
@@ -274,6 +285,72 @@ test('a second look takes out what is somebody else\'s, counts it, and lets thro
   // When that look fails, nothing is written, and the next run tries again.
   const bad = clinic({ memos: MEMOS, answer: ANSWER, lookFails: true }); fill(bad); bad.go();
   assert.ok(!bad.set().doc && !Object.values(bad.docs).some(d => /Provider update/.test(d.name)), 'no Doc without the second look');
+});
+test('provider review checks every part, including unused hard notes, health tasks and a previous draft, in one call', () => {
+  const omitted = /running after the physio|dismissive|unreachable|endless calls|clinic never replies|lost trust|adore the clinic|office is chaotic/;
+  const keep = ['I spoke with Dr. Teal on Friday.', 'I agreed with Dr. Marigold to keep a sleep log', 'Dr. Teal suggested a stretch and it helped.', 'My knee still aches.', 'Could Dr. Teal explain the exercise?'];
+  const set = { people: [{ ...SET.people[0], role: 'his physio' }, SET.people[1]], may: ['comments about the clinic'] };
+  const answer = note => {
+    const x = t => ({ t, notes: [note(/sleep log/)] });
+    return { now: [x('I find the staff dismissive.'), x(keep[3])], harder: [x('So many endless calls for a slot.')],
+      compare: [{ what: 'Booking', before: 'I could call', now: 'They are unreachable.', notes: x('').notes }],
+      watch: [{ ...x('Visits'), look: 'I lost trust in the clinic.' }], happened: [x(keep[0])], agreed: [{ ...x(keep[1]), state: 'open' }],
+      body: [x(keep[2])], ask: [{ ...x(keep[4]), who: 'Dr. Teal' }], way: { ...x('A slot.'), step: 'Call again.', worked: 'I adore the clinic.' } };
+  };
+  const env = clinic({ answer, set, providers: omitted, others: /dismissive/ }); fill(env);
+  const notes = ['so tired of running after the physio for a slot', 'Dr. Marigold and I agreed on a sleep log', 'I feel sick after taking the tablet Dr. Teal suggested'];
+  env.fsPut('dump_captures_2026_11', { month: '2026_11', entries: notes.map((text, i) => ({ id: 'd' + i, at: AT(9 + i), day: '2026-11-29', tag: 'worry:', status: 'sent', text })) });
+  const led = env.ledger();
+  for (const t of ['Clinic follow-up, the clinic never replies', 'Show Dr. Teal the sleep log']) led.push(led[0].map(k => ({ Parent_Task: t, Step_Action: t, Deadline: '2026-11-30' })[k] || ''));
+  const state = env.gs[env.logId()].tabs.State;
+  state.push(['provider:last', '', '', 1, JSON.stringify({ period: 'older', cur: { now: ['The office is chaotic.', 'Dr. Teal suggested walking.', 'private: hidden detail'], watch: [['Pain', 'Does walking help?']] } })]);
+  env.go();
+  const check = env.providerChecks[0], said = check.lines.join('\n'), draft = env.text(), last = state.find(r => r[0] === 'provider:last')[4];
+  assert.equal(env.providerChecks.length, 1); assert.equal(check, env.looked[0]);
+  assert.match(check.system, /Dr\. Marigold/); assert.match(check.system, /his physio/); assert.match(check.system, /Dr\. Teal/); assert.doesNotMatch(check.system, /HANDOFF/);
+  assert.match(check.system, /No exception/); assert.match(check.system, /A name alone/);
+  for (const phrase of omitted.source.split('|')) assert.ok(said.includes(phrase), phrase);
+  for (const phrase of keep.concat([notes[2], 'Show Dr. Teal the sleep log'])) {
+    assert.ok(said.includes(phrase), phrase); assert.ok(draft.includes(phrase), phrase);
+  }
+  assert.match(last, /Dr\. Teal suggested walking/); assert.match(last, /My knee still aches/);
+  assert.doesNotMatch(last + env.asked[0].user + said, /hidden detail/);
+  assert.doesNotMatch(draft + last + JSON.stringify(env.draft().children.map(c => c.table)), omitted);
+  assert.doesNotMatch(draft, /left out|about providers/); assert.equal(env.ctx.nwiBigJson_('NWP_WAY', null), null);
+  const logged = env.rows().find(r => r.Source === 'Provider update');
+  assert.match(logged.Went_To, /8 left out \(about providers\)/); assert.doesNotMatch(JSON.stringify(logged), omitted);
+});
+test('provider review stays on with others allowed, leaves ordinary news alone and never asks about protected words', () => {
+  const env = clinic({ answer: ANSWER, set: { in: ['others', 'cant', 'work'], may: ['the clinic'] }, providers: /clinic kept me waiting/ }); fill(env);
+  const input = ['The clinic kept me waiting again.', 'I heard about a quarrel at the fair.', "I can't talk about this, Dr. Teal was so rude.", "I can't talk about my day yet.", 'The union membership list.', 'A long wait at Union Station.'];
+  env.fsPut('dump_captures_2026_11', { month: '2026_11', entries: input.map((text, i) => ({ id: 'd' + i, at: AT(7 + i), day: '2026-11-29', tag: 'worry:', status: 'sent', text })) });
+  env.go();
+  assert.equal(env.looked.length, 0); assert.equal(env.providerChecks.length, 1);
+  assert.deepEqual(Object.keys(env.providerChecks[0].schema.properties), ['providers']);
+  assert.doesNotMatch(env.asked[0].user + env.providerChecks[0].lines.join('\n'), /can't talk about|so rude|membership list/);
+  assert.match(env.text(), /Union Station/);
+  assert.match(env.text(), /quarrel at the fair/); assert.match(env.text(), /can't talk about my day/);
+  assert.doesNotMatch(env.text(), /so rude|clinic kept me waiting|about providers/);
+});
+test('provider review rejects missing, malformed or out-of-range answers, leaves the last good draft alone and retries', () => {
+  let reply = null;
+  const env = clinic({ answer: ANSWER, set: { in: ['others'] }, review: v => reply || v }); fill(env); env.go();
+  const state = () => env.gs[env.logId()].tabs.State.find(r => r[0] === 'provider:last')[4];
+  const was = env.draft().children, last = state(), at = env.set().at;
+  env.props.NWP_ASKED = '1';
+  for (reply of [{ others: [] }, { providers: null }, { providers: ['1'] }, { providers: [1.2] }, { providers: [0] }, { providers: [1, 9999] }]) {
+    env.advance(60000); env.go();
+    assert.equal(env.draft().children, was); assert.equal(env.set().at, at); assert.equal(state(), last); assert.equal(env.props.NWP_ASKED, '1');
+  }
+  reply = null; env.advance(60000); env.go();
+  assert.ok(env.set().at > at); assert.match(env.text(), /Lighter in crowds/);
+});
+test('provider review waits on the normal model budget, then succeeds without another per-line call', () => {
+  const env = clinic({ answer: ANSWER, props: { CONSOLIDATE_DAILY_MAX: '1' } }); fill(env);
+  assert.throws(() => env.ctx.providerUpdateNow(), /daily model cap/);
+  assert.ok(!env.set().doc && !env.gs[env.logId()].tabs.State.some(r => r[0] === 'provider:last'));
+  env.props.CONSOLIDATE_DAILY_MAX = '3'; env.ctx.providerUpdateNow();
+  assert.equal(env.asked.length, 2); assert.equal(env.providerChecks.length, 1); assert.match(env.text(), /Lighter in crowds/);
 });
 test('"before" is how it was at the last session: an earlier version of the same time is not given as that, the one for the last session is', () => {
   const env = clinic({ memos: MEMOS, answer: ANSWER }); fill(env);
@@ -528,7 +605,7 @@ test('with "in": what others told him and his words about work are in it, what h
     { id: 'n2', at: AT(9.5), text: '[quoting "the part you can\'t talk about stays out"] no, put all of it in' }] }); // what he answers to is not his (Dec 26, 2026)
   env.go();
   const t = env.text(), P = parts(t), user = env.asked[0].user;
-  assert.equal(env.looked.length, 0, 'no second look that takes lines out'); assert.match(env.asked[0].system, /as something he was told \("Rae told me that …"\)/); assert.match(env.asked[0].system, /Never a name of a teacher, a student or a school/);
+  assert.equal(env.looked.length, 0, 'no check for other people’s private news'); assert.equal(env.providerChecks.length, 1); assert.match(env.asked[0].system, /as something he was told \("Rae told me that …"\)/); assert.match(env.asked[0].system, /Never a name of a teacher, a student or a school/);
   assert.ok(/the VINE teacher survey is late/.test(user) && P['What is still hard, or got harder'].includes('The survey is late and that weighs on me.'), t);
   assert.deepEqual(P["What I said I can't talk about"].slice(1), ["Nov 28, 8:30 AM: “there is something I can't talk about”", "Nov 29, 9:00 AM: “I still can't talk about it, and I am tired of holding it”"], t);
   assert.ok(!/can't talk about/.test(user), 'the model never gets those words'); assert.ok(!/for nobody/.test(user + t), 'a private: line');

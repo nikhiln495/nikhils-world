@@ -281,6 +281,19 @@ t('S2. Inbox scan uses only GET calls. Compose scope for opt-in follow-up drafts
 });
 
 // ───────────────────────── Before the model ─────────────────────────
+t('photo memories digests without headers are newsletters. Personal mail and print orders are still read', () => {
+  const env = cEnv().setup();
+  const from = 'Example Photos <photos@updates.example>';
+  env.addMail({id:'lookback',from,subject:'Your memories from this day',body:'Open the album with the pink blossoms.'});
+  env.addMail({id:'friend',from:'Pat <pat@example.org>',subject:'Your memories from this day',body:'Please call the plumber about the sink.'});
+  env.addMail({id:'order',from,subject:'Your print order is ready',body:'Your prints are available for pickup.'});
+  env.say(/call the plumber about the sink/, [taskItem({quote:'call the plumber about the sink'})]); env.say(/.*/, []);
+  env.go();
+  const all = JSON.stringify(env.gemCalls.map(c=>c.body.contents));
+  ok(env.rows().some(r=>r.Item_Id==='gmail:lookback:ignored' && r.Went_To==='ignored: newsletter') && !/pink blossoms/.test(all), 'a photo digest stops before extraction');
+  ok(/plumber about the sink/.test(all) && /prints are available/.test(all), 'a friend with that subject and a real print pickup are both read');
+});
+
 t('P1. newsletters, learned ignores and union mail never reach the model and are logged', () => {
   const env = cEnv().setup();
   env.addMail({ id: 'n1', from: 'Deals <deals@shop.example>', subject: 'Sale', body: 'Buy now. Call us today', headers: { 'List-Unsubscribe': '<mailto:u@shop.example>' } });
@@ -1042,6 +1055,19 @@ t('R0. Drive excludes existing mirrors and privately configured folders, includi
   ok(visible() === 'ordinary', 'private IDs extend the exclusions and unrelated folders with the same name remain visible');
   env.props.CONSOLIDATE_MIRROR_FOLDER_IDS = '  ';
   ok(visible() === 'extra1,extra2,ordinary', 'clearing the property keeps the built-in exclusions');
+});
+
+t('Job 12. The separate screenshot and selected-sheet readers honor the AI folder too', () => {
+  const env = cEnv({ props: { AI_FOLDER_IDS: 'tool' } }).setup();
+  env.drive.folders.tool = { id: 'tool', parent: 'root', name: 'Drafts' };
+  for (const parent of ['tool', 'root']) {
+    const id = 'screens_' + parent;
+    env.drive.folders[id] = { id, name: 'NW Screenshots', parent };
+    env.addFile({ id: 'snap_' + parent, parent: id, name: 'garden.jpg', mime: 'image/jpeg', updated: new Date(NOW) });
+    const blocked = env.ctx.nwcDriveSkip_(env.ctx.DriveApp.getFileById('snap_' + parent), {}, []);
+    eq(blocked, parent === 'tool' ? 'an AI folder' : '', 'only the configured tree is skipped');
+  }
+  eq(Array.from(env.ctx.nwcScreensWaiting_({}), f => f.id), ['snap_root'], 'pictures in the other folder are read');
 });
 
 // ───────────────────────── Learning ─────────────────────────
