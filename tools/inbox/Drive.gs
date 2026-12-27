@@ -718,6 +718,8 @@ function nwdUnit_(f, o, segs) {
   var title = nwcClip_(f.name.split('\n')[0].replace(/\.\w{2,5}$/, ''), 100), mine = segs.filter(function (g) { return g.by === 'me'; }), text = 'File name: ' + title + '\n\n' + segs.map(line).join('\n');
   var u = { label: o.label || 'Drive', from_label: o.label || 'Drive', srcKey: 'drive', srcId: 'drive:' + f.id, idBase: o.idBase || 'drive:' + f.id, link: f.webViewLink || '', folder: f.folder || '', folderId: f.folderId || '', from: '', domain: '', subject: title, head: '',
     desc: o.desc, text: text, chars: 12000, when: o.when || new Date(f.modifiedTime), undated: true, own: !!mine.length, saved: nwdHis_(f), work: false, kept: true, logEmpty: false, openLines: [], recap: !!o.recap, hisDone: mine.length > 0, kinds: o.recap ? NWD_RECAP_KINDS : mine.length ? nwdHisKinds_() : NWD_OTHER_KINDS };
+  // Keep the actual turns with their times for Now.gs. Never infer a speaker from text someone typed.
+  if (o.chat || named) u.turns = segs;
   if (o.talk) u.talk = true; // a talk his watch recorded (Talks.gs)
   if (o.unsure) { u.speakerUncertain = true; u.reviewOnly = true; }
   u.noRecall = !mine.length || !!o.recap || !!o.chat; // the second look for missed dates is for his own notes
@@ -739,6 +741,15 @@ function nwdUnit_(f, o, segs) {
     if (o.labels || best.comment || best.quoted) v.text = segs.filter(function (g) { return g.by === best.by && (g.name || '') === (best.name || '') && g.t; }).map(function (g) { return g.t; }).join('\n');
     v.currentAgendaText = o.labels || best.comment || best.quoted ? best.t : segs.filter(function (g) { return g.t && g.by !== 'old'; }).map(function (g) { return g.t; }).join('\n');
     if (!v.own) { v.speaker = best.name || ''; if (o.chat || best.comment) { v.reviewOnly = true; v.chat = true; } }
+    if (o.chat && !v.own && !best.comment || v.own && named) {
+      var before = segs[segs.indexOf(best) - 1];
+      if (before && (!best.at || !before.at || +best.at >= +before.at && +best.at - +before.at < 3600000)) {
+        if (v.own && before.by === 'ai' && typeof nwcQuestion_ === 'function') v.question = nwcQuestion_(before.t, best.t);
+        if (!v.own && before.by === 'me' && typeof nwcEvidenceOk_ === 'function' && nwcEvidenceOk_(before.t)) v.before = nwcClip_(before.t, 300);
+      }
+      if (!v.own) v.inChat = true;
+      v.turn = best.t;
+    }
     if (v.own && o.chatTurn) v.chatTurn = true;
     if (v.own && o.chat && !o.talk) v.pasted = true; // a message he sent
     return v;

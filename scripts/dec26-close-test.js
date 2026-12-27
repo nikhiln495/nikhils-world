@@ -69,16 +69,20 @@ test('several worries in one capture close one by one; a line he marked himself 
   type(env, "A mason looked at the roof, it holds (from Nikhil's World, 2:00 PM)", CALL); env.answer = by(/roof/, /mason/, { say: 'a mason looked at it, it holds' }); later(env, 6); assert.equal(get(env, 'd_1').settled.length, 2);
   assert.ok(!/#\d+ worry.*pipe under/.test(env.asks[env.asks.length - 1]), 'what is closed is not asked about again');
 });
-test('half sure: the brief asks; "yes" closes it, "not yet" leaves it open; a question he leaves alone waits two weeks and is not lost', () => {
-  const start = () => { const env = world(); caps(env, cap('d_1', T0 - 3 * DAY, LEAK)); type(env, CALL); env.answer = by(/pipe under/, /plumber/, { sure: 0.6 }); go(env); return env; };
+test('after two undos even a sure result still asks. Yes and not yet work, and an unanswered question waits two weeks', () => {
+  const start = () => {
+    const env = world(); caps(env, cap('d_1', T0 - 3 * DAY, LEAK)); type(env, CALL);
+    inCtx(env, 'NWC = nwcFresh_(); var s = nwzKeep_(); s.undone = [{k:"worry",at:Date.now()},{k:"worry",at:Date.now()}]; nwzSave_(s)');
+    env.answer = by(/pipe under/, /plumber/, { sure: 0.95 }); go(env); return env;
+  };
   const a = start(), q = asks(a, 'Is this settled?'); assert.equal(q.length, 1); assert.match(q[0].t, /^On Sun, Nov 29 you said “I called the plumber .+”\. Does that settle your worry of Thu, Nov 26\?$/); assert.equal(q[0].more, '“' + LEAK + '”'); assert.deepEqual(q[0].taps, ['yes', 'not yet']); assert.equal(get(a, 'd_1').settled, undefined);
   tap(a, q[0].id, 'yes'); later(a, 1); assert.deepEqual(said(a), ['closed']); assert.equal(get(a, 'd_1').settled[0].sure, 1); assert.equal(asks(a, 'Is this settled?').length, 0);
   const b = start(); tap(b, asks(b, 'Is this settled?')[0].id, 'not yet'); later(b, 1); assert.deepEqual(said(b), ['stays open']); type(b, "The plumber called me back, he brings the part (from Nikhil's World, 3:00 PM)", CALL); b.answer = by(/pipe under/, /brings the part/, { sure: 0.6 }); later(b, 6); assert.equal(asks(b, 'Is this settled?').length, 0, 'he is not asked again');
   const c = start(); later(c, 24); assert.equal(asks(c, 'Is this settled?').length, 1, 'it still waits a day later'); assert.equal(lines(c, 'Is this settled?').length, 0, 'and never stands between what he has to do'); later(c, 24 * 14); assert.equal(asks(c, 'Is this settled?').length, 0);
 });
-test('private lines, what he says he can\'t talk about, words about dying or hurting himself, work and the union: never shown to the model, never closed', () => {
-  const env = world(); caps(env, cap('d_1', T0 - 3 * DAY, 'private: the ladder is hidden in the shed'), cap('d_2', T0 - 3 * DAY, "there is something about the trip I can't talk about"), cap('d_3', T0 - 3 * DAY, 'sometimes I want to die and nobody would notice'), cap('d_4', T0 - 3 * DAY, 'the ASMP mentee list is wrong again'), cap('d_5', T0 - 3 * DAY, LEAK)); type(env, CALL); go(env);
-  assert.deepEqual([...env.asks[0].matchAll(/^#\d+ worry.*: (.*)$/gm)].map(m => m[1]), [LEAK]);
+test('private lines, what he says he can\'t talk about, words about dying or hurting himself and the union stay out. Work can be checked', () => {
+  const env = world(); caps(env, cap('d_1', T0 - 3 * DAY, 'private: the ladder is hidden in the shed'), cap('d_2', T0 - 3 * DAY, "there is something about the trip I can't talk about"), cap('d_3', T0 - 3 * DAY, 'sometimes I want to die and nobody would notice'), cap('d_4', T0 - 3 * DAY, 'the ASMP mentee list is wrong again'), cap('d_5', T0 - 3 * DAY, LEAK), cap('d_6', T0 - 3 * DAY, 'I fear the union vote')); type(env, CALL); go(env);
+  assert.deepEqual([...env.asks[0].matchAll(/^#\d+ worry.*: (.*)$/gm)].map(m => m[1]), ['the ASMP mentee list is wrong again', LEAK]);
 });
 test('who said it is one thing, what it shows is another: an office can close his thing; when it is about somebody else\'s, it stays open and nobody asks him', () => {
   const run = (quote, wrong) => {
@@ -94,6 +98,250 @@ test('a worry kept in somebody else\'s words is told as theirs; an AI\'s words a
   assert.match(env.asks[0], /#\d+ worry \(in the words of Jo\), Nov 26, 1:30 PM: the boat race/); assert.match(env.asks[0], /#\d+ worry, Nov 26, 1:30 PM: the pipe under/); assert.ok(!/the answer may be wrong/.test(env.asks[0]));
 });
 
+// The author of a note and the person whose step it proves are separate. These tests let both models
+// make the same mistake, so the source checks have to do their own part.
+const evidence = (env, quote, id = 'm1', at = '2026-11-29 12:40:00') =>
+  env.gs[env.logId()].tabs.Log.push([at, 'email', '', 'done', quote, 'check: from someone else', '0.9', 'check', '', '', 'gmail:' + id + ':done:1', '']);
+const state = (env) => JSON.parse(inCtx(env, 'NWC = nwcFresh_(); JSON.stringify(nwzKeep_())'));
+const RENT = 'I am afraid the rent transfer will bounce';
+test('his own plans and unsuccessful payments do not settle a worry. A payment followed by a different plan can', () => {
+  const paid = quote => {
+    const env = world(); caps(env, cap('r', T0 - DAY, RENT));
+    type(env, quote + " (from Nikhil's World, 9:10 AM)");
+    env.answer = by(/rent transfer/, /rent/, { quote, how: 'settled' }); go(env);
+    return !!get(env, 'r').settled;
+  };
+  for (const text of ['I did not pay the rent.', 'My rent is unpaid.', 'I plan to pay the rent next week.']) assert.equal(paid(text), false, text);
+  assert.ok(paid('I paid the rent.'));
+  assert.ok(paid('I paid the rent and I will buy a bucket.'));
+});
+test('rent and a booking can be confirmed by the office. A different person, an unrelated note and an unsuccessful payment prove nothing', () => {
+  const run = (quote, worry = RENT) => {
+    const env = world(); caps(env, cap('r', T0 - DAY, worry)); evidence(env, quote);
+    env.answer = by(/rent transfer|appointment/, /his mail/, { quote, how: 'settled', say: 'payment received' }); go(env);
+    return get(env, 'r').settled;
+  };
+  for (const q of ['Your rent payment was received.', 'We received your payment.', 'The rent transfer cleared.', 'Payment from Nikhil received.']) assert.equal(run(q)?.[0].how, 'settled', q);
+  for (const q of ['I paid my rent.', 'I paid my rent for you to see.', 'Jo paid the rent.', 'You know, I paid my rent, Nikhil.', 'We paid the rent.', 'Your payment was not successful.', 'Will your payment go through?', 'We will process your payment.', 'The delivery is complete.']) assert.equal(run(q), undefined, q);
+  assert.equal(run('Your appointment is confirmed.', 'I worry about getting an appointment this month')?.[0].how, 'settled');
+});
+test('work mail and finished work steps can settle a worry. Their text never joins the facts, the app mark or the brief', () => {
+  const task = 'Return the ASMP register for teacher Lilac';
+  const env = world({ rows: [{ Done: true, Bucket: 'Work', Domain: 'Work', Parent_Task: task, Step_Action: task, Completed_At: '2026-11-29 10:30' }] });
+  caps(env, cap('w', T0 - DAY, 'I worry about ASMP teacher Lilac and her missing register'));
+  evidence(env, 'We received your ASMP register for teacher Lilac.');
+  let facts = ''; const before = env.gemReply; env.gemReply = c => {
+    if (/short list of what is true now/.test(JSON.stringify(c.body.systemInstruction || {}))) { facts += c.body.contents[0].parts[0].text; return json({ changes: [] }); }
+    return before(c);
+  };
+  type(env, 'I fixed my old umbrella');
+  env.answer = by(/register/, /his mail/, { how: 'settled', say: 'the office has the register for Lilac' }); go(env);
+  assert.match(env.asks[0], /his task list · finished · Return the ASMP register/);
+  assert.match(env.asks[0], /his mail · not his words, done · “We received your ASMP/);
+  assert.match(facts, /umbrella/); assert.doesNotMatch(facts, /ASMP|Lilac/);
+  assert.deepEqual([get(env, 'w').settled[0].say, get(env, 'w').settled[0].words], ['settled', '']);
+  assert.doesNotMatch(JSON.stringify(env.fsVal('brief_today')), /ASMP|Lilac|register/);
+  const plan = JSON.parse(env.rows().find(r => r.Kind === 'closed').Plan);
+  assert.equal(plan.was, null); assert.match(plan.proof[0].words, /ASMP/); assert.equal(plan.proof[0].src, 'his mail');
+  tap(env, closed(env)[0].id, 'undo'); later(env, 1); assert.ok(get(env, 'w').settled[0].off);
+});
+test('later passes retain work flags even when a Gmail id gives the time and the words alone look personal', () => {
+  for (const flag of ['source', 'item', 'personal']) {
+    const env = world(), quote = 'Your rent payment arrived at Mori.', say = 'Mori received your payment';
+    caps(env, cap('r', T0 - DAY, RENT)); go(env);
+    const at = T0 + HOUR, id = at.toString(16) + '12345';
+    evidence(env, quote, id, '2026-11-29 14:40:00');
+    env.gs[env.logId()].tabs.Log.at(-1)[11] = JSON.stringify({ u: { own: false, work: flag === 'source', when: iso(at) }, it: { is_work: flag === 'item' } });
+    env.answer = by(/rent transfer/, /his mail/, { quote, how: 'settled', say }); later(env, 6);
+    const personal = flag === 'personal', mark = get(env, 'r').settled[0];
+    assert.equal(mark.say, personal ? say : 'settled');
+    assert.equal(closed(env)[0].q, personal ? say : undefined);
+    assert.equal(JSON.parse(env.rows().find(r => r.Kind === 'closed').Plan).proof[0].work, !personal);
+    const facts = inCtx(env, 'NWC=nwcFresh_(); nwcLoadLog_(); nwyNotes_({ to:Date.now(), seen:[] },new Date())');
+    assert.equal(facts.some(n => n.text.includes('Mori')), personal);
+  }
+});
+test('after two undos a work hint stays private even when a personal note supports it', () => {
+  for (const work of [true, false]) {
+    const env = world(), first = 'Your rent transfer arrived at Mori.', next = 'Your payment was received.';
+    caps(env, cap('r', T0 - DAY, RENT));
+    inCtx(env, 'NWC=nwcFresh_(); var s=nwzKeep_(); s.undone=[{k:"worry",at:Date.now()},{k:"worry",at:Date.now()}]; nwzSave_(s)');
+    evidence(env, first);
+    const log = env.gs[env.logId()].tabs.Log;
+    log.at(-1)[11] = JSON.stringify({ u: { own: false, work, when: iso(T0 - HOUR) } });
+    env.answer = by(/rent transfer/, /his mail/, { quote: first, sure: 0.6, how: 'settled' }); go(env);
+    assert.equal(Object.values(state(env).hints)[0].work, work);
+    log.push(['2026-11-29 14:40:00', 'WhatsApp', '', 'done', next, 'check: from someone else', '0.9', 'check', '', '', 'chat:x1:done:1',
+      JSON.stringify({ u: { own: false, speaker: 'Landlord', when: iso(T0 + HOUR) } })]);
+    env.answer = by(/rent transfer/, /WhatsApp/, { quote: next, sure: 0.6, how: 'settled', say: 'Mori received your payment' }); later(env, 6);
+    assert.match(env.checks.at(-1), /supporting note.*Mori/);
+    assert.equal(asks(env, 'Is this settled?').length, work ? 0 : 1);
+    if (work) assert.doesNotMatch(JSON.stringify(env.fsVal('brief_today')), /Mori/);
+  }
+});
+test('news of the owner of a worry counts, his own news does not. Even a confident model cannot share the owner’s details', () => {
+  for (const [quote, done] of [['I paid my rent this morning', false], ['Jo paid the rent before noon', true]]) {
+    const env = world(); caps(env, cap('j', T0 - DAY, RENT, { words: 'Jo' })); type(env, quote);
+    env.answer = by(/rent transfer/, /paid/, { quote, how: 'settled', say: 'Jo paid the rent' }); go(env);
+    assert.equal(!!get(env, 'j').settled, done, quote);
+    assert.doesNotMatch(JSON.stringify([get(env, 'j').settled, env.fsVal('brief_today')]), /Jo|rent/);
+  }
+});
+test('his answer must immediately follow the assistant. Only his answer is the proof. An offer and a list alone do nothing', () => {
+  const run = (question, reply, quote) => {
+    const env = world(); caps(env, cap('a', T0 - DAY, LEAK));
+    type(env, 'Sunday, Nov 29, 2026, Personal Support chat (verbatim)', '9:30 AM Nikhil: I need help with the sink', '9:31 AM Claude: ' + question, ...(reply ? ['9:32 AM Nikhil: ' + reply] : []));
+    env.answer = by(/pipe under/, /assistant, context only/, { quote, say: 'you checked the pipe' }); go(env); return env;
+  };
+  const list = '1. Check the pipe. 2. Call the plumber.';
+  for (const [question, reply] of [[list, 'done'], ['Did you check the pipe?', 'yes']]) {
+    const env = run(question, reply, reply);
+    assert.match(env.asks[0], /assistant, context only: .*pipe/); assert.match(env.checks[0], /assistant, context only: .*pipe/);
+    assert.equal(get(env, 'a').settled[0].words, reply);
+  }
+  for (const [question, reply, quote] of [[list, '', 'Check the pipe'], [list, 'done', 'Check the pipe'], ['Would you like me to check the pipe?', 'yes', 'yes'], ['private: did you check the pipe?', 'yes', 'yes']]) {
+    const env = run(question, reply, quote); assert.equal(get(env, 'a').settled, undefined); assert.doesNotMatch(env.asks.join(''), /private:/);
+  }
+});
+test('a half hint waits quietly until an independent source agrees. Its proof and both sources survive a restart and undo', () => {
+  const env = world(); caps(env, cap('w', T0 - 3 * DAY, LEAK)); type(env, CALL);
+  env.answer = by(/pipe under/, /called the plumber/, { sure: 0.6 }); go(env);
+  assert.equal(get(env, 'w').settled, undefined); assert.equal(asks(env).length, 0);
+  const hint = Object.values(state(env).hints)[0];
+  assert.match(hint.words, /called the plumber/); assert.equal(hint.src, 'Brain Dump'); assert.ok(hint.by > T0 - DAY);
+  later(env, 6); assert.equal(env.asks.length, 1, 'time alone did not trigger another look');
+  type(env, "The pipe got some attention (from Nikhil's World, 6:20 PM)", CALL);
+  env.answer = by(/pipe under/, /some attention/, { sure: 0.55 }); later(env, 6);
+  assert.match(env.asks.at(-1), /supporting note, Nov 29.*Brain Dump.*called the plumber/);
+  assert.equal(get(env, 'w').settled, undefined); assert.equal(asks(env).length, 0);
+  const quote = 'Your plumber visit took place yesterday';
+  evidence(env, quote, 'm1', '2026-11-30 00:40:00'); env.answer = by(/pipe under/, /his mail/, { quote, sure: 0.6 }); later(env, 6);
+  assert.match(env.checks.at(-1), /his mail.*supporting note, Nov 29.*Brain Dump.*called the plumber/);
+  assert.ok(get(env, 'w').settled); assert.equal(Object.keys(state(env).hints).length, 0);
+  const plan = JSON.parse(env.rows().find(r => r.Kind === 'closed').Plan); assert.deepEqual(plan.proof.map(p => p.src), ['his mail', 'Brain Dump']);
+  tap(env, closed(env)[0].id, 'undo'); later(env, 1); assert.ok(get(env, 'w').settled[0].off);
+  evidence(env, quote, 'copy', '2026-11-30 09:40:00'); env.answer = by(/pipe under/, /his mail/, { quote, sure: 0.99 }); later(env, 24);
+  assert.ok(get(env, 'w').settled[0].off); assert.equal(asks(env).length, 0);
+});
+test('two independent hints in one run count together only if the careful look agrees, including across portions', () => {
+  for (const part of [16000, 60]) for (const veto of [true, false]) {
+    const env = world(); caps(env, cap('w', T0 - DAY, LEAK)); type(env, CALL); evidence(env, 'Your plumber visit went ahead');
+    inCtx(env, 'NWZ_PART = ' + part);
+    env.answer = (o, notes) => {
+      const pipe = o.find(x => /pipe under/.test(x.t)), found = notes.filter(x => /plumber/.test(x.t));
+      return { closed: pipe && found.length ? [{ n: pipe.n, how: 'worked on it', notes: found.map(x => x.n), quote: /his mail/.test(found[0].t) ? 'Your plumber visit went ahead' : 'I called the plumber', say: 'the plumber looked at it', sure: 0.6 }] : [] };
+    };
+    env.wrong = lines => veto && /supporting note/.test(lines[0]) ? [1] : []; go(env);
+    assert.equal(!!get(env, 'w').settled, !veto); assert.equal(asks(env).length, 0);
+  }
+});
+test('a stop after the app write and before the log is recovered once with its undo. A stop before the write leaves the proof for retry', () => {
+  for (const after of [true, false]) {
+    const env = world(); caps(env, cap('w', T0 - DAY, LEAK)); type(env, CALL); env.answer = by(/pipe under/, /called the plumber/);
+    inCtx(env, 'var finishWas = nwzFinish_, stageWas = nwcFsWrite_; ' + (after ? 'nwzFinish_ = function () { throw new Error("stop"); }' : 'nwcFsWrite_ = function (k,s,f) { if (k.indexOf("dump:captures") !== 0) return stageWas(k,s,f); f(nwcFsGet_(k)); throw new Error("stop"); }'));
+    go(env); assert.equal(!!get(env, 'w').settled, after);
+    inCtx(env, 'nwzFinish_ = finishWas; nwcFsWrite_ = stageWas'); later(env, 1);
+    assert.equal(env.rows().filter(r => r.Kind === 'closed').length, 1); assert.equal(closed(env).length, 1);
+    tap(env, closed(env)[0].id, 'undo'); later(env, 1); assert.ok(get(env, 'w').settled[0].off);
+  }
+});
+
+const ledger = (task, quote, verdict = 'yes') => {
+  const env = world({ rows: [{ Done: false, Parent_Task: task, Step_Action: task, Step_Num: 'Step 1', Domain: 'Personal', Bucket: '5. Personal' }] });
+  const before = env.gemReply; env.taskCheck = [];
+  env.gemReply = c => {
+    if (/about to be marked as finished/.test(JSON.stringify(c.body.systemInstruction || {}))) {
+      env.taskCheck.push(c.body.contents[0].parts[0].text); return json({ finished: verdict });
+    }
+    return before(c);
+  };
+  env.say(new RegExp(quote.replace(/[.*+?^{}$()|[\]\\]/g, '\\$&')), [require('./consolidate-test').item({ kind: 'done', quote, title: task, what: task, match_tasks: [task], said: 'proof', done_by: 'me', confidence: 0.97 })]);
+  return env;
+};
+const chat = (task, quote, verdict, before = 'Here is the atlas file') => {
+  const env = ledger(task, quote, verdict);
+  env.gd.folder('foChats', 'Chats'); env.gd.put({ id: 'chat1', name: 'WhatsApp Chat - Jo.txt', parent: 'foChats', mime: 'text/plain',
+    text: '[11/29/26, 10:02:00] Nikhil: ' + before + '\n[11/29/26, 10:03:00] Jo: ' + quote + '\n' });
+  go(env); return env;
+};
+test('a friend acknowledges his file. The task closes with undo, the friend’s words stay out of the brief and the same proof cannot finish it twice', () => {
+  const task = 'Send the atlas to Jo', quote = 'Got it, thanks!', env = chat(task, quote);
+  assert.equal(env.ledgerObjs()[0].Done, true); assert.match(env.taskCheck[0], /Said to him by Jo.*Got it, thanks!/);
+  assert.match(env.taskCheck[0], /His preceding message: Here is the atlas file/);
+  const row = env.rows().find(r => r.Kind === 'done'); assert.equal(row.Quote, quote);
+  assert.equal(JSON.parse(row.Plan).u.speaker, 'Jo'); assert.match(env.ledgerObjs()[0].Comments, /From WhatsApp.*Got it/);
+  const b = env.fsVal('brief_today'); assert.doesNotMatch(JSON.stringify(b), /Got it/); tap(env, b.marked[0].id, 'undo'); later(env, 1);
+  assert.equal(env.ledgerObjs()[0].Done, false); assert.equal(env.ledgerObjs()[0].Completed_At, '');
+  // The same words, read again in a different source with a fresh item id.
+  env.ctx.turnsForTest = [{ t: quote, by: 'other', name: 'Jo', at: new Date(T0 + HOUR), id: 'other-copy' }];
+  inCtx(env, 'NWC = nwcFresh_(); nwcLoadLog_(); nwcReadLedger_(); nwcHandleUnit_(nwdUnit_({id:"f",name:"Talk",modifiedTime:new Date().toISOString()}, {label:"Recorded talk",labels:true,talk:true,chat:true}, turnsForTest)); nwcFlush_()'); assert.equal(env.ledgerObjs()[0].Done, false); assert.equal(env.ledgerObjs().length, 1);
+  assert.ok(env.rows().some(r => /reopened this after the same words/.test(r.Went_To)));
+  for (const veto of ['no', 'unsure', '']) assert.equal(chat(task, quote, veto).ledgerObjs()[0].Done, false);
+  assert.equal(chat('Send the atlas to Pat', quote).ledgerObjs()[0].Done, false, 'Jo cannot confirm a delivery to Pat');
+  assert.equal(chat('Pay the rent', quote).ledgerObjs()[0].Done, false);
+  assert.equal(chat('Send a map to Pat', quote, 'yes', 'How was your day?').ledgerObjs()[0].Done, false);
+  for (const before of ['I will send the atlas later.', 'Here is the unrelated recipe for rice.', 'I did not send the atlas.'])
+    assert.equal(chat(task, quote, 'yes', before).ledgerObjs()[0].Done, false, before);
+});
+test('the Ledger tick made from a chat cannot corroborate that same chat', () => {
+  const env = chat('Send the atlas to Jo', 'Got it, thanks!');
+  const notes = inCtx(env, 'nwyNotes_({ proof:true, seen:[] },new Date())');
+  const tick = notes.find(x => x.src === 'his task list' && /atlas/.test(x.text));
+  assert.equal(tick.origin, 'WhatsApp');
+  env.ctx.tick = tick;
+  assert.equal(inCtx(env, 'nwzTogether_(tick, {src:"WhatsApp", h:"another", words:"Got it, thanks!"})'), false);
+});
+test('the work flag follows an automatic Ledger tick and the context of a short reply', () => {
+  const env = chat('Send the atlas to Jo', 'Got it, thanks!');
+  const read = proof => inCtx(env, 'nwyNotes_({ proof:' + proof + ', seen:[] }, new Date())');
+  const tick = proof => read(proof).find(x => x.src === 'his task list' && /atlas/.test(x.text));
+  assert.equal(tick(true).work, false); assert.ok(tick(false));
+  inCtx(env, 'nwcMarks_().find(function (m) { return m.src === "WhatsApp"; }).w = 1');
+  assert.equal(tick(true).work, true); assert.ok(!tick(false));
+  inCtx(env, 'NWC.nowKept = [{ a: Date.now(), s: "WhatsApp", t: "Got it, thanks!", turn: 1, by: "Jo", before: "Sent you the ASMP atlas." }]');
+  assert.equal(read(true).find(x => x.before && x.before.includes('ASMP')).work, true);
+});
+test('confirmation in chat proves payment. Even two optimistic models cannot turn a request, failed payment or another person’s rent into his payment', () => {
+  const task = 'Pay the rent';
+  for (const q of ['Your rent payment arrived', 'We received your rent payment', 'Rent payment confirmed']) {
+    const env = chat(task, q); assert.equal(env.ledgerObjs()[0].Done, true, q + ': ' + JSON.stringify(env.rows())); assert.equal(env.taskCheck.length, 1);
+  }
+  for (const q of ['Sam paid rent', 'I paid my rent', 'I paid my rent for you to see', 'You know I paid my rent', 'Have you paid the rent', 'Did you pay your rent?', 'Have you paid your rent?', 'Your payment was not successful', 'You should have paid the rent', 'Your payment will be confirmed tomorrow', 'Please mark your rent as paid']) {
+    const env = chat(task, q); assert.equal(env.ledgerObjs()[0].Done, false, q); assert.equal(env.ledgerObjs().length, 1);
+  }
+});
+test('an assistant’s list becomes context only for his direct answer, never any other task, and yes must be about completion', () => {
+  const task = 'Send the atlas to Jo';
+  const run = (question, answer) => {
+    const env = ledger(task, answer || 'Send the atlas to Jo');
+    type(env, 'Sunday, Nov 29, 2026, Personal Support chat (verbatim)', '9:30 AM Nikhil: I need help with my list', '9:31 AM Claude: ' + question, ...(answer ? ['9:32 AM Nikhil: ' + answer] : [])); go(env); return env;
+  };
+  const list = '1. Send the atlas to Jo. 2. Check the mail.';
+  for (const [q, a] of [[list, 'done'], ['Did you send the atlas to Jo?', 'yes']]) {
+    const env = run(q, a); assert.equal(env.ledgerObjs()[0].Done, true);
+    assert.match(env.taskCheck[0], /He said this to: .*atlas/);
+  }
+  for (const [q, a] of [[list, ''], ['Did you forget to send the atlas to Jo?', 'yes'], ['Did you fail to send the atlas to Jo?', 'yes'], ['Should I send the atlas to Jo?', 'yes'], ['Did you consider sending the atlas to Jo?', 'yes'], ['1. Check the mail. 2. Send the atlas to Jo.', 'done'], ['Did you wash the bike?', 'yes'], ['Water the plant', 'done']]) assert.equal(run(q, a).ledgerObjs()[0].Done, false, q);
+});
+test('a recorded conversation can prove an appointment, in its speaker’s words, even in a batch without his voice. Facts get only his words', () => {
+  const task = 'Book the dentist appointment', quote = 'Your dentist appointment is confirmed', env = ledger(task, quote);
+  caps(env, cap('a', T0 - DAY, 'I might miss the dentist appointment'));
+  const segs = [{ t: quote, by: 'other', name: 'Office', at: new Date(T0 - HOUR), id: 'rec1' }];
+  env.ctx.turnsForTest = segs;
+  inCtx(env, 'NWC = nwcFresh_(); nwcLoadLog_(); nwcReadLedger_(); nwcHandleUnit_(nwdUnit_({id:"f",name:"Talk",modifiedTime:new Date().toISOString()}, {label:"Recorded talk",labels:true,talk:true,chat:true}, turnsForTest)); nwcFlush_()');
+  assert.equal(env.ledgerObjs()[0].Done, true); assert.match(env.taskCheck[0], /Said to him by Office/);
+  env.answer = by(/dentist/, /not his words, Office/, { quote, how: 'settled', say: 'your appointment is confirmed' }); go(env);
+  assert.match(env.asks[0], /Recorded talk · not his words, Office/); assert.match(env.checks[0], /not his words, Office/);
+  assert.equal(get(env, 'a').settled[0].words, '');
+  const facts = D.calls(env).filter(x => /The list as it is \(id, topic/.test(x)); assert.ok(facts.length);
+  assert.doesNotMatch(facts.join(''), /Office|Your dentist appointment is confirmed/);
+});
+test('a long set of hints, undo and the cursor survive the cell limit in one update', () => {
+  const env = world();
+  const round = inCtx(env, 'NWC = nwcFresh_(); var k = nwzKeep_(); k.at = 77; for (var x=0;x<320;x++) k.hints["w:"+x]={words:"the notes about the roof ".repeat(10), src:"Drive", by:1234}; nwzSave_(k); NWC = nwcFresh_(); k = nwzKeep_(); k.at=78; nwzSave_(k); NWC=nwcFresh_(); [nwzKeep_().at, Object.keys(nwzKeep_().hints).length].join()');
+  assert.equal(round, '78,320');
+});
+
 console.log('\n[Predictions]');
 const pred = (id, ms, text, more = {}) => ({ id, at: iso(ms), happenedAt: iso(ms), time: '13:30', practiceId: 'prediction-log', prediction: text, before: 6, source: 'app-predict', u: ms, ...more });
 const preds = (env, day, ...list) => env.fsPut('practice_log_2026_11_' + day, { date: '2026-11-' + day, entries: list });
@@ -102,6 +350,18 @@ test('a prediction gets what really happened, the usual way; "undo" lets it wait
   const env = world(); preds(env, '26', pred('e_1', T0 - 3 * DAY, 'nobody will laugh at my speech')); type(env, "They laughed so hard at my speech that I had to stop twice (from Nikhil's World, 9:10 AM)"); env.answer = by(/nobody will laugh/, /laughed so hard/, { how: "didn't", say: 'they laughed so hard that you had to stop' }); go(env);
   assert.deepEqual([P(env).result, P(env).outcome.slice(0, 30)], ["didn't", 'They laughed so hard at my spe']); const l = closed(env)[0]; assert.deepEqual([l.t, l.s, l.q], ['prediction “nobody will laugh at my speech”', 'it did not come true', 'they laughed so hard that you had to stop']);
   tap(env, l.id, 'undo'); later(env, 1); assert.equal(P(env).result, undefined); assert.equal(P(env).outcome, undefined); assert.deepEqual(said(env), ['open again']);
+});
+test('a work prediction can be settled and undone. Only its result and day reach the app, a private one stays out', () => {
+  const env = world();
+  preds(env, '26', pred('work_1', T0 - 3 * DAY, 'the ASMP register will be accepted', { work: true }), pred('hidden', T0 - 3 * DAY, 'the orange ledger will be accepted', { private: true }));
+  evidence(env, 'Your submission passed the ASMP review');
+  env.answer = by(/ASMP register/, /his mail/, { how: 'came true', say: 'your ASMP register was accepted' }); go(env);
+  assert.match(env.asks[0], /ASMP register/); assert.doesNotMatch(env.asks[0], /orange ledger/);
+  assert.equal(P(env).result, 'came true'); assert.equal(P(env).outcome, 'settled on 2026-11-29');
+  assert.doesNotMatch(JSON.stringify([P(env).edits, P(env).outcomeConsolidator, env.fsVal('brief_today')]), /ASMP|register/);
+  assert.match(JSON.parse(env.rows().find(r => r.Kind === 'outcome').Plan).proof[0].words, /ASMP review/);
+  tap(env, closed(env)[0].id, 'undo'); later(env, 1);
+  assert.equal(P(env).result, undefined); assert.equal(P(env).outcome, undefined);
 });
 test('a new fear about it is no outcome, and "worked on it" is none either', () => {
   for (const more of [{ how: 'worked on it' }, { how: 'partly', quote: 'what if nobody laughs' }]) {
