@@ -232,7 +232,7 @@ function nweShape_(c) {
   if (!lines.length) return [];
   var who = !w || w === 'mine' ? '' : w === 'ai' ? ', AI draft' : ', words: ' + String(w).replace(/[()\n]/g, ' ').trim(), sfx = "(from Nikhil's World, " + nwiFmt_(new Date(c.happenedAt || c.at), 'h:mm a') + who + ')';
   var stamped = function (b) {
-    var d = nwcDoneMark_(b), at = d ? d.head.length : /(?:^|\s)worry:/.test(b) ? b.search(/\s+-\s*ADDRESSED$/) : -1;
+    var d = nwcDoneMark_(b), at = d && !d.top ? d.head.length : /(?:^|\s)worry:/.test(b) ? b.search(/\s+-\s*ADDRESSED$/) : -1;
     return at > 0 ? b.slice(0, at) + ' ' + sfx + b.slice(at) : b + ' ' + sfx;
   };
   var split = tags.some(function (x) { return /^(?:task|worry|done|wins):$/.test(x); }), last = lines.length - 1, chars = lines.join('\n').length;

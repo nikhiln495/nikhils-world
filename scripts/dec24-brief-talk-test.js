@@ -99,9 +99,16 @@ const parts = {
     const ctx = await open({}, { proxy: claude(b => { bodies.push(b); return say.shift(); }) }), { page } = ctx, l = line(page, 'After the bike class');
     await btn(l, 'Comment').click();
     say.push({ answer: 'It is the list of parts from the class, and it goes to Pat. You told Pat you would send it.', changes: [{ do: 'reword', value: 'Send Pat the parts list from the bike class', asked: false }, { do: 'time', value: 'soon', asked: true }] });
+    await btn(l, 'Comparison').click();
     await send(page, l, 'which list, and to whom?');
     let doc = await talkDoc(page);
     ok(doc.length === 2 && doc[0].who === 'me' && doc[0].item === R1 && doc[0].day === '2026-12-24' && doc[0].text === 'which list, and to whom?' && doc[0].happenedAt && doc[1].who === 'claude' && doc[1].to === doc[0].id, 'his words and the answer are saved on that line → ' + JSON.stringify(doc[0]));
+    ok(doc[0].tags?.includes('Comparison') && !doc[1].tags, 'a comment tag stays on that comment');
+    const labels = l.locator('[data-nw-brief-talk] [data-nw-comparison]');
+    await labels.nth(1).click(); await wait(page, 650);
+    ok((await talkDoc(page))[1].tags?.includes('Comparison') && bodies.length === 1, 'tagging a saved answer sends nothing');
+    await btn(page.locator('[data-nw-savedbar]'), 'Undo').click(); await wait(page, 700);
+    ok(!(await talkDoc(page))[1].tags?.length, 'Undo only removes that label');
     const seen = await l.locator('[data-nw-brief-talk]').innerText();
     ok(/You, Thu, Dec 24, 1:4\d PM/.test(seen) && /which list, and to whom\?/.test(seen) && /Claude, Thu, Dec 24, 1:4\d PM/.test(seen) && /it goes to Pat/.test(seen), 'both show there, with the time');
     const sent = bodies[0].messages[0].content, sys = bodies[0].system[0].text;
@@ -169,6 +176,19 @@ const parts = {
     await btn(strap, 'Ask Claude').click(); await wait(page, 1500);
     ok(/The strap of the bag\./.test(await strap.innerText()), 'Ask Claude asks again without typing it again');
     await finish(ctx, 'after');
+  },
+  async completion() {
+    const ctx = await open({}, { proxy: claude(() => ({ answer: 'OK', changes: [{ do: 'done', asked: true }] })) });
+    const { page } = ctx, bike = line(page, 'After the bike class'), counts = line(page, 'Send the counts');
+    await btn(bike, 'Comment').click(); await send(page, bike, 'ALL DONE');
+    const m = (await talkDoc(page))[0];
+    ok(m.text === 'ALL DONE' && m.group === ROWS.slice(0, 2).map(tagOf).sort().join(',') && !(await answers(page)).length, 'a group reply pins its open steps without a second tap');
+    await btn(counts, 'Comment').click(); await send(page, counts, 'DONE, sent');
+    const tap = (await answers(page))[0];
+    ok(tap && tap.item === W1 && tap.answer === 'yes' && !/DONE, sent|Jo Example/.test(await everything(page)), 'work sends only an anonymous Done tap');
+    await page.locator('[data-nw-savedbar]').getByRole('button', { name: 'Undo', exact: true }).click(); await wait(page, 800);
+    ok((await answers(page)).every(e => e.deleted) && await page.evaluate(() => !nwDev.get('__nw_ledger_pending', []).length), 'Undo cancels the tap and the queued work comment together');
+    await finish(ctx, 'completion');
   },
   async work() {
     console.log('\n[5. A work line: nothing of it in the database]');

@@ -199,6 +199,28 @@ test('a brief reply completes its exact step once, with evidence, and an undo st
   say(env, [{ ...c, id: 'again' }]); later(env);
   assert.equal(L(env)[0].Done, false);
 });
+test('DONE, sent closes the linked step and ALL DONE closes its parent with one reversible proof', () => {
+  for (const text of ['DONE, sent', 'ALL DONE', 'All complete!', 'completed.']) {
+    const env = world(), c = me(env, 'After the bike class', text);
+    say(env, [c]); later(env); later(env);
+    const whole = text !== 'DONE, sent';
+    assert.deepEqual(L(env).map(x => x.Done), [true, whole, false, false], text);
+    assert.equal(L(env)[0].Comments.split(text).length, 2);
+    const proof = env.rows().filter(x => x.Kind === 'done' && x.Quote === text);
+    assert.equal(proof.length, 1); assert.equal(proof[0].Status, 'filed');
+    assert.equal(JSON.parse(proof[0].Plan).where.ledger.keys.length, whole ? 2 : 1);
+    say(env, [{ ...talk(env)[0], deleted: true }]); later(env); later(env);
+    assert.ok(L(env).every(r => !r.Done), text);
+    assert.ok(L(env).slice(0, 2).every(r => !r.Completed_At && r.Bucket === WEEK));
+  }
+});
+test('an old group, a question and a negative comment cannot close any steps', () => {
+  const env = world(), bike = lineOf(env, 'After the bike class');
+  say(env, ['not all done', 'ALL DONE?', 'all done except one', 'done, sent?', 'complete this later'].map(t => me(env, bike, t))
+    .concat([me(env, bike, 'ALL DONE', { group: 'changed' }), me(env, bike, 'ALL DONE', { row: bike.row + 1 })]));
+  later(env);
+  assert.ok(L(env).every(r => !r.Done));
+});
 test('a connected app already wrote the comment, and two identical replies can complete two distinct steps', () => {
   const env = world({rows:['Pat','Sol'].map((p,i)=>row({Parent_Task:'Pick a time',Step_Num:'Step '+(i+1), Step_Action:'Ask '+p+' for a time', Deadline:'2026-11-29'}))});
   for(const i of [0,1]) {

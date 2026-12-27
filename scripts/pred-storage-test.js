@@ -330,6 +330,24 @@ test('Stale copies cannot reinstate a guess or erase a manual value, even zero, 
   assert.equal(load(e).before, 0);
 });
 
+test('Split ratings merge and undo independently, retaining a legacy review and a conflicting value', async () => {
+  const e = env();
+  const start = { ...prediction, likelihood: 9, severity: 4 };
+  e.put(id, raw(start));
+  const form = editor(e);
+  await form.edit(start, { likelihood: 0 });
+  const next = await form.edit(start, { likelihood: 9, severity: 8 });
+  assert.equal(load(e).likelihood, 0);
+  assert.equal(load(e).severity, 8);
+  assert.ok(load(e).est.before);
+  await form.undo(next);
+  assert.equal(load(e).severity, 4);
+  assert.equal(load(e).likelihood, 0);
+  await save(e, { ...start, likelihood: 1, edits: [{ field: 'likelihood', from: 9, to: 1, at: new Date(at).toISOString() }] });
+  assert.equal(load(e).likelihood, 0);
+  assert.ok(load(e).edits.some(x => x.conflict && x.field === 'likelihood' && x.to === 1));
+});
+
 test('A typed value displaces a new unattended estimate once, retains the guess and supports Undo', async () => {
   const empty = { ...prediction, est: {} };
   delete empty.before;

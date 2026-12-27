@@ -46,7 +46,7 @@ function nwqQuestion_(text) {
       /\b(?:answered|addressed|resolved|settled|never mind|no need to (?:check|ask))\b\s*[.!]?\s*$/i.test(text)) return '';
   var links = text.match(NWQ_URL) || [], url = links.length ? nwqLink_(links[0].replace(/[,.;!\])]+$/, '')) : '';
   if (links.length && (links.length !== 1 || !url)) return '';
-  var s = text.replace(NWQ_URL, ' ').trim().replace(/^(?:(?:task|note|question|link|work|life|worry):\s*)+/i, '');
+  var s = text.replace(NWQ_URL, ' ').trim().replace(/^(?:(?:task|note|question|link|work|life|worry|comparison):\s*)+/i, '');
   var qs = s.match(/[^.!?？;\n\r\v]+[?？]+/g) || [];
   if (qs.length !== 1) return '';
   var q = qs[0].trim().replace(/^(?:[“"‘'(-]+|(?:for |ask )?(?:tomo|chat ?gpt|claude|gemini)[,: -]+|(?:question|link):\s*)+/i, '').trim();

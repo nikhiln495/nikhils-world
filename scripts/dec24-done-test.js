@@ -383,6 +383,32 @@ test('a Brain Dump line that ends in "done" is read: he finished it', () => {
   for (const [line, yes] of [['task: buy milk (done)', 1], ['buy milk ✅', 1], ['buy milk, done', 1], ['get it done', 0], ["text me when I'm done", 0], ['task: done', 0], ['abandoned', 0]]) assert.equal(!!env.ctx.nwcDoneMark_(line), !!yes, line);
 });
 
+test('a header on a grouped Brain Dump task closes just that named task, once, preserving his words', () => {
+  for (const header of ['ALL DONE', 'All complete!', 'Completed.']) {
+    const env = world(); day(env);
+    const text = 'task: ' + header + '\vFix the bike\vPump the tyres\vOil the chain ' + AT;
+    type(env, text, []); go(env); go(env);
+    assert.deepEqual(of(env, 'Fix the bike').map(r => r.Done), [true, true], JSON.stringify(env.rows().map(r => [r.Status, r.Went_To, r.Note])));
+    assert.equal(of(env, 'Make space')[0].Done, false);
+    assert.equal(env.rows().filter(r => r.Kind === 'done').length, 1);
+    assert.equal(env.bd.children[1].text, text);
+    assert.ok(of(env, 'Fix the bike')[0].Comments.includes(header));
+  }
+  const env = world({ rows: [row({ Parent_Task: 'Send the list', Step_Action: 'Send the list' }),
+    row({ Parent_Task: 'Send the list', Step_Num: 'Step 2', Step_Action: 'Wait for a confirmation' })] }); day(env);
+  type(env, 'task: Send the list ' + AT + ' - DONE, sent', []); go(env);
+  assert.deepEqual(L(env).map(r => r.Done), [true, false]);
+  const step = world({ rows: [row({ Parent_Task: 'Arrange the visit', Step_Action: 'Mail Jo' }),
+    row({ Parent_Task: 'Arrange the visit', Step_Num: 'Step 2', Step_Action: 'Mail Pat' })] }); day(step);
+  type(step, 'task: Mail Pat ' + AT + ' - DONE, sent', []); go(step);
+  assert.deepEqual(L(step).map(r => r.Done), [false, true]);
+  const dry = world(); day(dry); dry.props.CONSOLIDATE_DRY_RUN = 'true';
+  type(dry, 'task: ALL DONE\vFix the bike\vOil the chain ' + AT, []); go(dry);
+  assert.ok(of(dry, 'Fix the bike').every(r => !r.Done && !r.Comments));
+  assert.equal(log(dry, /ALL DONE/).Status, 'dry-run');
+  for (const line of ['task: ALL DONE', 'task: almost all done', 'task: not done, sent', 'task: DONE, sent?', 'task: ALL DONE?\vSend the list'])
+    assert.equal(!!env.ctx.nwcDoneMark_(line), false, line);
+});
 // ── Taking it back ──
 test('he unticks it: it stays open, goes back to its bucket, and the same words never mark it again', () => {
   const env = world(); day(env);

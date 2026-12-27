@@ -834,7 +834,10 @@ test('his typed lines of the Brain Dump, his calendar and what was filed from hi
 test('every page he writes on in the app is in it: homework, what he wants to bring up, his three, Play as something he made; with "in", also entries that may be somebody else\'s, marked so', () => {
   const run = (set) => {
     const env = called({ talk: null, answer: ANSWER, set }); fill(env);
-    env.fsPut('practice_homework', { items: [{ id: 'h1', title: 'One quilt square a day', status: 'open', updates: [{ date: '2026-11-28', by: 'Nikhil', text: 'I did two squares and then I hid the box' }, { date: '2026-11-20', by: 'Nikhil', text: 'an update from long ago' }, { date: '2026-11-28', by: 'Deep Pass', text: 'a line the pass wrote' }] }] });
+    env.fsPut('practice_homework', { items: [
+      { id: 'h1', title: 'One quilt square a day', status: 'open', dismissedUntil: '2027-01-03T00:00:00Z', updates: [{ date: '2026-11-28', by: 'Nikhil', text: 'I did two squares and then I hid the box' }, { date: '2026-11-20', by: 'Nikhil', text: 'an update from long ago' }, { date: '2026-11-28', by: 'Deep Pass', text: 'a line the pass wrote' }] },
+      { id: 'h2', title: 'Removed exercise', deletedAt: '2026-11-29T12:00:00Z', updates: [{ date: '2026-11-28', by: 'Nikhil', text: 'Deleted exercise update' }] },
+    ] });
     env.fsPut('practice_shobha-queue', { items: [{ item: 'why I hide the box', since: '2026-11-25', status: 'open' }, { item: 'the ferry again', since: '2026-11-25', status: 'covered', coveredOn: '2026-11-26' }] });
     env.fsPut('practice_three_2026_11', { month: '2026_11', entries: [{ id: 't1', at: '2026-11-29T17:00:00.000Z', date: '2026-11-29', kind: 'appreciate', text: 'that I went out in the rain at all' }] });
     env.fsPut('creative-log-v2', [{ id: 'c1', date: '2026-11-28T21:00:00.000Z', prompt: 'A door', notes: 'The captain hated every gull he ever met', type: 'story' }, { id: 'c2', date: '2026-11-10T21:00:00.000Z', prompt: 'A door', notes: 'an older story about a door', type: 'story' }]);
@@ -843,7 +846,7 @@ test('every page he writes on in the app is in it: homework, what he wants to br
   const user = run({});
   assert.match(user, /Nov 28 · app · what he wrote about a homework from Dr\. Shobha · “I did two squares and then I hid the box” \(about: One quilt square a day/); assert.match(user, /\] now · app · something he put on the list to bring up with Dr\. Shobha · “why I hide the box”/);
   assert.match(user, /· app · what he appreciates that he did · “that I went out in the rain at all”/); assert.match(user, /· app · something he wrote in Play \(story[^)]*\) · “The captain hated every gull he ever met” \(about: A door\)/);
-  assert.ok(!/long ago|the pass wrote|the ferry again|older story|somebody else said/.test(user), user);
+  assert.ok(!/long ago|the pass wrote|the ferry again|older story|somebody else said|Deleted exercise update/.test(user), user);
   assert.match(run({ in: ['others'] }), /· app · win, not sure that these are his words · “maybe somebody else said this”/);
 });
 test('a recording at the time of a session in his calendar is that session: a new period begins, and its words are what was agreed until the saved transcript is there', () => {

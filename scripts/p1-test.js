@@ -76,10 +76,25 @@ async function step2() {
     ok(prev.entries.length === 1 && prev.entries[0].practiceId === 'sc-break', "yesterday's log doc untouched");
     await page.getByRole('button', { name: 'Add update' }).first().click();
     await page.getByLabel('Update for Self-forgiveness sentence each morning').fill('Said it in bed today');
+    const comparison = page.locator('[data-pr-homework]').first().getByRole('button', { name: 'Comparison' });
+    await comparison.click();
+    await page.evaluate(() => {
+      const set = window.storage.set;
+      window.storage.set = async (k, v) => {
+        if (k !== 'practice:homework') return set(k, v);
+        window.storage.set = set;
+        return false;
+      };
+    });
+    await page.getByRole('button', { name: 'Save update' }).click();
+    await page.locator('[data-nw-savedbar][role=alert]').waitFor();
+    ok(/nothing was stored/i.test(await page.locator('[data-nw-savedbar]').innerText()) && await comparison.getAttribute('aria-pressed') === 'true' &&
+      await page.getByLabel('Update for Self-forgiveness sentence each morning').inputValue() === 'Said it in bed today', 'a failed update keeps both the words and the label ready to retry');
     await page.getByRole('button', { name: 'Save update' }).click();
     await page.waitForTimeout(300);
     const hw = await memJSON(page, 'practice:homework');
     ok(hw.items[0].updates?.length === 1 && hw.items[0].updates[0].text === 'Said it in bed today' && hw.items[1].updates.length === 1 && hw.items.length === 2 && hw.owedByDrShobha.length === 2, 'Add update appends to that item only; nothing removed');
+    ok(hw.items[0].updates[0].tags?.includes('Comparison') && !hw.items[0].tags, 'Comparison on an update leaves the homework item untagged');
     await page.getByRole('button', { name: 'Start', exact: true }).first().click();
     t = await visibleText(page);
     ok(t.includes('Before') && t.includes('how much brace'), 'Start opens the guided flow for that practice');
@@ -693,7 +708,8 @@ async function step4() {
     ok(t.includes('3. How to use Self-compassion break when I am in public.') && t.includes('7. Sixth open item.'), 'message renumbers with no gaps after covering');
     ok(t.includes('Send the grief worksheet') && t.includes('✓ Old request'), 'owed-by-her list shows open and done');
     ok(t.includes('Self-forgiveness sentence each morning') && t.includes('2026-10-09'), 'homework on this screen');
-    ok(!(await page.getByRole('button', { name: /delete|remove/i }).count()), 'no delete/remove buttons');
+    const deletes = page.getByRole('button', { name: /delete|remove/i });
+    ok(await deletes.count() === hw.items.length && await deletes.evaluateAll(bs => bs.every(b => b.closest('[data-pr-homework]'))), 'only the homework cards offer Delete here');
     reply = { status: 503, json: {} };
     await clickName(page, 'Draft with Claude'); await page.waitForTimeout(300);
     ok((await visibleText(page)).includes('The AI proxy answered 503'), 'draft failure shown');

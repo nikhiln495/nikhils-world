@@ -30,7 +30,7 @@ function setup() {
     pRead: async () => ({ data: state.appDoc || { entries: [{ id: 'r1', text: state.edit || 'TEST entry' }] } }),
     pUpdate: async (key, empty, mutate) => (state.appDoc = mutate(structuredClone(state.appDoc))),
     pIsPrediction: () => false, nwIsWakeUp: () => false, pWhere: new WeakMap(),
-    pMonthKey: () => '2026_12', pLocalISO: () => '2026-12-27', nw3Set: () => {},
+    pMonthKey: () => '2026_12', pLocalISO: () => '2026-12-27', pTimeHM: () => '12:00', nw3Set: () => {},
     P_KEYS: { log: day => day, three: month => month },
     nwGoogleOnline: () => state.online, nwGErr: e => e.message,
     nwGFetch: async (url, options = {}) => {
@@ -73,6 +73,46 @@ function setup() {
 }
 
 async function test() {
+  for (const text of ['DONE, sent', 'ALL DONE', 'All complete!', 'completed.']) {
+    const { ctx, fake, state } = setup(), ledger = fake.sheets.Ledger;
+    ledger[2][0] = false;
+    const rows = ctx.nwParseLedger(ledger).rows, before = structuredClone(ledger);
+    const op = ctx.nwReviewComment(rows, rows[0], text);
+    const whole = text !== 'DONE, sent';
+    assert.equal(op.kind, 'done');
+    assert.equal(op.group?.length, whole ? 2 : undefined);
+    assert.ok(ctx.nwOpPreview(op).lines.some(s => s.includes(text)));
+    assert.equal(await ctx.nwLedgerToggleDone(op, false, e => state.error = e), true, state.error);
+    assert.equal(ledger[1][0], true);
+    assert.equal(ledger[2][0], whole);
+    assert.equal(ledger[3][12], before[3][12]);
+    assert.equal(ledger[4][0], false);
+    assert.ok(ledger[1][15].startsWith(before[1][15]) && ledger[1][15].includes(text));
+    assert.equal(fake.calls.filter(c => c.url.endsWith('values:batchUpdate')).length, 1);
+    await state.bar.undo();
+    assert.deepEqual(ledger, before);
+  }
+  {
+    const { ctx, state, fake, pending } = setup(), ledger = fake.sheets.Ledger;
+    ledger[2][0] = false;
+    const rows = ctx.nwParseLedger(ledger).rows;
+    for (const text of ['not all done', 'ALL DONE?', 'almost done', 'DONE, sent?', 'done, sent by Sam', 'complete the form', 'if all done', 'all done except one'])
+      assert.equal(ctx.nwReviewComment(rows, rows[0], text).kind, 'comment', text);
+    const op = ctx.nwReviewComment(rows, rows[0], 'ALL DONE');
+    state.online = false;
+    assert.ok(await ctx.nwLedgerToggleDone(op, false, e => state.error = e));
+    assert.equal(pending().length, 1);
+    assert.equal(state.bar.where, 'device-only');
+    assert.equal(await ctx.nwLedgerToggleDone(ctx.nwMakeDoneOp(rows, rows[1]), false, e => state.error = e), false);
+    assert.match(state.error, /pending task group/);
+    assert.equal(pending().length, 1);
+    state.online = true;
+    ledger[2][6] = 'A different job';
+    await assert.rejects(ctx.nwLedgerApply(pending()[0].op), /changed/);
+    assert.equal(fake.writes.length, 0);
+    await state.bar.undo();
+    assert.equal(pending().length, 0);
+  }
   {
     const { mark, fake, values, state } = setup();
     const done = await mark();

@@ -20,6 +20,17 @@ const correct = (env, re, to) => { const r = log(env, re), t = env.gs[env.logId(
 const tell = (env, items) => { env.model.push({ re: /[\s\S]/, items: (p) => { const t = String(p); return items.filter(it => t.includes(it.quote.split('\n')[0])); } }); };
 const AT = '2026-11-29T20:00:00.000Z';
 
+test('Comparison labels preserve task, worry and confidentiality controls and are not part of a quote', () => {
+  const env = world(), c = env.ctx;
+  assert.equal(c.nwcPrivateLine_('comparison: confidential: a boat'), true);
+  assert.equal(c.nwcPrivateLine_('comparison: task: paint the boat'), false);
+  assert.equal(c.nwcDoneMark_('task: comparison: paint the boat - DONE, sent').head, 'task: comparison: paint the boat');
+  assert.equal(inCtx(env, "'Comparison: worry: the ferry'.replace(NWC_TAGS_RE, '')"), 'the ferry');
+  assert.equal(c.nwzWorries_({ tag: 'worry: comparison:', text: 'the ferry' })[0].t, 'the ferry');
+  assert.equal(c.nwzWorries_({ tag: 'comparison:', text: 'the ferry' }).length, 0);
+  assert.equal(c.nwiSpokenTag_(['Speaker 1: Comparison, two boats']), 'comparison');
+});
+
 test('a joy with Win turned off gets no win from the same words; one where it is on can', () => {
   for (const off of [true, false]) {
     const env = world(), words = 'fed the ducks at the pond with Fig';

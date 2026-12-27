@@ -89,6 +89,20 @@ test('a real empty list is final. A broken list twice leaves the source in one c
 
 const stuck = (o) => ({ id: 'a1', at: T('23:10'), time: '14:10', kind: 'stuck', words: 'the garden gate has been waiting for me all week and I feel silly', prompt: 'x', text: '', tools: [{ name: 'choose_practices', input: { picks: [{ id: 'paper-boats', why: 'Fold one boat, then oil the hinge of the gate with the small can.' }] } }], ...o });
 
+test('the reader keeps prediction likelihood and expected severity separate as form context, including zero', () => {
+  const env = world();
+  const e = { id: 'split', practiceId: 'prediction-log', source: 'app-predict', at: T('23:00'), happenedAt: T('22:55'),
+    prediction: 'The blue team will finish before us.', likelihood: 0, severity: 8, tags: ['Comparison'] };
+  put(env, ...log('29', [e]));
+  env.advance(3600000); env.go();
+  assert.ok(lines(env, 'APP').some(l => l.includes('how sure: 0/10 · how bad if it happens: 8/10') && l.includes('Comparison')), all(env));
+  const words = lines(env, 'HIS WORDS').join('\n');
+  assert.ok(words.includes(e.prediction));
+  assert.doesNotMatch(words, /how sure|how bad|Comparison/);
+  assert.doesNotMatch(all(env), /how sure or bad/);
+  assert.equal(env.fsVal('practice_log_2026_11_29').entries[0].before, undefined);
+});
+
 // ── Exchanges ──
 test('an exchange is read once it has settled, whole and in order: his words, the answer, his own try, the next answer, what he did next', () => {
   const env = world();

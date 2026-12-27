@@ -611,6 +611,10 @@ function buildDigest_(entries, zone, now, opts) {
   section("PRACTICE LOG (Nikhil's entries; step names come from the app)", counted(recent('practice:log:')).map(r => {
     const it = r.it, head = [r.label, it.practiceId || 'practice'];
     if (it.level != null) head.push('level ' + it.level);
+    if (/prediction/i.test(it.practiceId || '')) {
+      if (it.likelihood != null && !(it.est || {}).likelihood) head.push('how sure ' + it.likelihood + '/10');
+      if (it.severity != null && !(it.est || {}).severity) head.push('how bad if it happens ' + it.severity + '/10');
+    }
     if (it.before != null && it.after != null) head.push('before ' + it.before + ' → after ' + it.after);
     else if (it.before != null) head.push('before ' + it.before);
     else if (it.after != null) head.push('after ' + it.after);
@@ -638,7 +642,7 @@ function buildDigest_(entries, zone, now, opts) {
 
   const hw = byKey['practice:homework'] && byKey['practice:homework'].value;
   if (!period) section('HOMEWORK STILL OPEN (from his sessions; kept for him by an assistant, not his own words)', (hw && Array.isArray(hw.items) ? hw.items : [])
-    .filter(x => x && !/^(done|replaced)/i.test(String(x.status || '')))
+    .filter(x => x && !x.deletedAt && !(Date.parse(x.dismissedUntil) > now.getTime()) && !/^(done|replaced)/i.test(String(x.status || '').trim()))
     .map(x => '- ' + clip(x.title, 300) + (x.due ? ' · due: ' + clip(x.due, 160) : '') + (x.status ? ' · status: ' + clip(x.status, 200) : '')));
   const sq = byKey['practice:shobha-queue'] && byKey['practice:shobha-queue'].value;
   const sqOpen = (sq && Array.isArray(sq.items) ? sq.items : []).filter(x => x && x.status === 'open');

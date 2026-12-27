@@ -399,12 +399,18 @@ function digestFixture(at) {
       { id: 'j3', at: at.recent, what: 'x'.repeat(5000) }] }), updatedAt: at.recent },
     practice_log_2026_11_27: { key: 'practice:log:2026_11_27', value: v({ entries: [
       { id: 'l1', at: at.recent, time: '07:00', practiceId: 'prediction-log', before: 7, prediction: 'She will be mad', stepNotes: [{ step: 1, text: 'Prediction', note: 'She will be mad' }] },
+      { id: 'p2', at: at.recent, practiceId: 'prediction-log', prediction: 'The trail will close', likelihood: 0, severity: 8 },
+      { id: 'p3', at: at.recent, practiceId: 'prediction-log', prediction: 'The bakery may be open', likelihood: 9, severity: 1, est: { likelihood: true, severity: true } },
       { id: 'l2', at: at.recent, practiceId: 'waking-ladder', deleted: true, note: 'A deleted entry' },
       { id: 'l3', time: '06:20', practiceId: 'waking-ladder', level: 4, stepNotes: [{ step: 2, text: 'Count to 60 in your head. The clock stays hidden.', note: 'Lost count once' }] }] }), updatedAt: at.recent },
     practice_asks_2026_11_27: { key: 'practice:asks:2026_11_27', value: v({ entries: [
       { id: 'a1', at: at.recent, kind: 'compare', words: 'His own question', prompt: 'THE FULL PROMPT SENT TO THE MODEL', text: 'The answer from the assistant' }] }), updatedAt: at.recent },
     dump_captures_2026_11: { key: 'dump:captures:2026_11', value: v({ entries: [{ id: 'd1', at: at.recent, text: 'A capture already in the Brain Dump', status: 'sent' }] }), updatedAt: at.recent },
-    practice_homework: { key: 'practice:homework', value: v({ items: [{ title: 'Open homework item', due: 'Sun Nov 29 session', status: 'open' }, { title: 'Finished homework item', status: 'done: in session' }] }), updatedAt: at.recent },
+    practice_homework: { key: 'practice:homework', value: v({ items: [
+      { title: 'Open homework item', due: 'Sun Nov 29 session', status: 'open' }, { title: 'Finished homework item', status: 'done: in session' },
+      { title: 'Deleted homework item', deletedAt: at.recent }, { title: 'Dismissed homework item', dismissedUntil: '2026-11-28T17:31:00Z' },
+      { title: 'Returned homework item', dismissedUntil: '2026-11-28T17:30:00Z' },
+    ] }), updatedAt: at.recent },
     gdrive_token: { key: 'gdrive_token', value: 'SECRET-TOKEN-VALUE' },
     'device-timezone': { key: 'device-timezone', value: v({ zone: 'America/Anchorage', label: 'AKST', offset: '-09:00', at: at.recent }) },
   };
@@ -428,9 +434,11 @@ async function part5() {
   ok(t.includes('Open request: a date and time picker') && !t.includes('An already built request'), 'open app feedback is in it; done feedback is not');
   ok(t.includes('Laughing in the kitchen') && t.includes('with Corky, Sophie') && !t.includes('An old joy from before the window'), 'joys from the last 14 days are in it, with who was there; older ones are not');
   ok(t.split('She will be mad').length === 2 && !t.includes('A deleted entry') && t.includes('Count to 60 in your head: Lost count once') && t.includes('Fri Nov 27, 06:20'), "practice log: the prediction once (not again as a step note), a step note under the step's short name, an entry with only a time dated by its key, deleted entries left out");
+  ok(t.includes('how sure 0/10 · how bad if it happens 8/10') && !t.includes('how sure 9/10') && !t.includes('how bad if it happens 1/10'), 'the two expectations are independent and include zero while omitting estimates');
   ok(t.includes('His own question') && t.includes("Assistant's answer: The answer from the assistant") && !t.includes('THE FULL PROMPT SENT TO THE MODEL'), "asks: his words, then the labeled answer from the app's assistant; never the prompt");
   ok(!t.includes('A capture already in the Brain Dump') && t.includes('Brain Dump Pastes'), 'Brain Dump captures are not repeated (it points to the Brain Dump docs)');
   ok(t.includes('Open homework item') && !t.includes('Finished homework item') && t.includes('not his own words'), 'homework: open items only, marked as not his own words');
+  ok(!t.includes('Deleted homework item') && !t.includes('Dismissed homework item') && t.includes('Returned homework item'), 'homework stays out of the digest until the chosen minute, or until restored after deletion');
   ok(!t.includes('SECRET-TOKEN-VALUE') && !t.includes('gdrive_token'), 'keys the backups leave out (tokens) are never in it');
   ok(t.includes('more characters in the backup]') && !t.includes('x'.repeat(1300)), 'long texts are cut, saying how much more is in the backup');
   ok(/EVERYTHING IN THE APP[\s\S]*- practice:log:<date>/.test(t) && t.includes('https://firestore.googleapis.com/v1/projects/nikhils-world/databases/(default)/documents/appdata'), 'it lists every key in the app and says where the full data is');

@@ -1918,7 +1918,8 @@ Use “Undo” in the brief or “Open again” on the entry. The same proof can
 
 - The check that separates older stories from today’s events also dates finished tasks and outcomes. The story goes to the history page. A recent result can still update the Ledger or a prediction.
 - A speaker’s adjacent messages a few minutes apart can supply one quote. A preceding question helps interpret the reply. The speaker, date and order must still agree when the source is checked again.
-- A comment in the brief can finish just the linked step. A short “sent it” needs a step about contacting someone. A longer reply gets a second check against that step. Undo on the mark reopens it. A decision on a finished step stays a comment. A question already answered in the thread adds no task. An answer identifying the radio belongs to the specific recording.
+- In a brief comment, “DONE, sent” finishes the linked step. A short “sent it” needs a step about contacting someone. A longer reply gets a second check against that step. Undo on the mark reopens it. A decision on a finished step stays a comment. A question already answered in the thread adds no task. An answer identifying the radio belongs to the specific recording.
+- “ALL DONE”, “all finished” or “complete” on a brief task closes its open steps under one mark. Undo reopens them together. For a grouped Brain Dump task, put “ALL DONE” above the task name within the same paragraph. The name must identify a single open Ledger task.
 - A list of instructions for the current job gives no personal entries. An explicit standing instruction can supply one short rule in his words.
 - In Script Properties, set `AI_FOLDER_IDS` to the folder ids separated by commas. This also covers their subfolders. Choose folders outside the system folders and the exclusions in `drive:own`. The reader checks who said each part of a saved conversation. An AI job in the opening lines of a separate Doc gets the same check. Job instructions, examples and suggestions alone create no personal entries. His labeled turns and directly attributed quotes can supply evidence. Mentioning an assistant in his own notes is fine.
 - For a mixed document update, replace `Drive.gs`, `Consolidate.gs`, `Calendar.gs`, `LookSource.gs` and `LookBack.gs` together. Save before adding a folder. The next live scan revisits configured folders. No new trigger or manual import is needed. To roll back, restore the previous folder list and all five files together.
@@ -1968,3 +1969,15 @@ Use **Edit** on a line, an earlier brief, a comment or an AI answer. Editing the
 When a question came from a note he edited, undoing the answer leaves the edited source intact. A single recorded app or Ledger removal can be reversed when its destination still matches. A removal from an external service, a combined removal with several sources or an older tap without its original values may need that service's own recovery.
 
 Let pending requests finish before reverting the app and the six scripts together. Preserve prior records, including private receipts. Older versions ignore brief wording changes and may lack Undo for a newer action.
+
+## Dec 27 feedback update
+
+From the version with the mixed document reader, replace `BdSend.gs`, `Edits.gs`, `Questions.gs`,
+`Sort.gs`, `Voice.gs` and `Consolidate.gs` in the existing NW Inbox project. Keep the existing
+file names and save the files together. The hourly trigger picks up the change. There are no
+new triggers or properties. Use the six previous files together to roll back.
+
+The reader keeps the two prediction ratings separate, recognizes Comparison labels and skips
+updates on deleted homework. Brief comments and Ledger updates can finish one task or a group
+as described above. The separate Drive digest uses `tools/drive-backup.gs`. Its new display of
+the two ratings and filtering of dismissed homework apply after that script is updated.

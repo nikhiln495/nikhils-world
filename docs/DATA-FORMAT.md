@@ -271,6 +271,25 @@ selected item again even when the list has been reordered. The editable WhatsApp
 message is a draft for the current set of requests and queue items. Copying the
 draft leaves the underlying items alone.
 
+### Homework (`practice:homework`)
+
+Today and Dr. Shobha share `items[]`. An edit can change the title, due text,
+status, assignment date and time (`assigned`, `happenedAt`, `time`), note or
+tags. Both an item and its updates can carry `tags: ["Comparison"]` alongside
+other labels. Edits keep the source and previous wording as described above.
+
+- **Delete** sets `deletedAt` to an ISO instant. The item stays in place with
+  its updates. Restore removes `deletedAt`. Inbox skips updates on deleted items.
+- **Dismiss until** converts a future date and time on the device's local clock
+  to an ISO instant in `dismissedUntil`. Show now removes the field early.
+  Once that instant passes the item returns without another write. Dismissal
+  leaves the due date, status and update history alone.
+
+The open list, Wake up and the open homework section of a new Drive digest
+omit deleted and currently dismissed items and statuses beginning with
+`done` or `replaced`. The app keeps a separate list for each group. A past
+due date alone never closes an item.
+
 ## Practice log entries (practice:log:<YYYY_MM_DD>)
 
 New entries also carry `id` (for Undo and edits), `at` (ISO time it was logged), and when given `myNote`
@@ -312,9 +331,13 @@ Practice log entries may also carry (all optional, copied as given):
   that are not in the entry yet can be added. `wake` (steps with times, counts, sleeps) is unchanged.
 - `inTheWay` — on the same entries (Dec 11): the "What's in the way?" answers as an array of labels (the same words as in `note`).
 - `wentBetter` holds free text on a `prediction-log` entry. "Edit outcome" offers it for `didn't` or `partly` and
-  lets him review an existing value for any result. The ratings `before` and `after` (0 to 10)
-  can be changed from the Predictions screen and from History (an edit keeps the old value in `edits`; clearing a rating sets it
-  to null).
+  lets him review an existing value for any result.
+- Predict records `likelihood` (how sure) and optional `severity` (how bad it would be if it happened) as
+  independent whole numbers from 0 to 10. The guided flow also offers these ratings. Zero is a rating.
+  An older or imported `before` score retains its original meaning and is never copied into either field.
+  `after` and `consequenceBad` describe the outcome. All ratings are editable from Predictions and History.
+  Each change keeps its previous value in `edits`, and clearing a rating sets it to null. When either separate
+  field is present, even if cleared, Inbox skips filling a missing `before`.
 - Prediction entries use the same `practiceId: "prediction-log"` and store the original wording in `prediction` and
   `outcome`. Existing guided `stepNotes` remain readable. `result` is `came true`, `partly` or `didn't`. The outcome's
   ISO timestamp is `outcomeAt` and its independent Brain Dump capture ID is `outcomeBd`. The original win, chat or
@@ -462,8 +485,12 @@ consolidator can add either one by itself (`edits: [{ field: "facets", inboxFace
 - Its Brain Dump line has all of it: `wins: <what> · since: … · why, I think: … · still hard: … (win)`, or `note: …` for one that is harder.
 
 **Several at once (Dec 25, 2026).** The Joy, Win, Went wrong, Predict and Feedback boxes take several: a line each, split by a marker line or words like
-"next joy" (as `task:` and `worry:` in the Dump), or all as one, his choice. Each is an entry of its own with its own `id` and `bd`, a millisecond apart in the order
-written, saved together; one Undo takes all of them back. Several predictions each have their own rating.
+"next joy" (as `task:` and `worry:` in the Dump), or all as one, his choice. Each entry has its own `id`
+and linked entries have their own `bd`. One Undo takes back the batch. Each prediction has independent
+`likelihood`, `severity`, `tags`, `time` and `happenedAt`, even when the wording is identical. Predict writes
+one log per selected day and queues the linked captures only after every day is stored. If a later day
+fails, it tries to roll back the earlier writes and keeps the draft. Undo checks the saved entries before
+removing them. Lines already sent to the Brain Dump stay there.
 
 **`wins:` lines (Dec 22, 2026).** The Wins tab also lists Brain Dump captures tagged `wins:` that have no entry yet: none came from the
 capture (`bd`) and none holds its words. Edit capture opens the original Brain Dump entry, including its tags, speaker and
@@ -492,6 +519,20 @@ Holds what he typed and Claude's answer (patterns, options, parked worries, new 
 filter allows are ever in it (see Ledger below). A step's `kind` is `academic`, `other` or `nourishment`; an older result
 may say `recovery`, which is shown as Self-nourishment. Claude's answer is requested as structured output
 (`output_config.format`), not a forced tool.
+
+## Comparison labels
+
+Comparison is a label he chooses. A Brain Dump capture stores `comparison:` in its space-separated
+`tag` string alongside any other tags. A worry stays a worry, a task keeps its completion controls,
+and confidential captures stay on the device. In a joy or win the label is `comparison` in `facets`.
+It can accompany any kind of moment. Other entries use an optional `tags` array with `"Comparison"`.
+Removing the label preserves the other tags. Older entries need no migration.
+
+Practice History filters the selected day across those three formats. Predictions can have different
+labels in the same batch. A note, homework update, plan or comment has its own labels. A label on
+a brief comment stays on that comment and never sends a reply. The reader treats labels as app
+context. Other uses include Kaizen tasks and projects, sessions, transitions, food, Play and feedback.
+A feedback edit appends `tags` in the revision, including an empty array when removing the last tag.
 
 ## Brain Dump captures (dump:captures:<YYYY_MM>)
 
@@ -614,8 +655,14 @@ these at its very end (a trailing `.` or `!` is allowed after a word mark):
 5. a space then done (`buy milk done`, `buy milk DONE.`), **unless** the last clause of the line (split on `, ; : . ! ?` and ` - `) holds one of the
    phrase words `get`, `have`, `be`, `when I'm` (`get it done`, `have it done`, `be done`, `when I'm done` are not marks).
 
-Not a mark: the word alone (`done`, `task: done`), `undone`, `done` followed by more words, and a mark with text after it (`buy milk ✅ later`).
-The stamp goes before the mark (`<head> (from Nikhil's World, 1:18 PM)<mark as typed>`), so the mark stays last.
+The same positions accept `DONE, sent` and `ALL DONE` (also `all complete`, `all completed` and `all finished`).
+An empty task, a question, `not done`, `almost all done` or extra words after the mark leave the line open.
+The stamp goes before a closing mark (`<head> (from Nikhil's World, 1:18 PM)<mark as typed>`).
+
+For **All one task**, a completion heading can also go at the top of the same paragraph.
+For example, put `ALL DONE` on the first line, the exact Ledger task name on the second and the steps below.
+The heading stays in place and the stamp goes at the end. The parser returns `top: true` for a heading.
+Separate paragraphs keep their own status. A heading never carries over to the next task.
 
 | Line | Done? |
 | --- | --- |
@@ -700,12 +747,12 @@ A part he did not fill is left out, with its ` · ` separator. A note on the ent
 
 | Tag | Text |
 | --- | --- |
-| `predict:` | `<prediction> · how sure or bad: <before>/10 · note: <note>` |
+| `predict:` | `<prediction> · how sure: <likelihood>/10 · how bad if it happens: <severity>/10 · note: <note>` |
 | `predict outcome:` | `<outcome> (<came true\|partly\|didn't>) · after: <after>/10 · because of it: <consequence> (how bad <n>/10) · went better: <wentBetter>` |
 | `wrong:` | `<what> · did: <did> · with: <who, who> · which part: <part> · note: <note>` |
 | `waking:` | `<what's going on, word for word> · up: <h:mm AM> · eyes open: <h:mm AM> · in the way: <a, b> · Did: <a; b> · Tried: <a; b> · Not done: <a; b> · note: <note>` |
 
-- `<before>/10` and `<after>/10` are whole numbers 0 to 10. `because of it:` is `<consequence> (how bad <n>/10)`, either half
+- All ratings are whole numbers 0 to 10. A legacy `before` keeps ` · how sure or bad: <before>/10` before any separate ratings. `because of it:` is `<consequence> (how bad <n>/10)`, either half
   alone when only one was filled. Linked lines omit unconfirmed ratings, consequences and `wentBetter`. Inferred
   wording carries ` (guessed)` and an inferred result carries ` · result guessed` after the parenthesized result.
 - `waking:` is written once per waking entry logged from the flow (`practiceId: "waking-ladder"`, `source: "app-waking"`); going
@@ -1124,7 +1171,7 @@ Since Dec 26, 2026 a comment with `quiet: true` (he can't say more about it, or 
 emptied: `{ id, text: '', quiet: true, moved: true, deleted: true }`. An entry stays in the month it was saved in, also after a change of time zone. A comment on a work line that waits for the Ledger
 (`__nw_ledger_pending`) carries the comment's id (`mid`), so an edit changes it and Undo takes it out.
 
-- His: `{ id, at, happenedAt, day, item, row?, t, who: "me", text, edits?, quiet?, led?, u, device, deleted?, deletedAt?, restoredAt? }`. `day` is the day of
+- His: `{ id, at, happenedAt, day, item, row?, group?, t, who: "me", text, edits?, quiet?, led?, u, device, deleted?, deletedAt?, restoredAt? }`. `day` is the day of
   the brief he wrote on, `item` the line's `id` (for something marked done from a tap: the line it was), `t` the task's name then. An edit keeps the old
   words in `edits: [{ at, text, happenedAt }]`. `quiet: true`: he wrote that he can't say or talk about it, so it is not sent to Claude and not copied.
 - Claude's: `{ id, at, day, item, who: "claude", to, text, changes?, msg?, u, device }`. `msg` (since Dec 26, 2026) = `{ to, subject, text, sent?, via?, at? }`: a message it wrote for him to
@@ -1639,6 +1686,11 @@ Before marking a Ledger step done, the app saves and checks the previous raw cel
 current values before restoring the cells. A queued completion can be cancelled in
 `__nw_ledger_pending`. Undo of Undone restores the original completion timestamp and values.
 
+In a Ledger comment, `DONE, sent` marks the selected step. `ALL DONE` marks its open steps together.
+The preview shows the affected steps. The pending operation keeps their identities in `group` on the device.
+The app checks that the same steps are open before writing the original comment and the completion cells in one batch.
+A What now? step note of `ALL DONE` also changes the Done button to name the entire task. Undo reopens the corresponding plan steps together.
+
 For a linked step, Saved bar Undo reverses the Ledger change and the same action's app entries.
 In What now? it reopens the plan step too. A retry after a failed Practice log write keeps
 the same Ledger change. Today's three appends an `undone` event and retains the original
@@ -1647,6 +1699,11 @@ to the change on the device, or `ledgerAlreadyDone: true` if the Ledger was alre
 queued. In that case Undo changes only the app entry. The before and after cells stay on the device.
 
 ### Brief replies and source checks (Job 12 A)
+
+`DONE, sent` on a brief line confirms just that step. `ALL DONE`, `all finished`, `all complete`, `complete` and `completed`
+confirm the open steps under the same parent. When the app has a Ledger copy, `group` stores their sorted row tags joined with commas.
+The next check compares those tags before changing the Ledger. A work comment keeps the tap id in `workTap` on the device.
+Only the anonymous `yes` tap goes to `brief:answers`, with `value` of `all:<row tags>` for a whole task (`all` when the device has no Ledger copy).
 
 A `brief:talk` thread keeps the original line id in `item` and its Ledger row in `row`. The reader keeps both on the plan. A short, explicit completion gets a `reply:` receipt in the log with the comment id, exact words, row key and previous values. A longer completion must pass a second check against that same step. No other step is a fallback. Existing Undo and rejection records apply. A linked Claude reply uses `to` to identify the question.
 

@@ -32,6 +32,17 @@ test('dates, counts, ambiguous or out-of-range scores and other fields are not r
     'after 9:10', 'before: 3/10',
     'after: 5.5', 'how bad 8/10', 'after: 11/10', 'after 3/10, after 6/10']) assert.equal(rating(text, 'after'), null, text);
 });
+test('separate predictions never receive a combined score on backfill or completion', () => {
+  for (const scores of [{ likelihood: 0 }, { likelihood: 10, severity: 0 }, { severity: null }]) {
+    const e = pred(scores);
+    backfill(e, [], at);
+    if (e.severity === 0) assert.equal(env.ctx.nwiPredLine_(e), e.prediction + ' · how sure: 10/10 · how bad if it happens: 0/10');
+    assert.ok(complete(e, result(), []));
+    assert.equal(e.before, undefined);
+    assert.ok(!e.est?.before);
+    for (const key of Object.keys(scores)) assert.equal(e[key], scores[key]);
+  }
+});
 test('a direct score wins over a proposed number; inferred tags are flagged', () => {
   const text = 'My fear was 0/10. Rae might not reply to my note.';
   const e = enrich(pred(), { quote: text, before: 8 }, []);
