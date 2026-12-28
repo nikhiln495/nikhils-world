@@ -16250,7 +16250,7 @@ function NwLedgerSetup({ active }) {
     nwLSession.formulaCols = null;
     nwLedgerLoad({ force: true });
   };
-  const remove = () => { nwDev.del(NW_DEV.link); nwDev.del(NW_DEV.cache); nwDev.del(NW_LEDGER_HOW); setLink(''); setMsg('Link and the stored Ledger copy removed from this device.'); nwLSet({ rows: [], rules: [], readAt: null, linked: false, pick: null, findMsg: '', error: nwGErr({ code: 'no-link' }) }); };
+  const remove = () => { nwDev.del(NW_DEV.link); nwDev.del(NW_DEV.cache); nwDev.del(NW_LEDGER_HOW); setLink(''); setMsg('Link and the stored Ledger copy removed from this device.'); nwLSet({ rows: [], workRows: [], rules: [], readAt: null, linked: false, pick: null, findMsg: '', error: nwGErr({ code: 'no-link' }) }); };
   const signedIn = !!(window.nwGoogle && window.nwGoogle.token());
   const lab = { fontSize: 11, color: '#aaa', letterSpacing: 1, marginBottom: 8 };
   return (
@@ -22795,6 +22795,7 @@ function NwBriefActions({ L, brief }) {
 // Home schedule. The invitation in the Ledger is only a locator. Read the actual
 // plan with the owner's Google sign-in. No plan text, URLs or taps in appdata.
 const nwdSource = L => {
+  if (!L.linked || !nwLedgerCurrentId()) return '';
   const ids = new Set();
   for (const row of nwbAllRows(L)) {
     const found = String(row.Comments || '').match(/^NW daily source: https:\/\/docs\.google\.com\/spreadsheets\/d\/([\w-]{20,})\/edit\b/m);
@@ -22813,7 +22814,8 @@ function nwdRead(values) {
   const [table, journal] = values.map(v => v.values || []);
   if (table[0]?.[0] !== 'Day' || table[0]?.[4] !== 'ID' || journal[0]?.[0] !== 'Change') throw new Error('Unknown schedule');
   const rows = [], ids = new Set();
-  for (const [day, time, label, tag, id, url, kind] of table.slice(1)) {
+  for (const [day, rawTime, label, tag, id, url, kind] of table.slice(1)) {
+    const time = String(rawTime || '').padStart(5,'0');
     if (!day && !label) continue;
     if (!/^(?:\d{4}-\d\d-\d\d|\*)$/.test(day) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time) ||
         !label || !id || !/^[a-z0-9_-]+$/i.test(id) || ids.has(id)) throw new Error('Check schedule rows');
@@ -22857,12 +22859,13 @@ function nwdBuild(plan, L, answers, now, events) {
     const pending = answer && !answer.applied && answer.answer === 'yes';
     const done = row ? (!restoring && !!(nwIsDone(row) || queued || pending)) : mark?.value === 'done';
     const skipped = !done && mark?.value === 'skip';
-    out.push({ ...item, key, tag, op, row, mark, done, skipped, waiting:!!(queued || restoring || pending),
+    out.push({ ...item, key, tag, op, row, mark, done, skipped, waiting:!!(queued || restoring || pending), ledgerQueue:!!(queued || restoring),
       canUndo: skipped || (row ? nwLedgerCanUndo(op,row) : done), blocked:!!(item.tag && !row) || !!restoring });
   }
   for (const item of rows) {
     const r = item.tag ? by.get(item.tag) : null;
     if (r) {
+      if (/^\d{4}-\d\d-\d\d/.test(r.Deadline || '') && r.Deadline.slice(0,10) > day) continue;
       mapped.add(r);
       if (/DROPPED|not mine|corrected by [^:]+: (cancelled|ignore)/i.test([r.Bucket,r.Status_Flags,r.Comments].join(' '))) continue;
     }
@@ -22876,7 +22879,7 @@ function nwdBuild(plan, L, answers, now, events) {
         /not mine|not a task|dropped|corrected by [^:]+: (cancelled|ignore)/i.test([r.Status_Flags,r.Comments].join(' ')) ||
         /^(?:ai|claude|codex|gemini|chatgpt|duet|tomo)\b/i.test(r.AI_Queue || '')) continue;
     const match = String(r.Deadline || '').match(/^(\d{4}-\d\d-\d\d)(?:[ T](\d\d?:\d\d))?$/);
-    if (match?.[1] !== day || dated.some(x => x.tag === nwdTag(r) && x.day !== day)) continue;
+    if (match?.[1] !== day || dated.some(x => x.tag === nwdTag(r) && x.day > day)) continue;
     if (nwIsDone(r) && !nwLedgerUndoFor(nwMakeDoneOp(all,r)) && !nwLedgerQueuedDone(nwMakeDoneOp(all,r))) continue;
     add({id:'ledger-'+nwdTag(r),time:match[2]?.padStart(5,'0') || '99:99',label:r.Step_Action,kind:'due'},r);
   }
@@ -22941,6 +22944,8 @@ function useDayPlan(active,L,b) {
     const check = () => {
       if (document.visibilityState === 'hidden') return;
       tick(n => n+1);
+      if (id && nwGoogleOnline() && nwCalToken() && !NWCAL.state.loading &&
+          (!NWCAL.state.readAt || Date.now()-Date.parse(NWCAL.state.readAt)>15*60000)) nwCalLoad();
       if (!google.connected || !nwGoogleOnline() || Date.now()-last < 30000) return;
       last = Date.now();
       if (nwbLedgerReady() && !NWL.state.loading && (NWL.state.fromCache || !NWL.state.readAt || Date.now()-Date.parse(NWL.state.readAt)>60000))
@@ -22967,11 +22972,12 @@ function useDayPlan(active,L,b) {
     refresh();
   });
   const reload = wrap(async () => {
+    if (id && nwCalToken() && !NWCAL.state.loading) nwCalLoad();
     if (nwbLedgerReady()) await nwLedgerSerial(() => nwLedgerLoad());
     await refresh();
   });
   const visible = visibleDay => visibleDay && visibleDay.items.filter(i => !(i.done || i.skipped));
-  return {id,view,now:visible(view) || [],change,reload,busy,notice,google,waits,plan};
+  return {id,ledger:L,view,now:visible(view) || [],change,reload,busy,notice,google,waits,plan};
 }
 
 function NwDayPlan({ model:m, details }) {
@@ -22982,14 +22988,19 @@ function NwDayPlan({ model:m, details }) {
   const small = {...nwbSmall,color:'#b3bfcd'};
   const connect = <ConnectGoogle play onDone={() => { google.recheck(); if (nwLedgerCurrentId()) reload(); }} />;
   if (!id && !google.connected) return <details style={{...small,marginTop:8}}><summary style={{cursor:'pointer'}}>Connect for your daily schedule</summary>{connect}</details>;
-  if (!id) return null;
+  if (!id) return <details style={{...small,marginTop:8}}>
+    <summary style={{cursor:'pointer'}}>Daily schedule</summary>
+    {m.ledger.linked ? <button style={btn} disabled={busy || m.ledger.loading} onClick={reload}>Refresh Ledger</button>
+      : <button style={btn} disabled={m.ledger.finding} onClick={() => nwLedgerAutoFind()}>Find my Ledger</button>}
+    <div>{m.ledger.findMsg || m.ledger.error || 'Check the Ledger link in System if your plan is missing.'}</div>
+  </details>;
   const title = 'Today’s schedule';
   if (!view) return <div data-nw-plan style={{marginTop:12}}><strong>{title}</strong>
     <div style={small}>{notice || (!google.connected ? 'Connect Google to load this private plan.' : !nwGoogleOnline() ? 'Connect once to keep your schedule here.' : 'Reading your private plan…')}</div>
     {!google.connected ? connect : <button style={btn} disabled={busy} onClick={reload}>Refresh schedule</button>}</div>;
   const past = view.items.filter(i => i.done || i.skipped);
   const count = past.filter(i => i.done).length;
-  const action = i => i.kind !== 'event' && !i.blocked;
+  const action = i => !i.blocked;
   const at = new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',...(view.home ? {timeZone:'Asia/Kolkata'} : {})}).format(new Date());
   const next = now.filter(i => i.time <= at && i.kind !== 'event').slice(-1)[0] || now.find(i => i.time >= at);
   const clock = t => t === '99:99' ? 'Today' : ((+t.slice(0,2)%12)||12) + t.slice(2) + (+t.slice(0,2)<12?' am':' pm');
@@ -23001,7 +23012,7 @@ function NwDayPlan({ model:m, details }) {
       <div style={{display:'flex',gap:8,alignItems:'center'}}>
         <div style={{flex:1,minWidth:0}}>
           <div style={{...small,fontWeight:600,color:focus?'#74e4ca':'#bac6d7'}}>
-            {focus?'Up next · ':''}{i.kind==='due' && i.time!=='99:99'?'By ':''}{clock(i.time)}
+            {focus?'Up next · ':''}{i.kind==='due' && i.time!=='99:99'?'By ':''}{i.kind==='flex'?'Time open':clock(i.time)}
             {i.kind==='event'?' · Calendar':i.kind==='optional'?' · Optional':''}
             {i.skipped?' · Skipped':i.done?' · Done':''}
           </div>
@@ -23014,7 +23025,7 @@ function NwDayPlan({ model:m, details }) {
       </div>
       {!closed && <div style={{display:'flex',alignItems:'center',gap:14,flexWrap:'wrap'}}>
         {i.url && <a href={i.url} target="_blank" rel="noopener noreferrer" style={{fontSize:13,color:'#9bcaff'}}>Open</a>}
-        {i.kind!=='event' && !i.waiting && <button style={{...btn,...small,border:0,padding:0,minHeight:32}} disabled={busy} onClick={() => change(i,'skip')}>Skip today</button>}
+        {!i.waiting && <button style={{...btn,...small,border:0,padding:0,minHeight:32}} disabled={busy} onClick={() => change(i,'skip')}>Skip today</button>}
         {info && <button style={{...btn,...small,border:0,padding:0,minHeight:32}} aria-expanded={open} onClick={() => expand(open?'':i.key)}>Brief details</button>}
       </div>}
       {open && info}
@@ -23030,6 +23041,7 @@ function NwDayPlan({ model:m, details }) {
     {(!google.connected || !nwGoogleOnline()) && <div style={small}>Device copy · {new Date(plan.at).toLocaleString()}</div>}
     {!google.connected && connect}
     {waits.length>0 && <div role="status" style={small}>{waits.length} change{waits.length===1?'':'s'} on this device awaiting Drive</div>}
+    {view.items.some(i=>i.ledgerQueue) && <div role="status" style={small}>On this device. When online, use Send to Ledger in Practice.</div>}
     {now.map(render)}
     {!now.length && <div style={{padding:'8px 0'}}>Nothing else scheduled today.</div>}
     <div style={{display:'flex',gap:12,alignItems:'center',justifyContent:'space-between',flexWrap:'wrap'}}>
@@ -23075,8 +23087,8 @@ function NwBrief({ active }) {
     const x = lines.find(v => v.id === 'row:' + tag);
     return x && <NwBriefItem x={x} L={L} day={b.day} onAnswer={answer} last={lastOf(x.id)} />;
   };
-  const n = schedule.now.length + visibleLines.length + (maybe.length ? 1 : 0) + needed.length, isHidden = hidden === b.day;
-  const hide = () => { const v = isHidden ? '' : b.day; nwDev.set(NWB_HIDDEN, v); setHidden(v); };
+  const n = schedule.now.length + visibleLines.length + (maybe.length ? 1 : 0) + needed.length, isHidden = hidden === (schedule.view?.day || b.day);
+  const hide = () => { const v = isHidden ? '' : (schedule.view?.day || b.day); nwDev.set(NWB_HIDDEN, v); setHidden(v); };
   const age = Math.round((Date.now() - Date.parse(b.at)) / 3600000);
   const list = days ? nwbDayList() : [], shown = days ? list.find(d => d.day === day) || null : null;
   const openDays = wrap(async () => { if (days) { setDays(false); return; } await nwbDaysLoad(); const l = nwbDayList(), first = l.find(d => d.day < b.day) || l[0]; setDay(first ? first.day : ''); setDays(true); });
