@@ -42,6 +42,63 @@ const answers = async (page) => ((await cloud(page, 'brief_answers')) || { entri
 const line = (page, text) => page.locator('[data-nw-brief-line]').filter({ hasText: text });
 
 const parts = {
+  async dayPlan() {
+    console.log('\n[Private schedule in Home]');
+    const id = 'fixture-sheet-private-calendar', ledger = 'fixture-sheet-test-ledger', log = [['Change','Block','Action','After','Time']];
+    const days = [['Day','Time','Action','Ledger tag','ID','Link','Kind'],
+      ['2026-12-24','09:15','Check the little greenhouse','','mint'],
+      ['2026-12-24','10:00','Fill the pot','','pot'],
+      ['2026-12-25','08:00','Next day only','','soon']];
+    const rows = [['Done','Parent_Task','Step_Num','Step_Action','Comments'],
+      ['FALSE','Schedule','Step 1','Old pointer','NW daily source: https://docs.google.com/spreadsheets/d/'+id+'/edit']];
+    let shared = false;
+    const google = async (route,url) => {
+      const req = route.request(), send = async data => {
+        await route.fulfill({status:200,headers:{'access-control-allow-origin':'*','access-control-allow-headers':'*','access-control-allow-methods':'GET,POST,OPTIONS'},json:data});
+        return true;
+      };
+      if (req.method()==='OPTIONS') return send({});
+      if (url.includes('/files/'+id+'?')) return send({id,ownedByMe:true,shared});
+      if (url.includes('/'+ledger+'/values:batchGet')) return send({valueRanges:[{values:rows},{values:[]}]});
+      if (url.includes('/'+id+'/values:batchGet')) return send({valueRanges:[{values:days},{values:log}]});
+      if (url.includes('/'+id+'/values/DayLog!A:E:append')) {
+        log.push(...req.postDataJSON().values);
+        return send({});
+      }
+      return false;
+    };
+    const ctx = await open(BRIEF({lines:[]}), {}, {now:'2026-12-24T06:35:00.000Z',token:true,google,device:{__nw_ledger_link:'https://docs.google.com/spreadsheets/d/'+ledger+'/edit'}});
+    const {page} = ctx, panel = page.locator('[data-nw-brief] [data-nw-plan]'), list = panel.locator('[data-schedule-item=open]');
+    await list.first().waitFor({timeout:12000});
+    ok(await list.count()===2 && (await list.first().innerText()).includes('little greenhouse'), 'plan day uses its own time zone and clock order');
+    await btn(list.first(),'Done').click();
+    await wait(page,600);
+    ok(await list.count()===1 && log.length===2 && log[1][2]==='done','a private tap advances the day and syncs once');
+    await panel.getByRole('button',{name:/Done & skipped/}).click();
+    await btn(panel,'Undo').click(); await wait(page,600);
+    ok(await list.count()===2 && log.length===3 && log[2][2]==='open','Undo restores only that block');
+    const logic = await page.evaluate(() => {
+      const d = new Date('2026-12-24T12:00:00Z'), row = {Parent_Task:'Project',Step_Num:'Step 2',Step_Action:'Pick one',row:8,Done:'TRUE'};
+      const plan = {rows:[{day:'2026-12-24',time:'09:00',label:'Pick one',id:'one',tag:nwdTag(row)}],log:[]};
+      const make = rows => nwdBuild(plan,{rows},new Map(),d,[]).items[0];
+      const history = nwdJournal([['a','a1','done','-'],['b','a1','open','a'],['a','a1','done','-'],['c','a1','done','a']]);
+      return [make([row]).done,!make([{...row,Done:'FALSE'}]).done,make([row,row]).blocked,make([{...row,Step_Action:'Another step'}]).blocked,
+        history.latest.get('a1').id==='b', nwdDay(new Date('2026-12-24T18:30:00Z'),'Asia/Kolkata')==='2026-12-25'];
+    });
+    ok(logic.every(Boolean),'Ledger completion, reopening, ambiguous and edited rows, retry, stale update and midnight');
+    await page.evaluate(() => Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>false}));
+    await btn(list.first(),'Skip today').click(); await wait(page,250);
+    ok(log.length===3 && await list.count()===1 && (await panel.innerText()).includes('awaiting Drive'),'offline skip is visible and queued locally');
+    await page.evaluate(() => Object.defineProperty(navigator,'onLine',{configurable:true,get:()=>true}));
+    await btn(panel,'Refresh').click(); await wait(page,650);
+    ok(log.length===4 && log[3][2]==='skip','reconnect sends the queued change');
+    const db = await page.evaluate(() => JSON.stringify([...window.__fakeDocs.entries()]));
+    ok(!db.includes('little greenhouse') && !db.includes('fixture-sheet-private-calendar'),'no private plan in synced app storage');
+    shared=true;
+    await btn(panel,'Refresh').click(); await wait(page,600);
+    ok(await list.count()===0 && (await panel.innerText()).includes('owner account'),'fail closed if the plan stops being private');
+    await finish(ctx,'dayPlan');
+  },
   async brief() {
     console.log('\n[1. The brief on the first screen]');
     const ctx = await open(BRIEF()), { page } = ctx, box = page.locator('[data-nw-brief]');
