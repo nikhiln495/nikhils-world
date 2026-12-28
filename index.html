@@ -16250,7 +16250,7 @@ function NwLedgerSetup({ active }) {
     nwLSession.formulaCols = null;
     nwLedgerLoad({ force: true });
   };
-  const remove = () => { nwDev.del(NW_DEV.link); nwDev.del(NW_DEV.cache); nwDev.del(NW_LEDGER_HOW); setLink(''); setMsg('Link and the stored Ledger copy removed from this device.'); nwLSet({ rows: [], rules: [], readAt: null, linked: false, pick: null, findMsg: '', error: nwGErr({ code: 'no-link' }) }); };
+  const remove = () => { nwDev.del(NW_DEV.link); nwDev.del(NW_DEV.cache); nwDev.del(NW_LEDGER_HOW); setLink(''); setMsg('Link and the stored Ledger copy removed from this device.'); nwLSet({ rows: [], workRows: [], rules: [], readAt: null, linked: false, pick: null, findMsg: '', error: nwGErr({ code: 'no-link' }) }); };
   const signedIn = !!(window.nwGoogle && window.nwGoogle.token());
   const lab = { fontSize: 11, color: '#aaa', letterSpacing: 1, marginBottom: 8 };
   return (
@@ -22792,6 +22792,266 @@ function NwBriefActions({ L, brief }) {
     })}
   </div>;
 }
+// Home schedule. The invitation in the Ledger is only a locator. Read the actual
+// plan with the owner's Google sign-in. No plan text, URLs or taps in appdata.
+const nwdSource = L => {
+  if (!L.linked || !nwLedgerCurrentId()) return '';
+  const ids = new Set();
+  for (const row of nwbAllRows(L)) {
+    const found = String(row.Comments || '').match(/^NW daily source: https:\/\/docs\.google\.com\/spreadsheets\/d\/([\w-]{20,})\/edit\b/m);
+    if (found) ids.add(found[1]);
+  }
+  return ids.size === 1 ? [...ids][0] : '';
+};
+const nwdCacheKey = id => '__nw_cache:day-plan:' + id;
+const nwdPendingKey = id => '__nw_day_changes:' + id;
+const nwdTag = r => nwbTag({ ...r, Step_Num: nwStepNo(r.Step_Num) ?? r.Step_Num });
+const nwdDay = (now, zone) => {
+  const p = new Intl.DateTimeFormat('en-GB', { timeZone: zone, year:'numeric', month:'2-digit', day:'2-digit' }).formatToParts(now);
+  return ['year','month','day'].map(k => p.find(x => x.type === k).value).join('-');
+};
+function nwdRead(values) {
+  const [table, journal] = values.map(v => v.values || []);
+  if (table[0]?.[0] !== 'Day' || table[0]?.[4] !== 'ID' || journal[0]?.[0] !== 'Change') throw new Error('Unknown schedule');
+  const rows = [], ids = new Set();
+  for (const [day, rawTime, label, tag, id, url, kind] of table.slice(1)) {
+    const time = String(rawTime || '').padStart(5,'0');
+    if (!day && !label) continue;
+    if (!/^(?:\d{4}-\d\d-\d\d|\*)$/.test(day) || !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(time) ||
+        !label || !id || !/^[a-z0-9_-]+$/i.test(id) || ids.has(id)) throw new Error('Check schedule rows');
+    ids.add(id);
+    rows.push({day,time,label,tag:tag || '',id,url:/^https:\/\//i.test(url || '') ? url : '',kind});
+  }
+  return { rows, log:journal.slice(1), at:Date.now() };
+}
+// Each private tap is an append, with the previous change as its precondition.
+// Retries, a stale Undo and a second device can never erase a later decision.
+function nwdJournal(log) {
+  const latest = new Map(), seen = new Set();
+  for (const [id, key, value, before] of log) {
+    if (!id || !key || seen.has(id)) continue;
+    seen.add(id);
+    if ((latest.get(key)?.id || '-') === before && ['done','skip','open'].includes(value)) latest.set(key, {id, value});
+  }
+  return {latest, seen};
+}
+function nwdBuild(plan, L, answers, now, events) {
+  const all = nwbAllRows(L), by = new Map(), represented = new Set(), mapped = new Set();
+  for (const r of all) {
+    const k = nwdTag(r);
+    by.set(k, by.has(k) ? null : r);
+    if (/^NW daily source: /m.test(r.Comments || '')) represented.add(nwbTag(r));
+  }
+  const dated = plan.rows.filter(r => r.day !== '*');
+  const last = dated.reduce((a,r) => r.day > a ? r.day : a, '');
+  const india = nwdDay(now, 'Asia/Kolkata');
+  const home = last && india <= last;
+  const day = home ? india : nwISODate(now);
+  const rows = plan.rows.filter(r => r.day === day || r.day === '*');
+  const {latest} = nwdJournal(plan.log);
+  const out = [];
+  function add(item, row) {
+    const key = day + '/' + item.id, mark = latest.get(key), tag = row && nwbTag(row);
+    if (tag) represented.add(tag);
+    const op = row && nwMakeDoneOp(all, row, {moveTo:'',sheetId:nwLedgerCurrentId()});
+    const queued = op && nwLedgerQueuedDone(op), restoring = op && nwLedgerQueuedUndone(op);
+    const answer = tag && answers.get('row:' + tag);
+    const pending = answer && !answer.applied && answer.answer === 'yes';
+    const done = row ? (!restoring && !!(nwIsDone(row) || queued || pending)) : mark?.value === 'done';
+    const skipped = !done && mark?.value === 'skip';
+    out.push({ ...item, key, tag, op, row, mark, done, skipped, waiting:!!(queued || restoring || pending), ledgerQueue:!!(queued || restoring),
+      canUndo: skipped || (row ? nwLedgerCanUndo(op,row) : done), blocked:!!(item.tag && !row) || !!restoring });
+  }
+  for (const item of rows) {
+    const r = item.tag ? by.get(item.tag) : null;
+    if (r) {
+      if (/^\d{4}-\d\d-\d\d/.test(r.Deadline || '') && r.Deadline.slice(0,10) > day) continue;
+      mapped.add(r);
+      if (/DROPPED|not mine|corrected by [^:]+: (cancelled|ignore)/i.test([r.Bucket,r.Status_Flags,r.Comments].join(' '))) continue;
+    }
+    add(item,r);
+  }
+  // Keep building a day when the dated plan ends. Never assign a date to an
+  // undated step. A clock in the Ledger is a deadline, not a meeting.
+  for (const r of all) {
+    if (mapped.has(r) || represented.has(nwbTag(r)) || by.get(nwdTag(r)) !== r || !r.Step_Action ||
+        /STALE|DROPPED|WAITING|DONE LOG/i.test(r.Bucket || '') ||
+        /not mine|not a task|dropped|corrected by [^:]+: (cancelled|ignore)/i.test([r.Status_Flags,r.Comments].join(' ')) ||
+        /^(?:ai|claude|codex|gemini|chatgpt|duet|tomo)\b/i.test(r.AI_Queue || '')) continue;
+    const match = String(r.Deadline || '').match(/^(\d{4}-\d\d-\d\d)(?:[ T](\d\d?:\d\d))?$/);
+    if (match?.[1] !== day || dated.some(x => x.tag === nwdTag(r) && x.day > day)) continue;
+    if (nwIsDone(r) && !nwLedgerUndoFor(nwMakeDoneOp(all,r)) && !nwLedgerQueuedDone(nwMakeDoneOp(all,r))) continue;
+    add({id:'ledger-'+nwdTag(r),time:match[2]?.padStart(5,'0') || '99:99',label:r.Step_Action,kind:'due'},r);
+  }
+  if (!home) for (const e of events || []) {
+    if (e.allDay || nwISODate(new Date(e.start)) !== day || Date.parse(e.end) <= +now) continue;
+    const d = new Date(e.start);
+    add({id:'cal-'+Date.parse(e.start)+'-'+nwbTag({Parent_Task:e.title}), time:nwTwo(d.getHours())+':'+nwTwo(d.getMinutes()), label:e.title, kind:'event'},null);
+  }
+  out.sort((a,b) => a.time.localeCompare(b.time));
+  return {day,home,items:out,represented};
+}
+const nwdAPI = id => 'https://sheets.googleapis.com/v4/spreadsheets/' + id + '/values';
+async function nwdFetch(id) {
+  const meta = await nwGFetch('https://www.googleapis.com/drive/v3/files/' + id + '?fields=id,ownedByMe,shared,trashed');
+  if (meta.id !== id || !meta.ownedByMe || meta.shared !== false || meta.trashed) throw Object.assign(new Error('Private schedule required'), {privatePlan:true});
+  const v = await nwGFetch(nwdAPI(id) + ':batchGet?ranges=Daily!A:G&ranges=DayLog!A:E&valueRenderOption=FORMATTED_VALUE');
+  return nwdRead(v.valueRanges);
+}
+let nwdSerial = Promise.resolve();
+function nwdRun(fn) {
+  const job = nwdSerial.then(fn,fn);
+  nwdSerial = job.catch(() => {});
+  return job;
+}
+function useDayPlan(active,L,b) {
+  const id = nwdSource(L), google = useGoogleConnected(), cal = useCal();
+  usePending();
+  const [state,set] = React.useState(null), [notice,say] = React.useState(''), [busy,wrap] = window.useBusy();
+  const [,tick] = React.useState(0);
+  const key = nwdCacheKey(id), queue = nwdPendingKey(id);
+  const plan = id && (state?.id === id ? state.plan : nwDev.get(key,null));
+  const waits = id ? nwDev.get(queue,[]) : [];
+  const refresh = React.useCallback(() => nwdRun(async () => {
+    if (!id || !nwGoogleOnline() || !window.nwGoogle?.token() || nwdSource(NWL.state) !== id) return;
+    try {
+      let fresh = await nwdFetch(id);
+      const writes = nwDev.get(queue,[]);
+      if (writes.length) {
+        const {seen} = nwdJournal(fresh.log);
+        const send = writes.filter(w => !seen.has(w[0]));
+        if (send.length) {
+          await nwGFetch(nwdAPI(id) + '/DayLog!A:E:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS',
+            {method:'POST',body:JSON.stringify({values:send})});
+          fresh = await nwdFetch(id);
+        }
+      }
+      const {seen,latest} = nwdJournal(fresh.log);
+      const left = nwDev.get(queue,[]).filter(w => !seen.has(w[0]));
+      const conflicted = writes.some((w,i) => seen.has(w[0]) && !writes.slice(i+1).some(z => z[1] === w[1]) && latest.get(w[1])?.id !== w[0]);
+      const cached = nwDev.set(key,fresh);
+      const cleared = !writes.length || (cached && nwDev.set(queue,left));
+      set({id,plan:fresh});
+      say(!cached || !cleared ? 'Could not update this device’s copy.' : conflicted ? 'Another change came first. Showing the latest from Drive.' : left.length ? 'Waiting for Drive confirmation.' : '');
+    } catch (e) {
+      if (e.privatePlan || e.status === 403 || e.status === 404) { nwDev.del(key); set({id,plan:null}); }
+      say(e.privatePlan ? 'Use the owner account and a private schedule.' : 'Couldn’t refresh the schedule. Check Google and try again.');
+    }
+  }),[id]);
+  React.useEffect(() => {
+    if (!active) return;
+    let last = 0;
+    const check = () => {
+      if (document.visibilityState === 'hidden') return;
+      tick(n => n+1);
+      if (id && nwGoogleOnline() && nwCalToken() && !NWCAL.state.loading &&
+          (!NWCAL.state.readAt || Date.now()-Date.parse(NWCAL.state.readAt)>15*60000)) nwCalLoad();
+      if (!google.connected || !nwGoogleOnline() || Date.now()-last < 30000) return;
+      last = Date.now();
+      if (nwbLedgerReady() && !NWL.state.loading && (NWL.state.fromCache || !NWL.state.readAt || Date.now()-Date.parse(NWL.state.readAt)>60000))
+        nwLedgerSerial(() => nwLedgerLoad());
+      refresh();
+    };
+    check();
+    const timer = setInterval(check,60000);
+    const names = ['focus','online','pageshow'];
+    names.forEach(n => window.addEventListener(n,check));
+    document.addEventListener('visibilitychange',check);
+    return () => { clearInterval(timer); names.forEach(n => window.removeEventListener(n,check)); document.removeEventListener('visibilitychange',check); };
+  },[active,google.connected,refresh]);
+  const view = plan && nwdBuild({...plan,log:plan.log.concat(waits)},L,nwbOpenAnswers(b),new Date(),cal.events);
+  const change = wrap(async (item,value) => {
+    if (!id || nwdSource(NWL.state) !== id) return;
+    if (item.op && value !== 'skip' && !item.skipped) {
+      await nwLedgerToggleDone(item.op,value === 'open',say);
+      return;
+    }
+    const w = [Date.now().toString(36)+'-'+Math.random().toString(36).slice(2),item.key,value,item.mark?.id || '-',new Date().toISOString()];
+    if (!nwDev.set(queue,nwDev.get(queue,[]).concat([w]))) { say('Nothing was stored. Free up space and try again.'); return; }
+    tick(n => n+1);
+    refresh();
+  });
+  const reload = wrap(async () => {
+    if (id && nwCalToken() && !NWCAL.state.loading) nwCalLoad();
+    if (nwbLedgerReady()) await nwLedgerSerial(() => nwLedgerLoad());
+    await refresh();
+  });
+  const visible = visibleDay => visibleDay && visibleDay.items.filter(i => !(i.done || i.skipped));
+  return {id,ledger:L,view,now:visible(view) || [],change,reload,busy,notice,google,waits,plan};
+}
+
+function NwDayPlan({ model:m, details }) {
+  const {id,view,now,change,reload,busy,notice,google,waits,plan} = m;
+  const [expanded,expand] = React.useState('');
+  const [history,show] = React.useState(false);
+  const btn = {...nwbBtn, fontSize:13, padding:'4px 10px', minHeight:40};
+  const small = {...nwbSmall,color:'#b3bfcd'};
+  const connect = <ConnectGoogle play onDone={() => { google.recheck(); if (nwLedgerCurrentId()) reload(); }} />;
+  if (!id && !google.connected) return <details style={{...small,marginTop:8}}><summary style={{cursor:'pointer'}}>Connect for your daily schedule</summary>{connect}</details>;
+  if (!id) return <details style={{...small,marginTop:8}}>
+    <summary style={{cursor:'pointer'}}>Daily schedule</summary>
+    {m.ledger.linked ? <button style={btn} disabled={busy || m.ledger.loading} onClick={reload}>Refresh Ledger</button>
+      : <button style={btn} disabled={m.ledger.finding} onClick={() => nwLedgerAutoFind()}>Find my Ledger</button>}
+    <div>{m.ledger.findMsg || m.ledger.error || 'Check the Ledger link in System if your plan is missing.'}</div>
+  </details>;
+  const title = 'Today’s schedule';
+  if (!view) return <div data-nw-plan style={{marginTop:12}}><strong>{title}</strong>
+    <div style={small}>{notice || (!google.connected ? 'Connect Google to load this private plan.' : !nwGoogleOnline() ? 'Connect once to keep your schedule here.' : 'Reading your private plan…')}</div>
+    {!google.connected ? connect : <button style={btn} disabled={busy} onClick={reload}>Refresh schedule</button>}</div>;
+  const past = view.items.filter(i => i.done || i.skipped);
+  const count = past.filter(i => i.done).length;
+  const action = i => !i.blocked;
+  const at = new Intl.DateTimeFormat('en-GB',{hour:'2-digit',minute:'2-digit',hourCycle:'h23',...(view.home ? {timeZone:'Asia/Kolkata'} : {})}).format(new Date());
+  const next = now.filter(i => i.time <= at && i.kind !== 'event').slice(-1)[0] || now.find(i => i.time >= at);
+  const clock = t => t === '99:99' ? 'Today' : ((+t.slice(0,2)%12)||12) + t.slice(2) + (+t.slice(0,2)<12?' am':' pm');
+  const render = i => {
+    const closed = i.done || i.skipped, open = expanded === i.key;
+    const focus = i === next && !closed;
+    const info = details && i.tag && !closed && details(i.tag);
+    return <div key={i.key} data-schedule-item={closed?'closed':'open'} style={{borderTop:'1px solid #353b48',padding:'9px 0',overflowWrap:'anywhere'}}>
+      <div style={{display:'flex',gap:8,alignItems:'center'}}>
+        <div style={{flex:1,minWidth:0}}>
+          <div style={{...small,fontWeight:600,color:focus?'#74e4ca':'#bac6d7'}}>
+            {focus?'Up next · ':''}{i.kind==='due' && i.time!=='99:99'?'By ':''}{i.kind==='flex'?'Time open':clock(i.time)}
+            {i.kind==='event'?' · Calendar':i.kind==='optional'?' · Optional':''}
+            {i.skipped?' · Skipped':i.done?' · Done':''}
+          </div>
+          <div style={{fontSize:15,lineHeight:1.4,color:closed?'#b1bcc9':'#f2f5fa'}}>{i.label}</div>
+          {i.waiting && <div style={small}>Waiting for the Ledger</div>}
+          {i.blocked && !i.waiting && <div style={small}>Ledger step changed or unavailable. Refresh before marking done.</div>}
+        </div>
+        {closed ? i.canUndo && <button style={btn} disabled={busy} onClick={() => change(i,'open')}>Undo</button>
+          : action(i) && <button style={{...btn,background:focus?'#16483e':'#212b36',color:'#a2efdd'}} disabled={busy} onClick={() => change(i,'done')}>Done</button>}
+      </div>
+      {!closed && <div style={{display:'flex',alignItems:'center',gap:14,flexWrap:'wrap'}}>
+        {i.url && <a href={i.url} target="_blank" rel="noopener noreferrer" style={{fontSize:13,color:'#9bcaff'}}>Open</a>}
+        {!i.waiting && <button style={{...btn,...small,border:0,padding:0,minHeight:32}} disabled={busy} onClick={() => change(i,'skip')}>Skip today</button>}
+        {info && <button style={{...btn,...small,border:0,padding:0,minHeight:32}} aria-expanded={open} onClick={() => expand(open?'':i.key)}>Brief details</button>}
+      </div>}
+      {open && info}
+    </div>;
+  };
+  return <div data-nw-plan style={{marginTop:12,marginBottom:8,padding:'10px 12px',borderRadius:12,background:'#121822',border:'1px solid #334052'}}>
+    <div style={{display:'flex',alignItems:'center',justifyContent:'space-between',gap:6}}>
+      <strong style={{fontSize:16}}>{title}</strong>
+      <button style={{...btn,minHeight:34}} disabled={busy || !google.connected} onClick={reload}>Refresh</button>
+    </div>
+    <div style={{...small,marginBottom:7}}>{nwbDate(view.day)}{view.home?' · India':''} · {count} done · {now.length} left</div>
+    {notice && <div role="alert" style={{...small,color:'#fbd48d'}}>{notice}</div>}
+    {(!google.connected || !nwGoogleOnline()) && <div style={small}>Device copy · {new Date(plan.at).toLocaleString()}</div>}
+    {!google.connected && connect}
+    {waits.length>0 && <div role="status" style={small}>{waits.length} change{waits.length===1?'':'s'} on this device awaiting Drive</div>}
+    {view.items.some(i=>i.ledgerQueue) && <div role="status" style={small}>On this device. When online, use Send to Ledger in Practice.</div>}
+    {now.map(render)}
+    {!now.length && <div style={{padding:'8px 0'}}>Nothing else scheduled today.</div>}
+    <div style={{display:'flex',gap:12,alignItems:'center',justifyContent:'space-between',flexWrap:'wrap'}}>
+      {past.length>0 && <button style={btn} aria-expanded={history} onClick={() => show(v=>!v)}>Done &amp; skipped ({past.length})</button>}
+      <a style={{...small,padding:'8px 0'}} target="_blank" rel="noopener noreferrer" href={'https://docs.google.com/spreadsheets/d/'+id+'/edit#gid=2812261'}>Edit schedule</a>
+    </div>
+    {history && past.map(render)}
+  </div>;
+}
+
 function NwBrief({ active }) {
   const S = useBrief(), L = useLedger();
   const [hidden, setHidden] = React.useState(() => nwDev.get(NWB_HIDDEN, ''));
@@ -22801,7 +23061,8 @@ function NwBrief({ active }) {
   React.useEffect(() => { if (active) { window.nwSetContext('home', { screen: 'Brief' }); if (NWB.loaded) nwbLoad(); } }, [active]);
   React.useEffect(() => { const iv = setInterval(() => { if (document.visibilityState !== 'visible') return; tick(n => n + 1); if (active && navigator.onLine !== false) nwbLoad(); }, 5 * 60000); return () => clearInterval(iv); }, [active]);
   const b = S.brief, box = { margin: '12px 16px 0', padding: '12px 14px', background: '#1a1d27', border: '1px solid #2a2e3d', borderRadius: 12, color: '#e4e4e7', fontFamily: "'DM Sans', system-ui, sans-serif" };
-  if (!b) return S.loaded ? <section data-nw-brief-none aria-label="Brief" style={box}><span style={{ fontSize: 17, fontWeight: 700 }}>Brief</span><div style={{ fontSize: 15, padding: '8px 0 2px' }}>No brief yet. It is written once an hour.</div><NwBriefCatch active={active} /></section> : null;
+  const schedule = useDayPlan(active,L,b);
+  if (!b) return S.loaded ? <section data-nw-brief-none aria-label="Brief" style={box}><span style={{ fontSize: 17, fontWeight: 700 }}>Brief</span><div style={{ fontSize: 15, padding: '8px 0 2px' }}>{schedule.view ? 'Other updates arrive hourly.' : 'No brief yet. It is written once an hour.'}</div><NwDayPlan model={schedule} /><NwBriefCatch active={active} /></section> : null;
   const answered = nwbOpenAnswers(b), left = (id) => !answered.has(id);
   const asks = nwbQuestions(b, answered), needed = asks.filter(x => x.need), others = asks.filter(x => !x.need);
   const lines = b.lines.filter(x => !nwbTail(x) && left(x.id)), maybe = (b.maybe || []).filter(x => left(x.id)), marked = (b.marked || []).filter(x => left(x.id));
@@ -22817,8 +23078,17 @@ function NwBrief({ active }) {
   const waits = [...answered.values()].filter(e => !e.applied && e.item.indexOf('first:') !== 0 && known(e.item));
   const asked = S.answers.filter(e => e.item === 'run' && !e.deleted && Date.now() - Date.parse(e.at) < 2 * 3600000).slice(-1)[0];
   const ask = wrap(async () => { await nwbAnswer('run', 'now'); });
-  const n = lines.length + (maybe.length ? 1 : 0) + needed.length, isHidden = hidden === b.day;
-  const hide = () => { const v = isHidden ? '' : b.day; nwDev.set(NWB_HIDDEN, v); setHidden(v); };
+  const visibleLines = lines.filter(x => {
+    if (!x.id?.startsWith('row:') || !schedule.view) return true;
+    const row = nwbRow(x,L);
+    return !schedule.view.represented.has(x.id.slice(4)) && !(row && nwIsDone(row) && !nwLedgerQueuedUndone(nwMakeDoneOp(nwbAllRows(L),row)));
+  });
+  const moreFor = tag => {
+    const x = lines.find(v => v.id === 'row:' + tag);
+    return x && <NwBriefItem x={x} L={L} day={b.day} onAnswer={answer} last={lastOf(x.id)} />;
+  };
+  const n = schedule.now.length + visibleLines.length + (maybe.length ? 1 : 0) + needed.length, isHidden = hidden === (schedule.view?.day || b.day);
+  const hide = () => { const v = isHidden ? '' : (schedule.view?.day || b.day); nwDev.set(NWB_HIDDEN, v); setHidden(v); };
   const age = Math.round((Date.now() - Date.parse(b.at)) / 3600000);
   const list = days ? nwbDayList() : [], shown = days ? list.find(d => d.day === day) || null : null;
   const openDays = wrap(async () => { if (days) { setDays(false); return; } await nwbDaysLoad(); const l = nwbDayList(), first = l.find(d => d.day < b.day) || l[0]; setDay(first ? first.day : ''); setDays(true); });
@@ -22835,8 +23105,9 @@ function NwBrief({ active }) {
       {!isHidden && !days && (
         <>
           {age >= 3 && <div data-nw-brief-late style={{ ...nwbSmall, color: '#fbbf24', marginTop: 4 }}>The last check was {age} hours ago.</div>}
-          {!n && <div style={{ fontSize: 15, padding: '10px 0' }}>Nothing needs you right now.</div>}
-          <div style={{ marginTop: 6 }}>{lines.map(x => <NwBriefItem key={x.id} x={x} L={L} day={b.day} onAnswer={answer} last={lastOf(x.id)} />)}</div>
+          <NwDayPlan model={schedule} details={moreFor} />
+          {!n && !schedule.view && <div style={{ fontSize: 15, padding: '10px 0' }}>Nothing needs you right now.</div>}
+          <div style={{ marginTop: 6 }}>{visibleLines.map(x => <NwBriefItem key={x.id} x={x} L={L} day={b.day} onAnswer={answer} last={lastOf(x.id)} />)}</div>
           {maybe.length > 0 && (
             <div data-nw-brief-maybe style={{ padding: '10px 0', borderTop: '1px solid #2a2e3d' }}>
               <div style={{ fontSize: 12, color: '#a78bfa', fontWeight: 700 }}>Probably done?</div>
