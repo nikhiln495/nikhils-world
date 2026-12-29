@@ -102,8 +102,12 @@ function nwsvReason_(r) {
 function nwsvBuild_(today, L, log, practice, feedback, brief, captures) {
   var rows = [], tasks = {}, counts = { open: 0, stale: 0, checks: 0, notes: 0, feedback: 0, drift: 0 };
   function add(rank, kind, date, subject, detail, hint, source, key, url) {
+    // Keep excluded material in its source. Test full text before clipping or building rich links.
+    var words = [subject, detail, hint].join('\n');
+    if (!nwqSafe_(words)) return;
+    if (nwqWork_(words)) { subject = 'Work item'; detail = ''; hint = 'See original'; }
     rows.push({ rank: rank, data: [kind, date, subject, detail, hint, source, key].map(function (v) {
-      return String(v == null ? '' : v).trim().slice(0, 2200);
+      return String(v == null ? '' : v).replace(/\b(?:ChatGPT|Claude|Gemini|Tomo|Codex|Duet)\b/gi, 'assistant').trim().slice(0, 2200);
     }), url: url || '' });
   }
   L.rows.forEach(function (r) {
@@ -121,7 +125,10 @@ function nwsvBuild_(today, L, log, practice, feedback, brief, captures) {
       var rank = { Today: 4, Overdue: 5, Later: 6, Waiting: 7, Undated: 8, Stale: 14 }[kind] || 3;
       var hint = [tasks[key].length > 1 ? 'Multiple matches. Check before acting.' : '', r.First_Physical_Step,
         r.Hands_On_Mins ? r.Hands_On_Mins + ' min' : '', r.Recurrence_Or_Dependency].filter(Boolean).join(' · ');
-      add(rank, kind, r.Deadline, r.Parent_Task, r.Step_Action, hint, 'Ledger ' + r.row, key,
+      if (!nwqSafe_([r.Parent_Task,r.Step_Action,r.First_Physical_Step,r.Comments,hint].join('\n'))) return;
+      var work = nwcWorkNamed_(r) || nwqWork_(hint);
+      var showDue = date ? date + (due.time ? ' ' + due.time : '') : r.Deadline;
+      add(rank, kind, showDue, work ? 'Work item' : r.Parent_Task, work ? '' : r.Step_Action, work ? 'See original' : hint, 'Ledger ' + r.row, key,
         'https://docs.google.com/spreadsheets/d/' + L.id + '/edit#range=A' + r.row + ':W' + r.row);
     });
   });
@@ -154,12 +161,13 @@ function nwsvBuild_(today, L, log, practice, feedback, brief, captures) {
       ['status','text','withdrawn','answer'].forEach(function (k) { if (r[k] !== undefined) f[k] = r[k]; });
       if (r.resolution && r.answer === undefined) f.answer = r.resolution;
     });
-    if (f.withdrawn || f.status === 'done' || f.status === 'wontdo') return;
+    if (e.private || e.confidential || f.withdrawn || f.status === 'done' || f.status === 'wontdo') return;
     counts.feedback++;
     add(2, 'Feedback', e.date, e.screen, f.text, f.answer || f.status, 'App', e.id);
   });
   practice.forEach(function (doc) {
     nwaLive_(doc.entries).forEach(function (e) {
+      if (e.private || e.confidential || e.work || e.is_work) return;
       var seen = {};
       function note(field, value) {
         if (typeof value !== 'string' || !value.trim() || seen['_' + value.trim()]) return;
@@ -176,7 +184,7 @@ function nwsvBuild_(today, L, log, practice, feedback, brief, captures) {
   });
   var used = {};
   nwaLive_(captures.entries).forEach(function (e) {
-    if (!e.id || used[e.id] || e.status === 'deleted' || e.status === 'removed' || e.pasted || !nwaInApp_(e)) return;
+    if (!e.id || e.private || e.confidential || e.work || e.is_work || used[e.id] || e.status === 'deleted' || e.status === 'removed' || e.pasted || !nwaInApp_(e)) return;
     used[e.id] = true;
     var energy = nwsvEnergy_(e.text), at = nwaMs_(e.happenedAt) || nwaMs_(e.at);
     if (energy) add(energy.indexOf('Check') === 0 ? 12 : 0, 'Energy', e.day || (at ? nwcDay_(new Date(at)) : ''), 'Reported change', e.text, energy, 'Capture', e.id);
@@ -186,7 +194,7 @@ function nwsvBuild_(today, L, log, practice, feedback, brief, captures) {
     return a.rank - b.rank || direction * a.data[1].localeCompare(b.data[1]) || a.data[6].localeCompare(b.data[6]);
   });
   return { rows: rows, counts: counts, summary: counts.open + ' unchecked (' + counts.stale + ' stale) · ' + counts.drift +
-    ' changed in brief · ' + counts.feedback + ' feedback · ' + counts.notes + ' notes · ' + counts.checks + ' log checks' };
+    ' changed in brief · ' + counts.feedback + ' feedback · ' + counts.notes + ' notes · ' + counts.checks + ' log checks scanned' };
 }
 
 // One atomic Sheets batch. String cells never interpret a pasted formula. Protect manual edits

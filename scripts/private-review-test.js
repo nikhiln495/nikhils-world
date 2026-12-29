@@ -3,9 +3,10 @@ const vm = require('node:vm'), fs = require('node:fs'), assert = require('node:a
 const root = __dirname + '/../tools/inbox/';
 let post, sheet = [], shared = false, live = true;
 const ctx = vm.createContext({
-  nwcIsLive_: () => live, nwiProp_: () => 'handoff', nwcHash_: (s, n) => require('node:crypto').createHash('sha256').update(s).digest('hex').slice(0,n),
+  nwqSafe_: s => !s.includes('excluded text'), nwqWork_: s => s.includes('staff-only'),
+  nwcWorkNamed_: r => r.Domain === 'Work', nwcIsLive_: () => live, nwiProp_: () => 'handoff', nwcHash_: (s, n) => require('node:crypto').createHash('sha256').update(s).digest('hex').slice(0,n),
   nwcHandoffDue_: v => v && { day: v }, nwaLive_: a => (a || []).filter(e => !e.deleted), nwaArr_: a => a || [],
-  nwcRowKey_: (_,r) => r.Parent_Task, nwcKeyTag_: s => s, nwcIsDone_: r => r.Done, nwaInApp_: e => !e.by, nwaMs_: s => Date.parse(s) || 0, nwcDay_: d => d.toISOString().slice(0,10),
+  nwcRowKey_: (_,r) => r.Parent_Task, nwcKeyTag_: s => s.startsWith('Case ') ? 'opaque' : s, nwcIsDone_: r => r.Done, nwaInApp_: e => !e.by, nwaMs_: s => Date.parse(s) || 0, nwcDay_: d => d.toISOString().slice(0,10),
   nwcSheetUrl_: () => 'sheet', nwcValues_: () => JSON.parse(JSON.stringify(sheet)),
   nwcFetch_: url => url.includes('drive/v3') ? { shared, ownedByMe: true, trashed: false, mimeType: 'application/vnd.google-apps.spreadsheet' } :
     url.includes('documents/') ? { revisionId: 'v7', body: { content: [{endIndex: 7, paragraph:{elements:[{textRun:{content:'Brief for yesterday'}}]}}] } } :
@@ -33,6 +34,12 @@ assert.equal(ctx.nwsvEnergy_('one +4 oz\nanother −9 oz'),'+4 -9 = -5 oz change
 assert.match(ctx.nwsvEnergy_('energy +3 oz\n-2oz'),/= 1 oz/);
 assert.match(ctx.nwsvEnergy_('moving or packing +3 oz\nbreak -2 oz'),/= 1 oz/);
 for(const s of ['energy +3 oz or +5 oz','energy +3 oz to +5 oz','energy +3 oz\n-2 oz\nnet +1 oz','+4 oz tea','energy +4-7 oz', 'energy might +3 oz','energy -3 oz and 5 oz']) assert.match(ctx.nwsvEnergy_(s),/Excluded/);
+const hidden = ctx.nwsvBuild_('2030-02-01', {id:'test',rows:[
+  {row:1,Parent_Task:'Case A',Comments:'excluded text'}, {row:2,Domain:'Work',Parent_Task:'Case B'}
+]}, [[]], [{entries:[{id:'z',situation:'staff-only topic'}, {id:'y',situation:'x'.repeat(2400)+'excluded text'},
+  {id:'x',private:true,myNote:'hidden string'}]}], {entries:[]}, {lines:[]}, {entries:[]});
+assert.equal(hidden.rows.length,2);
+assert(!/Case A|Case B|hidden string|staff-only|xxxx/.test(JSON.stringify(hidden.rows)));
 shared = true;
 assert.throws(()=>ctx.nwsvPublish_('log',v,'now'),/private/);
 assert.equal(post,undefined);
