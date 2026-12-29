@@ -62,8 +62,14 @@ const checks = {
     ok(/Did: TEST Turn the happy light on\.; TEST opened the curtains\. Tried: TEST Find the earphones\./.test(e.note), 'the entry\'s text says what he did and tried → ' + e.note);
     ok(e.wake && e.wake.upAt && Array.isArray(e.wake.steps), 'the waking record is kept as before');
     ok(/Hey, great, you got up from bed\./.test(await R(page).innerText()), 'then the usual "you got up" screen');
+    // The current wake-up ends at Home even when there is open homework and no practice plan.
+    ok(!(await R(page).innerText()).includes(F.homework.items[0].title), 'no fallback homework on the completion screen');
+    await btn(R(page), 'Go to Home').click();
+    await page.locator('[data-nw-first] [aria-label="Brief"]').waitFor({ state: 'visible', timeout: 5000 });
+    ok(await page.locator('[data-nw-wakeup]').isVisible(), 'one tap opens Home with the brief');
+    await btn(page, 'Practice').click();
+    ok(await page.locator('[data-pr-up-cheer]').count() === 0, 'Practice no longer has the finished wake-up open');
     // In History, with what he did.
-    await page.getByRole('button', { name: 'Back to Today', exact: true }).click();
     await page.getByRole('tab', { name: 'History' }).click();
     await wait(page, 1200);
     const h = await page.locator('[data-pr-hist-item]').filter({ hasText: 'TEST could not do the whole flow today' }).filter({ hasText: '· Practice' }).innerText();
