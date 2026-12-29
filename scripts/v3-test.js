@@ -67,12 +67,12 @@ async function part1() {
     await clickName(page, 'Done, next');
     t = await visibleText(page);
     ok(t.includes('Turn the happy light on.'), 'step 2 is the happy light');
-    ok(await page.getByRole('button', { name: 'Not today', exact: true }).count() === 0, 'a required step has no Not today');
+    ok(await page.getByRole('button', { name: 'Not today (N/A)', exact: true }).count() === 1, 'a required step can be marked inapplicable');
     await clickName(page, 'Back');
     t = await visibleText(page);
     ok(/Step 1 of 8/.test(t) && t.includes('Sit up.'), 'Back returns to the previous step (not an exit)');
     ok(await page.locator('textarea[aria-label="Note for this step"]').inputValue() === 'hard one', 'Back keeps the typed note');
-    await clickName(page, 'Done, next'); await clickName(page, 'Done, next');
+    await clickName(page, 'Done, next'); await clickName(page, 'Not today (N/A)');
     ok((await visibleText(page)).includes('Put the sweater on.'), 'step 3');
     await clickName(page, 'Not today');
     t = await visibleText(page);
@@ -105,6 +105,7 @@ async function part1() {
     const by = (n) => w.steps[n - 1];
     ok(by(1).outcome === 'done' && by(1).trail.filter(x => x.k === 'shown').length === 2, 'step 1: done, shown twice (once again after Back)');
     ok(by(2).trail.some(x => x.k === 'back') && w.backs === 1, 'the Back pressed on step 2 is recorded (with its time) on step 2');
+    ok(by(2).outcome === 'na' && e.wakeDone.some(x => x.text === by(2).text && x.how === 'na'), 'inapplicable survives a complete run without claiming the step was done');
     ok(by(3).outcome === 'skipped' && by(3).at, 'step 3: skipped, with a time');
     ok(by(8).outcome === 'done', 'step 8: done by the up tap');
     ok(w.startedAt && w.upAt && typeof w.minutesBetween === 'number', 'flow start, up tap and minutes between');
