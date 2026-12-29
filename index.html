@@ -17215,7 +17215,21 @@ async function nwDumpEditDoc(c) {
     const doc = await nwDumpRead(f.id);
     const mark = c.id ? nwDumpCaptureMark(c.id) : null;
     if (mark && nwDumpMarkedRanges(doc, mark).length && nwDumpEditPlan(doc, to, to, mark).changed) return { changed: true, removed: Math.max(0, from.length - to.length) };
-    const plan = nwDumpEditPlan(doc, from, to, mark);
+    let plan = nwDumpEditPlan(doc, from, to, mark);
+    // Earlier versions wrote a heading as a separate task. A list already corrected
+    // in Docs is editable only if its original receipt, identity and every word match.
+    if (!plan.changed && mark && c.sentDoc?.id === f.id && nwDumpMarkedRanges(doc, mark).length === 1 &&
+        JSON.stringify(c.sentParas) === JSON.stringify(from) && /^task: all done:$/i.test(from[0])) {
+      const prior = (c.edits || []).find(e => {
+        const a = e.from, items = a && a.tag === 'task:' && nwDoneList(a.text, a.tag, a.words);
+        if (!items || items.length + 1 !== from.length) return false;
+        const raw = String(a.text).trim().split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+        const stamp = / \(from Nikhil's World, \d{1,2}:\d{2} [AP]M\)$/.exec(from[from.length - 1]);
+        return stamp && raw.length === from.length && raw.every((line, i) =>
+          from[i] === 'task: ' + line + (i === raw.length - 1 ? stamp[0] : '') && (!i || items[i - 1].line === line + ' - DONE'));
+      });
+      if (prior) plan = nwDumpEditPlan(doc, from.slice(1).map(line => line + ' - DONE'), to, mark);
+    }
     if (!plan.changed || !plan.requests.length) return plan;
     try {
       await nwGFetch(`https://docs.googleapis.com/v1/documents/${f.id}:batchUpdate`, { method: 'POST', body: JSON.stringify({ requests: plan.requests, writeControl: { requiredRevisionId: doc.revisionId } }) });

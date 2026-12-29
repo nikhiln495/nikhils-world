@@ -118,6 +118,23 @@ async function main() {
       assert.equal(t.call('nwDoneList(input, tag, words)', { input, tag, words }), null);
   });
 
+  await test('a corrected old list remains editable only at its exact range with every word intact', async () => {
+    for (const changed of [false, true]) {
+      const t = setup(), input = 'all done:\nTEST swept floor\nfolded towels';
+      const id = await t.add(input); await t.send();
+      const cap = t.capture(id);
+      cap.sentParas = ['task: all done:', ...cap.sentParas.map(l => l.replace(/ - DONE$/, ''))];
+      const edit = t.call('nwCapEditPatch(cap, {text: "TEST new words"})', { cap });
+      if (changed) {
+        const line = t.fake.doc.paras.find(p => p.text.includes('swept floor'));
+        line.text = line.text.replace('floor', 'steps');
+      }
+      const result = await t.call('nwDumpEditDoc(cap)', { cap: { ...cap, ...edit } });
+      assert.equal(result.changed, !changed);
+      assert.ok(markedText(t.fake.doc, 'nw-app:' + id).includes(changed ? 'swept steps' : 'TEST new words'));
+    }
+  });
+
   await test('a completion belongs to the grouped task under it, with its original words and stamp', async () => {
     const t = setup();
     const done = input => t.call('nwIsDoneLine(input)', { input });
