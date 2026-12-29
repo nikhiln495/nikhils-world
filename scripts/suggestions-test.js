@@ -376,5 +376,50 @@ test('Ledger fallback requires the original ID hash even if a duplicate has the 
   env.props.CONSOLIDATE_LEDGER_ID = 'selected-by-owner';
   assert.equal(ctx.nwcLedgerId_(),'selected-by-owner');
 });
+
+test('mixed dated messages keep the writer inside a paste and separate the next journal entry', () => {
+  const {env,set,received} = otherChatFixture();
+  const ctx = env.ctx;
+  const text = ['I took the scenic route.',
+    '[11/29/26, 9:02:34 AM] Nikhil: Should I take the train?',
+    '[11/29/26, 9:03:42 AM] Lee West: I will ride the bus.',
+    '[11/29/26, 9:04:15 AM] Nikhil: I bought a ticket.',
+    '[11/29/26, 9:04:58 AM] Lee West: I will call the hotel.',
+    'I am writing this in my journal now.'].join('\n');
+  const pointer = "paste: 6 lines, 333 characters, starts 'I took the scenic route.' (from Nikhil's World, 10:04 AM)";
+  env.newDoc('Brain Dump Pastes Nov 2026', [{ text: 'Sunday, Nov 29, 2026', heading: 'HEADING1' },
+    "paste (from Nikhil's World, 10:04 AM)", ...text.split('\n')]);
+  set(pointer); env.go(); env.go();
+  assert.deepEqual(received.map(u=>u.text), ['I will ride the bus.', 'I will call the hotel.']);
+  assert.ok(received.every(u=>!u.own && u.reviewOnly && u.speaker === 'Lee West'));
+  for (const mine of [ctx.nwcPasteEvidence_(pointer,text,[]),ctx.nwcAppTypedText_({},[text]),
+    ctx.nwaHisText_(ctx.nwaReady_({parts:[{by:'me',text}],tags:[],e:{}}))]) {
+    assert.match(mine,/scenic route/); assert.match(mine,/ticket/); assert.match(mine,/journal/);
+    assert.doesNotMatch(mine,/West|bus|hotel/);
+  }
+  assert.equal(ctx.nwcPasteEvidence_(pointer,text+'\nprivate: do not share',[]),'');
+});
+test('quoted speakers stay separate in notes, feedback, edits and chats, even when suggestions are off', () => {
+  const {ctx} = cEnv({dry:true,props:{CONSOLIDATE_SUGGESTIONS:'false'}}).setup();
+  const text = 'My plan is unchanged.\nmom wrote: I need to buy tickets.\nI need to pack.\nMy reply: I will bring my map.';
+  const check = s => { assert.match(s,/map/); assert.doesNotMatch(s,/tickets|pack/); };
+  check(ctx.nwcAppTypedText_({},[text]));
+  for (const by of ['me','did']) check(ctx.nwaHisText_(ctx.nwaReady_({parts:[{by,text}],tags:[],e:{}})));
+  check(ctx.nwcWriterText_('worry: [7:22 PM] 🌻 Example: pack\n[7:24 PM] Me: bring map',true));
+  check(ctx.nwcWriterText_('Unknown: pack\nmy reply: map',true));
+  check(ctx.nwcChatWords_(['Nikhil: map', 'Sam: pack', 'still packing', 'Assistant: tickets'],{}));
+  assert.equal(ctx.nwcAppTypedText_({},['I need to book a room.']), 'I need to book a room.');
+  assert.equal(ctx.nwcAppTypedText_({},['private: Nikhil: my words']), '');
+});
+
+test('a shortened first-person quote inside someone else’s statement cannot claim a personal action', () => {
+  const {ctx} = cEnv().setup();
+  const it = {quote:'I will book the bus'};
+  for (const srcKey of ['drive','email','voice','app','braindump']) {
+    assert.ok(ctx.nwcConflictingSpeaker_({own:true,srcKey,text:'On the call, Alex said “I will book the bus”'},it));
+    assert.ok(!ctx.nwcConflictingSpeaker_({own:true,srcKey,text:'I will book the bus'},it));
+    assert.ok(!ctx.nwcConflictingSpeaker_({own:false,srcKey,text:'Alex said “I will book the bus”'},it));
+  }
+});
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 if (failed) process.exitCode = 1;
