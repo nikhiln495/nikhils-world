@@ -9115,6 +9115,7 @@ function nwcHandoff_() {
   }
   var parts = nwcBriefText_(brief, now).concat(nwcHandoffText_(L, now), owners), text = parts.map(function (p) { return p[1]; }).join('\n'), sig = nwcHash_(text.replace(/ As of [^\n]*/, ''), 32);
   if (nwcGet_('HANDOFF_SIG') === sig) return false;
+  if (typeof nwsvHandoff_ === 'function' && nwsvHandoff_(id, parts)) { nwcPut_('HANDOFF_SIG', sig); return true; }
   var doc = DocumentApp.openById(id), body = doc.getBody();
   body.setText(text);
   var paras = body.getParagraphs();
