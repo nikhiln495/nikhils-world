@@ -16504,6 +16504,23 @@ function nwDoneSplit(line) { return nwMarkSplit(line, 'done'); }
 const nwAddressedSplit = (line) => nwMarkSplit(line, 'addressed');
 const nwIsDoneLine = (line) => !!nwDoneSplit(line);
 const nwIsAddressedLine = (line) => !!nwAddressedSplit(line);
+// A colon on its own heading introduces separate finished tasks. Keep the original
+// capture editable. A grouped parent ("ALL DONE" without a colon) keeps its old meaning.
+// Never infer a list from adjacent captures, a different speaker or a mixed plan.
+function nwDoneList(text, tag, words) {
+  if (nwDumpItemTag(tag) !== 'task:' || nwTagList(tag).includes('worry:') || (words && words !== 'mine')) return null;
+  const lines = String(text || '').split(/\r\n?|\n|\v/).map((s, i) => ({ line: s.trim(), i })).filter(t => t.line);
+  if (lines.length < 2 || !/^(?:all|everything(?: is)?)\s+(?:done|finished|completed?)\s*:$/i.test(lines[0].line)) return null;
+  if (typeof nwDumpHasMarks === 'function' && nwDumpHasMarks(text)) return null;
+  const tasks = lines.slice(1);
+  for (const t of tasks) {
+    const v = t.line.replace(/\u2019/g, "'");
+    if (/^[^:]{1,45}:|[?]|^(?:[-*_]{3,}|(?:new|next|another|separate|different)\s+(?:task|thing|one|worry|win)\b)/i.test(v)
+      || /\b(?:not|never|except|almost|nearly|partly|pending|unfinished|still|tomorrow|later|will|need to|plan to|have to|to do|todo|yet|unable to|[a-z]+n't|i'll|we'll|going to|except for)\b/i.test(v)) return null;
+    if (!nwIsDoneLine(t.line)) t.line += ' - DONE';
+  }
+  return tasks;
+}
 // A worry: line (its own tag, or a worry: line in a cascade). A capture tagged both task: and worry: keeps the task controls.
 const nwIsWorryText = (text) => /^\s*(?:(?:[a-z]+):\s*)*worry:/i.test(String(text || '')) && !/^\s*(?:(?:[a-z]+):\s*)*task:/i.test(String(text || ''));
 // Closed: a task by a done mark; a worry by "addressed" or, for worries closed before Dec 21, 2026, a done mark.
@@ -16531,6 +16548,9 @@ function nwDumpShape(text, tag, d = new Date(), words, cascade = false, one = fa
   const winKindEnd = nwTagList(tag).includes('wins:') && !nwDumpItemTag(tag) && /\((?:done|handled|progress|relief|prediction|win)\)$/.test(lines[lines.length - 1]);
   // An addressed worry keeps its mark last too (Dec 21, 2026: " - ADDRESSED").
   const stamped = (body) => { const m = winKindEnd ? null : nwDoneSplit(body) || (nwIsWorryText(body) ? nwAddressedSplit(body) : null); return m && !m.top ? `${m.head} ${sfx}${m.mark}` : `${body} ${sfx}`; };
+  // Use the same per-line marks for online delivery, offline handoff and edits.
+  const finished = nwDoneList(text, tag, words);
+  if (finished) return { paras: finished.map(({ line }, i) => i === finished.length - 1 ? stamped(t + line) : t + line), paste: null };
   // Keep a grouped block editable in the Doc, even when it exceeds the normal paste limit.
   if (one && nwDumpChoiceTag(tag)) return { paras: [stamped(`${t}${lines.join(D_LINE_BREAK)}`)], paste: null };
   if (nwTagList(tag).some(x => D_SPLIT_TAGS.includes(x))) return { paras: lines.map((x, i) => (i === lines.length - 1 ? stamped(`${t}${x}`) : `${t}${x}`)), paste: null };
@@ -17273,6 +17293,8 @@ function nwDocEditLine(c) {
 }
 // Mark DONE applies to the whole block (index -1), individual items, or just the tagged lines in a cascade.
 function nwCapItems(c) {
+  const finished = nwDoneList(c.text, c.tag, c.words);
+  if (finished) return finished;
   const text = String(c.text || '');
   const itemTag = nwDumpItemTag(c.tag);
   if (itemTag && nwCapOne(c)) return text.trim() ? [{ line: text, i: -1 }] : [];
@@ -17362,7 +17384,9 @@ function NwCapExtras({ capture, tab, onChanged }) {
     const head = t.worry ? 'Mark as addressed' : 'Mark DONE';
     return items.length > 1 ? `${head}: ${t.line.replace(D_ITEM_PREFIX, '').slice(0, 30)}` : head;
   };
+  const finished = nwDoneList(c.text, c.tag, c.words);
   return <div data-nw-cap-extras>
+    {finished && <div data-nw-cap-done style={{ fontSize: 13, color: '#86efac', marginTop: 4 }}>{finished.length} of {finished.length} done</div>}
     {long && <div style={{ marginTop: 4 }}>
       <button style={nwQuickBtn} aria-expanded={full} onClick={() => setFull(!full)}>{full ? 'Hide full text' : 'Show full text'}</button>
       {c.pasteLink && <a href={c.pasteLink} target="_blank" rel="noopener noreferrer" style={{ marginLeft: 10, color: '#4ECDC4', fontSize: 13 }}>Open in the Pastes doc</a>}
@@ -17572,6 +17596,7 @@ function DumpEdit({ capture: liveCapture, tab, onClose }) {
   const [busy, wrap] = window.useBusy();
   const [error, setError] = useState('');
   const f = form || {};
+  const finished = nwDoneList(f.text, f.tag, f.words);
   const save = wrap(async () => {
     const moved = pWhenChanged(f.when, start);
     const splitChanged = (f.taskSplit || '') !== (capture.taskSplit || '');
@@ -17595,7 +17620,7 @@ function DumpEdit({ capture: liveCapture, tab, onClose }) {
     <textarea aria-label="Edit capture text" value={f.text || ''} onChange={e => setForm({ ...f, text: e.target.value })} style={nwQuickInput} />
     <NwComparison tags={nwTagList(f.tag)} setTags={tags => setForm({ ...f, tag: tags.map(t => nwIsComparison(t) ? 'comparison:' : t).join(' ') })} />
     <input aria-label="Edit capture tags" value={f.tag || ''} onChange={e => setForm({ ...f, tag: e.target.value })} style={{ ...nwQuickInput, minHeight: 36 }} />
-    {nwDumpChoiceTag(f.tag) && <NwSplit names={nwSplitNames(f.tag)} text={f.text} how={f.taskSplit === 'one' ? 'one' : 'lines'} setHow={(how) => setForm({ ...f, taskSplit: how === 'one' ? 'one' : '' })} />}
+    {finished ? <div role="status">{finished.length} of {finished.length} done</div> : nwDumpChoiceTag(f.tag) && <NwSplit names={nwSplitNames(f.tag)} text={f.text} how={f.taskSplit === 'one' ? 'one' : 'lines'} setHow={(how) => setForm({ ...f, taskSplit: how === 'one' ? 'one' : '' })} />}
     <input aria-label="Edit whose words" value={f.words || ''} onChange={e => setForm({ ...f, words: e.target.value })} style={{ ...nwQuickInput, minHeight: 36 }} />
     <EntryDateTime label="Edit capture date and time" value={f.when || ''} onChange={when => setForm({ ...f, when })} style={nwQuickInput} />
     <button style={nwQuickBtn} disabled={busy || !f.text?.trim() || !f.when} onClick={save}>Save edit</button>{' '}
@@ -17965,8 +17990,9 @@ function DumpPanel({ tab, onDone }) {
   const words = nwWordsStr(wordsSel);
   // Marker words ("new task") pick the mix by themselves; an empty line only after a tap.
   const choice = nwDumpChoiceTag(tag);
+  const finished = nwDoneList(text, tag, words);
   const headed = !splitPick && choice === 'task:' && !nwDumpHasMarks(text) && nwDoneSplit(`${tag} ${text}`)?.top;
-  const picked = headed || (splitPick === 'pasted' && nwDumpItemTag(tag)) ? 'one' : splitPick === 'pasted' ? '' : splitPick;
+  const picked = finished ? 'lines' : headed || (splitPick === 'pasted' && nwDumpItemTag(tag)) ? 'one' : splitPick === 'pasted' ? '' : splitPick;
   const mix = !!choice && nwDumpGroups(text).length > 1 && (picked === 'mix' || !picked && nwDumpHasMarks(text));
   const [msg, setMsg] = useState('');
   const [lastSent, setLastSent] = useState('');
@@ -18032,7 +18058,7 @@ function DumpPanel({ tab, onDone }) {
       }}/>}
       <div hidden={voiceOpen}>
       <textarea aria-label="Brain Dump text" rows={4} value={text} onChange={e => setText(e.target.value)} onPaste={e => { const t = (e.clipboardData && e.clipboardData.getData('text')) || ''; if (/\S\s*\n\s*\S/.test(t)) setSplitPick(nwDumpHasMarks(t) ? 'mix' : 'pasted'); }} placeholder="Say or type what is in your head" style={nwQuickInput} />
-      {choice && <NwSplit names={nwSplitNames(tag)} text={text} how={mix ? 'mix' : picked === 'one' ? 'one' : 'lines'} setHow={setSplitPick} mix />}
+      {finished ? <div role="status">{finished.length} {finished.length === 1 ? 'task' : 'tasks'} marked done</div> : choice && <NwSplit names={nwSplitNames(tag)} text={text} how={mix ? 'mix' : picked === 'one' ? 'one' : 'lines'} setHow={setSplitPick} mix />}
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
         {D_TAGS.map(t => { const on = tags.includes(t); return <button key={t} aria-pressed={on} onClick={() => setTags(on ? tags.filter(x => x !== t) : [...tags, t])} style={{ ...nwQuickBtn, minHeight: 32, padding: '4px 8px', ...(on ? nwQuickBtnOn : {}) }}>{t}</button>; })}
       </div>
