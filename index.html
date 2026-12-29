@@ -12665,11 +12665,14 @@ const pSigned = (d) => (d > 0 ? `+${d}` : d < 0 ? `−${Math.abs(d)}` : '0');
 // Attempts typed or counted on one entry (an older entry has none).
 const pCountsOf = (e) => (Array.isArray(e?.counts) ? e.counts.filter(c => c && typeof c.seconds === 'number') : []);
 
-function PHiddenCount({ target = 60, attempts = [], onAttempt, onPosition, refreshKey = 0 }) {
-  const [start, setStart] = useState(null);
-  const [last, setLast] = useState(null);
+// Keep an unfinished count with this mounted flow, not with the transient step screen.
+// Moving forward and back never submits an attempt or restarts its clock.
+function PHiddenCount({ target = 60, attempts = [], onAttempt, onPosition, refreshKey = 0, resume }) {
+  const [start, setStart] = useState(resume?.start ?? null);
+  const [last, setLast] = useState(resume?.last ?? null);
   const lastPos = attempts.length ? attempts[attempts.length - 1].position : null;
-  const [pos, setPos] = useState(lastPos || null);
+  const [pos, setPos] = useState(resume && 'pos' in resume ? resume.pos : lastPos || null);
+  useEffect(() => { if (resume) Object.assign(resume, { start, last, pos }); }, [resume, start, last, pos]);
   const [saved, setSaved] = useState([]);
   const [countWhen, setCountWhen, clearCountWhen] = window.useDraft('practice', 'count-attempt-when', '');
   useEffect(() => {
@@ -12814,10 +12817,10 @@ const pStepWidget = (p, steps, i) => {
   return null;
 };
 
-function PStepWidget({ w, counts }) {
+function PStepWidget({ w, counts, resume }) {
   if (!w) return null;
   if (w.kind === 'timer') return <PTimer seconds={w.seconds} />;
-  if (w.kind === 'count') return <PHiddenCount target={60} attempts={counts?.list || []} onAttempt={counts?.add} onPosition={counts?.setPos} />;
+  if (w.kind === 'count') return <PHiddenCount target={60} resume={resume} attempts={counts?.list || []} onAttempt={counts?.add} onPosition={counts?.setPos} />;
   if (w.kind === 'tap') return <PTapCounter target={w.target} />;
   return null;
 }
@@ -12827,6 +12830,7 @@ function PStepWidget({ w, counts }) {
 const P_FLOW_START = { i: -1, before: null, after: null, notes: {}, myNote: '', counts: [], situation: '' };
 function GuidedFlow({ practiceId, source, note, playbook, onSave, onClose }) {
   const p = pFindPractice(playbook, practiceId);
+  const countRuns = useRef({});
   const [flow, setFlow, clearFlow] = window.useDraft('practice', `flow:${practiceId}`, { ...P_FLOW_START, practiceId, source: source || 'app', note: note || null });
   const [busy, setBusy] = useState(false);
   const i = typeof flow?.i === 'number' ? flow.i : -1;
@@ -12874,7 +12878,7 @@ function GuidedFlow({ practiceId, source, note, playbook, onSave, onClose }) {
         {i >= 0 && i < n && (
           <>
             <div style={{ fontSize: 24, color: PC.text, lineHeight: 1.4, fontWeight: 600, marginBottom: 14 }}>{pText(steps[i])}</div>
-            <PStepWidget key={i} w={w} counts={{ list: flow?.counts || [], add: (a) => upd({ counts: [...(flow?.counts || []), { n: (flow?.counts || []).length + 1, ...a }] }), setPos: (pos) => upd({ counts: (flow?.counts || []).map((c, k, arr) => (k === arr.length - 1 ? (pos ? { ...c, position: pos } : (({ position, ...r }) => r)(c)) : c)) }) }} />
+            <PStepWidget key={i} w={w} resume={countRuns.current[practiceId + ':' + i] ||= {}} counts={{ list: flow?.counts || [], add: (a) => upd({ counts: [...(flow?.counts || []), { n: (flow?.counts || []).length + 1, ...a }] }), setPos: (pos) => upd({ counts: (flow?.counts || []).map((c, k, arr) => (k === arr.length - 1 ? (pos ? { ...c, position: pos } : (({ position, ...r }) => r)(c)) : c)) }) }} />
             <window.NwStepNote key={`n${i}`} value={notes[i] || ''} onChange={v => upd({ notes: { ...notes, [i]: v } })} />
             <AskAboutStep key={`a${i}`} practiceName={p.name} stepText={pText(steps[i])} situation={flow?.situation} />
           </>
@@ -13113,6 +13117,7 @@ function pDayZoneList(iso, off) {
   return [...new Set([off, dev, ...named.map(x => x[0])].filter(o => o != null))].map(o => [o, label(o)]);
 }
 function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, onStart, onClose, forDay = null }) {
+  const countRuns = useRef({});
   const P_START = forDay ? P_WAKING_DAY_START : P_WAKING_START;
   const [wk, setWk, clearWk] = window.useDraft('practice', forDay ? `waking:${forDay}` : 'waking', P_START);
   const st = { ...P_START, ...(wk || {}) };
@@ -13315,7 +13320,7 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
     return { stage: c.prevStage || 'q1', prevStage: null, rec: { ...P_REC_EMPTY, ...(c.rec || {}), sleeps: sl } };
   });
 
-  const startOver = () => { clearWk(); setCoach({ busy: false, err: '', picks: null }); };
+  const startOver = () => { countRuns.current = {}; clearWk(); setCoach({ busy: false, err: '', picks: null }); };
 
   // Skips any alternate whose text was already shown (or is still queued) this run.
   const tryAnother = () => {
@@ -13467,7 +13472,7 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
         <div>
           <div style={{ fontSize: 13, color: PC.muted, marginBottom: 8, fontFamily: pMono }}>Step {idx + 1} of {queue.length}</div>
           <div style={{ fontSize: 28, fontWeight: 700, color: PC.text, lineHeight: 1.35, marginBottom: 16 }}>{queue[idx].text}</div>
-          {queue[idx].kind === 'count' ? <PHiddenCount key={`c${idx}`} target={60} attempts={rec.counts} onAttempt={addCount} onPosition={setCountPos} /> : (pDuration(queue[idx].text) ? <PTimer key={`t${idx}-${queue[idx].text}`} seconds={pDuration(queue[idx].text)} /> : null)}
+          {queue[idx].kind === 'count' ? <PHiddenCount key={`c${idx}`} target={60} resume={countRuns.current[idx] ||= {}} attempts={rec.counts} onAttempt={addCount} onPosition={setCountPos} /> : (pDuration(queue[idx].text) ? <PTimer key={`t${idx}-${queue[idx].text}`} seconds={pDuration(queue[idx].text)} /> : null)}
           <div style={{ marginBottom: 10 }}><window.NwStepNote key={`s${idx}`} value={noteOf(idx)} onChange={v => setNote(idx, queue[idx].text, v)} /><AskAboutStep key={`as${idx}`} practiceName="Waking up" stepText={queue[idx].text} situation={st.situation} /></div>
           {idx < queue.length - 1 ? (
             <>
