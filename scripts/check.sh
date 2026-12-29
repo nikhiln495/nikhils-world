@@ -42,6 +42,7 @@ check "capture delivery" node scripts/capture-delivery-test.js
 check "NW Inbox: no function missing or defined twice" node scripts/gs-refs-check.js
 check "NW Inbox scripts (voice memos, Fireflies)" node scripts/inbox-test.js all
 check "NW Inbox consolidator" node scripts/consolidate-test.js all
+check "NW Inbox private review and handoff" node scripts/private-review-test.js
 check "NW Inbox Brain Dump lines and deletes" node scripts/bd-send-test.js all
 
 check "prediction guesses, evidence and calibration" node scripts/pred-logic-test.js
