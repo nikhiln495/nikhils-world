@@ -67,12 +67,12 @@ async function part1() {
     await clickName(page, 'Done, next');
     t = await visibleText(page);
     ok(t.includes('Turn the happy light on.'), 'step 2 is the happy light');
-    ok(await page.getByRole('button', { name: 'Not today', exact: true }).count() === 0, 'a required step has no Not today');
+    ok(await page.getByRole('button', { name: 'Not today (N/A)', exact: true }).count() === 1, 'a required step can be marked inapplicable');
     await clickName(page, 'Back');
     t = await visibleText(page);
     ok(/Step 1 of 8/.test(t) && t.includes('Sit up.'), 'Back returns to the previous step (not an exit)');
     ok(await page.locator('textarea[aria-label="Note for this step"]').inputValue() === 'hard one', 'Back keeps the typed note');
-    await clickName(page, 'Done, next'); await clickName(page, 'Done, next');
+    await clickName(page, 'Done, next'); await clickName(page, 'Not today (N/A)');
     ok((await visibleText(page)).includes('Put the sweater on.'), 'step 3');
     await clickName(page, 'Not today');
     t = await visibleText(page);
@@ -80,6 +80,9 @@ async function part1() {
     // count attempts: lying then sitting
     await clickName(page, 'Lying');
     await clickName(page, 'Start counting to 60'); await wait(page, 700);
+    await clickName(page, 'Done, next'); await clickName(page, 'Back');
+    ok((await visibleText(page)).includes('The clock is hidden.'), 'Back restores the ongoing count');
+    ok(await page.getByRole('button', { name: 'Lying', exact: true }).getAttribute('aria-pressed') === 'true', 'the original position survives navigation');
     await page.getByRole('button', { name: 'Done', exact: true }).click();
     t = await visibleText(page);
     ok(/Real time: \d+\.\d seconds/.test(t), 'real seconds shown to one decimal');
@@ -104,13 +107,14 @@ async function part1() {
     ok(w.steps.length === 8 && w.steps.every((s, i) => s.n === i + 1 && s.text === WAKE_FLOW[i].text && s.source === 'wake-sequence' && s.shownAt), 'every step: number, exact text, source, shown time');
     const by = (n) => w.steps[n - 1];
     ok(by(1).outcome === 'done' && by(1).trail.filter(x => x.k === 'shown').length === 2, 'step 1: done, shown twice (once again after Back)');
-    ok(by(2).trail.some(x => x.k === 'back') && w.backs === 1, 'the Back pressed on step 2 is recorded (with its time) on step 2');
+    ok(by(2).trail.some(x => x.k === 'back') && w.backs === 2 && by(5).trail.some(x => x.k === 'back'), 'both Back taps are recorded on the correct steps');
+    ok(by(2).outcome === 'na' && e.wakeDone.some(x => x.text === by(2).text && x.how === 'na'), 'inapplicable survives a complete run without claiming the step was done');
     ok(by(3).outcome === 'skipped' && by(3).at, 'step 3: skipped, with a time');
     ok(by(8).outcome === 'done', 'step 8: done by the up tap');
     ok(w.startedAt && w.upAt && typeof w.minutesBetween === 'number', 'flow start, up tap and minutes between');
     ok(e.eyesOpen && e.eyesOpen.kind === '30' && e.eyesOpen.minutesAgo === 30, 'eyes-open answer saved on the entry');
     ok(e.minutesEyesToUp >= 30 && e.minutesEyesToUp <= 32, `minutes from eyes open to up = ${e.minutesEyesToUp}`);
-    ok(Array.isArray(e.counts) && e.counts.length === 2 && e.counts[0].n === 1 && e.counts[1].n === 2 && e.counts[0].position === 'lying' && e.counts[1].position === 'sitting' && e.counts.every(c => typeof c.seconds === 'number' && c.at), 'count attempts saved with number, seconds, position');
+    ok(Array.isArray(e.counts) && e.counts.length === 2 && e.counts[0].seconds >= 0.6 && e.counts[0].n === 1 && e.counts[1].n === 2 && e.counts[0].position === 'lying' && e.counts[1].position === 'sitting' && e.counts.every(c => typeof c.seconds === 'number' && c.at), 'count attempts saved with number, seconds, position');
     ok((e.stepNotes || []).some(n => n.note === 'hard one'), 'step note kept');
     // order: log written before the waking draft was cleared
     const order = await page.evaluate(() => window.__storageLog.slice(window.__mark).filter(x => x[0] === 'set').map(x => x[1]));
