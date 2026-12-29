@@ -15314,7 +15314,7 @@ async function nwLedgerLoad({ force } = {}) {
   const link = nwDev.get(NW_DEV.link, '');
   const cache = nwDev.get(NW_DEV.cache, null);
   nwLSet({ linked: !!link });
-  if (cache && cache.rows) nwLSet({ rows: cache.rows, workRows: cache.workRows || [], rules: cache.rules || [], head: cache.head || [], idx: cache.idx || {}, hidden: cache.hidden || 0, readAt: cache.at, fromCache: true });
+  if (cache && cache.rows) nwLSet({ reviewSheet: cache.sheetId || '', rows: cache.rows, workRows: cache.workRows || [], rules: cache.rules || [], head: cache.head || [], idx: cache.idx || {}, hidden: cache.hidden || 0, readAt: cache.at, fromCache: true });
   if (!link) { nwLSet({ error: nwGErr({ code: 'no-link' }), loading: false }); return; }
   if (!nwGoogleOnline()) { nwLSet({ error: cache ? '' : 'No internet and nothing read yet.', loading: false }); return; }
   if (!(window.nwGoogle && window.nwGoogle.token())) { nwLSet({ error: nwGErr({ code: 'no-token' }), loading: false }); return; }
@@ -15326,9 +15326,9 @@ async function nwLedgerLoad({ force } = {}) {
     const parsed = nwParseLedger((vr[0] && vr[0].values) || []);
     const rules = ((vr[1] && vr[1].values) || []).map(r => (r || []).map(c => String(c == null ? '' : c).trim()).filter(Boolean).join(' — ')).filter(Boolean);
     const at = new Date().toISOString();
-    nwDev.set(NW_DEV.cache, { at, rows: parsed.rows, workRows: parsed.workRows, rules, head: parsed.head, idx: parsed.idx, hidden: parsed.hidden });
+    nwDev.set(NW_DEV.cache, { at, sheetId: id, rows: parsed.rows, workRows: parsed.workRows, rules, head: parsed.head, idx: parsed.idx, hidden: parsed.hidden });
     nwLedgerReconcileUndo(id, parsed.rows.concat(parsed.workRows || []));
-    nwLSet({ rows: parsed.rows, workRows: parsed.workRows, rules, head: parsed.head, idx: parsed.idx, hidden: parsed.hidden, readAt: at, fromCache: false, error: '', loading: false });
+    nwLSet({ reviewSheet: id, rows: parsed.rows, workRows: parsed.workRows, rules, head: parsed.head, idx: parsed.idx, hidden: parsed.hidden, readAt: at, fromCache: false, error: '', loading: false });
   } catch (e) { nwLSet({ error: nwGErr(e, 'Sheets'), loading: false }); }
 }
 
@@ -16096,6 +16096,122 @@ function CalGivens() {
   );
 }
 
+// A private sorting pass. Only local choices change. Nothing enters the Ledger queue,
+// shared notes, the brief, or the ordinary log. Keep only tags and choices on this device.
+const NW_REVIEW_LABELS = { done: 'Done', keep: 'Still want it', drop: 'Drop' };
+function nwReviewTag(value) {
+  // Use both halves of the brief's short tag, preserving punctuation and non-Latin text.
+  let a = 0x811c9dc5, b = 0x1b873593;
+  for (let i = 0; i < value.length; i++) {
+    const c = value.charCodeAt(i);
+    a = Math.imul(a ^ c, 16777619);
+    b = Math.imul(b ^ c, 597399067);
+  }
+  return (a >>> 0).toString(36) + '-' + (b >>> 0).toString(36);
+}
+function nwOverdueSteps(rows, pending, today) {
+  const blocked = new Set(pending.map(p => String(p.op?.parent || '').trim()));
+  const seen = new Set(), duplicates = new Set(), tags = new Set(), cards = [];
+  for (const r of rows) {
+    const parent = String(r.Parent_Task || '').trim(), step = String(r.Step_Action || '').trim();
+    if (nwIsWorkRow(r) || /\b(vine|asmp|starr|rti|uaf|k-?12)\b/i.test(parent + ' ' + step)) blocked.add(parent);
+    const identity = JSON.stringify([parent, nwStepNo(r.Step_Num), step]);
+    if (seen.has(identity)) duplicates.add(identity);
+    seen.add(identity);
+    const due = String(r.Deadline || '').trim();
+    const day = /^(\d{4}-\d\d-\d\d)(?:[ T](?:[01]?\d|2[0-3]):[0-5]\d)?$/.exec(due)?.[1];
+    if (!day || day >= today || !parent || !step || String(r.Done).toUpperCase() !== 'FALSE' ||
+        !nwGroupStep(r) || r.Completed_At || !/\b(personal|life|home|body)\b/i.test([r.Domain,r.Bucket].join(' ')) ||
+        /waiting|stale|dropped|done log|cancelled|canceled|archived|\b(done|closed)\b/i.test([r.Bucket,r.Auto_Status,r.Status_Flags].join(' ')) ||
+        /not mine|not a task|dropped|corrected by [^:]+: (cancelled|ignore)/i.test(r.Comments || '')) continue;
+    const date = new Date(day + 'T00:00:00Z');
+    if (!Number.isFinite(+date) || date.toISOString().slice(0,10) !== day) continue;
+    const tag = nwReviewTag(JSON.stringify([identity, due, nwStepNo(r.Step_Num) == null ? r.Step_Num : null]));
+    if (tags.has(tag)) duplicates.add(tag);
+    tags.add(tag);
+    cards.push({ parent, step, due, tag, identity, row: r });
+  }
+  return cards.filter(c => !blocked.has(c.parent) && !duplicates.has(c.identity) && !duplicates.has(c.tag))
+    .sort((a,b) => a.due.localeCompare(b.due) || nwByFlow(a.row,b.row));
+}
+function LedgerOverdueReview({ rows, pending, sheetId }) {
+  const key = '__nw_ledger_review:' + sheetId;
+  const [open, setOpen] = useState(false);
+  const [view, setView] = useState('');
+  const [problem, setProblem] = useState('');
+  const [book, setBook] = useState(() => nwDev.get(key, { picks: {} }));
+  const today = pLocalISO();
+  const cards = useMemo(() => nwOverdueSteps(rows, pending, today), [rows, pending, today]);
+  if (!cards.length) return null;
+  const picks = book?.picks;
+  if (!picks || typeof picks !== 'object' || Array.isArray(picks)) return <div role="alert">Could not read your local review.</div>;
+  const reviewed = cards.filter(c => picks[c.tag]), next = cards.find(c => !picks[c.tag]);
+  const index = reviewed.findIndex(c => c.tag === view);
+  const card = index < 0 ? next : reviewed[index];
+  const previous = book.last && cards.find(c => c.tag === book.last.tag);
+  const button = pBtn('ghost', { padding: '7px 10px', fontSize: 13 });
+  const line = { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' };
+  const small = { fontSize: 13, color: PC.muted, lineHeight: 1.5 };
+  function change(c, to, undo = false) {
+    const current = nwDev.get(key, { picks: {} });
+    if (nwLedgerCurrentId() !== sheetId || JSON.stringify(current) !== JSON.stringify(book)) {
+      setProblem('The review changed. Reopen Practice to see the latest choices.');
+      return;
+    }
+    const from = picks[c.tag] || '', updated = { ...picks };
+    if (to === from) return;
+    if (to) updated[c.tag] = to;
+    else delete updated[c.tag];
+    const result = { picks: updated, last: undo ? null : { tag: c.tag, from } };
+    if (!nwDev.set(key, result)) { setProblem('Nothing was stored. Check space on this device.'); return; }
+    setBook(result);
+    setProblem('');
+    setView(to && (undo || index >= 0) ? c.tag : '');
+  }
+  return (
+    <div data-pr-overdue style={{ margin: '10px 0', overflowWrap: 'anywhere' }}>
+      <button style={pBtn('ghost', { width: '100%', textAlign: 'left' })} aria-expanded={open} onClick={() => setOpen(v => !v)}>
+        Review overdue steps ({cards.length - reviewed.length} left) {open ? '▾' : '▸'}
+      </button>
+      {open && (
+        <section aria-label="Overdue steps" style={pCard({ background: PC.bg, margin: '6px 0 0' })}>
+          <div style={small}>Personal steps only. Your choices stay on this device. The Ledger stays unchanged.</div>
+          <div style={{ ...line, margin: '8px 0' }}>
+            <button style={button} aria-pressed={index < 0} onClick={() => setView('')}>To review ({cards.length - reviewed.length})</button>
+            {!!reviewed.length && <button style={button} aria-pressed={index >= 0} onClick={() => setView(reviewed[0].tag)}>Your choices ({reviewed.length})</button>}
+          </div>
+          <div aria-live="polite">
+            {card ? (
+              <div data-pr-overdue-card key={card.tag}>
+                <div style={small}>Due {card.due}{index >= 0 ? ' · ' + NW_REVIEW_LABELS[picks[card.tag]] : ''}</div>
+                <div style={{ fontWeight: 600, margin: '4px 0' }}>{card.parent}</div>
+                <div style={{ marginBottom: 10 }}>{card.step}</div>
+                <div style={line}>
+                  {Object.entries(NW_REVIEW_LABELS).map(([value,label]) => (
+                    <button key={value} style={pBtn(picks[card.tag] === value ? 'solid' : 'ghost', { flex: '1 0 auto', padding: '8px' })}
+                      aria-pressed={picks[card.tag] === value} onClick={() => change(card,value)}>{label}</button>
+                  ))}
+                </div>
+                {index >= 0 && <div style={{ ...line, marginTop: 8 }}>
+                  <button style={button} disabled={!index} onClick={() => setView(reviewed[index-1].tag)}>Previous</button>
+                  <span style={small}>{index + 1} of {reviewed.length}</span>
+                  <button style={button} disabled={index+1 === reviewed.length} onClick={() => setView(reviewed[index+1].tag)}>Next</button>
+                  <button style={button} onClick={() => change(card,'')}>Return to review</button>
+                </div>}
+              </div>
+            ) : <div style={{ fontSize: 15 }}>All caught up on this device.</div>}
+          </div>
+          {previous && <div style={{ ...line, marginTop: 8 }}>
+            <span style={{ ...small, flex: '1 1 120px' }}>Last choice — {NW_REVIEW_LABELS[picks[previous.tag]] || 'Returned to review'}</span>
+            <button style={button} onClick={() => change(previous,book.last.from,true)}>Undo</button>
+          </div>}
+          {problem && <div role="alert" style={{ fontSize: 14, color: PC.warn }}>{problem}</div>}
+        </section>
+      )}
+    </div>
+  );
+}
+
 function LedgerStrip() {
   const L = useLedger();
   const pending = usePending();
@@ -16170,6 +16286,9 @@ function LedgerStrip() {
           <summary style={{ cursor: 'pointer' }}>Which rows are not listed, and why</summary>
           <div style={{ lineHeight: 1.5, marginTop: 4 }}>A work row is one whose Bucket, Domain or Trello_Board names VINE, ASMP, STARR, RTI or Work, or whose task has such a step. They are not listed on this strip, but What now? sends them to Claude with the other open rows, and a step from one can be marked done there. What is saved from an answer keeps their text, like any other step. Google's Sheets service does the reading, signed in as you.</div>
         </details>
+      )}
+      {L.linked && L.readAt && L.reviewSheet && L.reviewSheet === nwLedgerCurrentId() && (
+        <LedgerOverdueReview key={L.reviewSheet} rows={L.rows} pending={pending} sheetId={L.reviewSheet} />
       )}
       {L.readAt && !total && <div style={{ fontSize: 14, color: PC.muted }}>Nothing open in Today Spark, This Week, or due in 14 days.</div>}
       {sec('Today Spark', g.spark)}
