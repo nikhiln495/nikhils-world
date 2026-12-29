@@ -84,6 +84,57 @@ async function main() {
     assert.equal(t.capture(id).tag, 'worry: comparison:');
   });
 
+  await test('a colon and line break finish each listed task, never a seventh task or an adjacent capture', async () => {
+    const t = setup();
+    const tasks = ['TEST swept floor', 'folded towels', 'dried dishes', 'rinsed brush', 'sorted mail', 'fed fish'];
+    const input = 'all done:\n' + tasks.join('\n');
+    const id = await t.add(input), other = await t.add('TEST fill bucket');
+    const waiting = t.capture(id), expected = waiting.send.paras;
+    assert.equal(expected.length, 6);
+    assert.deepEqual(expected.slice(0, 5), tasks.slice(0, 5).map(s => 'task: ' + s + ' - DONE'));
+    assert.match(expected[5], /^task: fed fish \(from .+\) - DONE$/);
+    assert.ok(!t.capture(other).send.paras[0].includes('DONE'));
+    await t.send(); await t.send();
+    const cap = t.capture(id);
+    assert.equal(cap.text, input);
+    assert.deepEqual(cap.sentParas, expected);
+    assert.equal(t.call('nwCapItems(cap).filter(t => nwIsDoneLine(t.line)).length', { cap }), 6);
+    const old = { ...cap, sentParas: ['task: all done:', ...expected.map(l => l.replace(/ - DONE$/, ''))] };
+    assert.equal(t.call('nwCapItems(old).length', { old }), 6);
+    const edit = t.call('nwCapEditPatch(old, {})', { old });
+    assert.deepEqual(copy(edit.docEdit.from), old.sentParas);
+    assert.deepEqual(copy(edit.docEdit.to), expected);
+    for (const sep of ['\r\n', '\n\n', '\v']) {
+      const pasted = ['ALL DONE: ', 'TEST swept floor - DONE', 'folded towels'].join(sep);
+      const paras = t.call("nwDumpShape(pasted, 'task:', new Date(), '', false, true).paras", { pasted });
+      assert.equal(paras.length, 2);
+      assert.equal(paras[0], 'task: TEST swept floor - DONE');
+      assert.match(paras[1], /^task: folded towels \(from .+\) - DONE$/);
+    }
+    for (const line of ['all done:', 'almost all done:\nTEST wash', 'all done?\nTEST wash', 'all done:\nTEST wash\nnew task\nrinse',
+      'all done:\nTEST wash\nworry: left out', 'all done:\nTEST wash\nnot finished', "all done:\nTEST wash\ndidn't rinse", 'all done:\nTEST wash\ntomorrow rinse'])
+      assert.equal(t.call("nwDoneList(line, 'task:')", { line }), null, line);
+    for (const [tag, words] of [['worry:', ''], ['note:', ''], ['task:', 'ai'], ['task:', 'TEST speaker'], ['task: worry:', '']])
+      assert.equal(t.call('nwDoneList(input, tag, words)', { input, tag, words }), null);
+  });
+
+  await test('a corrected old list remains editable only at its exact range with every word intact', async () => {
+    for (const changed of [false, true]) {
+      const t = setup(), input = 'all done:\nTEST swept floor\nfolded towels';
+      const id = await t.add(input); await t.send();
+      const cap = t.capture(id);
+      cap.sentParas = ['task: all done:', ...cap.sentParas.map(l => l.replace(/ - DONE$/, ''))];
+      const edit = t.call('nwCapEditPatch(cap, {text: "TEST new words"})', { cap });
+      if (changed) {
+        const line = t.fake.doc.paras.find(p => p.text.includes('swept floor'));
+        line.text = line.text.replace('floor', 'steps');
+      }
+      const result = await t.call('nwDumpEditDoc(cap)', { cap: { ...cap, ...edit } });
+      assert.equal(result.changed, !changed);
+      assert.ok(markedText(t.fake.doc, 'nw-app:' + id).includes(changed ? 'swept steps' : 'TEST new words'));
+    }
+  });
+
   await test('a completion belongs to the grouped task under it, with its original words and stamp', async () => {
     const t = setup();
     const done = input => t.call('nwIsDoneLine(input)', { input });
