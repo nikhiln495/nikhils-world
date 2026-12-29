@@ -366,6 +366,28 @@ test('tentative commitments, invented titles, work, instruction text and missing
   }
 });
 
+test('a standalone speaker with suggestions off stays review-only, separate from personal evidence', () => {
+  const e = setupCalendar(false, { CONSOLIDATE_SUGGESTIONS:'false' });
+  const units = [], handle = e.ctx.nwcHandleUnit_;
+  e.ctx.nwcHandleUnit_ = u => { units.push(u); return handle(u); };
+  e.setBd([head, 'Sam: ' + meet, 'Lee: private: lesson at 2 PM', 'Pat: work: lesson at 3 PM', 'I finished my drawing.']);
+  e.say(/guitar/, [planEvent()]);
+  e.go(); e.go();
+  const received = units.filter(u => u.speaker === 'Sam');
+  assert.equal(received.length, 1);
+  const cache = {};
+  e.ctx.CacheService.getScriptCache = () => ({
+    putAll: entries => Object.assign(cache, entries), get: key => cache[key], getAll: () => cache
+  });
+  e.ctx.nwcBdKeep_('sample', 'v1', received[0].paras, [], true);
+  assert.equal(e.ctx.nwcBdKept_('sample', 'v1').lines[0].scheduleSpeaker, 'Sam');
+  assert.ok(received[0].reviewOnly && !received[0].own);
+  assert.ok(units.some(u => u.own && u.text.includes('drawing')));
+  assert.ok(units.every(u => !/Lee:|Pat:/.test(u.text) && (!u.own || !u.text.includes('guitar'))));
+  assert.equal(e.rows().filter(r => r.Status === 'check' && r.Kind === 'event').length, 1);
+  assert.equal(e.calPosts.length, 0);
+});
+
 test('an unrelated worry does not block a confirmed plan, and two simultaneous events get reviewed', () => {
   const env = setupCalendar();
   env.setBd([head, 'What if I am too tired? ' + meet]);

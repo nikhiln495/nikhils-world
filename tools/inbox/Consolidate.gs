@@ -1609,6 +1609,8 @@ function nwcDecide_(u, it, mode) {
     return { status: 'check', went: '', note: 'the source changed or is no longer available' };
   if (mode === 'corrected') live = nwcIsLive_();
   if (mode !== 'corrected' && nwcConflictingSpeaker_(u, it)) return { status: 'check', went: '', note: 'check who said this before filing' };
+  if (u.srcKey === 'braindump' && u.reviewOnly && !u.own && !u.otherChat && /^(event|reminder)$/.test(kind))
+    return { status: 'check', went: '', note: 'verify whose schedule this is before filing' };
   if (NWC.cur) NWC.cur.kind = kind;
   if (typeof nwgOn_ === 'function' && NWG_KIND.test(kind) && nwgOn_()) { var dated = nwgTake_(u, it, mode, live); if (dated) return dated; } // Calendar.gs (Dec 26, 2026)
   if (mode !== 'corrected') {
@@ -5208,7 +5210,7 @@ function nwcScanRules_() {
 function nwcBdKeep_(id, stamp, lines, open, others) {
   if (!stamp) return;
   try {
-    var bare = lines.filter(function (p) { return !nwcPrivateLine_(p.text); }).map(function (p) { return { h: p.h, text: p.text, day: p.day, duetAt: p.duetAt, ai: p.ai, aiRules: p.aiRules, question: p.question, work: p.work, origin: p.origin, stamp: p.stamp, said: p.said, old: p.old }; });
+    var bare = lines.filter(function (p) { return !nwcPrivateLine_(p.text); }).map(function (p) { return { h: p.h, text: p.text, day: p.day, scheduleSpeaker: p.scheduleSpeaker, duetAt: p.duetAt, ai: p.ai, aiRules: p.aiRules, question: p.question, work: p.work, origin: p.origin, stamp: p.stamp, said: p.said, old: p.old }; });
     var json = JSON.stringify({ lines: bare, open: open.filter(function (l) { return !nwcPrivateLine_(l.text); }), others: !!others,
       questions: (NWC.bdQuestions || {})[id] }), parts = {}, n = 0;
     if (json.length > NWC_BD_KEEP_MAX) return;
@@ -5662,7 +5664,7 @@ function nwcNotPasted_(lines, open) {
   lines.forEach(function (l) { var t = String(l).replace(NWC_TAGS_RE, '').trim(); if (NWC_PASTE_HEAD_RE.test(t)) open = true; else if (open && NWC_PASTE_END_RE.test(t)) open = false; if (!open) his.push(l); });
   return { his: his, open: open };
 }
-function nwcBdScan_(doc, paras, emit) {
+function nwcBdScan_(doc, paras, emit, reviewSchedule) {
   var currentDay = null, days = [], headings = [], chat = null, previous = null, pasted = null, texts = nwcParaTexts_(doc, paras);
   var linesByIndex = paras.map(function (p, i) {
     var raw = texts[i], date = nwiHeadingDateKey_(raw.trim());
@@ -5715,6 +5717,17 @@ function nwcBdScan_(doc, paras, emit) {
       var part = nwcNotPasted_(safe.split(/[\n\r\v]/), !!pasted); pasted = part.open ? mark : null;
       if (!pointer && lines.some(nwcWriterLine_)) {
         if (stamp && stamp[1] && !/^words: Nikhil$/i.test(stamp[1])) return;
+        // With suggestions off there is no received-message pass. A standalone
+        // schedule still needs review, never a place in the writer's evidence.
+        if (reviewSchedule && !stamp && !cut && !mark.origin && !mark.ours && !mark.blocked && !mark.work &&
+            lines.length === 1 && part.his.length === 1 && !nwcSuggestions_() && nwcCfg_('CONSOLIDATE_CALENDAR') === 'true' &&
+            !/\b(?:private|confidential|work)\s*:/i.test(raw) && !nwcWorkText_(raw) && !NWC_INJECT_RE.test(raw) &&
+            raw.length <= NWC_PIECE && !/\((?:voice|consolidator), \d|^Automatic draft/i.test(raw)) {
+          var sender = nwcWriterLine_(lines[0]);
+          if (sender && sender.name && !sender.dated && !sender.time && !sender.timed &&
+              /\b(?:noon|\d\d?:[0-5]\d|\d\d?(?::[0-5]\d)?\s*[ap]m)\b/i.test(sender.body))
+            reviewSchedule(fingerprint(), day, sender.name, raw);
+        }
         var ownText = nwcWriterText_(part.his.join('\n'), true);
         if (ownText && !nwcPrivateLine_(safe) && !nwcPrivateLine_(ownText)) emit(raw, fingerprint(), day, ownText, null, source);
         return;
@@ -5947,11 +5960,13 @@ function nwcBdDoc_(doc, scan, part, stamp) {
     var t = text.trim(), finished = nwcDoneMark_(t);
     if (/^task:/i.test(t) && !finished && !nwcPrivateLine_(t) && day && day >= fromKey && openLines.length < 40) openLines.push({ id: h, day: day, text: text, docId: id });
     if (!seen.map[h]) fresh.push({ h: h, text: text, day: day, work: mark.work, origin: mark.origin, stamp: mark.stamp });
+  }, scan ? null : function (h, day, speaker, text) {
+    if (!seen.map[h]) fresh.push({ h:h, day:day, text:text, scheduleSpeaker:speaker });
   });
   if (NWC.timing && !kept) console.log((have ? 'Kept: ' : 'Scanned ' + paras.length + ' paragraphs, ') + fresh.length + ' unseen, ' + (Date.now()-NWC.timing) + ' ms');
   if (!kept) {
     if (!have) fresh.reverse(); // oldest first
-    if (edits) try { nweDocEnd_(edits, fresh, doc.getName()); } catch (e) { NWC.notes.push(doc.getName() + ': what changed in it was not worked out: ' + e.message); }
+    if (edits) try { nweDocEnd_(edits, fresh.filter(function (p) { return !p.scheduleSpeaker; }), doc.getName()); } catch (e) { NWC.notes.push(doc.getName() + ': what changed in it was not worked out: ' + e.message); }
     if (!have && !scan && stamp) all = fresh.slice();
     if (part === 'edits') fresh = fresh.filter(function (p) { return p.said; }); // last month's Doc: only what he changed there
     if (part === 'new') {
@@ -6020,6 +6035,19 @@ function nwcBdDoc_(doc, scan, part, stamp) {
     if (skip) { seen.add(p.h); continue; }
     if (waitBefore && p.day < waitBefore && !p.said) { waiting++; continue; }
     if (nwcPrivateLine_(t)) { seen.add(p.h); if (!NWC.ids['bd:' + p.h + ':private']) nwcLogRow_({ label: 'Brain Dump', link: link }, null, { kind: 'no_action', quote: '', status: 'ignored', went: 'ignored: private line', id: 'bd:' + p.h + ':private' }); continue; }
+    if (p.scheduleSpeaker) {
+      if (!flush()) break;
+      if (nwcSuggestions_() || nwcCfg_('CONSOLIDATE_CALENDAR') !== 'true') continue;
+      var received = nwcBdUnit_([p], [], link);
+      received.own = false;
+      received.reviewOnly = true;
+      received.speaker = p.scheduleSpeaker;
+      received.desc = 'A message from ' + p.scheduleSpeaker + '. Check whose schedule this is.';
+      received.kinds = ['event', 'reminder'];
+      if (!handle(received)) break;
+      seen.add(p.h);
+      continue;
+    }
     var lite = { head: t, from: '', domain: '', folder: '', label: 'Brain Dump', link: link, idBase: 'bd:' + p.h, text: t };
     var hit = nwcRuleHit_(lite);
     if (!hit && !scan && !p.aiRules && typeof nwlHeard_ === 'function') nwlHeard_(p); // Learn.gs: what he told an assistant about its answer
