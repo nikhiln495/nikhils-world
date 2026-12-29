@@ -1351,7 +1351,7 @@ function nwcOnlyThanks_(t) {
 // Last check for personal evidence in any source, even a new reader or replay.
 // Never override a known external sender. Look behind shortened model quotes.
 function nwcConflictingSpeaker_(u, it) {
-  if (!u.own || !it.quote || it.sentReply || it.replyTo || u.ticked) return false;
+  if (!u.own || !it.quote || it.sentReply || it.replyTo || u.ticked || it.kind === 'outcome') return false;
   var s = String(u.text || ''), quote = String(it.quote), offset = s.indexOf(quote);
   if (offset < 0) return false;
   var line = s.slice(Math.max(s.lastIndexOf('\n',offset),s.lastIndexOf('\r',offset))+1,offset);
@@ -5333,6 +5333,9 @@ function nwcWriterLine_(s) {
     return { name: mine ? '' : name, mine: mine, body: m[2], timed: true };
   }
   var q = /^(?:my\s+)?(mom|mum|dad|mother|father|sister|brother|friend|partner|doctor|therapist|she|he|they|[\p{Lu}][\p{L}.'’-]*(?: [\p{Lu}][\p{L}.'’-]*){0,2})\s+(?:said|replied|wrote|texted|asked|told me)\s*:\s*(.*)$/iu.exec(t);
+  // Narrative replies remain available to the existing outcome reader. It keeps
+  // the sender's words as outside evidence and never imports their ratings.
+  if (q && /^(?:the |they$|she$|he$)/i.test(q[1])) return null;
   if (q && !/^(?:i|we|you|nikhil|me|assistant|chatgpt|claude|gemini|codex)$/i.test(q[1])) return { name: q[1], body: q[2], reported: true };
   if (/^(?:speaker (?:\d+|unknown|unsure)|unknown|anonymous|guest|bot|system|tool)\s*:/i.test(t)) return { foreign:true };
   if (/^(?:mom|mum|dad|mother|father|sister|brother|friend|partner|doctor|therapist):/i.test(t)) return {name:t.split(':')[0], body:t.slice(t.indexOf(':') + 1).trim()};
