@@ -382,6 +382,57 @@ async function part2() {
     await c4.browser.close();
   }
 
+  console.log('\n[Ledger: one overdue personal step at a time, on this device only]');
+  {
+    const head = G.LEDGER_HEAD.concat('Recurrence_Or_Dependency');
+    const row = (step, extra = {}) => {
+      const data = { Done: false, Bucket: G.LATER, Domain: 'Personal', Parent_Task: 'Repair lamp', Step_Num: 1,
+        Step_Action: step, Deadline: '2026-11-02', ...extra };
+      return head.map(k => data[k] ?? '');
+    };
+    const values = [head, row('Pick a shade', { Step_Num: 2 }), row('Test switch', { Deadline: '2026-10-19 12:30' }),
+      row('Try bulb', { Step_Num: 3 }), row('Already finished', { Done: true }), row('Invalid date', { Deadline: '2026-02-31' }),
+      row('Due today', { Deadline: '2026-11-03' }), row('Future', { Deadline: '2026-11-04' }),
+      row('Paused', { Bucket: 'STALE' }), row('Repeats', { Recurrence_Or_Dependency: 'weekly' }),
+      row('Same step'), row('Same step'), row('Hidden task', { Parent_Task: 'Other' }),
+      row('Work sibling', { Parent_Task: 'Other', Domain: 'Work' })];
+    const fake = newFake({ sheet: { Ledger: values, Rules: G.RULES_ROWS } });
+    const ctx = await openLedger(fake);
+    const { page } = ctx;
+    const review = page.locator('[data-pr-overdue]');
+    const tap = name => review.getByRole('button', { name, exact: typeof name === 'string' }).click();
+    await tap(/Review overdue steps/);
+    ok((await review.innerText()).includes('3 left') && (await review.innerText()).includes('Test switch') &&
+       !(await review.innerText()).includes('Pick a shade'), 'one card, oldest first, only unique open personal steps before the local day');
+    await tap('Done');
+    await tap('Still want it');
+    await tap('Drop');
+    ok((await review.innerText()).includes('All caught up'), 'each choice advances one step');
+    await tap('Undo');
+    ok((await review.innerText()).includes('Try bulb'), 'Undo restores just the last step');
+    await tap('Drop');
+    await tap(/Your choices/);
+    await tap('Next');
+    await tap('Done');
+    await tap('Undo');
+    ok(await review.getByRole('button', { name:'Still want it', exact:true }).getAttribute('aria-pressed') === 'true', 'undoing a revision restores the previous choice');
+    await tap('Return to review');
+    ok((await review.innerText()).includes('1 left'), 'reopen an earlier choice');
+    const cache = await page.evaluate(() => window.storage.dev.getItem('__nw_ledger_cache'));
+    const key = '__nw_ledger_review:' + G.SHEET_ID;
+    const local = await page.evaluate(k => window.storage.dev.getItem(k), key);
+    const shared = await page.evaluate(() => JSON.stringify([...window.__mem]));
+    ok(local && !/Repair lamp|Try bulb/.test(local) && !/ledger_review|Repair lamp|Try bulb/.test(shared) &&
+       !writes(fake).length && !await page.evaluate(() => window.storage.dev.getItem('__nw_ledger_pending')),
+       'only local tags and choices, no sheet writes, pending operations or shared entries');
+    await finish(ctx, 'local review');
+    const off = await openLedger(newFake(), { offline:true, device:dev({ __nw_ledger_cache: cache, [key]:local }) });
+    const again = off.page.locator('[data-pr-overdue]');
+    await again.getByRole('button', { name:/Review overdue steps/ }).click();
+    ok((await again.innerText()).includes('Pick a shade') && (await again.innerText()).includes('1 left'), 'choices persist offline');
+    await finish(off, 'offline review');
+  }
+
   console.log('\n[2.6 Ledger writes: one-tap Done, review for other changes, guards]');
   {
     // a. mark done
