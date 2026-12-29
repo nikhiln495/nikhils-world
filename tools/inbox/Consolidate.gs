@@ -918,6 +918,7 @@ var NWC_RULES = [
   'Replies: a line "Re the quote "…": …" is his reply to the quoted words, which Claude or another assistant wrote (several replies can share one paragraph). The quoted words are only context: never his words, plan, feelings or experience, and never an item on their own. Read his reply together with them: it is about what the quoted words name (a task or one of its steps, a plan, a question he was asked). File the reply on that, with every kind that fits: done ("match_tasks" names the task, "step_hint" the step) when he says he did it; task_update for news, an answer or a detail; win when it went well or got done; joy, worry, prediction or went_wrong when they fit; a new task only when his reply asks for something new. Set "replied_to" to the quoted words, copied exactly. "quote" comes from his reply; when his reply has under 3 words, quote the whole line from "Re the quote" to the end of his reply.',
   'An explicit request to Claude, Gemini, ChatGPT or Tomo is a task for that assistant. Quote the request including the name. "match_tasks" names the open task it serves (else "title" names the goal), one step per request. Set "ai" only for an explicit assignment: Claude (including Duet), Gemini, ChatGPT, Tomo, Both when he names both, Me when he assigns it to himself (including Human). Never assign on a mere mention. In his own lines from a conversation with an assistant, that assistant saw the request and usually did it then: file it only when he asks for it later or asks another AI. A request to record something for him (put it in the Ledger, add it to the list) is his own item: file what is to be recorded, without "ai".',
   '- no_action: nothing to do. When he says there is something he can\'t say or talk about, or his words are about wanting to die or hurting himself: return nothing else for those words, only no_action with "what": "private". Never guess, name or describe what it is.',
+  'For every source, distinguish the writer, the person being discussed, and the person who must act. A pasted or forwarded message, dialogue, transcript, draft or quotation inside a personal entry does not become the owner’s statement. Use the closest explicit label, then the surrounding exchange. If unclear, use uncertain. Never promote an example, a quoted command or an uncertain speaker to an action or personal fact.',
   'Whose words: his own fears, actions and feelings belong to him. Received mail can evidence a win or challenge about him, or joy he explicitly expressed, only with clear direct evidence about him in the quote. Keep the sender wording and attribution. Never turn the sender’s feelings, fears, first-person claims or actions into his. Praise from an AI is no win.',
   'When he quotes or retells someone else ("this is what the gardener said: …", "he goes, …"), keep the two apart: his comment is his own item; the other person\'s words are theirs. For an item made of the other person\'s words copy only those words in "quote", set "speaker_role" to "to_me" and "said_by" to that person\'s name as he says it. Words worth keeping that fit no other kind are a note. Never give one person\'s words to another.',
   '- rule: a standing instruction he gives to his AIs or apps, in his own words, about how they should work with him from now on ("always give me the clock time", "never invite anyone", "from now on call it X"). Never a rule about himself, another person or one single task, never a feeling ("I never finish anything"), never words from a mail, a file or an AI. "what": the rule in his words. "match_tasks": the current rule it changes, copied exactly from "His rules for every AI", when it is about the same thing. "confidence": how sure you are that he means it as a standing rule.',
@@ -1347,6 +1348,21 @@ function nwcOnlyThanks_(t) {
   var w = nwiSortWords_(nwcOffTag_(t)).split(' ').filter(Boolean);
   return w.length > 0 && w.length <= 10 && w.some(function (x) { return /^(?:thanks?|ty|tysm|thx|appreciate|appreciated)$/.test(x); }) && w.every(function (x) { return /^(?:thanks?|ty|tysm|thx|appreciated?|you|u|so|very|much|a|lot|again|and|oh|ok|okay|aww*|yes|yay|really|i|we|it|that|this|for|claude|all|both|kindly)$/.test(x); });
 }
+// Last check for personal evidence in any source, even a new reader or replay.
+// Never override a known external sender. Look behind shortened model quotes.
+function nwcConflictingSpeaker_(u, it) {
+  if (!u.own || !it.quote || it.sentReply || it.replyTo || u.ticked) return false;
+  var s = String(u.text || ''), quote = String(it.quote), offset = s.indexOf(quote);
+  if (offset < 0) return false;
+  var line = s.slice(Math.max(s.lastIndexOf('\n',offset),s.lastIndexOf('\r',offset))+1,offset);
+  var head = line + quote.split(/[\n\r]/)[0];
+  var label = nwcWriterLine_(head);
+  if (label && (label.foreign || label.name && (label.dated || label.time || label.timed || label.reported))) return true;
+  // An embedded report can contain "I" without being his commitment.
+  return /(?:^|[\s,])(?:he|she|they|mom|dad|my \w+|[\p{Lu}][\p{L}’'-]+)\s+(?:said|texted|wrote|told me|replied|asked)\s*[:,]?\s*["“][^"”]*$/u.test(line) &&
+    !/\b(?:Nikhil|Me|You)\s+(?:said|texted|wrote|replied|asked)\b/i.test(line) &&
+    /^(?:I\b|my\b|we\b|our\b)/i.test(quote);
+}
 function nwcAttribution_(u, it) {
   if (!nwcSuggestions_() || u.predictionsOnly || u.outcomesOnly || it.kind === 'no_action') return;
   var q = nwcSourceSpan_(u.text, it.quote);
@@ -1592,6 +1608,7 @@ function nwcDecide_(u, it, mode) {
   if (mode !== 'run' && !nwcSupplementCurrent_(u, it))
     return { status: 'check', went: '', note: 'the source changed or is no longer available' };
   if (mode === 'corrected') live = nwcIsLive_();
+  if (mode !== 'corrected' && nwcConflictingSpeaker_(u, it)) return { status: 'check', went: '', note: 'check who said this before filing' };
   if (NWC.cur) NWC.cur.kind = kind;
   if (typeof nwgOn_ === 'function' && NWG_KIND.test(kind) && nwgOn_()) { var dated = nwgTake_(u, it, mode, live); if (dated) return dated; } // Calendar.gs (Dec 26, 2026)
   if (mode !== 'corrected') {
@@ -4984,6 +5001,7 @@ function nwcHandleUnit_(u) {
     if (v.question && it.kind === 'done') { it.replyTo = v.question; it.replyWords = it.quote; }
     if (v.ticked && it.kind === 'done') { it.said = 'proof'; it.done_by = 'me'; it.confidence = Math.max(it.confidence, 0.9); } // he ticked it in the app
     nwcAttribution_(v, it);
+    if (nwcConflictingSpeaker_(v, it)) { it.attribution = 'uncertain'; it.otherOnly = true; }
   });
   if (u.sift) items = u.sift(items); // Drive.gs: old words, someone else's words, and what this file already made
   if (typeof nwyHeard_ === 'function') nwyHeard_(u, hushed); // Now.gs and Close.gs, after the check for stories from years ago
@@ -5181,7 +5199,7 @@ var NWC_BD_KEEP_S = 21600, NWC_BD_KEEP_MAX = 2000000;
 // kept by the code before it, an assistant's answers among them. What is kept now carries a mark of those rules, made from the code itself,
 // and counts only while they are the same.
 function nwcScanRules_() {
-  if (!NWC.scanRules) NWC.scanRules = nwcHash_([nwcBdScan_, nwcChatWords_, nwcChatAhead_, nwcIsTitle_, nwcBdMarkers_, nwcBdReceipts_, nwcBdCaptureMark_, nwcOtherLabel_, nwcOtherName_, nwcDoneMark_, nwcPrivateLine_, nwcWorkText_,
+  if (!NWC.scanRules) NWC.scanRules = nwcHash_([nwcBdScan_, nwcWriterText_, nwcWriterLine_, nwcReturnToWriter_, nwcChatWords_, nwcChatAhead_, nwcIsTitle_, nwcBdMarkers_, nwcBdReceipts_, nwcBdCaptureMark_, nwcOtherLabel_, nwcOtherName_, nwcDoneMark_, nwcPrivateLine_, nwcWorkText_,
     nwcAiDocTurns_, nwcAiTurns_, nwcAiJob_, nwcAiLasting_, NWC_AI_CHECK, NWC_AI_STEP,
     typeof nwqDoc_ === 'function' ? nwqDoc_ : '',
     NWC_SPEAKER, NWC_OWN_SPEAKER, NWC_AI_LINE, NWC_CHAT_TITLE, NWC_SIGN_OFF_RE, NWC_PASTED_FROM_RE, NWC_ITS_WORDS_RE, NWC_FROM_AI_RE, NWC_ASKED_SAFE_RE, NWC_LONE_END_RE, NWC_DUET_HEAD, NWC_BD_STAMP, NWC_PASTE_RE].map(String).join('\n'), 12);
@@ -5297,6 +5315,60 @@ function nwcOtherLabel_(line) {
   var minute = min < 60 && (ap ? h > 0 && h <= 12 : h < 24) ? (ap ? h % 12 + (/p/i.test(ap) ? 12 : 0) : h) * 60 + min : null;
   return { name: nwcOtherName_(m[4]), mine: NWC_OWN_SPEAKER.test(m[4]), body: m[7], time: time, ap: ap, minute: minute, dated: !!m[1], date: m[1] || '' };
 }
+// Separate turns before clipping, chunking or asking for items. Never edit the source.
+// A tag says what an entry is about. Only a sender label says who wrote a turn.
+function nwcWriterLine_(s) {
+  var t = String(s || '').replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]/g, '').replace(NWC_TAGS_RE, '').trim();
+  if (t.indexOf(':') < 0 || /^https?:/i.test(t)) return null;
+  if (/^(?:my (?:own )?(?:reply|answer|comment|message|words|response|notes?|update|thoughts?)|back to me|i (?:wrote|said|replied|answered)(?: back)?)\s*:/i.test(t)) return {mine:true, body:t.slice(t.indexOf(':') + 1).trim()};
+  if (/^(?:ChatGPT|Claude|Gemini|Assistant|System|Codex|AI|Bot) (?:said|wrote|replied|answered):/i.test(t)) return {foreign:true};
+  var a = nwcOtherLabel_(t);
+  if (a && (a.name || a.mine) && !/^(?:I|He|She|They|My|We) /.test(a.name || '')) return a;
+  // A display name can include emoji, combining marks, a nickname or a number.
+  var m = /^\[?(?:\d{1,4}[./-]\d\d?[./-]\d{1,4},?\s+)?\d\d?:\d\d(?::\d\d)?\s*(?:[ap]m)?\]?\s*[-–—,]?\s*([^:\n]{1,80}):\s*(.*)$/i.exec(t);
+  if (m) {
+    var name = m[1].trim().replace(/^~\s*/, '');
+    if (/^(?:Claude|ChatGPT|Gemini|Assistant|Codex|AI|Bot|System|Unknown|Speaker \d+)$/i.test(name)) return { foreign: true, body: m[2] };
+    var mine = NWC_OWN_SPEAKER.test(name);
+    return { name: mine ? '' : name, mine: mine, body: m[2], timed: true };
+  }
+  var q = /^(?:my\s+)?(mom|mum|dad|mother|father|sister|brother|friend|partner|doctor|therapist|she|he|they|[\p{Lu}][\p{L}.'’-]*(?: [\p{Lu}][\p{L}.'’-]*){0,2})\s+(?:said|replied|wrote|texted|asked|told me)\s*:\s*(.*)$/iu.exec(t);
+  if (q && !/^(?:i|we|you|nikhil|me|assistant|chatgpt|claude|gemini|codex)$/i.test(q[1])) return { name: q[1], body: q[2], reported: true };
+  if (/^(?:speaker (?:\d+|unknown|unsure)|unknown|anonymous|guest|bot|system|tool)\s*:/i.test(t)) return { foreign:true };
+  if (/^(?:mom|mum|dad|mother|father|sister|brother|friend|partner|doctor|therapist):/i.test(t)) return {name:t.split(':')[0], body:t.slice(t.indexOf(':') + 1).trim()};
+  return null;
+}
+// Text after a dated export has no reliable sender. Only resume the owner's
+// voice on an explicit return or a clear first-person journal transition.
+function nwcReturnToWriter_(t, prev) {
+  return NWC_PASTE_END_RE.test(t) || /^(?:back to me|my (?:own )?(?:notes?|update|thoughts?)|end (?:of )?(?:chat|messages|transcript))\s*[:.-]/i.test(t) ||
+    !!(prev && prev.dated && /[.!?…]$/.test(prev.body.trim()) && /^(?:i |i['’]m |i['’]ve |my )/i.test(t) &&
+       /\b(?:journal|diary|writing this|as i type|i (?:recall|remember) (?:thinking|feeling|wanting)|my own (?:thoughts|take)|update to myself)\b/i.test(t));
+}
+function nwcWriterText_(text, allowProse) {
+  var lines = String(text || '').split(/[\n\r\v]/), active = null, out = [], changed = false, fenced = false, selected = false;
+  lines.forEach(function (line) {
+    var t = line.trim();
+    if (/^\x60\x60\x60/.test(t)) { fenced = !fenced; changed = true; return; }
+    if (/^#+\s*Selected text:/i.test(t)) { selected = true; changed = true; return; }
+    if (/^#+\s*My request:/i.test(t)) { selected = false; active = null; return; }
+    if (selected || fenced || /^>/.test(t)) { changed = true; return; }
+    var a = nwcWriterLine_(line), speaker = NWC_SPEAKER.exec(t);
+    if (speaker && !NWC_OWN_SPEAKER.test(speaker[4]) || NWC_AI_LINE.test(t) || NWC_DUET_HEAD.test(t)) { active = {foreign:true,ai:true}; changed = true; return; }
+    if (a && (a.name || a.foreign)) { active = a; changed = true; return; }
+    if (a && a.mine || speaker) {
+      if (active && active.ai && !speaker) return;
+      active = null; changed = true;
+      var body = a ? a.body : t.slice(speaker[0].length);
+      if (body && !nwcOtherLine_(body) && !NWC_AI_LINE.test(body) && !NWC_PASTED_FROM_RE.test(body)) out.push(body);
+      return;
+    }
+    if (active && nwcReturnToWriter_(t, active)) active = null;
+    if (!active && allowProse) out.push(line);
+  });
+  return changed ? out.join('\n').trim() : allowProse ? text : '';
+}
+
 function nwcOtherLine_(line) {
   var label = nwcOtherLabel_(line);
   return !!(label && label.name);
@@ -5319,7 +5391,9 @@ function nwcOtherTurns_(text, author, emit) {
     if (/^#+\s*My request:/i.test(t)) { selection = false; return; }
     if (/^\x60\x60\x60/.test(t)) { flush(); code = !code; return; }
     if (selection || code) return;
-    var speaker = NWC_SPEAKER.exec(t), date = nwcChatDate_(t), label = nwcOtherLabel_(t);
+    var speaker = NWC_SPEAKER.exec(t), date = nwcChatDate_(t), label = nwcWriterLine_(t);
+    if (label && label.foreign) { flush(); assistant = true; return; }
+    if (!label && active && nwcReturnToWriter_(t, active)) { flush(); return; }
     if (date) { flush(); day = date; return; }
     if (speaker || label && label.mine) {
       flush(); assistant = speaker && !NWC_OWN_SPEAKER.test(speaker[4]);
@@ -5339,7 +5413,7 @@ function nwcOtherTurns_(text, author, emit) {
         flush(); active = label; active.day = dated && dated.day || day;
       }
       assistant = false; t = label.body.trim();
-    } else if (label && !/^(?:note|wins|life|task|worry|edit|comparison):/i.test(t)) { flush(); return; }
+    } else if (nwcOtherLabel_(t) && !/^(?:note|wins|life|task|worry|edit|comparison):/i.test(t)) { flush(); return; }
     else if (author) t = t.replace(/^(?:(?:note|wins|life|task|worry|edit|comparison):\s*)+/i, '');
     question = null;
     if (active && t) lines.push(t);
@@ -5465,6 +5539,13 @@ function nwcChatWords_(lines, turn) {
     if (/^\s*## My request:/i.test(line)) { turn.selection = false; return; }
     if (turn.selection) return;
     var m = NWC_SPEAKER.exec(line);
+    if (!m && line.indexOf(':') >= 0) {
+      var parsed = nwcWriterLine_(line);
+      if (parsed && parsed.mine && !turn.shut && !turn.theirs) {
+        line = 'Nikhil: ' + parsed.body;
+        m = NWC_SPEAKER.exec(line);
+      } else if (parsed && (parsed.name || parsed.foreign)) { turn.body = false; return; }
+    }
     // "Thanks," and "Nikhil" under it end a mail an assistant wrote for him: no turn of his begins there.
     if (m && !turn.body && NWC_OWN_SPEAKER.test(m[4]) && !/:/.test(m[0]) && NWC_SIGN_OFF_RE.test(before)) return;
     if (m) {
@@ -5629,7 +5710,12 @@ function nwcBdScan_(doc, paras, emit) {
     var lines = t.replace(/^(?:(?:note|life|work|worry|wins|comparison):\s*)+/i, '').split(/[\n\r\v]+/);
     if (!chat && (pointer || !lines.some(function (l) { return NWC_SPEAKER.test(l); }))) {
       var part = nwcNotPasted_(safe.split(/[\n\r\v]/), !!pasted); pasted = part.open ? mark : null;
-      if (nwcSuggestions_() && !pointer && lines.some(nwcOtherLine_)) return;
+      if (!pointer && lines.some(nwcWriterLine_)) {
+        if (stamp && stamp[1] && !/^words: Nikhil$/i.test(stamp[1])) return;
+        var ownText = nwcWriterText_(part.his.join('\n'), true);
+        if (ownText && !nwcPrivateLine_(safe) && !nwcPrivateLine_(ownText)) emit(raw, fingerprint(), day, ownText, null, source);
+        return;
+      }
       // A single person other than Nikhil, or a draft, isn't his own account.
       if (stamp && stamp[1] && !/^words: Nikhil$/i.test(stamp[1]) && !pointer) return;
       if (part.his.join('').trim()) emit(raw, fingerprint(), day, part.his.length === safe.split(/[\n\r\v]/).length ? safe : part.his.join('\n'), null, source);
@@ -5651,8 +5737,7 @@ function nwcPasteEvidence_(pointer, full, rules) {
     var own = nwcChatWords_(lines, {});
     return nwcPrivateLine_(own) ? '' : own;
   }
-  if (nwcSuggestions_() && lines.some(nwcOtherLine_)) return '';
-  return mine ? lines.join('\n').trim() : '';
+  return nwcWriterText_(lines.join('\n'), mine).trim();
 }
 function nwcBdCaptureMark_(id, text) {
   var last = text[text.length - 1], stamp = NWC_BD_STAMP.exec(last), words = text.join('\n');
@@ -6444,7 +6529,7 @@ function nwcAppTypedText_(e, fields) {
     var lines = field.split(/[\n\r\v]+/);
     if (lines.some(function (line) { return NWC_SPEAKER.test(line) || NWC_DUET_HEAD.test(line); })) {
       field = nwcChatWords_(lines, {});
-    }
+    } else field = nwcWriterText_(field, true);
     return /\b(?:assistant|ChatGPT|Claude|Codex|Gemini|AI(?: draft)?)\s*:/i.test(field) ? '' : field;
   }).filter(Boolean).join('\n').trim();
 }
@@ -6931,7 +7016,7 @@ function nwaRep_(key, day, e) {
 // One morning is one block and one rep, however many entries it has. The "waking:" line in the Brain Dump is the same morning and is left
 // to this (nwcRunBrainDump_). The wording of the steps is the app's. Eyes-open times worked out from his watch are not his words.
 var NWA_WATCH_RE = /^Eyes open from my watch's sleep data/i;
-var NWA_HOW = { did: 'Did', tried: 'Tried', none: 'Not done', unmarked: 'Not marked' };
+var NWA_HOW = { did: 'Did', tried: 'Tried', none: 'Not done', na: 'N/A', unmarked: 'Not marked' };
 function nwaWake_(key, day, list) {
   list = list.slice().sort(function (a, b) { return nwiEntryMs_(a, day) - nwiEntryMs_(b, day); });
   var up = list.filter(function (e) { return e.source !== 'app-waking-sleep'; }).pop() || list[list.length - 1], parts = [], last = 0, h = nwaHappened_(up, day);
@@ -7326,7 +7411,7 @@ function nwaReady_(b, workIn) { // workIn: his words about work stay in (the dra
       var jobs = [];
       lines = nwcAiTurns_(lines, !!b.chat, jobs);
       if (jobs.length) b.aiRules = (b.aiRules || []).concat(jobs);
-      p.text = chat ? nwcChatWords_(lines, {}) : lines.join('\n').trim();
+      p.text = chat ? nwcChatWords_(lines, {}) : nwcWriterText_(lines.join('\n'), true).trim();
       if (/\b(?:assistant|ChatGPT|Claude|Codex|Gemini|AI(?: draft)?)\s*:/i.test(p.text)) p.text = '';
       if (chat && !p.text) p = { by: 'ai', label: 'a chat he pasted', text: nwcClip_(lines.join(' '), 600) };
     } else if (p.by === 'ai' && hushed) return;
