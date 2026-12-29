@@ -522,7 +522,11 @@ const checks = {
     const texts = (await rows.allInnerTexts()).map(t => t.split('\n')[0]);
     const want = [...OWN12.map(x => x.text), ...FLOW12.map(x => x.text)];
     ok(texts.length === 13 && want.every((w, i) => texts[i] === w), 'thirteen rows: the 4 steps shown that morning, then all 9 of the wake sequence (not only what was shown) → ' + JSON.stringify(texts.map(t => t.slice(0, 24))));
-    ok(await rows.first().getByRole('button').count() === 3 && (await Promise.all(['Did it', 'Tried', 'Not done'].map(n => btn(rows.nth(12), n).count()))).every(n => n === 1), 'each row, the last routine step too, has Did it / Tried / Not done');
+    for (let i = 0; i < want.length; i++) {
+      const row = rows.nth(i);
+      const counts = await Promise.all(['Did it', 'Tried', 'Not done', 'N/A'].map(name => btn(row, name).count()));
+      ok(await row.getByRole('button').count() === 4 && counts.every(n => n === 1), 'step ' + (i + 1) + ' offers Did it, Tried, Not done and N/A exactly once each');
+    }
     // History later lists the same steps.
     await btn(rows.filter({ hasText: 'TEST Stretch' }), 'Did it').click();
     await btn(box, 'Log it').click();

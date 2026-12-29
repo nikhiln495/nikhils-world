@@ -134,7 +134,11 @@ const checks = {
     const texts = await rows.allInnerTexts();
     ok(texts.length === 4 && FLOW.every((st, i) => texts[i].includes(st.text)), 'every step of the routine is listed, in order → ' + JSON.stringify(texts.map(t => t.split('\n')[0])));
     const pressed = async (text, how) => (await btn(rows.filter({ hasText: text }), how).getAttribute('aria-pressed')) === 'true';
-    ok(await rows.first().getByRole('button').count() === 3 && await btn(rows.first(), 'Not done').count() === 1, 'each step offers Did it, Tried and Not done');
+    for (let i = 0; i < FLOW.length; i++) {
+      const row = rows.nth(i);
+      const counts = await Promise.all(['Did it', 'Tried', 'Not done', 'N/A'].map(name => btn(row, name).count()));
+      ok(await row.getByRole('button').count() === 4 && counts.every(n => n === 1), 'step ' + (i + 1) + ' offers Did it, Tried, Not done and N/A exactly once each');
+    }
     ok(await pressed('TEST Sit up.', 'Did it') && await pressed('TEST Turn the happy light on.', 'Did it'), 'steps tapped Done in this run are pre-marked Did it');
     ok(!(await pressed('TEST Find the earphones.', 'Did it')) && !(await pressed('TEST Find the earphones.', 'Tried')) && !(await pressed('TEST Find the earphones.', 'Not done')), 'the step on screen starts unmarked');
     ok(!(await pressed('TEST Put your feet on the floor.', 'Did it')) && !(await pressed('TEST Put your feet on the floor.', 'Not done')), 'the steps after it start unmarked');
