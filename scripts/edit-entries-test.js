@@ -364,6 +364,9 @@ const checks = {
     const key = 'practice:homework', read = () => storedValue(page, key);
     const seed = await read();
     seed.items[0].tags = ['routine'];
+    seed.items[1].note = 'Keep this note';
+    seed.items[1].updates[0].note = 'Keep this update note';
+    seed.items[1].updates[0].edits = [{ writing: true, from: { text: 'Original update' } }];
     delete seed.items[0].due;
     delete seed.items[0].status;
     seed.items.push({ title: 'Old assignment', status: 'done: in session' });
@@ -404,8 +407,15 @@ const checks = {
     delete deleted.items[1].deletedAt;
     assert.deepEqual(deleted, seed);
     await page.getByRole('tab', { name: 'Dr. Shobha' }).click();
-    await click(page, 'Deleted homework (1)');
+    await click(page, 'Homework history (1)');
     const removed = page.locator('[data-pr-homework="deleted"]');
+    const history = await removed.innerText();
+    for (const expected of ['Assigned 2026-09-25', 'Removed 2026-11-28', 'Keep this note', '2026-10-01', 'Did it twice', 'Keep this update note'])
+      assert.ok(history.includes(expected), 'History should include ' + expected);
+    assert.equal(await removed.getByRole('button', { name: /^(Edit homework|Edit update|Add update|Delete)$/ }).count(), 0);
+    await removed.locator('summary').click();
+    assert.match(await removed.innerText(), /Original update/);
+    assert.ok((await read()).items[1].deletedAt, 'reading the record does not restore it');
     await click(removed, 'Restore');
     await two.waitFor();
     assert.deepEqual(await read(), seed);

@@ -11681,7 +11681,7 @@ function pPutListItem(docKey, listOf, index, scalar = false) {
     return pWhere.get(doc);
   };
 }
-function PListEdit({ docKey, record, listOf = doc => doc.items, index, labels, title, dayField, noteKey = 'note', scope = '' }) {
+function PListEdit({ docKey, record, listOf = doc => doc.items, index, labels, title, dayField, noteKey = 'note', scope = '', readOnly = false }) {
   const [open, setOpen] = useState(false);
   const scalar = typeof record === 'string';
   const entry = scalar ? { text: record } : record;
@@ -11691,10 +11691,10 @@ function PListEdit({ docKey, record, listOf = doc => doc.items, index, labels, t
   return <div data-pr-list-edit>
     {entry.note && noteKey && <div style={{ color: PC.muted, fontSize: 13 }}>Note: {pText(entry.note)}</div>}
     <PWritingProof entry={entry} labels={labels} />
-    {!open && <NwComparisonLabel tags={entry.tags} />}
-    {open ? <PWritingEdit taggable={!scalar} key={id} id={id} entry={entry} labels={scalar ? { text: 'Entry text' } : labels} put={put}
+    {(!open || readOnly) && <NwComparisonLabel tags={entry.tags} />}
+    {!readOnly && (open ? <PWritingEdit taggable={!scalar} key={id} id={id} entry={entry} labels={scalar ? { text: 'Entry text' } : labels} put={put}
       dayField={!scalar && dayField} noteKey={!scalar && noteKey} onClose={() => setOpen(false)} />
-      : <button style={pBtn('ghost', { fontSize: 13 })} onClick={() => setOpen(true)}>Edit {title}</button>}
+      : <button style={pBtn('ghost', { fontSize: 13 })} onClick={() => setOpen(true)}>Edit {title}</button>)}
   </div>;
 }
 // Leaving an item in its original slot keeps its source, updates and any unrecognized fields intact.
@@ -11748,17 +11748,21 @@ function HomeworkActions({ item, index, state, draftId }) {
     }
     if (await change('dismissedUntil', time.toISOString(), 'Homework dismissed')) cancel();
   });
-  if (state === 'deleted') return <window.NwRestoreButton style={small} onRestore={() => change('deletedAt', null, 'Homework restored')} />;
+  const details = <PListEdit docKey={P_KEYS.homework} record={item} index={index} title="homework" dayField="assigned"
+    readOnly={state === 'deleted'} labels={{ title: 'Homework', due: 'Due', status: 'Status' }} />;
+  if (state === 'deleted') return <div style={row}>
+    {details}
+    <window.NwRestoreButton style={small} onRestore={() => change('deletedAt', null, 'Homework restored')} />
+  </div>;
   return <>
     {state === 'dismissed' && <div style={{ fontSize: 14, marginTop: 6 }}>
       Returns {pDateTime(new Date(item.dismissedUntil)).replace('T', ' ')} · local time
     </div>}
     <div style={row}>
-      <PListEdit docKey={P_KEYS.homework} record={item} index={index} title="homework" dayField="assigned"
-        labels={{ title: 'Homework', due: 'Due', status: 'Status' }} />
+      {details}
       {state !== 'closed' && !choosing && <button style={small} onClick={() => setChoosing(true)}>Dismiss until</button>}
       {state === 'dismissed' && <button style={small} disabled={busy} onClick={wrap(() => change('dismissedUntil', null, 'Homework shown early'))}>Show now</button>}
-      <window.NwDeleteButton style={small} onDelete={() => change('deletedAt', new Date().toISOString(), 'Homework deleted')} />
+      <window.NwDeleteButton style={small} onDelete={() => change('deletedAt', new Date().toISOString(), 'Moved to homework history')} />
     </div>
     {choosing && <div>
       <EntryDateTime label="Show again at (local time)" value={when} onChange={v => { setWhen(v); setError(''); }} />
@@ -11797,14 +11801,18 @@ function HomeworkStrip({ homework, missing }) {
       <div key={id} data-pr-homework={state} style={pCard({ borderLeft: `3px solid ${it.hard ? PC.warn : PC.accent}`, overflowWrap: 'anywhere' })}>
         <div style={{ fontSize: 15, color: PC.text, fontWeight: 600, lineHeight: 1.4 }}>{it.title}</div>
         <div style={{ fontSize: 12, color: PC.muted, marginTop: 4 }}>
+          {state === 'deleted' && <>
+            {it.assigned && <>Assigned {pText(it.assigned)}{it.time ? ' ' + pText(it.time) : ''} · </>}
+            {Number.isFinite(Date.parse(it.deletedAt)) && <>Removed {pDateTime(new Date(it.deletedAt)).replace('T', ' ')} · </>}
+          </>}
           {it.due ? <>due <strong style={{ color: PC.text }}>{pText(it.due)}</strong></> : 'no due date'}
           {it.status ? <> · {it.status}</> : null}{it.hard ? <> · hard</> : null}{it.source ? <> · {pText(it.source)}</> : null}
         </div>
         <HomeworkActions item={it} index={index} state={state} draftId={id} />
-        {state !== 'deleted' && (it.updates || []).length > 0 && (
+        {Array.isArray(it.updates) && it.updates.length > 0 && (
           <ul style={{ margin: '8px 0 0 18px', fontSize: 13, color: PC.muted, lineHeight: 1.5 }}>
             {it.updates.map((u, i) => <li key={i}>{pText(u)}
-              <PListEdit docKey={P_KEYS.homework} record={u} index={i} title="update" scope={it.id || it.title} dayField="date"
+              <PListEdit docKey={P_KEYS.homework} record={u} index={i} readOnly={state === 'deleted'} title="update" scope={it.id || it.title} dayField="date"
                 listOf={d => d.items?.find(x => !x.deletedAt && (it.id ? x.id === it.id : x.title === it.title))?.updates} labels={{ text: 'Homework update' }} />
             </li>)}
           </ul>
@@ -11828,8 +11836,10 @@ function HomeworkStrip({ homework, missing }) {
     <div style={{ marginBottom: 14 }}>
       <div style={pLabel}>Homework{homework?.nextSession ? ` · next session ${pText(homework.nextSession)}` : ''}</div>
       {missing && <div style={{ fontSize: 13, color: PC.muted, marginBottom: 8 }}>No homework doc found.</div>}
+      {(groups.open.length + groups.dismissed.length + groups.closed.length > 0) &&
+        <div style={{ fontSize: 13, color: PC.muted, marginBottom: 8 }}>Delete moves homework to history. You can still read it or restore it.</div>}
       {groups.open.map(card)}
-      {Object.entries({ dismissed: 'Dismissed homework', closed: 'Done or replaced', deleted: 'Deleted homework' }).map(([key, label]) =>
+      {Object.entries({ dismissed: 'Dismissed homework', closed: 'Done or replaced', deleted: 'Homework history' }).map(([key, label]) =>
         groups[key].length > 0 && <div key={key}>
           <button style={pBtn('ghost', { marginBottom: 8 })} aria-expanded={expanded === key}
             onClick={() => setExpanded(expanded === key ? '' : key)}>{label} ({groups[key].length})</button>
@@ -13348,7 +13358,8 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
   };
 
   const big = (extra = {}) => pBtn('ghost', { width: '100%', minHeight: 64, fontSize: 18, marginBottom: 10, textAlign: 'left', ...extra });
-  const first = pFirstPlanItem(today, homework, playbook);
+  // Once up, leave the next action to Home. Only an explicit practice from today's plan belongs here.
+  const first = pFirstPlanItem(today, null, playbook);
   const online = pOnline();
 
   return (
@@ -13529,7 +13540,9 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
         <div>
           <div data-pr-up-cheer style={{ fontSize: 26, fontWeight: 700, color: PC.text, marginBottom: 4 }}>Hey, great, you got up from bed.</div>
           <div style={{ fontSize: 14, color: PC.muted, marginBottom: 6 }}>Up. Logged at level 4.</div>
-          {first ? (
+          <button style={pBtn('solid', { width: '100%', minHeight: 56, marginTop: 12, fontSize: 18 })}
+            onClick={() => { onClose(); window.dispatchEvent(new Event('nw-open-brief')); }}>Go to Home</button>
+          {first && (
             <div style={pCard({ marginTop: 12 })}>
               <div style={pLabel}>First thing on today's plan</div>
               <div style={{ fontSize: 18, color: PC.text, fontWeight: 700, marginBottom: 6 }}>{first.name}</div>
@@ -13537,8 +13550,8 @@ function WakingUp({ playbook, today, homework, todayLog, yesterdayLog, onLog, on
               {first.firstStep && <div style={{ fontSize: 15, color: PC.text, background: PC.accentDim, borderRadius: 8, padding: '8px 10px', marginBottom: 10 }}><strong>First step:</strong> {pText(first.firstStep)}</div>}
               {first.id && <button style={pBtn('solid', { width: '100%' })} onClick={() => onStart(first.id, 'app')}>Start</button>}
             </div>
-          ) : <div style={{ fontSize: 15, color: PC.muted, marginTop: 8 }}>No plan for today yet. Name the first thing you'll do, and do its first step.</div>}
-          <button data-pr-pick-three style={pBtn('solid', { width: '100%', marginTop: 8 })} onClick={() => { nwThreeAsk(); onClose(); }}>Pick today's three</button>
+          )}
+          <button data-pr-pick-three style={pBtn('ghost', { width: '100%', marginTop: 8 })} onClick={() => { nwThreeAsk(); onClose(); }}>Pick today's three</button>
           <button style={pBtn('ghost', { width: '100%', marginTop: 8 })} onClick={onClose}>Back to Today</button>
         </div>
       )}
