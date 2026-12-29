@@ -78,7 +78,7 @@ function nwsvPractice_(docs, start) {
 function nwsvEnergy_(s) {
   s = String(s || '').trim().replace(/\u2212/g, '-');
   if (!/[+-]\s*\d+(?:\.\d+)?\s*oz\b/i.test(s)) return null;
-  var reject = /\b(?:would|will|might|could|plan|maybe|predict\w*|if|tomorrow|expected?|drink\w*|fluid|milk|water|cup|coffee|food|tea|bottle|weight|juice|honey|whatsapp|claude|chatgpt)\b|[“”"]|[?=]|\b(?:net|subtotal|total|balance|remaining|overall change|versus|or)\b|oz[ \t]*(?:to|through|[-–—])[ \t]*[+-]?\d+\s*oz\b|\d\s*[-–—]\s*\d+\s*oz\b|\[\d+\/\d+\/\d+/i;
+  var reject = /\b(?:would|will|might|could|plan|maybe|predict\w*|if|tomorrow|expected?|drink\w*|fluid|milk|water|cup|coffee|food|tea|bottle|weight|juice|honey|whatsapp|claude|chatgpt)\b|[“”"]|[?=]|\b(?:net|subtotal|total|balance|remaining|overall change|versus)\b|oz[ \t]*(?:to|or|through|[-–—])[ \t]*[+-]?\d+\s*oz\b|\d\s*[-–—]\s*\d+\s*oz\b|\[\d+\/\d+\/\d+/i;
   var amounts = [], lines = s.split(/\n/).filter(function (t) { return /oz\b/i.test(t); });
   var ambiguous = reject.test(s) || (!/\benergy\b/i.test(s) && lines.length < 2);
   lines.forEach(function (line) {
