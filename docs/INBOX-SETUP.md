@@ -1981,3 +1981,21 @@ The reader keeps the two prediction ratings separate, recognizes Comparison labe
 updates on deleted homework. Brief comments and Ledger updates can finish one task or a group
 as described above. The separate Drive digest uses `tools/drive-backup.gs`. Its new display of
 the two ratings and filtering of dismissed homework apply after that script is updated.
+
+## Dec 30, 2026: the brief does not stand still (Fallback.gs)
+
+On Dec 30 the 2:20 PM run was stopped by Google at 6 minutes, before its brief, and with it the day's 80 minutes were used up. Every hour after that was skipped, so the brief stayed at 1:21 PM for the rest of the day.
+
+- **An hour without time for a full run** now reads the Ledger and the calendar (the times only) and brings those lines of the brief up to date. No model call, nothing written to the Ledger or the calendar, a few seconds.
+- **A run after one that never got to its brief** (the brief is over 90 minutes old) writes the short brief first, then does its own work and the full brief.
+- **What it says.** Above the lines: "Short update at 3:21 PM, from your Ledger and calendar. Everything else is from the last full check, 1:21 PM." Without the calendar it says that too. The full brief of the next run replaces it by itself.
+- **What it leaves alone.** Questions, drafts, what was marked done and your edits stay as they were. What you answered since the last full brief does not come back. The handoff Doc is not written.
+- **One writer.** It runs inside the hourly run, under the same lock, and only over the brief it has read. A newer one stays.
+- **When it does not write.** The Ledger comes back without its columns, empty, or with less than 60% of the rows of last time: the brief stays as it is and the log says why.
+- **Its own limit.** About 40 seconds for one and 5 minutes for a day, on top of `CONSOLIDATE_BUDGET_MINUTES`. With 80 there that stays under Google's 90.
+- **In the app** (no install): when the brief is over 90 minutes old, today's steps come from this device's own read of the Ledger and the calendar, with the time of each read. Nothing of it is saved.
+
+**Install (about 5 minutes).** In the NW Inbox project: 1. Add a script file named `Fallback` and paste `tools/inbox/Fallback.gs`. 2. Replace all of `Consolidate.gs`. 3. Save once, when both are in. 4. Run `checkFallback`: it writes
+nothing and says how old the brief is, how many Ledger rows and calendar times it can read, and that the short brief is on. No new permission, trigger or setting. The next hourly run (about 20 minutes past) uses it.
+
+**Off or back.** Script Property `BRIEF_FALLBACK` = `false` turns it off at once. To take the code out, restore the `Consolidate.gs` of before and then delete the file `Fallback`. No data has to be changed: the next full brief has no `partial`.

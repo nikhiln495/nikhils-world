@@ -106,6 +106,45 @@ const parts = {
     ok(await list.count()===0 && (await panel.innerText()).includes('owner account'),'fail closed if the plan stops being private');
     await finish(ctx,'dayPlan');
   },
+  // Dec 30, 2026: the brief stood still for hours, and the screen did not say what in it was still true.
+  async behind() {
+    console.log('\n[The brief is behind]');
+    const ledger = 'fixture-sheet-test-ledger', tap = [], head = ['Done','Bucket','Parent_Task','Step_Num','Step_Action','Deadline','Completed_At','Comments'];
+    const rows = [head, ['FALSE','THIS WEEK','Return the drill','Step 1','Put the drill in the car','2026-12-24 17:30','',''], ['TRUE','THIS WEEK','Fix the bike','Step 1','Pump the tyres','2026-12-24','2026-12-24 12:00','']];
+    const google = async (route, url) => {
+      const req = route.request(), send = async data => { await route.fulfill({ status: 200, headers: { 'access-control-allow-origin': '*', 'access-control-allow-headers': '*', 'access-control-allow-methods': 'GET,POST,OPTIONS' }, json: data }); return true; };
+      if (req.method() === 'OPTIONS') return send({});
+      if (url.includes('/' + ledger + '/values:batchGet')) return send({ valueRanges: [{ values: rows }, { values: [] }] });
+      if (url.includes('/' + ledger + '/')) { if (req.method() !== 'GET') tap.push(url); return send({ values: rows }); }
+      if (url.includes('/calendarList')) return send({ items: [{ id: 'me', summary: 'Me', selected: true }] });
+      if (url.includes('/calendars/me/events')) return send({ items: [{ id: 'e1', status: 'confirmed', summary: 'Dinner with Sam Example', start: { dateTime: '2026-12-25T03:00:00Z' }, end: { dateTime: '2026-12-25T04:00:00Z' } }] });
+      return false;
+    };
+    const device = { __nw_ledger_link: JSON.stringify('https://docs.google.com/spreadsheets/d/' + ledger + '/edit'), __nw_cal_token: JSON.stringify({ token: 'fixture', expiresAt: Date.parse('2026-12-31T00:00:00Z') }) };
+    const old = BRIEF({ at: '2026-12-24T17:40:00.000Z' }); // 8:40 AM there, five hours ago
+    let ctx = await open(old, {}, { token: true, google, device }), { page } = ctx;
+    const panel = page.locator('[data-nw-brief] [data-nw-plan]'), late = page.locator('[data-nw-brief-late]');
+    await panel.getByText('Put the drill in the car').waitFor({ timeout: 12000 }); await panel.getByText('Dinner with Sam Example').waitFor({ timeout: 12000 });
+    ok(/The last check was 5 hours ago\. Today’s schedule is newer: Ledger read 1:4\d PM, calendar read 1:4\d PM\./.test(await late.innerText()), 'it says how old the brief is and when the Ledger and the calendar were read');
+    const said = await panel.innerText();
+    ok(/Today, from your Ledger and calendar/.test(said) && !/Pump the tyres/.test(said) && !/Skip today|Edit schedule/.test(said), 'today comes from this device: open steps and the calendar, without a private plan');
+    ok(await btn(panel, 'Done').count() === 1, 'a step has Done; a calendar entry has nowhere to keep one');
+    const db = await page.evaluate(() => JSON.stringify([...window.__fakeDocs.entries()]));
+    ok(!/Sam Example|Put the drill in the car/.test(db) && (await cloud(page, 'brief_today')).at === old.at, 'nothing of it is saved, and the brief itself is not written by the app');
+    await finish(ctx, 'behind');
+    // On time: nothing is said, and no second list.
+    ctx = await open(BRIEF(), {}, { token: true, google, device }); page = ctx.page; await wait(page, 1500);
+    ok(await page.locator('[data-nw-brief-late]').count() === 0 && !/from your Ledger and calendar/.test(await page.locator('[data-nw-brief]').innerText()), 'a brief that is on time looks as before');
+    await finish(ctx, 'on time');
+    // A short brief says what is new in it and what is not.
+    ctx = await open(BRIEF({ partial: { full: '2026-12-24T17:40:00.000Z', why: 'budget', read: { ledger: AT, calendar: AT } } })); page = ctx.page;
+    ok((await page.locator('[data-nw-brief-late]').innerText()) === 'Short update at 1:20 PM, from your Ledger and calendar. Everything else is from the last full check, 8:40 AM.', 'a short brief says what it read and when the last full one was');
+    ok(await line(page, 'Return the drill').count() === 1 && await line(page, 'The ladder').count() === 1, 'its lines are there as always');
+    await finish(ctx, 'short brief');
+    ctx = await open(BRIEF({ partial: { full: '2026-12-23T17:40:00.000Z', why: 'late', read: { ledger: AT } } })); page = ctx.page;
+    ok(/from your Ledger\. The calendar could not be read\. Everything else is from the last full check, Wed, Dec 23, 8:40 AM\./.test(await page.locator('[data-nw-brief-late]').innerText()), 'no calendar is said, and an older day has its date');
+    await finish(ctx, 'short brief without the calendar');
+  },
   async brief() {
     console.log('\n[1. The brief on the first screen]');
     const ctx = await open(BRIEF()), { page } = ctx, box = page.locator('[data-nw-brief]');

@@ -133,6 +133,9 @@ The app opens and saves without internet (`sw.js`, registered at the end of `ind
    Since Dec 26, 2026 its `Close.gs` closes worries, predictions, challenges, what went wrong and items for the session when what he said or did shows it (`settled` in `docs/DATA-FORMAT.md`): with the proof, undone in one tap,
    never because time went by. A worry and a prediction close separately. The words of an old worry never stand on the first screen. The brief (`asks` in `brief:today`) asks only when waiting could cost him something. The rest wait behind "Catch up" for up to two weeks.
    Since Dec 26, 2026 the part of its messages to the model that is the same for a run (rules and lists) is sent once (`nwcSameStart_`, `nwcKept_`): put what is the same for every text before `NWC_SPLIT`, what belongs to one text after it.
+   Since Dec 30, 2026 its `Fallback.gs` keeps the brief moving when there is no full run (the day's run time is used up, or Google stopped the run before): the Ledger and the calendar are read, no model is
+   asked, and `partial` in `brief:today` says what is new and what is from the last full brief. It runs inside the hourly run, under its lock. The Ledger lines of both come from `nwcBriefRows_`: change them there.
+   When the brief is over 90 minutes old the app also shows today's steps from this device's own Ledger and calendar copy (`nwbBehind`); it never writes `brief:today`.
    **A new key or field the app saves goes into `NWA_FIELDS`** in `tools/inbox/Consolidate.gs`, with what the consolidator does with it (read as his
    words, context, read elsewhere, or skipped and why). `scripts/dec24-coverage-test.js` runs last in the harness, sees what every page test saved,
    and fails on one that isn't listed.

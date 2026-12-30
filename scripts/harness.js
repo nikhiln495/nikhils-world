@@ -94,6 +94,7 @@
 // 58. dec26-close-test.js — Dec 26 build (NW Inbox): worries, predictions, challenges and items for the session close when it is clear that he worked on them or how it turned out; with the
 //     proof, undone for good in one tap; the questions that wait ("Is this settled?", "How did it go?", "Is this yours?").
 // 59. dec26-close-app-test.js — Dec 26 build (app): what closed by itself under its entry ("Open again"), behind one quiet line in the brief, and the questions.
+// 60. dec30-fallback-test.js — Dec 30 build (NW Inbox): the short brief from the Ledger and the calendar when there is no full run: once an hour, one writer, his corrections stay, and it ends by itself.
 // 37. dec24-coverage-test.js — runs last: every key and field the browser tests saved (scripts/p1-check.js writes them down) is in the
 //     consolidator's list, and every field that is read reaches the text the model gets.
 // 22. dec18-test.js all   — Dec 18 build: each waiting capture carries what it would write (for the NW Inbox), a capture's lines already
@@ -200,6 +201,7 @@ const steps = [
   ['Dec 26 build: from December into the new year (NW Inbox)', ['new-year-test.js']],
   ['Dec 26 build: open things close by themselves (NW Inbox)', ['dec26-close-test.js']],
   ['Dec 26 build: what closed by itself, and one question at a time (app)', ['dec26-close-app-test.js']],
+  ['Dec 30 build: the brief does not stand still when a full run was stopped or has no time left (NW Inbox)', ['dec30-fallback-test.js']],
 ];
 // After all the others: it looks at what the pages saved while they ran.
 const LAST = ['Dec 24 build: every key and field the app saves is in the consolidator\'s list', ['dec24-coverage-test.js']];
