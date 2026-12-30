@@ -38,6 +38,55 @@ async function openPred(entries, caps, tab = 'Predictions') {
 const rate = (scope, group, n) => scope.getByRole('radiogroup', { name: group }).getByRole('radio', { name: String(n), exact: true });
 
 const checks = {
+  async 'independent fields'() {
+    const ctx = await openPred([]);
+    const { page } = ctx;
+    try {
+      await page.locator('[data-nw-quick="predict"]').click();
+      const panel = page.locator('[data-nw-predict]');
+      ok(await btn(panel, 'Save prediction').isDisabled(), 'no empty prediction');
+      await panel.getByLabel('Prediction', { exact: true }).fill('TEST the lift will be slow');
+      await btn(panel, 'Save prediction').click();
+      const waiting = page.locator('[data-pr-pred-waiting]').filter({ hasText: 'TEST the lift will be slow' });
+      const card = page.locator('[data-pr-pred]').filter({ hasText: 'TEST the lift will be slow' });
+      const entry = async () => (await cloud(page, 'practice_log_2026_12_11')).entries.find(e => e.prediction === 'TEST the lift will be slow');
+      await btn(waiting, 'Add what happened').click();
+      const saved = await entry();
+      ok(saved.likelihood === null && saved.severity == null && saved.before == null, 'words alone save without inventing a score');
+      ok(await btn(waiting, 'Save what happened').isDisabled(), 'no empty outcome');
+      await btn(waiting, 'Add consequences or what went better').click();
+      await rate(waiting, 'How bad was it', 0).click();
+      ok(await btn(waiting, 'Save what happened').isEnabled(), 'a consequence rating of zero can stand on its own');
+      await btn(waiting, 'Partly').click();
+      await waiting.getByLabel('What happened because of it').fill('TEST I took the stairs');
+      await waiting.getByLabel('What went better than predicted').fill('TEST I got there early');
+      await btn(waiting, 'Partly').click();
+      await rate(waiting, 'After rating', 2).click();
+      await waiting.getByLabel('What happened', { exact: true }).fill('TEST the lift was busy');
+      const reopen = async () => {
+        await wait(page, 1300);
+        await page.getByRole('tab', { name: 'History', exact: true }).click();
+        await page.getByRole('tab', { name: 'Predictions', exact: true }).click();
+      };
+      await reopen();
+      await btn(waiting, 'Add what happened').click();
+      ok(await rate(waiting, 'After rating', 2).getAttribute('aria-checked') === 'true' &&
+        await rate(waiting, 'How bad was it', 0).getAttribute('aria-checked') === 'true', 'both ratings survive closing the form');
+      await btn(waiting, 'Save what happened').click();
+      await btn(card, 'Add an update').click();
+      const e = await entry();
+      ok(e.after === 2 && e.consequenceBad === 0 && !e.result && e.outcome === 'TEST the lift was busy' &&
+        e.consequence === 'TEST I took the stairs' && e.wentBetter === 'TEST I got there early', 'clearing the result retains all other answers');
+      await rate(card, 'Fear now', 0).click();
+      await card.getByLabel('What happened since').fill('TEST it arrived');
+      await reopen();
+      await btn(card, 'Add an update').click();
+      await btn(card, 'Save update').click();
+      await card.locator('[data-pr-pred-update]').filter({ hasText: 'TEST it arrived' }).waitFor();
+      const u = (await entry()).updates[0];
+      ok(u.fear === 0 && u.outcome === 'TEST it arrived', 'fear and words survive leaving and returning to an update');
+    } finally { await finish(ctx, 'independent fields'); }
+  },
   async 'went better'() {
     console.log('\n[Pred 1. A prediction that did not come true can say what went better than predicted (u5wcih)]');
     const ctx = await openPred([

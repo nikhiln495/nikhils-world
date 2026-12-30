@@ -332,8 +332,10 @@ Practice log entries may also carry (all optional, copied as given):
 - `inTheWay` — on the same entries (Dec 11): the "What's in the way?" answers as an array of labels (the same words as in `note`).
 - `wentBetter` holds free text on a `prediction-log` entry. "Edit outcome" offers it for `didn't` or `partly` and
   lets him review an existing value for any result.
-- Predict records `likelihood` (how sure) and optional `severity` (how bad it would be if it happened) as
+- Predict records optional `likelihood` (how sure) and optional `severity` (how bad it would be if it happened) as
   independent whole numbers from 0 to 10. The guided flow also offers these ratings. Zero is a rating.
+  An unrated prediction stores `likelihood: null` so the Inbox leaves the old combined score blank.
+  Outcomes and follow-up ratings use versioned Practice drafts. Changing a result keeps other fields intact.
   An older or imported `before` score retains its original meaning and is never copied into either field.
   `after` and `consequenceBad` describe the outcome. All ratings are editable from Predictions and History.
   Each change keeps its previous value in `edits`, and clearing a rating sets it to null. When either separate
