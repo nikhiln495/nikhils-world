@@ -49,6 +49,32 @@ test('an answer he pasted that tells what "you" did is not his own account', () 
   typed(env, [said, own]); tell(env, [item({ kind: 'win', quote: said, what: said }), item({ kind: 'win', quote: own, what: own })]); env.go(); env.go();
   assert.deepEqual(joys(env).map(e => e.what), [own]); assert.match(log(env, /found the mistake/).Went_To, /read as someone talking to you/);
 });
+test('a support menu pasted into a chat supplies no personal win or completed task', () => {
+  const env = world(), menu = "No thanks, I'm all set", own = 'I fixed my garden gate';
+  env.setBd([{h:TODAY}, 'Chat with Claude, the garden shop',
+    '9:12 AM Nikhil: here is my chat with the shop',
+    'Your question:', 'Can the replacement hinge be delivered?',
+    'AI assistant:', 'How would you like to connect?', '', 'Chat with our shop', 'Request a call', menu,
+    'Pip joined the chat', 'Pip', 'I delivered six hinges today',
+    '9:15 AM Nikhil: ' + own, '9:16 AM Claude: Good.']);
+  tell(env, [menu, 'I delivered six hinges today', own].map(quote => item({kind:'win', quote, what:quote})));
+  env.go(); env.go();
+  assert.deepEqual(joys(env).map(e => e.what), [own], JSON.stringify(env.rows().map(r => [r.Quote, r.Went_To])));
+  const read = env.gemCalls.map(c => c.body.contents[0].parts[0].text.split('<<<CONTENT')[1] || '').join('\n');
+  assert.ok(!read.includes(menu) && !read.includes('Request a call') && !read.includes('I delivered six hinges'));
+});
+test('a support label stops copied turns, never a real customer sentence that matches a menu option', () => {
+  const env = world(), mine = "No thanks, I'm all set";
+  for (const head of ['AI assistant:', '**AI Assistant:**', '**AI assistant**:', '10:45 AM AI assistant: Happy to help.', 'Nikhil: AI assistant:', 'Me: AI assistant: Happy to help.']) {
+    const lines = ['Nikhil: I picked up the latch', head, 'Request a call', mine, 'You said: ' + mine, 'I fitted the latch.'];
+    assert.equal(env.ctx.nwcChatWords_(lines, {}), ['I picked up the latch', mine, 'I fitted the latch.'].join('\n'), head);
+  }
+  for (const label of ['AI assistant:', 'Me: AI assistant: Hello', '**AI assistant**:']) {
+    assert.equal(env.ctx.nwcWriterText_(label + '\nRequest a callback\n' + mine + '\nMe: It arrived', true), 'It arrived');
+  }
+  assert.equal(env.ctx.nwcChatWords_(['Nikhil: I used an AI assistant to track my parcel', mine], {}),
+    'I used an AI assistant to track my parcel\n' + mine);
+});
 test('a long quote with its middle left out is filed in his words, and not when a part of it is nowhere', () => {
   const env = world(), line = 'the hall was so loud that I could not think, then the band packed up and somebody swept the floor, and then I lay down for an hour with my shoes on';
   typed(env, [line]);

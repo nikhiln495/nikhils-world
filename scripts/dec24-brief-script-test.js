@@ -374,5 +374,91 @@ test('withdrawing the completion reply reverses that step only, while an unchang
   }
 });
 
+
+test('approved changes in one answer survive a reword, including a lost acknowledgement', () => {
+  const env = world(), c = me(env, 'After the bike class', 'Can you clarify these steps?');
+  // A real Claude reply has item and to, but no copy of the title or row.
+  const a = claude(c, 'Here are the changes.', [
+    { do: 'reword', value: 'Send Pat the parts list', go: GO },
+    { do: 'first', value: 'Find the blue notebook', go: GO },
+    { do: 'step', value: 'Pick up a spare key', go: GO }
+  ]);
+  say(env, [c, a]); later(env);
+  const check = () => {
+    const rows = L(env), changes = talk(env).find(x => x.id === a.id).changes;
+    assert.equal(rows[0].Step_Action, a.changes[0].value);
+    assert.equal(rows[0].First_Physical_Step, a.changes[1].value);
+    assert.equal(rows.filter(x => x.Step_Action === a.changes[2].value).length, 1);
+    assert.deepEqual(changes.slice(0, 2).map(x => x.done), ['changed', 'changed']);
+    assert.match(changes[2].done, /^added, row /);
+  };
+  check(); say(env, [a]); later(env); later(env); check();
+});
+test('a withdrawn or unrelated answer never acts on a different step, even if a title or row matches', () => {
+  const env = world(), c = me(env, 'After the bike class', 'Which part?');
+  const pending = (name, overrides) => claude(c, 'A suggestion.', [{ do: 'task', value: name, go: GO }], overrides);
+  const gone = me(env, 'Fix the lamp', 'Where?', { deleted: true });
+  say(env, [c, gone, pending('Make a dish', { quiet: true }), pending('Polish the wheel', { who: 'other' }),
+    pending('Pack a bag', { item: gone.item }), pending('Order paint', { item: gone.item, to: gone.id }),
+    pending('Buy a desk', { to: '' }), pending('Label the jar', { to:'not-synced' })]);
+  later(env); later(env);
+  assert.equal(L(env).length, ROWS.length);
+  say(env, [{ ...c, id:'not-synced', text:'Please do it' }]); later(env); later(env);
+  assert.deepEqual(L(env).slice(ROWS.length).map(x => x.Parent_Task), ['Label the jar']);
+});
+test('a live approval can cross the month boundary', () => {
+  const env = world(), c = me(env, 'After the bike class', 'Could you add a step?');
+  const a = claude(c, 'Here it is.', [{do:'step', value:'Collect the spare tools', go: GO}]);
+  put(env,'brief_talk_2026_10',{entries:[c]}); say(env,[a]); later(env); later(env);
+  assert.equal(L(env).filter(x => x.Step_Action === a.changes[0].value).length,1);
+});
+test('a reply linked to a deleted comment cannot leak into the next comment or swallow its independent task', () => {
+  const env = world(), c = me(env, 'After the bike class', 'Can you file this?', { deleted: true });
+  const a = claude(c, 'Old answer with a hidden detail.', [{do:'step', value:'Do the old step', go: GO}]);
+  const other = me(env,'After the bike class','I need to book the repair class tomorrow.');
+  env.say(/repair class/, [taskItem({quote:other.text,title:'Book repair class',steps:[{action:'Book repair class'}]})]);
+  say(env,[c,a,other]); later(env,3600000); later(env);
+  const calls = env.gemCalls.map(x => x.body.contents[0].parts[0].text).filter(t => /repair class/.test(t));
+  assert.equal(calls.length,1);
+  assert.doesNotMatch(calls[0], /hidden detail|Do the old step/);
+  assert.deepEqual(L(env).slice(ROWS.length).map(x=>x.Parent_Task), ['Book repair class']);
+});
+test('a receipt cannot be attached to a different approval that arrived mid-run', () => {
+  const env = world(), c = me(env, 'After the bike class', 'Can you simplify this?');
+  const a = claude(c, 'Try this.', [{ do: 'first', value:'Open the drawer', go:GO }]);
+  say(env,[c,a]);
+  const write = env.ctx.nwcFsWrite_, newer = { ...a, changes:[{ do:'first', value:'Look in the garage', go:'2026-11-29T22:43:00.000Z' }] };
+  env.ctx.nwcFsWrite_ = (key, skeleton, apply) => {
+    if (key === 'brief:talk:2026_11') { say(env,[newer]); env.ctx.nwcFsWrite_ = write; }
+    return write(key, skeleton, apply);
+  };
+  later(env);
+  const change = () => talk(env).find(x => x.id === a.id).changes[0];
+  assert.equal(change().done, undefined);
+  later(env); later(env);
+  assert.equal(L(env)[0].First_Physical_Step, newer.changes[0].value);
+  assert.equal(change().done, 'changed');
+});
+
+test('an approved task reserves its own comment, not a separate request later on that same line', () => {
+  const env = world(), c = me(env, 'After the bike class', 'I need to purchase a new bike helmet.');
+  const a = claude(c, 'Adding it.', [{ do:'task', value:'Buy a helmet', go:GO }]);
+  const other = me(env, 'After the bike class', 'I need to book a repair class tomorrow.', {
+    at:'2026-11-29T22:44:00.000Z', happenedAt:'2026-11-29T22:44:00.000Z'
+  });
+  const task = (m, title) => taskItem({ quote:m.text, title, steps:[{action:title}] });
+  env.say(/repair class/, [task(c, 'Visit the sporting goods shop'), task(other, 'Book repair class')]);
+  say(env,[c,a,other]); later(env,3600000); later(env,3600000);
+  assert.deepEqual(L(env).slice(ROWS.length).map(x=>x.Parent_Task), ['Buy a helmet', 'Book repair class']);
+});
+
+test('editing Done to sent it keeps only a verified sending step complete', () => {
+  const env = world(), buy = me(env,'Fix the lamp','done'), send = me(env,'After the bike class','done');
+  say(env,[buy,send]); later(env);
+  assert.deepEqual(L(env).map(x=>x.Done),[true,false,true,false]);
+  say(env,talk(env).map(e => ({ ...e, text:'Sent it', edits:[{ at:GO, text:e.text }] }))); later(env); later(env);
+  assert.deepEqual(L(env).map(x=>x.Done),[true,false,false,false]);
+  assert.equal(env.rows().find(r=>r.Item_Id==='reply:'+buy.id).Status,'corrected');
+});
 console.log('\n' + passed + ' passed, ' + failed + ' failed');
 process.exitCode = failed ? 1 : 0;
