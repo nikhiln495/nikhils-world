@@ -226,6 +226,11 @@ function nvsVerify_(f, src, read) {
     var lead = before.split(/[.!?;\n]/).pop();
     if (/["“‘]|\b(?:says?|said|wrote|posted|texted|replied|told me|suggested|example|sample|pretend|imagine|suppose)\b|\b(?:not|never|didn['’]t|wasn['’]t|haven['’]t)\s+(?:\w+\s+){0,2}$/i.test(lead) ||
         /^(?:["“‘>]|(?:she|he|they|[A-Z][a-z]+)\s+(?:said|wrote|posted|texted|replied)\b)/.test(q)) return;
+    // A clipped quote such as "I sent it" inside "What if I sent it?" is not completion proof.
+    if (f.kind === 'task' && f.open === false) {
+      var tail = /[.!?]$/.test(q) ? '' : (/^[^.!?;\n]*[.!?]?/.exec(after) || [''])[0];
+      if (!nvbFinishedTask_(lead + q + tail)) return;
+    }
     var context = nwcSentence_(p.text, q), previous = before.trim().split(/[.!?\n]+/).filter(Boolean).pop();
     // A separate note about today does not inherit the date of the last story.
     var intro = previous && /^(?:when i was (?:little|younger|\d+|a (?:kid|child))|as a (?:kid|child)|back then|years ago|in (?:school|college|(?:19|20)\d\d)|growing up)[:,]?$/i.test(previous.trim());

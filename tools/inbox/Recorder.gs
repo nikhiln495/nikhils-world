@@ -212,11 +212,15 @@ function nwtProbe_(s) {
 }
 // The step of a run (nwdRun_, after the talks). all: by hand, as many as there is time for.
 function nwtAll_(all) {
-  if (!nwtOn_() || NWC.recs) return;
+    if (!nwtOn_() || NWC.recs || NWC.stop || nwcOut_()) return;
   NWC.recs = true;
   var s = nwtState_(), now = Date.now(), probe = nwtProbe_(s), n = 0, jobs;
   NWC.recWas = JSON.stringify(s);
   var list = nwtList_(Date.parse(s.from), s.bad, probe);
+  // Drive can return in a later time slice. If listing used up this one, leave that
+  // turn available. From the first probe or read onward the normal guard stays set,
+  // including errors and partial reads. Never retry a failed listing in this run.
+  if (nwcOut_() && !NWC.stop && !NWC.callsKept) { NWC.recs = false; return; }
   if (probe && !list.some(function (r) { return r.b === probe; })) nwtClear_(s, probe);
   var open = list.filter(function (r) {
     if (nwtSettled_(r)) { nwtClear_(s, r.b); return false; }

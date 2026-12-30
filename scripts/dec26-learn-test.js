@@ -987,6 +987,170 @@ test('look back preview counts all finds, shows ten verified examples per kind, 
   e.finds[0][4] = 'other';
   assert.throws(() => e.ctx.backfillShow('finds'), /column words/);
 });
+test('look back previews review-only categories and uncertain status separately without guessing a destination', () => {
+  const rows = [
+    lookRow(1,'I could hang a shelf.','idea','2026-11-19','not sure'),
+    lookRow(2,'A wide base is steadier.','lesson'), lookRow(3,'I chose the pine board.','decision'),
+    lookRow(4,'I met a neighbor.','person','2026-11-19',true),
+    lookRow(5,'I need hinges.','task','2026-11-20',' Not   Sure '),
+    lookRow(6,'I need a rake.','task','2026-11-20','maybe'),
+    lookRow(7,'I saw a bicycle.','vehicle'), lookRow(8,'I trimmed a branch.','done','2026-11-20',''),
+    lookRow(9,'I need a pot.','task','2026-11-20',''),lookRow(10,'I saw a tool.','idea','2026-11-19','???')
+  ];
+  const e = lookSheet(cEnv({rows:[]}).setup(),rows);
+  const snapshot = () => JSON.stringify([e.gs,e.props,e.sheetWrites,e.fsWrites,e.gemCalls]);
+  const before = snapshot(), shown = quiet(() => e.ctx.backfillShow('finds'));
+  assert.equal(snapshot(),before);
+  const by = inCtx(e,"nvbSheet_('finds').by");
+  for (const kind of ['idea','lesson','decision','person']) {
+    assert.equal(shown[kind].review.count,1);
+    assert.equal(shown[kind].review.destination,1);
+    assert.equal(shown[kind].samples.length,0);
+  }
+  assert.equal(shown.idea.review.unsure,1);
+  assert.equal(shown.idea.review.both,1);
+  assert.deepEqual(Array.from(shown.idea.review.numbers),[1]);
+  assert.equal(shown.task.review.count,1); assert.equal(shown.task.review.unsure,1);
+  assert.equal(shown.task.review.destination,0);
+  assert.equal(by[1].open,null); assert.equal(by[5].open,null);
+  assert.equal(by[5].bad,undefined); assert.equal(by[5].kind,'task');
+  assert.equal(by[6].bad,'invalid open flag'); assert.equal(by[7].bad,'unknown kind');
+  assert.equal(by[9].bad,'missing task status'); assert.equal(by[10].bad,'invalid open flag');
+  assert.equal(by[8].bad,undefined);
+  assert.doesNotMatch(JSON.stringify(shown),/hang a shelf|neighbor|hinges|bicycle/);
+});
+test('look back review rows never reach any destination, suppress an open task or authorize another stale one', () => {
+  const rows = [
+    lookRow(1,'I need to repair the wheel.','task','2026-11-20',true),
+    lookRow(2,'I repaired the wheel.','done','2026-11-22','not sure',1),
+    lookRow(3,'I need to paint the gate.','task','2026-10-01',true),
+    lookRow(4,'I still need to paint the gate.','task','2026-11-22','not sure',3),
+    lookRow(5,'I could call the shop.','idea','2026-11-22','not sure'),
+    lookRow(6,'When I was little I rode a bicycle.','person'),
+    lookRow(7,'Try linseed oil.','lesson'),lookRow(8,'Green is best.','decision'),
+    ...['task','event','reminder','question','worry','note','history','win'].map((k,i) =>
+      lookRow(i+9,'I painted flower number '+i+'.',k,'2026-11-20','not sure'))
+  ];
+  const e = lookSheet(cEnv({rows:[]}).setup(),rows);
+  const summary = e.look(), state = e.progress();
+  assert.deepEqual(e.ledgerObjs().map(r => r.Parent_Task),[rows[0][4]]);
+  assert.ok(!e.ledgerObjs()[0].Done);
+  assert.deepEqual(state.seen,[1]); assert.deepEqual(state.filed,[1]);
+  assert.equal(e.fsWrites.length,0);
+  assert.doesNotMatch(JSON.stringify([e.rows(),state]),/linseed|Green is best|painted flower|little I rode/);
+  assert.equal(state.counts.task.reasons['no verified recent mention'],1);
+  assert.equal(state.counts.task.reasons['open status uncertain'],2);
+  assert.equal(state.counts.idea.reasons['destination and open status need review'],1);
+  for (const c of Object.values(state.counts)) assert.equal(c.found,c.out+c.there+c.filed);
+  assert.equal(e.look(),summary);
+  assert.match(e.undoLook(),/1 taken out/);
+});
+test('look back continues older batch counts and ordering without replaying or skipping a find', () => {
+  const e = lookSheet(cEnv({rows:[]}).setup(),[
+    lookRow(1,'I need a hand saw.','task','2026-11-20',true),
+    lookRow(2,'I cleared a path.','done','2026-11-20','not sure'),
+    lookRow(3,'I chose the oak.','decision'),lookRow(4,'I plan to build a gate.','idea')
+  ]);
+  e.ctx.NVB_PORTION = 1;
+  assert.match(e.look(),/1 of 4/); assert.equal(e.ledgerObjs().length,0);
+  // The old parser grouped both labels under "other" and sorted the invalid done flag first.
+  const old = e.progress();
+  old.counts.other = {found:2, filed:0, there:0, out:0, reasons:{}};
+  delete old.counts.decision; delete old.counts.idea;
+  old.counts.done.reasons = {'invalid open flag':1};
+  e.ctx.nvbSave_(old);
+  e.ctx.NVB_PORTION = 20;
+  assert.match(e.look(),/other 2 found, 0 filed, 0 there already, 2 left out/);
+  assert.deepEqual(e.progress().seen,[1]);
+  assert.deepEqual(e.ledgerObjs().map(r => r.Parent_Task),['I need a hand saw.']);
+});
+test('look back requires completion evidence in the original words of a closed task, never its status or summary', () => {
+  const uncertain = [
+    'I cancelled the flower delivery.', 'Drop the order.', 'I closed the ticket.', 'I abandoned the gate project.',
+    'I rescheduled the call.', 'No longer needed.', 'I decided not to shovel.', 'I need to mend the fence.',
+    'I almost fixed the fence.', 'I never finished the gate.', 'I finished half the drawing.',
+    'Pat fixed the door.', 'Did I send the letter?', 'I thought I sent the letter.', 'I had to send it.',
+    'I did nothing.', 'I did part of the repair.', 'I made plans to paint.', 'I finished the stool, I think.'
+  ];
+  const rows = uncertain.map((text,i) => {
+    const r = lookRow(i+1,text,'task','2026-11-20',['no','closed',false,'resolved','done'][i%5]);
+    r[5] = 'I finished the task.';
+    return r;
+  });
+  rows.push(lookRow(21,'I fixed the rack','task','2026-11-21',false),
+    lookRow(22,'I sent the order','task','2026-11-21',false),
+    lookRow(23,'I repaired the garden gate.','task','2026-11-21',false),
+    lookRow(24,'I have finished the watercolor.','task','2026-11-21','No'));
+  const e = lookSheet(cEnv({rows:[]}).setup(),rows,
+    [...uncertain,'What if I fixed the rack tomorrow?', 'I sent the order? I am not sure.', rows.at(-2)[4], rows.at(-1)[4]]);
+  const preview = quiet(() => e.ctx.backfillShow('finds'));
+  assert.equal(preview.task.review.completion,uncertain.length);
+  assert.deepEqual(Array.from(preview.task.samples,x=>x.n),[23,24]);
+  e.look(); e.look();
+  assert.deepEqual(e.progress().seen,[23,24]);
+  assert.deepEqual(e.ledgerObjs().map(r=>r.Parent_Task),rows.slice(-2).map(r=>r[4]));
+  assert.ok(e.ledgerObjs().every(r=>r.Done===true));
+  assert.match(e.undoLook(), /2 taken out/);
+});
+test('look back a cancelled task cannot suppress a linked request, a proven completion still can', () => {
+  const rows = [
+    lookRow(1,'I need a new basin.','task','2026-11-20',true),
+    lookRow(2,'I dropped the basin project.','task','2026-11-22','no',1),
+    lookRow(3,'I need to book the ferry.','task','2026-11-20',true),
+    lookRow(4,'I booked the ferry.','task','2026-11-22',false,3),
+    lookRow(5,'I need to clean my blanket.','task','2026-11-20',true),
+    lookRow(6,'I washed my blanket.','done','2026-11-22',false,5)
+  ];
+  const e = lookSheet(cEnv({rows:[]}).setup(),rows);
+  e.look(); e.look();
+  assert.deepEqual(e.progress().filed,[4,6,1]);
+  assert.deepEqual(e.ledgerObjs().map(r=>!!r.Done),[true,true,false]);
+  assert.deepEqual(e.ledgerObjs().map(r=>r.Parent_Task),[rows[3][4],rows[5][4],rows[0][4]]);
+});
+test('look back linked different kinds keep distinct evidence, merging only exact repeats of the same occurrence', () => {
+  const rows = [
+    lookRow(1,'I repaired the wheel.','done'),
+    lookRow(2,'The workshop lends out tools.','note','2026-11-22',false,1),
+    lookRow(3,'I felt great on the ride home.','joy','2026-11-22',false,2),
+    lookRow(4,'I repaired the wheel.','win','2026-11-22',false,1),
+    lookRow(5,'I rode all the way to the lake.','win','2026-11-22',false,3),
+    lookRow(6,'I rode all the way to the park.','challenge','2026-11-22',false,5)
+  ];
+  const e=lookSheet(cEnv({rows:[]}).setup(),rows);
+  e.look();e.look();
+  assert.deepEqual(e.progress().filed,[1,2,3,5,6],JSON.stringify(e.progress().counts));
+  assert.equal(e.progress().counts.win.there,1);
+  assert.equal(e.ledgerObjs().length,1);
+  assert.deepEqual(e.fsVal('practice_joy_2026_11').entries.filter(x=>x.source==='look-back').map(x=>x.what), [rows[2][4],rows[4][4],rows[5][4]]);
+  assert.match(e.undoLook(),/5 taken out/);
+});
+test('look back ignores a shared summary only for intact, linked different labels and respects later edits', () => {
+  for (const changed of [false,true]) {
+    const rows = [
+      lookRow(1,'I completed the wooden garden gate.','done'),
+      lookRow(2,'I appreciated the wooden garden gate.','note','2026-11-22',false,1),
+      lookRow(3,'I rode all the way to the lake.','win'),
+      lookRow(4,'I rode all the way to the park.','challenge','2026-11-22',false,3)
+    ];
+    rows[1][5]=rows[0][4];
+    const e=lookSheet(cEnv({rows:[]}).setup(),rows);
+    e.ctx.NVB_PORTION=3;
+    assert.match(e.look(),/3 of 4/);
+    assert.deepEqual(e.progress().filed,[1,2,3]);
+    if (changed) {
+      const key='practice_joy_2026_11', doc=e.fsVal(key);
+      const win = doc.entries.find(x => x.source==='look-back');
+      win.what=rows[3][4]; win.u++;
+      e.fsPut(key,doc);
+    }
+    e.look();
+    assert.deepEqual(e.progress().filed,changed?[1,2,3]:[1,2,3,4]);
+    if (changed) {
+      assert.match(e.undoLook(), /1 kept/);
+      assert.ok(e.fsVal('practice_joy_2026_11').entries.some(x=>x.what===rows[3][4]));
+    }
+  }
+});
 test('look back checks days, hours, score, kind, row references and proof before writing. The one brief line and the log balance', () => {
   const rows = [
     lookRow(1,'I dug a hole.'), lookRow(2,'I pruned a rose.','done','2026-09-30'),
