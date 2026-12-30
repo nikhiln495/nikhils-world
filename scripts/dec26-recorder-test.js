@@ -232,6 +232,37 @@ test('late voice checks rotate past a missing transcript without losing its matc
   assert.deepEqual(joys(env).map(e => e.what).sort(), [a, b, c].sort());
   assert.equal(env.asksMine.filter(x => /another recording with these voices/.test(x)).length, 1);
 });
+test('the recorder starts no Drive or Sheets work after a stop, held calls or either deadline', () => {
+  for (const guard of ['NWC.stop = true', 'NWC.callsKept = true', 'NWC_DEADLINE = Date.now()', 'NWC_STEP_DEADLINE = Date.now()']) {
+    const env = world(), drive = env.gd.calls.length, sheets = env.sheetCalls.length;
+    inCtx(env, 'NWC = nwcFresh_(); NWC_DEADLINE = NWC_STEP_DEADLINE = 0; ' + guard + '; nwtAll_();');
+    assert.equal(env.gd.calls.length, drive, guard);
+    assert.equal(env.sheetCalls.length, sheets, guard);
+    assert.equal(inCtx(env, '!!NWC.recs'), false, 'a skipped pass has not consumed the recording step');
+  }
+});
+test('a recorder deadline during listing preserves the cursor and outstanding questions, and permits one retry', () => {
+  const env = world(), rec = env.rec(T0 - 30 * HOUR, MEMO); env.settled();
+  tell(env, win('I repaired the garden gate this morning, all by myself.'));
+  inCtx(env, `
+    NWC = nwcFresh_(); NWC_DEADLINE = NWC_STEP_DEADLINE = 0;
+    var recState = nwtState_(), listRecordings = nwtList_, listCalls = 0;
+    recState.bad.pending = { n: 1, why: 'which voice', at: Date.now() - 3600000 };
+    nwtSave_();
+    nwtList_ = function () {
+      var result = listRecordings.apply(null, arguments);
+      if (++listCalls === 1) NWC_STEP_DEADLINE = Date.now();
+      return result;
+    };
+  `);
+  const before = state(env, 'rec:open'), writes = env.sheetWrites.length, calls = env.gemCalls.length;
+  assert.equal(inCtx(env, 'nwtAll_(); NWC.recs'), false);
+  assert.equal(inCtx(env, 'JSON.stringify(nwtState_())'), before);
+  assert.equal(state(env, 'rec:open'), before);
+  assert.equal(rec.mark(), ''); assert.equal(env.sheetWrites.length, writes); assert.equal(env.gemCalls.length, calls);
+  assert.equal(inCtx(env, 'NWC_STEP_DEADLINE = 0; nwtAll_(); nwtAll_(); listCalls'), 2);
+  assert.match(rec.mark(), /^here,done,/); assert.equal(joys(env).length, 1);
+});
 test('late voice checks rotate past a partial receipt still queued in the sorter', () => {
   const env = world(), text = '[00:00:01] S1: How did the work on the garden shed go yesterday?\n[00:00:08] S2: I painted the little door green all by myself.';
   const queued = env.rec(T0 - 20 * HOUR, text), waiting = env.rec(T0 - 21 * HOUR, text);
@@ -242,6 +273,8 @@ test('late voice checks rotate past a partial receipt still queued in the sorter
   // Run just the recorder step so the separate sorter cannot finish the queued item first.
   assert.equal(inCtx(env, 'NWC = nwcFresh_(); nwtProbe_(nwtState_())'), queued.b);
   env.advance(HOUR);
+  // This direct step represents the next run. Discard the previous hour's deadlines.
+  inCtx(env, 'NWC_DEADLINE = NWC_STEP_DEADLINE = 0;');
   assert.equal(inCtx(env, 'nwtAll_(); nwtProbe_(nwtState_())'), waiting.b);
   assert.equal(queued.mark(), 'job-hash,1,1');
 });

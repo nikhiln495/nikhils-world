@@ -156,12 +156,16 @@ function nvfRecover_(f) {
   var list = (nwcFsGet_(target.key) || {})[target.field] || [], saved = nvfMatch_(list, target);
   return saved.length === 1 && !saved[0].deleted ? nvfAppReceipt_(target, saved[0]) : null;
 }
-function nvfSame_(list, f, exactOnly) {
+function nvfSame_(list, f, exactOnly, related) {
   var same = '', quote = nwcNorm_(f.words), line = nwcNorm_(f.line);
   var details = /\b(?:\d+|no|never|not|don['’]t|didn['’]t|cancelled)\b/g;
   var numbers = String(quote.match(details));
   nwaArr_(list).some(function (e) {
     if (!e) return false;
+    // Only the intact original imported by this batch is known to be a distinct linked label.
+    // A later edit, tombstone or unrelated entry still gets the usual duplicate checks.
+    var prefix = String(e.id || '').slice(0, -20);
+    if (related && related[prefix] && !e.deleted && prefix + nvfEntrySig_(e) === e.id) return false;
     var words = nwcEntryTexts_(e).concat([e.note, e.text, e.myNote, e.outcome, nwiSortStepNote_(e, 3)]).filter(Boolean);
     var exact = words.some(function (s) {
       var k = nwcNorm_(s);
@@ -180,11 +184,11 @@ function nvfSame_(list, f, exactOnly) {
 }
 // A find may already be in the app under another label, with no log row
 // (for example a note he saved by hand). These documents are cached per run.
-function nvfInApp_(f) {
+function nvfInApp_(f, related) {
   var d = f.day.replace(/-/g, '_'), m = d.slice(0, 7);
   return ['practice:joy:' + m, 'practice:wrong:' + m, 'dump:captures:' + m, 'practice:log:' + d, 'notes:' + d].some(function (key) {
     var doc = nwcFsGet_(key);
-    return doc && nvfSame_(doc.entries || doc.notes || [], f, true) === 'exact';
+    return doc && nvfSame_(doc.entries || doc.notes || [], f, true, related) === 'exact';
   });
 }
 // A permanent refusal by the shared writer (unknown document layout, size
@@ -193,11 +197,12 @@ function nvfWrite_(key, empty, apply) {
   try { nwcFsWrite_(key, empty, apply); return true; }
   catch (e) { if (e.permanentWrite) return false; throw e; }
 }
-function nvfFile_(f) {
+function nvfFile_(f, related) {
   if (!nwcIsLive_()) return nvfResult_('out', 'dry run');
   var found = nvfRecover_(f);
   if (found) return found;
-  if (nvfInApp_(f)) return nvfResult_('there', 'already in the app');
+  if (f.kind === 'task' && f.open !== true && (f.open !== false || !nvbFinishedTask_(f.words))) return nvfResult_('out', 'completion not confirmed');
+  if (nvfInApp_(f, related)) return nvfResult_('there', 'already in the app');
   if (nvfLedger_(f)) return nvfAppend_(f);
   var target = nvfTarget_(f);
   if (!target) return nvfResult_('out', 'unknown destination');
@@ -211,7 +216,7 @@ function nvfFile_(f) {
       result = hits.length === 1 && !hits[0].deleted ? nvfAppReceipt_(target, hits[0]) : nvfResult_('there', 'already filed or removed');
       return 0;
     }
-    var same = nvfSame_(list, f);
+    var same = nvfSame_(list, f, false, related);
     if (same) {
       result = same === 'exact' ? nvfResult_('there', 'already in the app') : nvfResult_('out', 'too similar to an app entry');
       return 0;
