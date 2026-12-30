@@ -754,6 +754,91 @@ test('the full brief leaves room for every needed check, without quotes or links
   assert.equal(tab[1][7], 'check'); assert.equal(tab[1][8], '', 'Seen never writes a correction');
   env.advance(14 * 24 * 3600000); go(env); assert.equal(checks().length, 0); assert.equal(tab[1][7], 'check');
 });
+test('hundreds of private checks use only four reads, keeping source days and exact row ownership even in reverse order', () => {
+  const env = withDoc(), tab = env.gs[env.logId()].tabs.Log, sizes = [];
+  for (let n = 0; n < 560; n++) {
+    const plan = n % 3 === 0 ? '' : JSON.stringify(n % 3 === 1 ? { it: { otherOnly: true } } : { u: { when: '2026-11-28T21:00:00Z' } });
+    tab.push(['2026-11-29 12:10:00', 'Voice', '', 'task', 'A note about boat ' + n, 'unclear', 0.7, 'check', '', '', 'boat-' + n, plan]);
+    if (n % 5 === 0) tab.push(['2026-11-29 12:10:00', 'Voice', '', 'task', 'unrelated', '', 1, 'filed', '', '', 'other-' + n, '']);
+  }
+  const writes = env.sheetWrites.length;
+  env.ctx.__checks = (url, body) => {
+    assert.ok(url.endsWith('/' + env.logId() + '/values:batchGetByDataFilter'));
+    assert.equal(body.majorDimension, 'ROWS'); assert.equal(body.valueRenderOption, 'FORMATTED_VALUE');
+    sizes.push(body.dataFilters.length);
+    return { valueRanges: body.dataFilters.map(f => {
+      const n = Number(/^Log!I(\d+):L\1$/.exec(f.a1Range)[1]), row = tab[n - 1];
+      assert.equal(row[7], 'check');
+      return { valueRange: { range: f.a1Range.replace('Log', "'Log'"), values: [row.slice(8, row[11] ? 12 : 11)] } };
+    }).reverse() };
+  };
+  env.ctx.__ledger = { rows: Array.from({length: 900}, (_, i) => row({ Parent_Task: 'Box ' + i, Step_Action: 'Move box ' + i, Deadline: '2026-11-30' })) };
+  const checks = inCtx(env, `
+    NWC = nwcFresh_(); nwcLoadLog_(); nwcPost_ = __checks;
+    var calls = { day: 0, hash: 0, clock: 0 }, dayFn = nwcDay_, hashFn = nwcHash_, clockFn = nwcCheckTime_;
+    nwcDay_ = function (d) { calls.day++; return dayFn(d); };
+    nwcHash_ = function (s,n) { calls.hash++; return hashFn(s,n); };
+    nwcCheckTime_ = function (r) { calls.clock++; return clockFn(r); };
+    nwcCheckQuestions_(__ledger, new Date());
+  `);
+  assert.deepEqual(sizes, [150, 150, 150, 110]);
+  assert.equal(inCtx(env, 'NWC.reads'), 5, 'four plan reads and the log');
+  assert.equal(checks.length, 373);
+  for (const x of checks) {
+    const n = Number(tab[Number(/row (\d+)/.exec(x.t)[1]) - 1][10].slice(5));
+    assert.notEqual(n % 3, 1);
+    assert.match(x.t, n % 3 === 0 ? /Sun, Nov 29/ : /Sat, Nov 28/);
+    assert.doesNotMatch(x.t, /boat/);
+  }
+  assert.deepEqual(JSON.parse(inCtx(env, 'JSON.stringify(calls)')), { day: 3, hash: 560, clock: 1 });
+  assert.equal(env.sheetWrites.length, writes);
+  assert.equal(inCtx(env, 'nwcCheckQuestions_(__ledger, new Date()).length'), checks.length);
+  assert.equal(sizes.length, 4, 'no read for already loaded plans');
+});
+test('a changed row, new correction, missing range or duplicate range leaves the brief and existing Doc alone', () => {
+  const env = withDoc(), tab = env.gs[env.logId()].tabs.Log, original = docText(env);
+  for (let n = 0; n < 51; n++) tab.push(['2026-11-29 12:10:00', 'Voice', '', 'task', 'Boat ' + n, 'unclear', 0.7, 'check', '', '', 'boat-' + n, '{}']);
+  for (const problem of ['moved', 'corrected', 'missing', 'duplicate']) {
+    env.ctx.__checks = (url, body) => {
+      const valueRanges = body.dataFilters.map(f => ({ valueRange: { range: f.a1Range, values: [tab[Number(/I(\d+)/.exec(f.a1Range)[1]) - 1].slice(8)] } }));
+      if (problem === 'moved') valueRanges[1].valueRange.values[0][2] = 'other';
+      if (problem === 'corrected') valueRanges[1].valueRange.values[0][0] = 'ignore';
+      if (problem === 'missing') valueRanges.pop();
+      if (problem === 'duplicate') valueRanges.push(valueRanges[0]);
+      return {valueRanges};
+    };
+    inCtx(env, 'NWC = nwcFresh_(); nwcLoadLog_(); nwcPost_ = __checks; nwcBriefSend_ = function () { throw new Error("unexpected publish"); };');
+    assert.throws(() => inCtx(env, 'nwcHandoff_()'), /[Cc]heck rows/);
+    assert.equal(inCtx(env, 'NWC.logRows.some(function (r) { return r.Plan !== undefined; })'), false);
+    assert.equal(docText(env), original);
+  }
+});
+test('late completion marks near local midnight keep the day they were filed, even across a zone change', () => {
+  const env = withDoc({ props: { TZ_SCHEDULE: JSON.stringify([{ from: '2026-11-28', tz: 'Asia/Kolkata' }]) } });
+  const mark = (i, stamp, x) => ({ i, m: Date.parse(stamp), x, t: 'Paint the bench', at: '2026-11-08', n: 1 });
+  env.ctx.__marks = [mark('early', '2026-11-27T18:29:00Z'), mark('first', '2026-11-27T18:30:00Z'),
+    mark('second', '2026-11-28T18:30:00Z'), mark('undone', '2026-11-28T19:00:00Z', 1)];
+  for (let i = 0; i < 100; i++) env.ctx.__marks.push(mark('old-' + i, '2026-11-08T00:00:00Z'));
+  const result = inCtx(env, `
+    NWC = nwcFresh_(); NWC.marks = __marks;
+    var d = new Date('2026-11-29T11:00:00Z'), dayFn = nwcDay_, counted = 0;
+    nwcDay_ = function (at) { counted++; return dayFn(at); };
+    [nwcBriefMarked_(d), nwcBriefMarked_(d, '2026-11-29'), nwcBriefMarked_(d, '2026-11-28')];
+  `);
+  assert.deepEqual(Array.from(result, list => Array.from(list, x => x.id)), [['second', 'first'], ['second'], ['first']]);
+  assert.ok(inCtx(env, 'counted') < 15, 'old marks skip date conversions');
+});
+test('a revision conflict never falls through to DocumentApp or records a successful handoff', () => {
+  const env = withDoc(), original = docText(env);
+  inCtx(env, `
+    NWC = nwcFresh_(); nwcLoadLog_(); nwcGet_ = function () { return ''; };
+    nwoRun_ = function () { return [['t', 'Synthetic owner']]; };
+    nwsvHandoff_ = function () { throw new Error('revision mismatch'); };
+    var wrote = false; nwcPut_ = function (key) { if (key === 'HANDOFF_SIG') wrote = true; };
+  `);
+  assert.throws(() => inCtx(env, 'nwcHandoff_()'), /revision mismatch/);
+  assert.equal(docText(env), original); assert.equal(inCtx(env, 'wrote'), false);
+});
 test('a late log row keeps its source day, including a local time that would be yesterday if read as UTC', () => {
   const env = withDoc(); day(env);
   const tab = env.gs[env.logId()].tabs.Log;

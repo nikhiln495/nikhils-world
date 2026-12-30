@@ -370,6 +370,26 @@ test('a run Google stops at 6 minutes in the older backlog has written the hando
   assert.ok(JSON.parse(env.props.CONSOLIDATE_USED).seconds > 3, 'counted so far: ' + env.props.CONSOLIDATE_USED);
 });
 
+test('a short turn after voice does not restart the six-minute clock for the handoff', () => {
+  const env = world({ old: 0 });
+  let started = false;
+  env.ctx.nwcHandoff_ = () => { started = true; env.advance(50000); };
+  env.ctx.__voiceStart = clock(env) - 345000;
+  quiet(() => inCtx(env, 'nwcRun_(true, 2000, __voiceStart)'));
+  assert.equal(started, false);
+  assert.match(runLines(env).pop()[5], /handoff.*wait/);
+});
+
+test('a previous hard stop is reported once by phase without replaying or advancing a cursor', () => {
+  const env = world({ old: 0 });
+  env.props.CONSOLIDATE_IN_FLIGHT = JSON.stringify({ start: clock(env) - H, phase: 'handoff Doc' });
+  quiet(() => env.run('runConsolidator'));
+  assert.match(runLines(env).pop()[5], /previous run.*handoff Doc/);
+  assert.ok(!env.props.CONSOLIDATE_IN_FLIGHT);
+  env.advance(H); quiet(() => env.run('runConsolidator'));
+  assert.doesNotMatch(runLines(env).pop()[5], /previous run.*handoff Doc/);
+});
+
 test('a run by hand takes nothing from the day\'s time: Google\'s daily limit is for runs a timer starts', () => {
   const env = world({ old: 40 }), before = env.props.CONSOLIDATE_USED || '';
   quiet(() => env.run('consolidateNow'));
