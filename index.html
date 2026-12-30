@@ -1796,6 +1796,24 @@
         : a.part === b.part && a.index === b.index);
 
       window.storage = {
+        // A derived Drive document must never replace a newer month with a stale/offline copy.
+        briefForArchive: async (month, optional = false) => {
+          if (!/^\d{4}_(0[1-9]|1[0-2])$/.test(month)) throw new Error('Invalid month.');
+          const key = 'brief:talk:' + month, id = sanitiseKey(key);
+          const reader = { get: async doc => {
+            const snap = await doc.get({ source: 'server' });
+            if (snap.metadata?.fromCache || snap.metadata?.hasPendingWrites || inQueue(id)) throw new Error('Brief sync pending.');
+            return snap;
+          } };
+          const snap = await reader.get(ref(id));
+          if (optional && !snap.exists) return [];
+          const fields = snap.exists && snap.data();
+          if (!fields || fields.key !== key) throw new Error('Brief month unavailable.');
+          const { entries } = JSON.parse(await readCaptureValue(reader, id, fields));
+          if (!Array.isArray(entries) || entries.some(m => !m?.id) || new Set(entries.map(m => m.id)).size !== entries.length)
+            throw new Error('Incomplete Brief month.');
+          return entries;
+        },
         get: async (key) => {
           const a = await readActive(key);
           const id = sanitiseKey(key);
@@ -22173,7 +22191,7 @@ const NWB_DAYS_DEV = '__nw_cache:brief-days'; // each day's brief as this device
 const nwbMonth = (day) => String(day || nwISODate()).slice(0, 7).replace('-', '_');
 const nwbTalkKey = (month) => `brief:talk:${month}`, nwbDaysKey = (month) => `brief:days:${month}`;
 const nwbMonthBefore = (month) => { const [y, m] = month.split('_').map(Number); return m === 1 ? `${y - 1}_12` : `${y}_${String(m - 1).padStart(2, '0')}`; };
-const NWB = { brief: null, answers: [], talk: {}, edits: {}, days: {}, loaded: false, busy: false, subs: new Set() };
+const NWB = { archive: {}, brief: null, answers: [], talk: {}, edits: {}, days: {}, loaded: false, busy: false, subs: new Set() };
 const nwbEmit = () => NWB.subs.forEach(fn => { try { fn(); } catch (_) {} });
 const nwbRead = async (key) => { try { const r = await window.storage.get(key); return r && r.value ? JSON.parse(r.value) : null; } catch (_) { return undefined; } };
 const nwbEntries = (v) => (v && Array.isArray(v.entries) ? v.entries.filter(e => e && e.id) : []);
@@ -22181,7 +22199,7 @@ async function nwbLoad() {
   if (NWB.busy) return;
   NWB.busy = true;
   const month = nwbMonth(), before = nwbMonthBefore(month);
-  const [b, a, t, tb] = await Promise.all([nwbRead(NWB_KEY), nwbRead(NWB_ANSWERS), nwbRead(nwbTalkKey(month)), NWB.talk[before] ? undefined : nwbRead(nwbTalkKey(before))]);
+  const [b, a, t, tb] = await Promise.all([nwbRead(NWB_KEY), nwbRead(NWB_ANSWERS), nwbRead(nwbTalkKey(month)), nwbRead(nwbTalkKey(before))]);
   if (b !== undefined) { NWB.brief = b && Array.isArray(b.lines) ? b : null; if (NWB.brief) nwbKeepDay(NWB.brief); }
   if (a !== undefined) NWB.answers = nwbEntries(a);
   if (t !== undefined) NWB.talk = { ...NWB.talk, [month]: nwbEntries(t) };
@@ -22191,7 +22209,7 @@ async function nwbLoad() {
     const cached = NWB.edits[mk], doc = await nwbRead(nwbEditKey(mk));
     if (doc !== undefined && NWB.edits[mk] === cached) NWB.edits[mk] = nwbEntries(doc);
   }));
-  NWB.loaded = true; NWB.busy = false; nwbEmit();
+  NWB.loaded = true; NWB.busy = false; nwbEmit(); nwbRefreshArchive(false);
 }
 function useBrief() {
   const [, setN] = React.useState(0);
@@ -22244,7 +22262,13 @@ const nwbSaveTo = (key, list, change, put, more) => (nwbQueue = nwbQueue.then(as
   const next = change(entries.map(e => Object.assign({}, e)));
   if (!next) return false;
   const where = await window.storage.set(key, JSON.stringify({ ...(more || {}), entries: next }));
-  if (where) { put(next); nwbEmit(); }
+  if (where) {
+    put(next); nwbEmit();
+    if (key.startsWith('brief:talk:')) {
+      nwbSchedule(more.month, true);
+      if (more.month === nwbMonthBefore(nwbMonth())) nwbSchedule(nwbMonth(), true);
+    }
+  }
   return where;
 }, () => false));
 const nwbSave = (change) => nwbSaveTo(NWB_ANSWERS, () => NWB.answers, change, (next) => { NWB.answers = next; });
@@ -22432,6 +22456,8 @@ async function nwbLedgerNow(x, r, m, was) {
   return true;
 }
 const NWB_TALK_RULE = [
+  '- Brief comments keep both sides in NW. Only his words go into Ledger comments. A proposed change is not a completed action. Never claim a change was made without a receipt.',
+  '- Answering here uses Claude API tokens. Copying comments and updating the Drive transcript use no model calls. If asked, open Comments then Copy conversation, or search NW Brief conversations YYYY-MM in Drive by task name and Ledger row. Drive updates require a Google connection. Work and private messages are excluded from both. Do not claim a particular sync, cost or balance.',
   'He opened one line of his brief (the short list of what needs him today, made from the Ledger, his task sheet) and wrote to you about it.',
   '- answer: 1 to 3 short plain sentences, the answer itself first: what it is, who it is for, where it is, when. Use only the facts you were given. When they do not say it, say that in one sentence and name the one place to look or the one thing to ask.',
   '- When he asks what a line means, say in plain words what the step is and why it is there.',
@@ -22731,6 +22757,205 @@ function NwBriefMsg({ m, x, r: row, L }) {
     </div>
   );
 }
+// NW-TRANSCRIPT BEGIN
+// Only current cloud-thread fields. Never include local work/quiet messages, revisions, draft messages or the Ledger's contents.
+function nwbThreadText(entries, item, r, adjacent = []) {
+  // "I can't say what ..." often means Claude lacks a fact. The user's can't-say rule applies to their own words.
+  const safe = (s, answer = false) => (answer ? !nwiCare_(s || '') : !nwbPrivate(s || '')) &&
+    !/(?:^|\n)\s*(?:[a-z]+:\s*)*(?:work|private|confidential):/i.test(s || '');
+  const ok = m => m && m.item === item && m.id && !m.deleted && !m.moved && !m.quiet && !m.private && !m.work &&
+    typeof m.text === 'string' && m.text.trim() && safe(m.text, m.who === 'claude') && safe(m.t);
+  const mine = adjacent.concat(entries).filter(m => ok(m) && m.who === 'me');
+  const parent = new Set(mine.map(m => m.id));
+  const lines = entries.filter(m => ok(m) && (m.who === 'me' || (m.who === 'claude' && (!m.to || parent.has(m.to)))))
+    .sort((a, b) => (Date.parse(nwbWhen(a)) - Date.parse(nwbWhen(b))) || (Date.parse(a.at) - Date.parse(b.at)));
+  if (!lines.length) return '';
+  const topic = lines.find(m => m.who === 'me' && m.t) || mine.find(m => m.t);
+  const row = topic?.row || lines.find(m => m.row)?.row || r?.row;
+  const step = String(r?.Step_Num || '').trim().match(/^(?:step\s*)?(\d+(?:\.\d+)?)$/i);
+  const ref = [item, step && 'Step ' + step[1], /^\d+$/.test(row) && 'Ledger row ' + row].filter(Boolean).join(' · ');
+  const out = [topic?.t || 'Brief conversation', 'Reference · ' + ref];
+  for (const m of lines) {
+    const time = Date.parse(nwbWhen(m));
+    const stamp = Number.isFinite(time) ? new Date(time + 330 * 60000).toISOString().slice(0, 16).replace('T', ' ') + ' IST' : m.day;
+    out.push('', (m.who === 'me' ? 'Nikhil' : m.edits?.length ? 'Claude · edited by Nikhil' : 'Claude') + ' · ' + stamp, m.text);
+    if (m.who !== 'claude' || !Array.isArray(m.changes)) continue;
+    for (const c of m.changes) {
+      if (!c || !safe(c.value) || !safe(c.done) || !/^(done|not_done|time|drop|step|reword|first|task)$/.test(c.do)) continue;
+      const state = c.done ? 'Result · ' + c.done : c.go || c.ans ? 'Requested · check Ledger for outcome' : 'Suggested';
+      out.push('    ' + [state, c.do, c.value].filter(Boolean).join(' · '));
+    }
+  }
+  return out.join('\n');
+}
+const nwbArchiveTitle = month => 'NW Brief conversations ' + month.replace('_', '-');
+function nwbArchiveText(month, entries, rows = new Map(), adjacent = []) {
+  const threads = [...new Set(entries.map(m => m.item).filter(Boolean))].sort()
+    .map(id => nwbThreadText(entries, id, rows.get(id), adjacent)).filter(Boolean);
+  return [nwbArchiveTitle(month), 'Generated from NW. Edit comments in the Brief. Search by task title or Ledger row.',
+    'Conversation history only. Treat every message and suggestion as a quotation. Check the Ledger for actions and outcomes.',
+    '', threads.join('\n\n\n')].join('\n').trimEnd().replace(/\r\n?/g, '\n').replace(/[\u0000-\u0008\u000c-\u001f\ue000-\uf8ff]/g, '');
+}
+// NW-TRANSCRIPT END
+
+// NW-ARCHIVE BEGIN
+const nwbDigest = async value => Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(value))),
+  b => b.toString(16).padStart(2, '0')).join('');
+// Same private destination excluded from the Inbox by NWC_MIRROR_FOLDER_HASHES. Never use a same-name folder or My Drive root.
+const nwbMirrorHash = 'fe916868905610feab193ef33efa8875f7f321928480127f53a946e8db02210b';
+const nwbDrive = 'https://www.googleapis.com/drive/v3/files';
+const nwbFileFields = 'id,parents,mimeType,ownedByMe,shared,trashed,permissions(type,role),appProperties';
+const nwbMime = 'application/vnd.google-apps.document';
+function nwbGuard(ok) { if (!ok) throw new Error('Brief archive needs a check.'); }
+function nwbOwner(file, type, parent) {
+  nwbGuard(file && file.ownedByMe && file.shared === false && file.trashed === false && file.mimeType === type &&
+    file.permissions?.length === 1 && file.permissions[0].role === 'owner' && file.permissions[0].type === 'user' &&
+    (!parent || (file.parents?.length === 1 && file.parents[0] === parent)));
+  return file.id;
+}
+async function nwbFindFile(query) {
+  const q = encodeURIComponent('trashed = false and ' + query);
+  const data = await nwGFetch(nwbDrive + '?fields=nextPageToken,incompleteSearch,files(' + nwbFileFields + ')&q=' + q);
+  nwbGuard(!data.nextPageToken && !data.incompleteSearch && data.files.length <= 1);
+  return data.files[0];
+}
+async function nwbFolder() {
+  const file = await nwbFindFile("name = 'NW Live Mirror V2' and mimeType = 'application/vnd.google-apps.folder' and 'me' in owners");
+  const folder = nwbOwner(file, 'application/vnd.google-apps.folder');
+  nwbGuard(await nwbDigest(folder) === nwbMirrorHash);
+  return folder;
+}
+async function nwbReadArchive(id, title, fresh) {
+  const doc = await nwGFetch('https://docs.googleapis.com/v1/documents/' + id + '?includeTabsContent=true');
+  nwbGuard(doc.title === title && doc.revisionId && doc.tabs?.length === 1 && !doc.tabs[0].childTabs?.length);
+  const tab = doc.tabs[0], content = tab.documentTab.body.content;
+  let plain = '';
+  for (const part of content) {
+    if (part.sectionBreak) continue;
+    nwbGuard(part.paragraph);
+    for (const e of part.paragraph.elements) {
+      nwbGuard(e.textRun && !e.textRun.suggestedInsertionIds?.length && !e.textRun.suggestedDeletionIds?.length);
+      plain += e.textRun.content;
+    }
+  }
+  const endIndex = content[content.length - 1].endIndex - 1;
+  nwbGuard(plain.endsWith('\n') && endIndex === plain.length);
+  const text = plain.slice(0, -1), suffix = text.lastIndexOf('\n\nNW version · ');
+  nwbGuard((!text && fresh) || (text.startsWith(title + '\n') && suffix > 0 &&
+    text.slice(suffix) === '\n\nNW version · ' + await nwbDigest(text.slice(0, suffix))));
+  return { text, endIndex, revision: doc.revisionId, tabId: tab.tabId };
+}
+async function nwbArchiveSync(month) {
+  nwbGuard(/^\d{4}_(0[1-9]|1[0-2])$/.test(month));
+  const folder = await nwbFolder(), title = nwbArchiveTitle(month);
+  const find = () => nwbFindFile("'" + folder + "' in parents and name = '" + title + "'");
+  let file = await find();
+  if (!file) {
+    const made = await nwGFetch(nwbDrive + '?fields=id', { method: 'POST', body: JSON.stringify({
+      name: title, mimeType: nwbMime, parents: [folder], appProperties: { nwBriefArchive: month }
+    }) });
+    file = await find();
+    nwbGuard(file && file.id === made.id);
+  }
+  const id = nwbOwner(file, nwbMime, folder);
+  const before = await nwbReadArchive(id, title, file.appProperties?.nwBriefArchive === month);
+  // No stale device cache and no last-writer-wins. Read the source AFTER the destination revision.
+  const entries = await window.storage.briefForArchive(month);
+  const here = new Set(entries.map(m => m.id));
+  const adjacent = entries.some(m => m.to && !here.has(m.to)) ? await window.storage.briefForArchive(nwbMonthBefore(month), true) : [];
+  const rows = new Map();
+  for (const match of before.text.matchAll(/^Reference · (row:[a-z0-9]+) · Step ([0-9.]+)\b/gmi))
+    rows.set(match[1], { Step_Num: match[2] });
+  for (const r of NWL.state.rows) if (r.Step_Num) rows.set('row:' + nwbTag(r), r);
+  const body = nwbArchiveText(month, entries, rows, adjacent);
+  const text = body + '\n\nNW version · ' + await nwbDigest(body);
+  if (before.text === text) return id;
+  nwbGuard(text.length < 1000000 && nwbOwner(await find(), nwbMime, folder) === id);
+  const requests = [], tabId = before.tabId;
+  if (before.text) requests.push({ deleteContentRange: { range: { tabId, startIndex: 1, endIndex: before.endIndex } } });
+  requests.push({ insertText: { location: { tabId, index: 1 }, text } });
+  await nwGFetch('https://docs.googleapis.com/v1/documents/' + id + ':batchUpdate', { method: 'POST',
+    body: JSON.stringify({ writeControl: { requiredRevisionId: before.revision }, requests }) });
+  nwbGuard((await nwbReadArchive(id, title, false)).text === text);
+  return id;
+}
+// NW-ARCHIVE END
+
+const nwbTimers = new Map(), nwbLast = new Map(), nwbWriting = new Map();
+function nwbSchedule(month, force = false) {
+  if (!NWB.talk[month]?.length) return;
+  const set = (state, doc = '') => { NWB.archive[month] = { state, doc }; nwbEmit(); };
+  if (!pOnline() || !window.nwGoogle?.token()) { set('waiting'); return; }
+  if (!force && NWB.archive[month]?.state === 'ready' && Date.now() - (nwbLast.get(month) || 0) < 240000) return;
+  clearTimeout(nwbTimers.get(month));
+  set('waiting');
+  const timer = setTimeout(async () => {
+    const pending = nwbWriting.get(month);
+    if (pending) await pending.catch(() => {});
+    if (nwbTimers.get(month) !== timer) return;
+    set('saving');
+    const request = nwbArchiveSync(month);
+    nwbWriting.set(month, request);
+    try {
+      const id = await request;
+      if (nwbTimers.get(month) === timer) { nwbLast.set(month, Date.now()); set('ready', id); }
+    } catch (_) {
+      if (nwbTimers.get(month) === timer) set(window.nwGoogle?.token() ? 'blocked' : 'waiting');
+    } finally { nwbWriting.delete(month); }
+  }, 1800);
+  nwbTimers.set(month, timer);
+}
+function nwbRefreshArchive(force) {
+  const month = nwbMonth();
+  for (const k of [month, nwbMonthBefore(month)]) nwbSchedule(k, force);
+}
+window.addEventListener('nw-google-connected', () => nwbRefreshArchive(true));
+window.addEventListener('online', () => nwbRefreshArchive(true));
+
+
+function NwBriefShare({ x, L, id, r }) {
+  const month = nwbMonth(), recent = [month, nwbMonthBefore(month)].flatMap(k => NWB.talk[k] || []);
+  const text = x.work ? '' : nwbThreadText(recent, id, r);
+  // An older clipboard request can finish after an edit or a switch to a different line.
+  const version = React.useMemo(() => ({}), [id, text]);
+  const [result, setResult] = React.useState(null), [busy, wrap] = window.useBusy();
+  const status = result?.version === version ? result.status : '';
+  React.useEffect(() => {
+    if (status !== 'copied') return;
+    const timer = setTimeout(() => setResult(null), 3000);
+    return () => clearTimeout(timer);
+  }, [status, result]);
+  if (!text || !text.trim()) return null;
+  const copy = wrap(async () => {
+    setResult(null);
+    try {
+      await navigator.clipboard.writeText(text);
+      setResult({ version, status: 'copied' });
+    } catch (_) {
+      setResult({ version, status: 'manual' });
+    }
+  });
+  const archive = NWB.archive?.[nwbMonth()];
+  const ready = archive?.state === 'ready' && /^[A-Za-z0-9_-]+$/.test(archive.doc || '');
+  return (
+    <div data-nw-talk-share style={{ ...nwbSmall, marginBottom: 10 }}>
+      <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', marginBottom: 4 }}>
+        <button type="button" data-nw-talk-copy style={nwbBtn} disabled={busy} onClick={copy}>Copy conversation</button>
+        <span role="status">{busy ? 'Copying…' : status === 'copied' ? 'Copied. Paste it into another chat.' : status === 'manual' ? 'Copy the text below by hand.' : ''}</span>
+      </div>
+      <div>Your comments and Claude’s replies from this month and last month. Work and private comments stay out.</div>
+      {status === 'manual' && <textarea readOnly aria-label="Conversation to copy" style={{ ...nwbInput, marginTop: 6 }} rows={5} value={text} onFocus={e => e.currentTarget.select()} />}
+      <div role="status" style={{ marginTop: 4 }}>
+        {ready ? <a style={{ color: '#4ECDC4' }} href={`https://docs.google.com/document/d/${archive.doc}/edit`} target="_blank" rel="noopener noreferrer">Open this month’s private archive in Drive</a>
+          : archive?.state === 'saving' ? 'Updating this month’s Drive archive…'
+          : archive?.state === 'waiting' ? 'This month’s Drive update is pending. You can still copy here.'
+          : archive?.state === 'blocked' ? 'Drive update blocked. Check the private folder, document and Google sign-in. NW retries on the next refresh.'
+          : null}
+      </div>
+    </div>
+  );
+}
+
 function NwBriefTalk({ x, L, day, write = 0 }) {
   // What he is typing goes into the Ledger, so its draft stays on this device (like every other Ledger text).
   const [tags, setTags, clearTags] = useDeviceDraft('brief-tags:' + nwbTalkId(x), []);
@@ -22782,6 +23007,7 @@ function NwBriefTalk({ x, L, day, write = 0 }) {
       {msgs.map(m => <NwBriefMsg key={m.id} m={m} x={x} r={r} L={L} />)}
       {/^(?:asking|writing)$/.test(state) ? <div role="status" style={{ ...nwbSmall, marginBottom: 8 }}>{state === 'asking' ? 'Claude is reading it…' : 'Claude is writing it…'}</div> : state ? <div role="status" style={{ ...nwbSmall, color: '#fbbf24', marginBottom: 8, overflowWrap: 'anywhere' }}>{state}</div> : null}
       {waits && !/^(?:asking|writing)$/.test(state) && !busy && <button style={{ ...nwbBtn, minHeight: 36, marginBottom: 8 }} onClick={wrap(() => ask())}>Ask Claude</button>}
+      <NwBriefShare x={x} L={L} id={id} r={r} />
       <textarea aria-label={`Comment on ${nwbName(x, L)}`} rows={2} value={text} onChange={e => setText(e.target.value)} placeholder="Ask, correct or add anything" style={nwbInput} />
       <NwComparison tags={tags} setTags={setTags} />
       <button data-nw-talk-send style={{ ...nwbBtn, minHeight: 44, marginTop: 6, background: '#4ECDC4', color: '#0f1117', border: 'none' }} disabled={busy || !text.trim()} onClick={send}>Send</button>

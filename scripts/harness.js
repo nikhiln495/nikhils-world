@@ -178,6 +178,7 @@ const steps = [
   ['Dec 24 build: the brief in the app, its taps, people to call', ['dec24-app-test.js']],
   ['Dec 24 build: everything saved in the app is read (NW Inbox)', ['dec24-reads-app-test.js']],
   ['Dec 24 build: Home, comments on a line of the brief with answers, earlier days', ['dec24-brief-talk-test.js']],
+  ['Brief conversation archive and copy', ['brief-transcript-test.js']],
   ['Dec 24 build: his comments and changes go into the Ledger, each day\'s brief is kept (NW Inbox)', ['dec24-brief-script-test.js']],
   ['Dec 24 build: what lands in his Google Drive is read (NW Inbox)', ['dec24-drive-test.js']],
   ['Dec 25 build: old words make no new task (NW Inbox)', ['dec25-old-words-test.js']],
