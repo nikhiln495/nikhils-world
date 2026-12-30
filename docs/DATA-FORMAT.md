@@ -1167,6 +1167,8 @@ when there are more than 100.
 
 `brief:talk:<YYYY_MM>` = `{ month, entries: [...] }`, merged by `id`: what he writes on a line of the brief, at any time (before or after it is done,
 moved or dropped, on today's brief or an earlier one), and Claude's answers.
+“Copy conversation” reads the loaded comments on one item, including replies linked by `to`. On a Brief refresh or edit with Google connected the app also updates **NW Brief conversations YYYY-MM**, an owner-only, generated Google Doc in the existing private live mirror (excluded from Inbox). The current and previous month retry on refresh. Source is the server-confirmed month, grouped by item with title, row, step when known and IST timestamps. Both views omit work, quiet, deleted or moved messages, answers linked to missing or excluded parents, edit history and message drafts. Changes are labelled separately. They are never sent back as commands. This adds no appdata fields or model calls. No shared or ambiguous destination is used. A version footer protects edits to the generated text and a required revision protects writes. Edit the original in NW. Drive version history can retain earlier text.
+
 Since Dec 26, 2026 a comment with `quiet: true` (he can't say more about it, or it starts with private: or confidential:) stays on the device (`__nw_brief_talk`). When an edit makes one quiet, its copy here is
 emptied: `{ id, text: '', quiet: true, moved: true, deleted: true }`. An entry stays in the month it was saved in, also after a change of time zone. A comment on a work line that waits for the Ledger
 (`__nw_ledger_pending`) carries the comment's id (`mid`), so an edit changes it and Undo takes it out.
