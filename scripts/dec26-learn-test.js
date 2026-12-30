@@ -1107,6 +1107,60 @@ test('look back a cancelled task cannot suppress a linked request, a proven comp
   assert.deepEqual(e.ledgerObjs().map(r=>!!r.Done),[true,true,false]);
   assert.deepEqual(e.ledgerObjs().map(r=>r.Parent_Task),[rows[3][4],rows[5][4],rows[0][4]]);
 });
+test('look back a done label needs completion evidence in the quote and its source before hiding a request', () => {
+  const rows = [
+    lookRow(1,'Send an order.','task','2026-11-20',true),
+    lookRow(2,'What if I sent it?','done','2026-11-21',false,1),
+    lookRow(3,'I need to buy groceries.','completed','2026-11-21',false,1),
+    lookRow(4,'I mailed the letter','done','2026-11-21',false,1),
+    lookRow(5,'I ordered the parts','done','2026-11-21',false,1),
+    lookRow(6,'I bought glue.','done','2026-11-21','yes',1),
+    lookRow(7,'I deferred the repair.','finished','2026-11-21',false,1),
+    lookRow(8,'I cancelled it.','done','2026-11-21',false,1),
+    lookRow(9,'Sent the card.'),lookRow(10,'Ate lunch.'),lookRow(11,'Took a walk.'),
+    lookRow(12,'In college I wrote a play.')
+  ];
+  const sources=rows.map(r=>r[4]);
+  sources[3]='What if I mailed the letter tomorrow?'; sources[4]='I ordered the parts?';
+  rows[1][5]=rows[2][5]='I sent it.';
+  const e=lookSheet(cEnv({rows:[{Parent_Task:rows[5][4]}]}).setup(),rows,sources);
+  const shown=quiet(() => e.ctx.backfillShow('finds'));
+  assert.deepEqual(Array.from(shown.done.samples,x=>x.n),[9,10,11,12]);
+  e.look(); e.look();
+  assert.deepEqual(e.progress().seen,[9,10,11,12,1]);
+  assert.deepEqual(e.progress().past,[12]);
+  assert.deepEqual(e.ledgerObjs().slice(1).map(r=>[r.Parent_Task,!!r.Done]),[
+    ['Sent the card.',true],['Ate lunch.',true],['Took a walk.',true],['Send an order.',false]]);
+  assert.match(e.undoLook(),/5 taken out/);
+});
+test('look back rechecks a linked completion counted in an earlier batch portion', () => {
+  const rows=[lookRow(1,'I need to send the order.','task','2026-11-20',true),
+    lookRow(2,'I sent the order','done','2026-11-22',false,1)];
+  const e=lookSheet(cEnv({rows:[{Parent_Task:rows[1][4]}]}).setup(),rows,[rows[0][4],'What if I sent the order?']);
+  e.ctx.NVB_PORTION=1; e.look();
+  const old=e.progress();
+  assert.equal(old.counts.done.there,1);
+  assert.deepEqual(old.seen,[]);
+  old.seen.push(2);
+  e.ctx.nvbSave_(old);
+  e.look();
+  assert.deepEqual(e.progress().filed,[1]);
+  assert.equal(e.ledgerObjs()[1].Parent_Task,rows[0][4]);
+});
+test('look back only a strictly later linked completion can suppress an open request, even with a shared summary', () => {
+  for (const kind of ['done','task']) {
+    for (const [day,time,later] of [['2026-11-19','19:00',false],['2026-11-20','09:00',false],
+      ['2026-11-20','14:30',false],['2026-11-20','',false],['2026-11-20','15:00',true],['2026-11-21','',true]]) {
+      const rows=[lookRow(1,'I need to water the blue flower pot.','task','2026-11-20',true),
+        lookRow(2,'I watered the blue flower pot.',kind,day,false,1)];
+      rows[0][5]=rows[1][4]; rows[1][2]=time;
+      const e=lookSheet(cEnv({rows:[]}).setup(),rows);
+      e.ctx.NVB_PORTION=1; e.look(); e.look();
+      assert.deepEqual(e.progress().filed,later?[2]:[2,1],kind+' '+day+' '+time);
+      assert.deepEqual(e.ledgerObjs().map(r=>!!r.Done),later?[true]:[true,false]);
+    }
+  }
+});
 test('look back linked different kinds keep distinct evidence, merging only exact repeats of the same occurrence', () => {
   const rows = [
     lookRow(1,'I repaired the wheel.','done'),

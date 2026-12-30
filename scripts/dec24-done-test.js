@@ -1007,7 +1007,7 @@ test("review 26.1: a run stopped between the two writes of a repeating task: the
 console.log('\n[Look back destinations]');
 const lookFind = (kind, words, n = 1, extra = {}) => ({
   id:'look:fakebatch:' + n, n, kind, words, line:'An unverified paraphrase', score:88, day:'2026-10-02', time:'14:30',
-  when:new Date('2026-10-02T22:30:00Z'), open:true, source:'Invented source', heading:'A heading', link:'https://private.example/file', ...extra
+  when:new Date('2026-10-02T22:30:00Z'), open:kind!=='done', source:'Invented source', heading:'A heading', link:'https://private.example/file', ...extra
 });
 const lookEnv = () => {
   const env = world();
@@ -1123,6 +1123,14 @@ test('look back leaves malformed app documents alone and retries a transient fai
   assert.throws(() => env.ctx.nvfUndo_(f,receipt.where),/offline/);
   inCtx(env,'nwcFsWrite_ = oldWrite;');
   assert.equal(env.ctx.nvfUndo_(f,receipt.where),true);
+});
+test('look back refuses an open or unconfirmed completion even at the final writer', () => {
+  const env = lookEnv(), before = L(env);
+  for (const f of [lookFind('done','I sent the card.',1,{open:true}),lookFind('done','Did I send the card',2),
+    lookFind('done','I need to buy a ticket.',3),lookFind('done','What if I sent it?',4)]) {
+    assert.equal(lookSave(env,f).status,'out');
+  }
+  assert.deepEqual(L(env),before);
 });
 test('look back appends the Done Log and open tasks separately, preserves dates and never marks a similar current task', () => {
   const env = lookEnv(), rows = L(env), what = 'I paid the electricity bill last night';

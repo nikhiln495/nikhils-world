@@ -201,7 +201,8 @@ function nvfFile_(f, related) {
   if (!nwcIsLive_()) return nvfResult_('out', 'dry run');
   var found = nvfRecover_(f);
   if (found) return found;
-  if (f.kind === 'task' && f.open !== true && (f.open !== false || !nvbFinishedTask_(f.words))) return nvfResult_('out', 'completion not confirmed');
+  if ((f.kind === 'done' || f.kind === 'task' && f.open !== true) &&
+      (f.open !== false || !nvbFinishedTask_(f.words, f.kind === 'done'))) return nvfResult_('out', 'completion not confirmed');
   if (nvfInApp_(f, related)) return nvfResult_('there', 'already in the app');
   if (nvfLedger_(f)) return nvfAppend_(f);
   var target = nvfTarget_(f);

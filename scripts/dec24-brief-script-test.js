@@ -120,6 +120,40 @@ test('one more step, and a new task', () => {
   assert.equal(L(env).length, count, 'a run that stopped halfway adds nothing twice');
   assert.ok(env.rows().some(r => r.Item_Id === 'talk:' + a.id + ':1' && r.Status === 'filed'), 'the new task is in the log, so it can be corrected');
 });
+test('a replacement task cannot inherit an earlier approval or its Undo when a reply races the save', () => {
+  const env = world(), c = me(env, 'After the bike class', 'Could you do this?'), value = 'Check the tire pressure', go = '2026-11-29T22:41:30.100Z';
+  const a = claude(c, 'One idea.', [{ do: 'task', value, go: GO }]), read = () => talk(env).find(r => r.id === a.id).changes[0];
+  say(env, [c, a]);
+  const write = env.ctx.nwcFsWrite_;
+  env.ctx.nwcFsWrite_ = (key, skel, fn) => {
+    if (key === 'brief:talk:2026_11') {
+      env.ctx.nwcFsWrite_ = write;
+      say(env, [{ ...a, changes: [{ do: 'task', value: 'Write a note to the neighbors', go }] }]);
+    }
+    return write(key, skel, fn);
+  };
+  later(env); assert.equal(read().done, undefined); later(env); later(env);
+  assert.deepEqual(L(env).slice(ROWS.length).map(x => x.Parent_Task), [value]);
+  assert.match(read().done, /check .*Ledger/i);
+  const entry = { id: 'undo-tap', at: '2026-11-29T23:20:00Z', item: 'talkedit:' + a.id + ':0', answer: 'undo', value: go };
+  put(env, 'brief_answers', { entries: [entry] }); later(env); later(env);
+  assert.equal(appOf(env, 'brief_answers').entries[0].result, 'no matching change');
+  assert.equal(env.rows().find(r => r.Item_Id === 'talk:' + a.id + ':0').Status, 'filed');
+});
+test('retry after a lost acknowledgement reports only the task that was filed', () => {
+  const env = world(), c = me(env, 'After the bike class', 'Could you file these?'), value = 'Check the tire pressure';
+  const a = claude(c, 'Two ideas.', [{ do: 'task', value, go: GO }, { do: 'task', value, go: '2026-11-29T22:41:30.100Z' }]);
+  say(env, [c, a]);
+  const write = env.ctx.nwcFsWrite_;
+  env.ctx.nwcFsWrite_ = (key, skel, fn) => {
+    if (key === 'brief:talk:2026_11') { env.ctx.nwcFsWrite_ = write; throw Error('lost acknowledgement'); }
+    return write(key, skel, fn);
+  };
+  later(env); later(env); later(env);
+  const both = talk(env).find(e => e.id === a.id).changes;
+  assert.equal(both[0].done, 'added'); assert.match(both[1].done, /no new|already|check/i);
+  assert.equal(L(env).length, ROWS.length + 1);
+});
 test('Undo takes back a changed step, a new step or a new task, keeping any more recent edits', () => {
   for (const action of ['step', 'task', 'reword', 'first']) for (const newer of [false, true]) {
     const env = world(), c = me(env, 'After the bike class', 'Can you make that easier?'), value = 'Buy new bike gloves';

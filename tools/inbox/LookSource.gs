@@ -216,7 +216,7 @@ function nvsVerify_(f, src, read) {
   var heading = nvsHeading_(f.heading), which = heading && read.heads.filter(function (h) { return h.t === heading; });
   if (which && which.length !== 1) return nvsNo_(which.length ? 'ambiguous heading' : 'heading not found');
   if (which && which[0].blocked) return nvsNo_('excluded text');
-  var hits = [], words = String(f.words || '').trim();
+  var hits = [], unproven = false, words = String(f.words || '').trim();
   read.pieces.forEach(function (p) {
     if (which && p.heads.indexOf(which[0]) < 0) return;
     var q = nwcSourceSpan_(p.text, words), at = q ? p.text.indexOf(q) : -1;
@@ -226,20 +226,23 @@ function nvsVerify_(f, src, read) {
     var lead = before.split(/[.!?;\n]/).pop();
     if (/["“‘]|\b(?:says?|said|wrote|posted|texted|replied|told me|suggested|example|sample|pretend|imagine|suppose)\b|\b(?:not|never|didn['’]t|wasn['’]t|haven['’]t)\s+(?:\w+\s+){0,2}$/i.test(lead) ||
         /^(?:["“‘>]|(?:she|he|they|[A-Z][a-z]+)\s+(?:said|wrote|posted|texted|replied)\b)/.test(q)) return;
-    // A clipped quote such as "I sent it" inside "What if I sent it?" is not completion proof.
-    if (f.kind === 'task' && f.open === false) {
-      var tail = /[.!?]$/.test(q) ? '' : (/^[^.!?;\n]*[.!?]?/.exec(after) || [''])[0];
-      if (!nvbFinishedTask_(lead + q + tail)) return;
-    }
     var context = nwcSentence_(p.text, q), previous = before.trim().split(/[.!?\n]+/).filter(Boolean).pop();
     // A separate note about today does not inherit the date of the last story.
     var intro = previous && /^(?:when i was (?:little|younger|\d+|a (?:kid|child))|as a (?:kid|child)|back then|years ago|in (?:school|college|(?:19|20)\d\d)|growing up)[:,]?$/i.test(previous.trim());
     var history = nvsEarlier_(context, f.day) || !/\b(?:now|today|yesterday|this (?:week|morning|afternoon|evening))\b/i.test(context) &&
       (p.heads.some(function (x) { return nvsEarlier_(x.t, f.day); }) || intro && nvsEarlier_(previous, f.day));
+    // Check the full sentence too. A clipped "I sent it" inside "What if I sent it?"
+    // proves nothing. Stories from earlier in life still go only to history.
+    var done = f.kind === 'done';
+    if ((!history && done) || (f.kind === 'task' && f.open === false)) {
+      var tail = /[.!?]$/.test(q) ? '' : (/^[^.!?;\n]*[.!?]?/.exec(after) || [''])[0];
+      if (!nvbFinishedTask_(q, done) || !nvbFinishedTask_(lead + q + tail, done)) unproven = true;
+    }
     hits.push(!!history);
   });
   if (!hits.length) return nvsNo_('words not found');
   if (hits.indexOf(true) >= 0 && hits.indexOf(false) >= 0) return nvsNo_('ambiguous source');
+  if (unproven) return nvsNo_('completion not confirmed');
   return { ok: true, link: src.link, history: hits[0] || f.kind === 'history' };
 }
 function nvsCheck_(f) {
