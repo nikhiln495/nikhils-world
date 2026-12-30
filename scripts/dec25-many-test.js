@@ -88,13 +88,13 @@ const parts = {
     await P.getByLabel('Prediction', { exact: true }).fill('TEST the kettle will whistle\nTEST the tram will be full'); await wait(page, 300);
     const rate = P.locator('[data-nw-predict-rate]');
     const score = (i, name, n) => rate.nth(i).getByRole('radiogroup', { name }).getByRole('radio', { name: String(n), exact: true });
-    ok(await rate.count() === 2 && await btn(P, 'Save 2 predictions').isDisabled(), 'each has its own ratings, and Save waits for both predictions');
+    ok(await rate.count() === 2 && await btn(P, 'Save 2 predictions').isEnabled(), 'each has its own optional ratings, and both can be saved without scores');
     const row = await rate.first().locator('[role="radio"]').evaluateAll(els => ({ n: els.length, tops: new Set(els.map(e => Math.round(e.getBoundingClientRect().top))).size, h: Math.min(...els.map(e => e.getBoundingClientRect().height)), right: Math.max(...els.map(e => e.getBoundingClientRect().right)) }));
     ok(row.n === 22 && row.tops === 2 && row.h >= 36 && row.right <= 390, 'each 0 to 10 scale fits one row on a phone → ' + JSON.stringify(row));
     await score(0, 'How sure', 3).click();
     await score(0, 'How bad if it happens', 0).click();
     await score(1, 'How bad if it happens', 6).click();
-    ok(await btn(P, 'Save 2 predictions').isDisabled(), 'severity cannot stand in for likelihood');
+    ok(await btn(P, 'Save 2 predictions').isEnabled(), 'severity alone does not require a likelihood rating');
     await score(1, 'How sure', 9).click();
     await rate.nth(0).getByLabel('New tag').fill('kitchen');
     await btn(rate.nth(0), 'Add tag').click();

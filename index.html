@@ -11248,7 +11248,7 @@ function pLogClean(entry, when) {
   ['before', 'after', 'likelihood', 'severity', 'level', 'note', 'myNote'].forEach(k => {
     if (entry[k] !== undefined && entry[k] !== null && entry[k] !== '') clean[k] = entry[k];
   });
-  // Guided predictions may skip both scores. A null likelihood keeps the Inbox from estimating an ambiguous legacy score.
+  // Quick and guided predictions may skip both scores. A null likelihood keeps the Inbox from estimating an ambiguous legacy score.
   if ('likelihood' in entry && entry.likelihood == null && pIsPrediction(entry)) clean.likelihood = null;
   P_EXTRA_FIELDS.forEach(k => { if (entry[k] !== undefined && entry[k] !== null && entry[k] !== '' && !(Array.isArray(entry[k]) && !entry[k].length)) clean[k] = JSON.parse(JSON.stringify(entry[k])); });
   const steps = Array.isArray(entry.stepNotes) ? entry.stepNotes.filter(s => s && String(s.note || '').trim())
@@ -19174,7 +19174,7 @@ function PredScores({ p, controls }) {
 function PredictionRatings({ row, change, quick = false }) {
   return P_PRED_RATINGS.map(([field, label]) => <div key={field}>
     <div style={quick ? { ...nwQuickLabel, margin: '8px 0 4px' } : { fontSize: 13, color: PC.muted, margin: '6px 0 4px' }}>
-      {label}, 0 to 10{(!quick || field === 'severity') && ' (optional)'}
+      {label}, 0 to 10 (optional)
     </div>
     <PredRatings quick={quick} label={label + ', 0 to 10'} value={row?.[field]} onChange={value => change({ [field]: value })} />
   </div>);
@@ -19209,15 +19209,19 @@ function PredOutcome({ p, onSaved, onCancel }) {
   const outcomeStart = pPredWaiting(p) ? '' : pEditStart(p.outcomeAt, p.iso);
   const [whenDraft, setWhen, clearWhen, staleWhen] = useEntryDraft(`pred-outcome-when:${p.storageDay}:${p.id || p.index}`, outcomeStart, p.entry);
   const when = whenDraft || pDateTime();
-  const [after, setAfter] = useState(p.after);
-  const [result, setResult] = useState(p.result);
+  const [ratings, setRatings, clearRatings, staleRatings] = useEntryDraft(`pred-outcome-ratings:${p.storageDay}:${p.id || p.index}`,
+    { after: p.after, result: p.result, consBad: p.consequenceBad }, p.entry);
+  const { after, result, consBad } = ratings;
+  const [more, setMore] = useState(false);
   const [cons, setCons, clearCons, staleCons] = useEntryDraft(`pred-consequence:${p.storageDay}:${p.id || p.index}`, p.consequence || '', p.entry);
-  const [consBad, setConsBad] = useState(p.consequenceBad);
-  const showCons = pPredHit(result) || pPredHasConsequence(p) || staleCons;
+  // The result suggests which questions to show. Changing it never hides a draft or clears an answer.
+  const showCons = more || pPredHit(result) || pPredHasConsequence(p) || !!cons || consBad != null || staleCons;
   // What went better than predicted: for a prediction that did not come true, or only partly (Dec 11).
   const [better, setBetter, clearBetter, staleBetter] = useEntryDraft(`pred-better:${p.storageDay}:${p.id || p.index}`, p.wentBetter || '', p.entry);
-  const stale = staleText || staleWhen || staleCons || staleBetter;
-  const showBetter = pPredMissed(result) || !!p.wentBetter || staleBetter;
+  const stale = staleText || staleWhen || staleCons || staleBetter || staleRatings;
+  const showBetter = more || pPredMissed(result) || !!p.wentBetter || !!better || staleBetter;
+  const empty = !text.trim() && !result && after == null && !cons.trim() && consBad == null && !better.trim();
+  const clear = () => { clearText(); clearWhen(); clearCons(); clearBetter(); clearRatings(); setMore(false); };
   const [busy, wrap] = window.useBusy();
   const [err, setErr] = useState('');
   const save = wrap(async () => {
@@ -19252,7 +19256,7 @@ function PredOutcome({ p, onSaved, onCancel }) {
       const updateLine = !newOutcome && lineId && (setsTime || line !== nwOutcomeLine(p.entry));
       if (newOutcome && lineId) nwDumpLine('predict outcome:', line, { id: lineId, happenedAt: date.toISOString(), day: pLocalISO(date) });
       else if (updateLine) nwDumpLineEdit(lineId, 'predict outcome:', line, pLocalISO(date), patch.outcomeAt);
-      clearText(); clearWhen(); clearCons(); clearBetter();
+      clear();
       window.nwShowBar({ tab: 'practice', mode: 'saved', what: 'Prediction outcome', where: pWhere.get(doc), ref: { what: `Prediction: ${p.prediction.slice(0, 40)}` }, undo: async () => {
         const restored = await pUndoEntry(dayKey, ref, doc);
         if (newOutcome && lineId) await nwDumpLineTakeBack(lineId);
@@ -19266,27 +19270,27 @@ function PredOutcome({ p, onSaved, onCancel }) {
   return (
     <div data-pr-pred-outcome style={{ marginTop: 8 }}>
       <PredGuessNote entry={p.entry} />
-      {stale && <PredOldDraft discard={() => {
-        clearText(); clearWhen(); clearCons(); clearBetter();
-        setAfter(p.after); setConsBad(p.consequenceBad); setResult(p.result);
-      }} />}
+      {stale && <PredOldDraft discard={clear} />}
       <textarea aria-label="What happened" rows={2} value={text} onChange={e => setText(e.target.value)} placeholder="What happened" style={{ ...pInput, minHeight: 60, marginBottom: 6 }} />
       <div style={{ fontSize: 12, color: PC.muted, marginBottom: 4 }}>After, 0 to 10 (optional)</div>
-      <PredRatings value={after} onChange={setAfter} label="After rating" />
+      <PredRatings value={after} onChange={after => setRatings({ ...ratings, after })} label="After rating" />
       <div style={{ display: 'flex', gap: 6, margin: '8px 0' }}>
-        {P_RESULTS.map(r => <button key={r.id} aria-pressed={result === r.id} style={pBtn(result === r.id ? 'solid' : 'ghost', { flex: 1, fontSize: 13 })} onClick={() => setResult(result === r.id ? '' : r.id)}>{r.label}</button>)}
+        {P_RESULTS.map(r => <button key={r.id} aria-pressed={result === r.id} style={pBtn(result === r.id ? 'solid' : 'ghost', { flex: 1, fontSize: 13 })} onClick={() => setRatings({ ...ratings, result: result === r.id ? '' : r.id })}>{r.label}</button>)}
       </div>
       {showCons && <div data-pr-pred-cons-fields style={{ marginBottom: 8 }}>
         <textarea aria-label="What happened because of it" rows={2} value={cons} onChange={e => setCons(e.target.value)} placeholder="What happened because of it (optional)" style={{ ...pInput, minHeight: 60, marginBottom: 6 }} />
         <div style={{ fontSize: 12, color: PC.muted, marginBottom: 4 }}>How bad was it, 0 to 10 (optional)</div>
-        <PredRatings value={consBad} onChange={setConsBad} label="How bad was it" />
+        <PredRatings value={consBad} onChange={consBad => setRatings({ ...ratings, consBad })} label="How bad was it" />
       </div>}
       {showBetter && <div data-pr-pred-better-fields style={{ marginBottom: 8 }}>
         <textarea aria-label="What went better than predicted" rows={2} value={better} onChange={e => setBetter(e.target.value)} placeholder="What went better than predicted (optional)" style={{ ...pInput, minHeight: 60, marginBottom: 6 }} />
       </div>}
+      {(!showCons || !showBetter) && <button style={pBtn('ghost', { marginBottom: 8 })} onClick={() => setMore(true)}>
+        {showCons ? 'Add what went better' : showBetter ? 'Add consequences' : 'Add consequences or what went better'}
+      </button>}
       <EntryDateTime label="Outcome date and time" value={when} onChange={setWhen} />
-      <button style={pBtn('solid', { width: '100%' })} disabled={busy || stale || !when || (pPredWaiting(p) && !text.trim() && !result && after == null)} onClick={save}>Save what happened</button>
-      {onCancel && <button style={pBtn('ghost')} onClick={() => { clearText(); clearWhen(); clearCons(); clearBetter(); onCancel(); }}>Cancel</button>}
+      <button style={pBtn('solid', { width: '100%' })} disabled={busy || stale || !when || (pPredWaiting(p) && empty)} onClick={save}>Save what happened</button>
+      {onCancel && <button style={pBtn('ghost')} onClick={() => { clear(); onCancel(); }}>Cancel</button>}
       {err && <div role="alert" style={{ fontSize: 13, color: PC.bad, marginTop: 6 }}>{err}</div>}
     </div>
   );
@@ -19502,14 +19506,14 @@ function PredUpdateForm({ p, onSaved, onCancel }) {
   const [cons, setCons, clearCons, staleCons] = useEntryDraft(`pred-update-cons:${k}`, '', p.entry);
   const [note, setNote, clearNote, staleNote] = useEntryDraft(`pred-update-note:${k}`, '', p.entry);
   const [whenDraft, setWhen, clearWhen, staleWhen] = useEntryDraft(`pred-update-when:${k}`, '', p.entry);
-  const stale = staleText || staleCons || staleNote || staleWhen;
-  const [fear, setFear] = useState(null);
-  const [bad, setBad] = useState(null);
+  const [ratings, setRatings, clearRatings, staleRatings] = useEntryDraft(`pred-update-ratings:${k}`, { fear: null, bad: null }, p.entry);
+  const { fear, bad } = ratings;
+  const stale = staleText || staleCons || staleNote || staleWhen || staleRatings;
   const [busy, wrap] = window.useBusy();
   const [err, setErr] = useState('');
   const when = whenDraft || pDateTime();
   const empty = !text.trim() && fear == null && !cons.trim() && bad == null && !note.trim();
-  const clear = () => { clearText(); clearCons(); clearWhen(); clearNote(); setFear(null); setBad(null); };
+  const clear = () => { clearText(); clearCons(); clearWhen(); clearNote(); clearRatings(); };
   const save = wrap(async () => {
     setErr('');
     try {
@@ -19528,10 +19532,10 @@ function PredUpdateForm({ p, onSaved, onCancel }) {
     {stale && <PredOldDraft discard={clear} />}
     <textarea aria-label="What happened since" rows={2} value={text} onChange={e => setText(e.target.value)} placeholder="What happened since (optional)" style={{ ...pInput, minHeight: 56, marginBottom: 6 }} />
     <div style={{ fontSize: 12, color: PC.muted, marginBottom: 4 }}>Fear now, 0 to 10 (optional)</div>
-    <PredRatings value={fear} onChange={setFear} label="Fear now" />
+    <PredRatings value={fear} onChange={fear => setRatings({ ...ratings, fear })} label="Fear now" />
     <textarea aria-label="What happened because of it (update)" rows={2} value={cons} onChange={e => setCons(e.target.value)} placeholder="What happened because of it (optional)" style={{ ...pInput, minHeight: 56, margin: '8px 0 6px' }} />
     <div style={{ fontSize: 12, color: PC.muted, marginBottom: 4 }}>How bad was it, 0 to 10 (optional)</div>
-    <PredRatings value={bad} onChange={setBad} label="How bad (update)" />
+    <PredRatings value={bad} onChange={bad => setRatings({ ...ratings, bad })} label="How bad (update)" />
     <textarea aria-label="Update note" rows={2} value={note} onChange={e => setNote(e.target.value)} placeholder="Note (optional)" style={{ ...pInput, minHeight: 56, marginTop: 6 }} />
     <EntryDateTime label="Update date and time" value={when} onChange={setWhen} />
     <button style={pBtn('solid', { width: '100%' })} disabled={busy || stale || empty || !when} onClick={save}>Save update</button>
@@ -19999,7 +20003,7 @@ function PredictPanel({ tab, onDone }) {
   const [typed, , clearTyped] = window.useDraft(tab, 'predict-newtag', '');
   const [when, , clearWhen] = window.useDraft(tab, 'predict-when', '');
   const rows = pPredictionRows(sev.items.length ? sev.items : [''], details, { tags, typed, ...(when ? { when } : {}) });
-  const ready = !!text.trim() && rows.every(row => row.likelihood != null && (row.when == null || row.when && pDateTime(pFromClock(row.when, null)) === row.when));
+  const ready = !!text.trim() && rows.every(row => row.when == null || row.when && pDateTime(pFromClock(row.when, null)) === row.when);
   const [known, setKnown] = useState([]);
   const [busy, wrap] = window.useBusy();
   useEffect(() => {
