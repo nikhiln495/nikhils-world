@@ -295,6 +295,7 @@ function nwcFetch_(url, opts) {
   for (var tries = 0; ; tries++) {
     r = UrlFetchApp.fetch(url, opts); code = r.getResponseCode(); text = r.getContentText();
     if (code !== 429 || tries >= 2 || url.indexOf('https://sheets.googleapis.com/') !== 0) break;
+    if (NWC && NWC.finishBy && Date.now() + 25000 >= (NWC.handoffBy || NWC.finishBy)) break;
     if (NWC_DEADLINE && Date.now() + 20000 > NWC_DEADLINE + 60000) break;
     Utilities.sleep(20000);
   }
@@ -1151,7 +1152,13 @@ function nwcPreviewTargets_() {
   });
 }
 // Waiting predictions from per-run cached reads of practice:log:<day> and this run's preview.
-function nwcFsGet_(key) { if (!(key in NWC.fs)) NWC.fs[key] = nwiFsValue_(key); return NWC.fs[key]; }
+function nwcFsGet_(key) {
+  if (!(key in NWC.fs)) {
+    nwcHandoffRoom_('app reads');
+    NWC.fs[key] = nwiFsValue_(key);
+  }
+  return NWC.fs[key];
+}
 function nwcFsDrop_(key) { delete NWC.fs[key]; }
 function nwcWaiting_(when, includeWork) {
   nwcPreviewTargets_();
@@ -8191,15 +8198,15 @@ function nwcSoon_(day, now, today) {
   var n = nwcHandoffDays_(day, today || nwcDay_(now));
   return n >= 0 && n <= 3;
 }
-function nwcNeedsAnswer_(words, when, now, due) {
+function nwcNeedsAnswer_(words, when, now, due, fromDay, today) {
   // Only the open clause counts. A subject ("my old doctor") and the date of an anecdote cost nothing.
   return String(words || '').toLowerCase().split(/(?:[!?]\s+|[\n;]|\bbut\b|\.\s+(?!\d))/).some(function (part) {
-    return nwcCostlyClause_(part.trim(), when, now, due);
+    return nwcCostlyClause_(part.trim(), when, now, due, fromDay, today);
   });
 }
-function nwcCostlyClause_(t, when, now, due) {
+function nwcCostlyClause_(t, when, now, due, fromDay, today) {
   if (!t || /\b(?:no (?:more |further )?(?:payment|action|reply|money|appointment|fee|charge)s? (?:is |are )?(?:due|needed|required)|no need to|no longer (?:due|needed|required)|already (?:done|paid|refunded|sent|settled|resolved|closed)|(?:is|was|were|been|all) (?:done|paid|settled|resolved|closed|refunded|cancelled|canceled)|(?:months?|years?) ago|(?:i|we) (?:already )?(?:paid|finished|attended|completed|cancelled|canceled|resolved|settled))\b/.test(t)) return false;
-  if (due && nwcSoon_(due, now)) return true;
+  if (due && nwcSoon_(due, now, today)) return true;
   if (/\b(?:made|received|sent|completed|processed) (?:a |the |my |your )?(?:deposit|bank transfer|payment|refund)\b/.test(t) &&
       !/\b(?:failed|missing|overdue|declined|pending|still|need|must|owe|dispute|check)\b/.test(t)) return false;
   var waiting = /\b(?:(?:waiting|waits|counting) (?:for|on) (?:me|you|(?:my|your) (?:reply|answer|response|signature|approval))|(?:need|needs|awaits?|expects?) (?:my|your) (?:reply|answer|response|signature|approval)|i (?:owe|promised) [\w ]{1,30} (?:a |an )?(?:reply|answer|call))\b/;
@@ -8214,11 +8221,11 @@ function nwcCostlyClause_(t, when, now, due) {
   if (!decision.test(t) && !/\b(?:by|before|until|deadline|appointment|meeting|flight|train|ticket|reservation|interview|event|due|will|plan to|have to|remind|sign|finish|deliver|send|submit|leave|bring|return|meet|attend|reply|prepare|go|pick|drop|get|buy|order|write|complete|move|present|fix|clean|do)\b/.test(t)) return false;
   var dates = t.replace(/\b(?:last|previous|past) (?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)\b/g, '').match(/\b(?:day after tomorrow|tomorrow|tonight|today|(?:(?:this|next) )?(?:sunday|monday|tuesday|wednesday|thursday|friday|saturday)|\d{4}-\d\d-\d\d|(?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d\d?(?:st|nd|rd|th)?(?:,? \d{4})?|\d\d?(?:st|nd|rd|th)? (?:jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.?(?:,? \d{4})?|in (?:\d{1,3}|one|two|three) days?)\b/g) || [];
   if (!dates.length) return false;
-  var from = nwcDay_(new Date(when));
+  var from = fromDay || nwcDay_(new Date(when));
   return dates.some(function (phrase) {
     var rel = /^in (\w+) days?$/.exec(phrase);
     var day = rel ? nwgNext_(from, { one: 1, two: 2, three: 3 }[rel[1]] || Number(rel[1])) : nwcAgendaDay_(phrase === 'tonight' ? 'today' : phrase, from);
-    return day && nwcSoon_(day, now);
+    return day && nwcSoon_(day, now, today);
   });
 }
 function nwcBriefQuestion_(line, at, need, end) {
@@ -8272,6 +8279,7 @@ function nwcCheckPlans_(rows) {
   if (missing.length <= NWC_PLANS_AT_ONCE) { nwcPlansLoad_(missing); return; }
   var url = nwcSheetUrl_(nwcLogId_(), '/values:batchGetByDataFilter');
   for (var i = 0; i < missing.length; i += 150) {
+    nwcHandoffRoom_('check plans');
     var group = missing.slice(i, i + 150), found = Object.create(null);
     var filters = group.map(function (r) { return { a1Range: 'Log!I' + r.row + ':L' + r.row }; });
     NWC.reads = (NWC.reads || 0) + 1; // nwcFetch_ counts GET requests
@@ -8311,6 +8319,7 @@ function nwcCheckQuestions_(L, now) {
   // Batch reads only for the still unanswered rows. An unreadable plan waits for another run.
   nwcHandoffTime_('check plans', function () { nwcCheckPlans_(rows); });
   rows.forEach(function (r) {
+    nwcHandoffRoom_('review questions');
     var id = ids[r.Item_Id], plan = nwcParsePlan_(r);
     if (!plan) return;
     var u = plan.u || {}, it = plan.it || {}, at = nwaMs_(u.when) || r.checkedAt;
@@ -8327,8 +8336,8 @@ function nwcCheckQuestions_(L, now) {
     var directed = (it.speakerRole === 'to_me' || it.attribution === 'to_me') &&
       /^(?:please |kindly |(?:could|can|would|will) you (?:please )?)/i.test(r.Quote.trim());
     var his = !uncertain && (!fromOther || (directed || /\b(?:your|you (?:owe|need|must|should))\b/i.test(r.Quote)) && !/\b(?:my|our)\b/i.test(r.Quote));
-    if (!days[at]) days[at] = nwcHandoffLabel_(nwcDay_(new Date(at)));
-    out.push(nwcBriefQuestion_({ k: 'Check', id: id, t: 'Check row ' + r.row + ' of the private log (' + days[at] + ').', taps: ['seen'] }, at, his && nwcNeedsAnswer_(r.Quote, at, now, deadline)));
+    if (!days[at]) days[at] = nwcDay_(new Date(at));
+    out.push(nwcBriefQuestion_({ k: 'Check', id: id, t: 'Check row ' + r.row + ' of the private log (' + nwcHandoffLabel_(days[at]) + ').', taps: ['seen'] }, at, his && nwcNeedsAnswer_(r.Quote, at, now, deadline, days[at], today)));
   });
   return out;
 }
@@ -9070,8 +9079,9 @@ function nwcBrief_(L, now) {
   // Drafts that wait for him in Gmail, on one line.
   var drafts = nwcBriefDrafts_(now);
   if (drafts.length) put(3, '0', { k: 'Ready to send', id: 'drafts:' + nwcHash_(drafts.join('|'), 8), t: (drafts.length === 1 ? '1 draft in Gmail: ' : drafts.length + ' drafts in Gmail: ') + drafts.slice(0, 3).join('; ') + (drafts.length > 3 ? '; …' : ''), url: 'https://mail.google.com/mail/u/0/#drafts' });
-  var asks = nwcTaskQuestions_(L, now).concat(nwcCheckQuestions_(L, now));
-  if (typeof nwzAsks_ === 'function') asks = asks.concat(nwzAsks_(now));
+  var asks = nwcHandoffTime_('task questions', function () { return nwcTaskQuestions_(L, now); });
+  asks = asks.concat(nwcHandoffTime_('review questions', function () { return nwcCheckQuestions_(L, now); }));
+  if (typeof nwzAsks_ === 'function') asks = asks.concat(nwcHandoffTime_('open questions', function () { return nwzAsks_(now); }));
   nwcBriefRules_(now).slice(-2).forEach(function (x) { put(8, '0', { k: 'New rule', id: x.i, t: 'added to your rules: "' + nwcClip_(nwcHandoffClean_(x.line), 120) + '"', taps: ['undo'] }); });
   var moves = typeof nwdBriefLine_ === 'function' ? nwdBriefLine_() : null; if (moves) put(8, '1', moves);
   if (typeof nwpBrief_ === 'function') nwpBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Provider.gs (Dec 25, 2026)
@@ -9082,7 +9092,7 @@ function nwcBrief_(L, now) {
   if (typeof nwhBrief_ === 'function') nwhBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Watch.gs: what stopped coming in
   if (typeof nwlBrief_ === 'function') nwlBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Learn.gs: how many new things were learned
   if (typeof nwyBrief_ === 'function') nwyBrief_(now).forEach(function (x) { put(x.rank, x.key, x.line); }); // Now.gs: an old idea of his at the weekend
-  var marked = nwcBriefMarked_(now), tail = [];
+  var marked = nwcHandoffTime_('recent completions', function () { return nwcBriefMarked_(now); }), tail = [];
   if (marked.length) tail.push({ k: marked.some(function (m) { return m.closed; }) ? 'Marked done or closed since yesterday' : 'Marked done since yesterday', id: 'marked', t: String(marked.length), n: marked.length });
   var look = typeof nvbLine_ === 'function' && nvbLine_(now);
   if (look) tail.push(look);
@@ -9235,7 +9245,14 @@ function nwcBriefDay_(body, now) {
 
 // The run log's "handoff Doc" includes the app, owners and the private Doc. Identify
 // slow operations without putting a row, answer, url or any other content in the log.
+// The source deadline can pass before the Brief is built. Leave time for logs and lock
+// cleanup on a slow run. Never publish a partial set just because a loop ran out of time.
+function nwcHandoffRoom_(part) {
+  if (NWC && NWC.handoffBy && Date.now() >= NWC.handoffBy)
+    throw new Error('handoff waits for next run during ' + part);
+}
 function nwcHandoffTime_(phase, run) {
+  nwcHandoffRoom_(phase);
   var start = Date.now();
   try { return run(); }
   finally {
@@ -10372,7 +10389,7 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     try { nwiSet_(marker, JSON.stringify({ start: t0, phase: name })); }
     catch (e) { reporting = false; NWC.notes.push('could not record run phase'); }
   }
-  NWC = nwcFresh_(); NWC.timing = t0; NWC.byHand = !fromTrigger; NWC_STEP_DEADLINE = 0;
+  NWC = nwcFresh_(); NWC.timing = t0; NWC.finishBy = finishBy; NWC.byHand = !fromTrigger; NWC_STEP_DEADLINE = 0;
   var timed = function (name, fn) { var at = Date.now(), was = NWC.step; NWC.step = name; try { return fn(); } finally { NWC.step = was; times[name] = (times[name] || 0) + (Date.now() - at) / 1000; } };
   try { nwiPropsHold_(true); } catch (e) { nwiPropsHold_(false); } // read one by one when the store cannot be read at once
   try {
@@ -10450,10 +10467,16 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
       if (Date.now() - at >= 1000) console.log(s[0] + (again ? ' (second pass)' : '') + ': ' + (Date.now() - at) + ' ms');
       try { nwcFlush_(); } catch (e) { NWC.notes.push('log: ' + e.message); }
     };
+    // Keep a reserve even if a fast startup was followed by slow services. Budget was
+    // measured before this run's hard-stop reservation. Voice and manual runs share the cap.
+    // A short last turn still gets the usual small allowance to finish the Brief.
+    var handoffEnd = Math.min(finishBy - 45000, t0 + Math.max(25000, budget * 1000 - 25000), NWC_DEADLINE + 90000);
     var handoff = function () {
-      if (Date.now() + atEnd > finishBy) { NWC.notes.push('the handoff Doc and the brief wait for the next run: Google is slow right now'); return; }
+      if (Date.now() >= handoffEnd || Date.now() + atEnd > finishBy) { NWC.notes.push('the handoff Doc and the brief wait for the next run: Google is slow right now'); return; }
       phase('handoff Doc');
+      NWC.handoffBy = handoffEnd;
       try { timed('handoff Doc', nwcHandoff_); } catch (e) { NWC.notes.push('daily handoff: ' + e.message); }
+      finally { NWC.handoffBy = 0; }
     };
     phase('incoming sources');
     steps.forEach(function (s, i) { runStep(s, !!s[2] && i < steps.length - 1, false); });
@@ -10472,7 +10495,7 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     var made = NWC.made; try { nwcFlush_(); } catch (e) { NWC.notes.push('log: ' + e.message); }
     // Dec 25, 2026: the draft for the people who treat him (Provider.gs), once a day and before a session. The brief is written again after it.
     phase('provider and older items');
-    if (typeof nwpRun_ === 'function' && Date.now() < finishBy) { var wrote = NWC.made; safely('provider update', nwpRun_); if (NWC.made !== wrote) handoff(); made = NWC.made; try { nwcFlush_(); } catch (e) { NWC.notes.push('log: ' + e.message); } }
+    if (typeof nwpRun_ === 'function' && Date.now() < handoffEnd) { var wrote = NWC.made; safely('provider update', nwpRun_); if (NWC.made !== wrote) handoff(); made = NWC.made; try { nwcFlush_(); } catch (e) { NWC.notes.push('log: ' + e.message); } }
     room = olderRoom();
     if (room >= enough) {
       var olderEnd = Date.now() + room;
@@ -10495,11 +10518,15 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     try { nwcKeptEnd_(); } catch (e) { /* it ends by itself */ }
     var secs = (Date.now() - t0) / 1000;
     try { if (typeof nwhSave_ === 'function') nwhSave_(); nwcPutsFlush_(); } catch (e) { /* the log has the time */ }
-    if (NWC && NWC.made !== undefined) nwcInboxLog_(Math.round(secs / 6) / 10, 'run: ' + (Math.round(secs * 10) / 10) + ' s; ' + NWC.made + ' log rows' + (nwcIsLive_() ? '' : ' (dry run)') + '; time: ' + nwiStepText_(times) + (NWC.use ? '; model calls: ' + nwcUseText_() : '') + (NWC.reads ? '; ' + NWC.reads + ' sheet reads' : '') + (NWC.notes.length ? '; ' + NWC.notes.join('; ') : '') + note);
-    try { if (fromTrigger) { nwcAddUsed_((Date.now() - started) / 1000, reserved); nwcPutsFlush_(); } } catch (e) { /* keep the reservation */ }
-    if (reporting) { try { nwiPropDrop_(marker); } catch (e) { /* retain the warning if cleanup failed */ } }
-    NWC_STEP_DEADLINE = 0; nwiPropsHold_(false);
-    lock.releaseLock();
+    // If logging fails, keep the marker and reservation but let the next run take the lock.
+    try {
+      if (NWC && NWC.made !== undefined) nwcInboxLog_(Math.round(secs / 6) / 10, 'run: ' + (Math.round(secs * 10) / 10) + ' s; ' + NWC.made + ' log rows' + (nwcIsLive_() ? '' : ' (dry run)') + '; time: ' + nwiStepText_(times) + (NWC.use ? '; model calls: ' + nwcUseText_() : '') + (NWC.reads ? '; ' + NWC.reads + ' sheet reads' : '') + (NWC.notes.length ? '; ' + NWC.notes.join('; ') : '') + note);
+      try { if (fromTrigger) { nwcAddUsed_((Date.now() - started) / 1000, reserved); nwcPutsFlush_(); } } catch (e) { /* keep the reservation */ }
+      if (reporting) { try { nwiPropDrop_(marker); } catch (e) { /* retain the warning if cleanup failed */ } }
+    } finally {
+      NWC_STEP_DEADLINE = 0;
+      try { nwiPropsHold_(false); } finally { lock.releaseLock(); }
+    }
   }
 }
 // ── By hand, in the editor ──

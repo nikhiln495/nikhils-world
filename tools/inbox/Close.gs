@@ -392,6 +392,30 @@ function nwzMarked_(from, only) {
 // The words of an old worry are not in the question, only what he did (more: the app shows which one when he taps "Which one?").
 var NWZ_YOURS = { win: 'a win of yours', joy: 'a joy of yours', challenge: 'something that was hard for you', worry: 'a worry of yours', prediction: 'something you expect or expected', went_wrong: 'something that went wrong for you' };
 var NWZ_UNSURE = /read as someone talking to you|check the original words|check the concern|belongs to him/i;
+// One month's live wins and joys, for this check only. Match nwcSim_ exactly (distinct
+// common words / larger word count). Index the words once instead of tokenizing every pair.
+function nwzMineJoy_(entries) {
+  var texts = [], counts = [], byWord = Object.create(null);
+  entries.forEach(function (e, i) {
+    var words = Object.keys(nwcTokens_(e.what));
+    texts.push(String(e.what || '')); counts.push(words.length);
+    words.forEach(function (w) { (byWord[w] || (byWord[w] = [])).push(i); });
+  });
+  // A single continuous quote cannot cross a null separator. Gapped quotes must still
+  // be checked against each entry separately, as must quotes containing the separator.
+  var joined = texts.join('\x00');
+  return function (quote) {
+    var words = Object.keys(nwcTokens_(quote)), shared = [];
+    if (words.some(function (w) {
+      return (byWord[w] || []).some(function (i) {
+        shared[i] = (shared[i] || 0) + 1;
+        return shared[i] / Math.max(counts[i], words.length) >= 0.6;
+      });
+    })) return true;
+    var q = String(quote).replace(/^\s*[a-z]+:\s*/i, '').trim();
+    return /\x00|\.{3}|…/.test(q) ? texts.some(function (t) { return nwcSourceSpan_(t, q); }) : !!nwcSourceSpan_(joined, q);
+  };
+}
 function nwzMineRows_() { // the newest first
   var now = Date.now(), from = now - NWC_ASK_MS, seen = {}, rows = nwcCheckRows_().filter(function (r) {
     var q = String(r.Quote || '').trim(); if (r.Status !== 'check' || r.Correct_To || !NWZ_YOURS[r.Kind] || !/^(?:Brain Dump|Nikhil's World)/.test(String(r.Source)) || !NWZ_UNSURE.test(r.Went_To + ' ' + r.Note)) return false;
@@ -399,19 +423,30 @@ function nwzMineRows_() { // the newest first
     return (seen[nwcNorm_(q)] = 1);
   }), out = [];
   // Dec 26, 2026: older Brain Dump days are still being read, so the words can be weeks older than their row. What was hard then is not brought back: only wins and joys may be older than three days.
-  for (var j = 0; j < rows.length; j += NWC_PLANS_AT_ONCE) nwcPlansLoad_(rows.slice(j, j + NWC_PLANS_AT_ONCE));
+  for (var j = 0; j < rows.length; j += NWC_PLANS_AT_ONCE) {
+    if (typeof nwcHandoffRoom_ === 'function') nwcHandoffRoom_('ownership plans');
+    nwcPlansLoad_(rows.slice(j, j + NWC_PLANS_AT_ONCE));
+  }
+  // Rebuild on each pass so a correction, deletion or Undo takes effect right away.
+  var dates = Object.create(null), joys = Object.create(null), exact = Object.create(null);
   rows.forEach(function (r) {
+    if (typeof nwcHandoffRoom_ === 'function') nwcHandoffRoom_('ownership checks');
     var plan = r.Plan ? nwcParsePlan_(r) : null, said = plan && plan.u && Date.parse(plan.u.when) || r.checkedAt, good = /^(?:win|joy)$/.test(r.Kind);
     if (said < (good ? from : now - 3 * 86400000)) return;
-    // What stands among his wins and joys already is not asked about.
-    if (good && nwaLive_((nwcFsGet_('practice:joy:' + nwiFmt_(new Date(said), 'yyyy_MM')) || {}).entries).some(function (e) { return nwcSim_(e.what, r.Quote) >= 0.6 || nwcSourceSpan_(String(e.what || ''), String(r.Quote).replace(/^\s*[a-z]+:\s*/i, '').trim()); })) return;
-    var month = nwiFmt_(new Date(said), 'yyyy_MM'), q = nwcNorm_(nwcOffTag_(r.Quote));
-    if (!good) {
-      var key = r.Kind === 'worry' ? 'dump:captures:' + month : r.Kind === 'prediction' ? 'practice:log:' + nwiFmt_(new Date(said), 'yyyy_MM_dd') : (r.Kind === 'challenge' ? 'practice:joy:' : 'practice:wrong:') + month;
-      if (nwaLive_((nwcFsGet_(key) || {}).entries).some(function (e) {
-        if (r.Kind === 'worry') return nwzWorries_(e).some(function (w) { return nwcNorm_(w.t) === q; });
-        return nwcNorm_(r.Kind === 'prediction' ? nwiPredText_(e) : e.what) === q;
-      })) return;
+    var day = dates[said] || (dates[said] = nwiFmt_(new Date(said), 'yyyy_MM_dd')), month = day.slice(0, 7);
+    if (good) {
+      if (!joys[month]) joys[month] = nwzMineJoy_(nwaLive_((nwcFsGet_('practice:joy:' + month) || {}).entries));
+      if (joys[month](r.Quote)) return;
+    } else {
+      var key = r.Kind === 'worry' ? 'dump:captures:' + month : r.Kind === 'prediction' ? 'practice:log:' + day : (r.Kind === 'challenge' ? 'practice:joy:' : 'practice:wrong:') + month;
+      if (!exact[key]) {
+        var saved = exact[key] = new Set();
+        nwaLive_((nwcFsGet_(key) || {}).entries).forEach(function (e) {
+          if (r.Kind === 'worry') nwzWorries_(e).forEach(function (w) { saved.add(nwcNorm_(w.t)); });
+          else saved.add(nwcNorm_(r.Kind === 'prediction' ? nwiPredText_(e) : e.what));
+        });
+      }
+      if (exact[key].has(nwcNorm_(nwcOffTag_(r.Quote)))) return;
     }
     r.said = said; out.push(r);
   });
@@ -427,7 +462,7 @@ function nwzAsks_(now) {
   if (!nwzOn_()) return [];
   var s = nwzKeep_(), today = nwcDay_(now), wait = {}, out = [], open = s.ask.length ? nwzOpen_(now) : [];
   var day = function (ms) { return nwcHandoffLabel_(nwcDay_(new Date(ms))); }, quote = function (t, n) { return '“' + nwcClip_(nwcHandoffClean_(t), n || 100) + '”'; };
-  nwcWaiting_(now).forEach(function (w) { wait['p:' + w.id] = w; });
+  if (Object.keys(s.days).length) nwcWaiting_(now).forEach(function (w) { wait['p:' + w.id] = w; });
   var a = s.ask.filter(function (x) { return nwzStillAsked_(x, open, now); }).reverse().map(function (x) {
     return nwcBriefQuestion_({ k: 'Is this settled?', id: 'settled:' + x.h, t: (x.q ? 'On ' + day(x.by) + ' you said ' + quote(x.q) : nwcClip_(nwcHandoffClean_(x.say), 110) + ' (' + day(x.by) + ')') + '. Does that settle ' + { worry: 'your worry', challenge: 'the challenge', went_wrong: 'what went wrong', session: 'the point for your session', prediction: 'what you expected' }[x.k] + ' of ' + day(x.was) + '?', more: quote(x.t), taps: ['yes', 'not yet'] }, x.at, nwcNeedsAnswer_(x.t, x.was, now));
   });
