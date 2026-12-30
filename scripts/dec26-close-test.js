@@ -507,6 +507,52 @@ test('"Is this yours?" Undo never removes an edited worry paragraph or a matchin
   assert.ok(env.bd.children.some(p => p.text === 'I changed this sentence.'));
   assert.ok(env.bd.children.some(p => p.text === original));
 });
+test('mine checks index each kind and day once per pass and see subsequent changes', () => {
+  const e=world(), c=e.ctx, a='The kite might blow into the lake', b='The window might break in a storm', d='The fence might fall over soon';
+  const docs={
+    'dump:captures:2026_11':{entries:[cap('a',T0,a+'\n'+b),cap('d',T0,d,{deleted:true})]},
+    'practice:joy:2026_11':{entries:[{what:'The hedge needs a good trim'}]},
+    'practice:wrong:2026_11':{entries:[{what:'The new lamp fell apart'}]},
+    'practice:log:2026_11_28':{entries:[{prediction:'The early bus will be late'}]},
+    'practice:log:2026_11_29':{entries:[{prediction:'The flowers will be cheap'}]}
+  };
+  const rows=[['worry',a],['worry',b],['worry',d],['worry','The light might flicker'],
+    ['challenge','The hedge needs a good trim'],['went_wrong','The new lamp fell apart'],
+    ['prediction','The flowers will be cheap'],['prediction','The early bus will be late'],
+    ['prediction','The doors will open early',T0-DAY]].map(([Kind,Quote,checkedAt=T0],i)=>({
+      Kind,Quote,checkedAt,Status:'check',Source:'Brain Dump',Note:'check the original words',Item_Id:String(i),Plan:'{}'}));
+  let scans=0;
+  const parse=c.nwzWorries_;
+  c.nwzWorries_=x=>{scans++;return parse(x);};
+  c.nwcFsGet_=key=>docs[key]; c.nwcCheckRows_=()=>rows;
+  const ids=()=>Array.from(c.nwzMineRows_(),x=>x.Item_Id);
+  assert.deepEqual(ids(),['2','3','7','8']); assert.equal(scans,1);
+  docs['dump:captures:2026_11'].entries[0].text=d;
+  assert.deepEqual(ids(),['0','1','3','7','8']); assert.equal(scans,2);
+});
+test('mine win and joy matches retain the exact similarity and single-entry quote rules', () => {
+  const c=world().ctx, entries=[
+    {what:'amber blue green silver orange'}, {what:'I saw a bright red bird flying far above the tallest buildings in town'},
+    {what:'a young fox crossed'}, {what:'beneath a giant pine tree'}, {what:'The rock fell from the cliff',deleted:true}
+  ];
+  const rows=['amber blue green black yellow','amber blue violet black yellow','win: bright   RED bird',
+    'a young fox crossed ... beneath a giant pine tree','The rock fell from the cliff','crossed beneath a giant',
+    'I saw a bright ... tallest buildings in town','The cat brought in a mouse'].map((Quote,i)=>({
+      Quote,Kind:i%2?'joy':'win',Status:'check',Source:'Brain Dump',Note:'check the original words',Item_Id:String(i),checkedAt:T0,Plan:'{}'}));
+  const want=rows.filter(r=>!entries.some(x=>!x.deleted&&(c.nwcSim_(x.what,r.Quote)>=0.6 ||
+    c.nwcSourceSpan_(x.what,r.Quote.replace(/^win: /,''))))).map(x=>x.Item_Id);
+  c.nwcFsGet_=()=>({entries}); c.nwcCheckRows_=()=>rows;
+  const tokens=c.nwcTokens_; let n=0; c.nwcTokens_=s=>{n++;return tokens(s);};
+  assert.deepEqual(Array.from(c.nwzMineRows_(),r=>r.Item_Id),want);
+  assert.ok(n<=rows.length+entries.length,'each quote and entry tokenized at most once');
+});
+test('empty prediction dates do not scan prediction history for the brief', () => {
+  const c=world().ctx; let reads=0;
+  c.nwzKeep_=()=>({ask:[],days:{}}); c.nwcWaiting_=()=>{reads++; return [];}; c.nwzMineRows_=()=>[];
+  assert.equal(c.nwzAsks_(new Date(T0)).length,0); assert.equal(reads,0);
+  c.nwzKeep_=()=>({ask:[],days:{'p:a':'2026-11-28'}});
+  assert.equal(c.nwzAsks_(new Date(T0)).length,0); assert.equal(reads,1);
+});
 test('"Is this yours?" brings back nothing old that was hard, and nothing that stands in the app already', () => {
   const { item } = require('./consolidate-test'), env = world(), NEW = "You're worried that the lamp is too heavy for you", OLD = "You're worried that the boat has a hole and you can't swim", WON = 'you kept your cool when the glue ran out', HAS = 'you fixed the kite and you flew it';
   env.fsPut('practice_joy_2026_11', { month: '2026_11', entries: [{ id: 'joy_9', at: iso(T0 - 9 * DAY), what: HAS, win: true, u: 1 }] });

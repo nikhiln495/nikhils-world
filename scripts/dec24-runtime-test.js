@@ -380,6 +380,48 @@ test('a short turn after voice does not restart the six-minute clock for the han
   assert.match(runLines(env).pop()[5], /handoff.*wait/);
 });
 
+test('a slow question pass leaves the previous brief intact with time to log and release the lock', () => {
+  const env = world({ old: 0 });
+  quiet(() => env.run('runConsolidator'));
+  const before = handoffText(env), was = env.ctx.nwcCheckQuestions_, writes = env.ctx.nwcBriefSend_;
+  assert.ok(before);
+  let sent = 0, expensive = 0, late = 0;
+  env.ctx.nwcBriefSend_ = () => { sent++; };
+  env.ctx.nwcCheckQuestions_ = () => { env.advance(209000); return []; };
+  env.ctx.nwzAsks_ = () => {
+    for (let i = 0; i < 30; i++) {
+      env.ctx.nwcFsGet_('practice:log:fake' + i);
+      env.advance(10000); expensive++;
+    }
+    return [];
+  };
+  env.ctx.nwpRun_ = () => { late++; };
+  env.advance(H);
+  const start = clock(env);
+  quiet(() => env.run('runConsolidator'));
+  assert.ok(clock(env) - start < 340000);
+  assert.ok(expensive < 30);
+  assert.equal(sent, 0); assert.equal(late, 0);
+  assert.equal(handoffText(env), before);
+  assert.match(runLines(env).pop()[5], /handoff.*wait/i);
+  assert.ok(!env.props.CONSOLIDATE_IN_FLIGHT);
+  env.ctx.nwcBriefSend_ = writes; env.ctx.nwcCheckQuestions_ = was;
+  env.ctx.nwzAsks_ = () => [];
+  env.advance(H); quiet(() => env.run('runConsolidator'));
+  assert.equal(late, 1, 'the next hour had a fresh clock and acquired the lock');
+});
+
+test('a failed final log leaves the warning and releases the lock for the next run', () => {
+  const env = world({ old: 0 }), log = env.ctx.nwcInboxLog_;
+  env.ctx.nwcInboxLog_ = () => { throw Error('log unavailable'); };
+  assert.throws(() => quiet(() => env.run('runConsolidator')), /log unavailable/);
+  assert.ok(env.props.CONSOLIDATE_IN_FLIGHT);
+  env.ctx.nwcInboxLog_ = log;
+  env.advance(H); quiet(() => env.run('runConsolidator'));
+  assert.match(runLines(env).pop()[5], /previous run has no confirmed finish/);
+  assert.ok(!env.props.CONSOLIDATE_IN_FLIGHT);
+});
+
 test('a previous hard stop is reported once by phase without replaying or advancing a cursor', () => {
   const env = world({ old: 0 });
   env.props.CONSOLIDATE_IN_FLIGHT = JSON.stringify({ start: clock(env) - H, phase: 'handoff Doc' });
