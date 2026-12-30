@@ -58,11 +58,16 @@ function nvbKind_(value) {
 // "No" answers "still open?", not "did I do it?". Require a clear first-person action in the
 // actual words of a closed task. A cancellation, a plan, a question or an uncertain account waits.
 // A deliberately narrow list avoids the general "-ed" heuristic accepting "dropped" or "deferred".
-function nvbFinishedTask_(words) {
+function nvbFinishedTask_(words, doneLabel) {
   var text = String(words || '').trim();
   if (!text || /[?？]|[.!;]\s+\S|\b(?:if|unless|whether|almost|partly|partially|half|part of|some of|a bit|nothing|made (?:a plan|plans)|i (?:think|guess|suppose)|maybe|perhaps|possibly|probably|never|not|no|but|except|cancel\w*|defer\w*|postpon\w*|dropp?ed|abandon\w*|reschedul\w*|skipp?ed|instead|unsure|pending)\b/i.test(text) ||
       NWC_NOT_DONE_RE.test(text)) return false;
-  return /^(?:i|we)(?:['’]ve| have)? (?:already |just |finally |successfully )?(?:completed|finished|done|did|sent|submitted|paid|bought|booked|called|emailed|texted|wrote|ordered|collected|picked up|delivered|mailed|repaired|fixed|built|installed|cleaned|washed|watered|painted|planted|trimmed|made|cooked|filed|returned|renewed|replaced|signed|saved|uploaded|updated)\b/i.test(text);
+  // Explicit activity reports can omit the pronoun ("Sent the card"). Keep the closed-task
+  // rule narrower. Neither the label nor a past-tense suffix is proof on its own.
+  var action = text.replace(/^(?:i|we)(?:['’]ve| have)? (?:already |just |finally |successfully )?/i, '');
+  if (action === text && (!doneLabel || /^did (?:i|we|he|she|they|it|you)\b/i.test(text))) return false;
+  if (doneLabel && /^(?:ate|drank|took|went|got|brought|found|met|ran|swam|drove|rode|walked|cycled|exercised|visited|attended|listened|watched|played|practi[cs]ed|baked|heated|slept|flew|spoke|gave|sold|hung|dug|swept|fed|picked|pulled|tied|repotted|changed|pruned|mowed|cleared|plucked)\b/i.test(action)) return true;
+  return /^(?:completed|finished|done|did|sent|submitted|paid|bought|booked|called|emailed|texted|wrote|ordered|collected|picked up|delivered|mailed|repaired|fixed|built|installed|cleaned|washed|watered|painted|planted|trimmed|made|cooked|filed|returned|renewed|replaced|signed|saved|uploaded|updated)\b/i.test(action);
 }
 function nvbFind_(r, c, prefix, today) {
   function get(k) { var v = r[c[k]]; return v == null ? '' : String(v).trim(); }
@@ -81,6 +86,7 @@ function nvbFind_(r, c, prefix, today) {
   else if (f.kind === 'other') f.bad = 'unknown kind';
   else if (!f.words || !f.line || !f.source) f.bad = 'missing words, line or file';
   else if (!get('score') || !isFinite(f.score) || f.score < 0 || f.score > 100) f.bad = 'invalid score';
+  else if (f.kind === 'done' && f.open) f.bad = 'conflicting completion';
   else if (!open && f.kind === 'task') f.bad = 'missing task status';
   else if (f.open === false && !/^(?:false|no|n|0|closed|done|resolved)?$/i.test(open)) f.bad = 'invalid open flag';
   else if (!/^\d{4}-\d\d-\d\d$/.test(day) || (day < '2026-10-01' && f.kind !== 'history') || (day > today && !nvbEvent_(f)) || (!time && get('time'))) f.bad = 'invalid date or time';
@@ -166,6 +172,9 @@ function nvbMatch_(a, b) {
   var details = /\b(?:\d+|never|no|not|cancelled|\w+n't)\b/g;
   return String(x.match(details)) === String(y.match(details)) && Math.min(x.split(' ').length, y.split(' ').length) >= 5 && nwcSameWords_(x, y) >= 0.8;
 }
+function nvbLinkedClosure_(f, other) {
+  return f.group === other.group && f.kind === 'task' && f.open && nvfLedger_(other) && other.open === false;
+}
 function nvbSame_(f, other) {
   if (!!f.history !== !!other.history) return false;
   if (nvbEvent_(f) || nvbEvent_(other)) {
@@ -175,8 +184,11 @@ function nvbSame_(f, other) {
     // Linked events from the same experience can have distinct kinds and distinct evidence.
     // Only a verified completion supersedes a linked open request. Callers compare against
     // previously verified rows, never an unfiled or uncertain completion.
+    // A repeated request can follow a completion, even for the same label. Missing times
+    // on the same day cannot establish order. Never use the noon fallback as evidence.
+    if (nvbLinkedClosure_(f, other)) return other.day > f.day ||
+      !!(other.day === f.day && other.time && f.time && other.time > f.time);
     if (f.kind === other.kind && f.telling === other.telling) return true;
-    if (f.kind === 'task' && f.open && /^(?:done|task)$/.test(other.kind) && other.open === false) return true;
     return f.day === other.day && f.time === other.time && f.words === other.words;
   }
   if (f.kind !== other.kind || (f.day !== other.day && !(f.open && other.open))) return false;
@@ -228,10 +240,16 @@ function nvbAlready_(s, sheet, f, related) {
     var other = sheet.by[n];
     if (other.bad || other.review) return false;
     if (other.history === undefined) other.history = !!(s.past && s.past.indexOf(n) >= 0);
-    if (nvbSame_(f, other)) return true;
+    var closure = nvbLinkedClosure_(f, other);
+    if (nvbSame_(f, other)) {
+      if (!closure) return true;
+      // A batch may have started before the proof check. Don't trust its old seen list.
+      var proof = nvsCheck_(other);
+      if (proof.ok && !proof.history) return true;
+    }
     // These are verified different finds. Don't let a similar summary or a fuzzy second pass
     // drop one label. Only exempt unchanged targets actually filed from this linked group.
-    if (related && f.group === other.group && f.kind !== other.kind && !other.history && s.filed.indexOf(n) >= 0) {
+    if (related && f.group === other.group && (f.kind !== other.kind || closure) && !other.history && s.filed.indexOf(n) >= 0) {
       var target = nvfTarget_(other);
       if (target) related[target.prefix] = true;
       else if (nvfLedger_(other)) related[nvfTag_(other)] = true;
@@ -286,13 +304,16 @@ function nvbFile_(s, sheet, f) {
   // history, a deduplication decision or the pending-write journal.
   if (f.review) return out(f.review);
   var check = nvsCheck_(f);
-  if (!check.ok) return out(check.reason);
+  if (!check.ok) {
+    // An existing entry can still be counted, but it never proves completion of a linked task.
+    var existing = check.reason === 'completion not confirmed' && nvbAlready_(s, sheet, f);
+    return existing ? { status:'there', reason:existing, unproven:true } : out(check.reason);
+  }
   f.link = check.link; f.history = check.history;
   var related = Object.create(null), dup = nvbAlready_(s, sheet, f, related);
   if (dup) return { status:'there', reason:dup };
   if (!f.history) {
     if (!f.open && /^(worry|question)$/.test(f.kind)) return out('already resolved');
-    if (f.kind === 'done' && f.open) return out('conflicting completion');
     var today = nwcDay_(new Date());
     if (nvbOld_(f, today) && !nvbRecent_(f, sheet.rows, today)) return out('no verified recent mention');
   }
@@ -311,7 +332,7 @@ function nvbCount_(s, f, result) {
   c[result.status]++;
   var reason = f.history && result.status === 'filed' ? 'history' : result.reason;
   c.reasons[reason] = 1 + (c.reasons[reason] || 0);
-  if (result.status !== 'out') {
+  if (result.status !== 'out' && !result.unproven) {
     s.seen.push(f.n);
     if (f.history) (s.past || (s.past = [])).push(f.n);
   }

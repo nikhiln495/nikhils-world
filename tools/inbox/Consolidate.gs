@@ -8508,7 +8508,8 @@ function nwcBriefRestore_(item, id) {
     if (!log.Correct_To) {
       if (log.Status !== 'filed') return refused;
       var plan = nwcParsePlan_(log), w = plan && plan.where && plan.where.ledger;
-      if (!w || !w.keys || w.keys.length !== 1) return refused;
+      // Older versions could issue a second Undo receipt for a different tap on the same suggestion.
+      if (!w || !w.keys || w.keys.length !== 1 || !plan.u || Date.parse(plan.u.when) !== Date.parse(id)) return refused;
       var target = nwcFindByKey_(L, w.keys[0]);
       if (!target || nwcIsDone_(target) || !w.comment || String(target.Comments || '').indexOf(w.comment) < 0) return refused;
       // A new task goes to Dropped. If the task already existed, the
@@ -8772,9 +8773,17 @@ function nwcTalkDo_(e, c, i) { // what came of a change, in words
 // A new task goes the way every new task goes (nwcTask_): the same look for one that is there, and a row in the log that can be corrected.
 function nwcTalkTask_(e, c, i) {
   var id = 'talk:' + e.id + ':' + i, v = String(c.value).trim();
-  var saved = nwcBriefReceipt_('talkedit:' + e.id + ':' + i, c.go, { task: id });
-  if (!saved || saved.undone || saved.task !== id) return 'left as it is';
-  if (NWC.ids[id]) return 'added';
+  // The slot survives Undo, Edit and a new tap. Once logged, only the original tap may replay its result.
+  var prior = NWC.ids[id], request = nwcHash_(JSON.stringify([e.item, e.to, v]), 32);
+  var saved = nwcBriefReceipt_('talkedit:' + e.id + ':' + i, c.go, prior ? null : { task: id, request: request });
+  var conflict = 'no new task added, check the earlier task in the Ledger';
+  if (!saved || saved.undone || saved.task !== id || saved.request && saved.request !== request) return conflict;
+  if (prior) {
+    if (prior.Status !== 'filed' || prior.Correct_To) return conflict;
+    var old = nwcParsePlan_(prior);
+    if (!old || !old.u) throw new Error('waiting to verify the saved task');
+    return Date.parse(old.u.when) === Date.parse(c.go) && (saved.request || old.u.text === v) ? 'added' : conflict;
+  }
   var u = { label: "Nikhil's World", from_label: 'the brief', srcKey: 'app', link: '', idBase: id, own: true, work: nwcWorkText_(v), when: new Date(Date.parse(c.go) || Date.now()), text: v, openLines: [] };
   var it = nwcNormItem_({ kind: 'task', quote: v, title: v, confidence: 1, speaker_role: 'mine', match_tasks: [], steps: [] }), plan = { it: it, u: nwcUnitPlan_(u), where: null }, res;
   it.asked = true;
