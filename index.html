@@ -22813,20 +22813,21 @@ function nwbOwner(file, type, parent) {
     (!parent || (file.parents?.length === 1 && file.parents[0] === parent)));
   return file.id;
 }
-async function nwbFindFile(query) {
+async function nwbFindFiles(query, request) {
   const q = encodeURIComponent('trashed = false and ' + query);
-  const data = await nwGFetch(nwbDrive + '?fields=nextPageToken,incompleteSearch,files(' + nwbFileFields + ')&q=' + q);
-  nwbGuard(!data.nextPageToken && !data.incompleteSearch && data.files.length <= 1);
-  return data.files[0];
+  const data = await request(nwbDrive + '?fields=nextPageToken,incompleteSearch,files(' + nwbFileFields + ')&q=' + q);
+  nwbGuard(!data.nextPageToken && !data.incompleteSearch && Array.isArray(data.files) && data.files.length <= 4);
+  return data.files;
 }
-async function nwbFolder() {
-  const file = await nwbFindFile("name = 'NW Live Mirror V2' and mimeType = 'application/vnd.google-apps.folder' and 'me' in owners");
-  const folder = nwbOwner(file, 'application/vnd.google-apps.folder');
+async function nwbFolder(request) {
+  const files = await nwbFindFiles("name = 'NW Live Mirror V2' and mimeType = 'application/vnd.google-apps.folder' and 'me' in owners", request);
+  nwbGuard(files.length === 1);
+  const folder = nwbOwner(files[0], 'application/vnd.google-apps.folder');
   nwbGuard(await nwbDigest(folder) === nwbMirrorHash);
   return folder;
 }
-async function nwbReadArchive(id, title, fresh) {
-  const doc = await nwGFetch('https://docs.googleapis.com/v1/documents/' + id + '?includeTabsContent=true');
+async function nwbReadArchive(id, title, fresh, request) {
+  const doc = await request('https://docs.googleapis.com/v1/documents/' + id + '?includeTabsContent=true');
   nwbGuard(doc.title === title && doc.revisionId && doc.tabs?.length === 1 && !doc.tabs[0].childTabs?.length);
   const tab = doc.tabs[0], content = tab.documentTab.body.content;
   let plain = '';
@@ -22845,20 +22846,36 @@ async function nwbReadArchive(id, title, fresh) {
     text.slice(suffix) === '\n\nNW version · ' + await nwbDigest(text.slice(0, suffix))));
   return { text, endIndex, revision: doc.revisionId, tabId: tab.tabId };
 }
-async function nwbArchiveSync(month) {
+// Two devices can both create a blank Doc. Prefer the verified non-empty one, then the lowest ID.
+// Never erase or rename a duplicate. Different text or an unmarked blank requires a human check.
+async function nwbPickArchive(files, folder, month, request) {
+  nwbGuard(files.length && new Set(files.map(f => f.id)).size === files.length);
+  for (const file of files) nwbOwner(file, nwbMime, folder);
+  const candidates = await Promise.all(files.map(async file => ({
+    id: file.id, before: await nwbReadArchive(file.id, nwbArchiveTitle(month), file.appProperties?.nwBriefArchive === month, request)
+  })));
+  const filled = candidates.filter(c => c.before.text);
+  nwbGuard(filled.every(c => c.before.text === filled[0].before.text));
+  const chosen = (filled.length ? filled : candidates).sort((a, b) => a.id < b.id ? -1 : 1)[0];
+  return { ...chosen, copies: filled.length };
+}
+async function nwbArchiveSync(month, signal) {
   nwbGuard(/^\d{4}_(0[1-9]|1[0-2])$/.test(month));
-  const folder = await nwbFolder(), title = nwbArchiveTitle(month);
-  const find = () => nwbFindFile("'" + folder + "' in parents and name = '" + title + "'");
-  let file = await find();
-  if (!file) {
-    const made = await nwGFetch(nwbDrive + '?fields=id', { method: 'POST', body: JSON.stringify({
+  const request = (url, options) => {
+    nwbGuard(!signal?.aborted); // a pending Firestore read can finish after the timeout
+    return nwGFetch(url, signal ? { ...options, signal } : options);
+  };
+  const folder = await nwbFolder(request), title = nwbArchiveTitle(month);
+  const find = () => nwbFindFiles("'" + folder + "' in parents and name = '" + title + "'", request);
+  let files = await find();
+  if (!files.length) {
+    const made = await request(nwbDrive + '?fields=id', { method: 'POST', body: JSON.stringify({
       name: title, mimeType: nwbMime, parents: [folder], appProperties: { nwBriefArchive: month }
     }) });
-    file = await find();
-    nwbGuard(file && file.id === made.id);
+    files = await find();
+    nwbGuard(files.some(f => f.id === made.id));
   }
-  const id = nwbOwner(file, nwbMime, folder);
-  const before = await nwbReadArchive(id, title, file.appProperties?.nwBriefArchive === month);
+  const { id, before, copies } = await nwbPickArchive(files, folder, month, request);
   // No stale device cache and no last-writer-wins. Read the source AFTER the destination revision.
   const entries = await window.storage.briefForArchive(month);
   const here = new Set(entries.map(m => m.id));
@@ -22870,19 +22887,40 @@ async function nwbArchiveSync(month) {
   const body = nwbArchiveText(month, entries, rows, adjacent);
   const text = body + '\n\nNW version · ' + await nwbDigest(body);
   if (before.text === text) return id;
-  nwbGuard(text.length < 1000000 && nwbOwner(await find(), nwbMime, folder) === id);
+  // Updating only one of two identical full copies would leave stale private text behind.
+  nwbGuard(copies <= 1 && text.length < 1000000);
+  const [latest, parent] = await Promise.all([find(), nwbFolder(request)]);
+  nwbGuard(parent === folder);
+  if (latest.length === 1) nwbGuard(nwbOwner(latest[0], nwbMime, folder) === id);
+  else {
+    const check = await nwbPickArchive(latest, folder, month, request);
+    nwbGuard(check.id === id && check.copies <= 1 && check.before.revision === before.revision);
+  }
   const requests = [], tabId = before.tabId;
   if (before.text) requests.push({ deleteContentRange: { range: { tabId, startIndex: 1, endIndex: before.endIndex } } });
   requests.push({ insertText: { location: { tabId, index: 1 }, text } });
-  await nwGFetch('https://docs.googleapis.com/v1/documents/' + id + ':batchUpdate', { method: 'POST',
+  await request('https://docs.googleapis.com/v1/documents/' + id + ':batchUpdate', { method: 'POST',
     body: JSON.stringify({ writeControl: { requiredRevisionId: before.revision }, requests }) });
-  nwbGuard((await nwbReadArchive(id, title, false)).text === text);
+  nwbGuard((await nwbReadArchive(id, title, false, request)).text === text);
   return id;
+}
+// Keep a stalled network request from blocking all later edits for the month.
+async function nwbTimedArchive(month) {
+  const controller = new AbortController();
+  let timer;
+  const deadline = new Promise((_, reject) => {
+    timer = setTimeout(() => {
+      reject(Object.assign(new Error('Drive update timed out.'), { code: 'timeout' }));
+      controller.abort();
+    }, 45000);
+  });
+  try { return await Promise.race([nwbArchiveSync(month, controller.signal), deadline]); }
+  finally { clearTimeout(timer); }
 }
 // NW-ARCHIVE END
 
 const nwbTimers = new Map(), nwbLast = new Map(), nwbWriting = new Map();
-function nwbSchedule(month, force = false) {
+function nwbSchedule(month, force = false, retry = false) {
   if (!NWB.talk[month]?.length) return;
   const set = (state, doc = '') => { NWB.archive[month] = { state, doc }; nwbEmit(); };
   if (!pOnline() || !window.nwGoogle?.token()) { set('waiting'); return; }
@@ -22894,15 +22932,18 @@ function nwbSchedule(month, force = false) {
     if (pending) await pending.catch(() => {});
     if (nwbTimers.get(month) !== timer) return;
     set('saving');
-    const request = nwbArchiveSync(month);
+    const request = nwbTimedArchive(month);
     nwbWriting.set(month, request);
     try {
       const id = await request;
       if (nwbTimers.get(month) === timer) { nwbLast.set(month, Date.now()); set('ready', id); }
-    } catch (_) {
-      if (nwbTimers.get(month) === timer) set(window.nwGoogle?.token() ? 'blocked' : 'waiting');
+    } catch (e) {
+      if (nwbTimers.get(month) !== timer) return;
+      const transient = e?.code === 'timeout' || e?.code === 'offline' || e?.status === 408 || e?.status === 429 || e?.status >= 500;
+      if (!retry && transient) nwbSchedule(month, true, true);
+      else set(window.nwGoogle?.token() && pOnline() ? 'blocked' : 'waiting');
     } finally { nwbWriting.delete(month); }
-  }, 1800);
+  }, retry ? 20000 : 1800);
   nwbTimers.set(month, timer);
 }
 function nwbRefreshArchive(force) {
@@ -24588,6 +24629,8 @@ function App() {
         token,
         expiresAt: Date.now() + ((expiresInSec || 3600) * 1000)
       }));
+      // Both Connect Google and a foreground Drive backup can restore an expired session.
+      if (token && getCachedToken() === token) window.dispatchEvent(new Event('nw-google-connected'));
     } catch {}
   };
   const clearCachedToken = () => {
@@ -24608,7 +24651,6 @@ function App() {
       const response = await nwGsiToken({ client_id: DRIVE_CLIENT_ID, scope: DRIVE_SCOPE });
       cacheToken(response.access_token, response.expires_in);
       if (getCachedToken() !== response.access_token) throw new Error('Google sign-in could not be kept on this device.');
-      try { window.dispatchEvent(new Event('nw-google-connected')); } catch {}
       return response.access_token;
     },
   };
