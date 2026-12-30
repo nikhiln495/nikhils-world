@@ -46,12 +46,26 @@ async function testSync() {
   const owned = { ownedByMe: true, shared: false, trashed: false, permissions: [{ type: 'user', role: 'owner' }] };
   const dir = { ...owned, id: folder, mimeType: 'application/vnd.google-apps.folder' };
   const doc = { ...owned, id: 'paper', mimeType: 'application/vnd.google-apps.document', parents: [folder], appProperties: { nwBriefArchive: month } };
-  let stored = '', writes = 0, revision = 1, duplicate = false, conflict = false, source = entries;
+  const otherDoc = { ...doc, id: 'side' }, title = 'NW Brief conversations 2026-12';
+  let stored = '', second = '', writes = 0, revision = 1, files = [], conflict = false, source = entries;
   const nwGFetch = async (url, opts) => {
-    if (url.includes('drive/v3')) return { files: decodeURIComponent(url).includes('NW Live Mirror') ? [dir] : duplicate ? [doc, doc] : [doc] };
-    if (!opts) return { title: 'NW Brief conversations 2026-12', revisionId: String(revision), tabs: [{ tabId: 'one', documentTab: { body: { content: [
-      { sectionBreak: {} }, { endIndex: stored.length + 2, paragraph: { elements: [{ textRun: { content: stored + '\n' } }] } }
-    ] } } }] };
+    assert.ok(!opts?.signal?.aborted);
+    if (url.includes('drive/v3')) {
+      if (opts?.method) {
+        assert.equal(opts.method, 'POST');
+        assert.equal(JSON.parse(opts.body).parents[0], folder);
+        files = [otherDoc, doc]; // a second device created its own Doc at the same time
+        return { id: otherDoc.id };
+      }
+      return { files: decodeURIComponent(url).includes('NW Live Mirror') ? [dir] : files };
+    }
+    if (!opts?.method) {
+      const body = url.includes('/paper?') ? stored : second;
+      return { title, revisionId: String(revision), tabs: [{ tabId: 'one', documentTab: { body: { content: [
+        { sectionBreak: {} }, { endIndex: body.length + 2, paragraph: { elements: [{ textRun: { content: body + '\n' } }] } }
+      ] } } }] };
+    }
+    assert.match(url, /\/paper:batchUpdate$/); // never write to the duplicate
     const { writeControl, requests } = JSON.parse(opts.body);
     assert.equal(writeControl.requiredRevisionId, String(revision));
     if (conflict) throw Error('concurrent edit');
@@ -59,11 +73,15 @@ async function testSync() {
     stored = requests.at(-1).insertText.text;
     revision++; writes++;
   };
-  const sync = require('node:vm').runInNewContext(block[1] + drive[1].replace(/'[0-9a-f]{64}'/, "'" + hash + "'") + '\n;nwbArchiveSync', {
+  let expire, readSource = async () => source;
+  const [sync, timed] = require('node:vm').runInNewContext(block[1] + drive[1].replace(/'[0-9a-f]{64}'/, "'" + hash + "'") + '\n;[nwbArchiveSync,nwbTimedArchive]', {
     nwbWhen: m => m.at, nwbPrivate: () => false, nwiCare_: () => '', nwGFetch, crypto, TextEncoder: require('node:util').TextEncoder,
-    NWL: { state: { rows: [] } }, window: { storage: { briefForArchive: async () => source } }
+    NWL: { state: { rows: [] } }, window: { storage: { briefForArchive: () => readSource() } },
+    AbortController, setTimeout(fn) { expire = fn; }, clearTimeout() {}
   });
-  await sync(month); await sync(month);
+  assert.equal(await sync(month), 'paper');
+  files.reverse();
+  assert.equal(await sync(month), 'paper');
   assert.equal(writes, 1);
   assert.ok(stored.includes(reply.text));
   source = [other];
@@ -73,9 +91,49 @@ async function testSync() {
   assert.ok(!stored.includes(reply.text));
   doc.shared = true; await assert.rejects(sync(month)); doc.shared = false;
   dir.shared = true; await assert.rejects(sync(month)); dir.shared = false;
-  duplicate = true; await assert.rejects(sync(month)); duplicate = false;
+  files = [doc, doc]; await assert.rejects(sync(month));
+  files = [doc, { ...otherDoc, shared: true }]; await assert.rejects(sync(month));
+  files = [doc, { ...otherDoc, appProperties: {} }]; await assert.rejects(sync(month));
+  files = [doc, { ...otherDoc, id: 'aaa' }];
+  assert.equal(await sync(month), 'paper'); // existing text wins over a lower blank ID
+  second = stored;
+  assert.equal(await sync(month), 'aaa'); // identical verified full copies can be read
+  source = entries; await assert.rejects(sync(month)); // never make full copies diverge
+  files = [doc]; await sync(month); files.push(otherDoc);
+  await assert.rejects(sync(month)); // different verified copies
+  files = [doc];
+  readSource = async () => { dir.shared = true; return [other]; };
+  await assert.rejects(sync(month)); dir.shared = false;
+  let release;
+  readSource = () => new Promise(resolve => { release = resolve; expire(); });
+  await assert.rejects(timed(month), /timed out/);
+  release([other]); await new Promise(resolve => setImmediate(resolve));
+  readSource = async () => source;
+  assert.equal(await timed(month), 'paper');
   stored += ' a manual edit'; await assert.rejects(sync(month));
-  assert.equal(writes, 2);
+  assert.equal(writes, 3);
   console.log('Brief archive sync tests passed');
 }
-testSync().catch(error => { console.error(error); process.exitCode = 1; });
+async function testRetry() {
+  const jobs = [], events = [], cache = new Map(), NWB = { talk: { [month]: entries }, archive: {} };
+  const window = { dispatchEvent(e) { events.push(e.type); } };
+  const cacheToken = require('node:vm').runInNewContext(html.match(/const TOKEN_KEY = 'gdrive_token_v1'[\s\S]*?(?=\/\/ ══ NW-TOKEN-CACHE END)/)[0] + '\n;cacheToken', {
+    window, Event, localStorage: { getItem: k => cache.get(k), setItem: (k, v) => cache.set(k, v) },
+    nwGsiToken: async () => ({ access_token: 'fake' }), DRIVE_SCOPE: '', DRIVE_CLIENT_ID: ''
+  });
+  cacheToken('backup', 3600); await window.nwGoogle.connect();
+  assert.deepEqual(events, ['nw-google-connected', 'nw-google-connected']);
+  const schedule = require('node:vm').runInNewContext(html.match(/const nwbTimers =[\s\S]*?(?=function nwbRefreshArchive)/)[0] + '\n;nwbSchedule', {
+    NWB, window, nwbEmit() {}, pOnline: () => true, clearTimeout() {},
+    setTimeout(fn, delay) { jobs.push({ fn, delay }); return jobs.length; },
+    nwbTimedArchive: async () => { throw Object.assign(new Error('slow'), { code: 'timeout' }); }
+  });
+  schedule(month);
+  await jobs[0].fn();
+  assert.equal(jobs[1].delay, 20000);
+  await jobs[1].fn();
+  assert.equal(jobs.length, 2);
+  assert.equal(NWB.archive[month].state, 'blocked');
+  console.log('Brief sign-in and bounded retry tests passed');
+}
+testSync().then(testRetry).catch(error => { console.error(error); process.exitCode = 1; });
