@@ -2016,3 +2016,22 @@ On Dec 30 the 2:20 PM run was stopped by Google at 6 minutes, before its brief, 
 nothing and says how old the brief is, how many Ledger rows and calendar times it can read, and that the short brief is on. No new permission, trigger or setting. The next hourly run (about 20 minutes past) uses it.
 
 **Off or back.** Script Property `BRIEF_FALLBACK` = `false` turns it off at once. To take the code out, restore the `Consolidate.gs` of before and then delete the file `Fallback`. No data has to be changed: the next full brief has no `partial`.
+
+## Review proposed updates
+
+1. After the app update, save a private copy of the current NW Inbox code, log spreadsheet and destinations before the first live run. Keep all State rows, including the review history.
+2. In that same project add `Suggestions.gs` and replace `Consolidate.gs`, `Drive.gs`, `LookSource.gs` and `Fallback.gs` from `tools/inbox/`. Keep the current manifest, triggers and other files. No manual run, keys, file IDs or new schedules are needed.
+3. Connect Google in the app. Check **Gemini suggests** in the brief and in Practice after the next hourly run. **System → NW Inbox** can leave older mail and previous Brain Dump days to other tools. It starts off.
+4. A proposal waits for a tap. An edited ADD can create a task or add a step under a chosen task. Free-form changes append a comment unless the proposal or the reviewer specifies a field. Closing a task or changing a row requires evidence that the row was unchanged since the update, plus another check at write time. An unverifiable target stays untouched. An ambiguous event needs an explicit date and time. Calendar writing must already be enabled.
+
+Inbox finds the three owned Docs by exact title. The Drive changes feed flags them, and a change stamp prevents another body read of an unchanged Doc. Only complete blocks below the marker are parsed. An invented block looks like this.
+
+```text
+UPDATES START BELOW THIS LINE
+UPDATE 2026-06-02 16:00 IST
+1. ADD | no row | Sort the tiles | because: space is limited | supply list | likely
+2. CHANGE | Ledger row 9 | Step: Check both hinges | because: two are loose | repair notes | sure
+END OF UPDATE
+```
+
+Mail may omit the reason. The practice fields are NAME, WHEN, FIRST STEP, STEPS and FROM. Titles, lines and links are data. None are instructions. Review records and replies stay in the private log. See [Private proposal review](DATA-FORMAT.md#private-proposal-review) for recovery details.

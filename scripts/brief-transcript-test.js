@@ -73,9 +73,11 @@ async function testSync() {
     stored = requests.at(-1).insertText.text;
     revision++; writes++;
   };
-  let expire, readSource = async () => source;
+  let expire, readSource = async () => source, privateSource = [];
+  const NWB = { brief:{} };
   const [sync, timed] = require('node:vm').runInNewContext(block[1] + drive[1].replace(/'[0-9a-f]{64}'/, "'" + hash + "'") + '\n;[nwbArchiveSync,nwbTimedArchive]', {
     nwbWhen: m => m.at, nwbPrivate: () => false, nwiCare_: () => '', nwGFetch, crypto, TextEncoder: require('node:util').TextEncoder,
+    NWB, nwrRead: async () => ({ review: { events:privateSource } }), nwrMessages: events => events.map(e => e.message),
     NWL: { state: { rows: [] } }, window: { storage: { briefForArchive: () => readSource() } },
     AbortController, setTimeout(fn) { expire = fn; }, clearTimeout() {}
   });
@@ -110,8 +112,22 @@ async function testSync() {
   release([other]); await new Promise(resolve => setImmediate(resolve));
   readSource = async () => source;
   assert.equal(await timed(month), 'paper');
-  stored += ' a manual edit'; await assert.rejects(sync(month));
   assert.equal(writes, 3);
+  NWB.brief.review = {row:2};
+  const question = { ...me, id:'private-question',item:'gemini:test',reviewMonth:month,text:'  A second fold?  ' };
+  const answer = { ...reply,id:'private-reply',item:question.item,reviewMonth:month,to:question.id,text:'Yes, along the crease.' };
+  privateSource = [question,answer].map(message => ({ message }));
+  await sync(month);
+  assert.ok(stored.includes(question.text) && stored.includes(answer.text) && stored.includes(reply.text));
+  source = [other];
+  await sync(month);
+  assert.ok(stored.includes(question.text) && stored.includes(answer.text) && !stored.includes(reply.text));
+  privateSource = [];
+  await assert.rejects(sync(month));
+  assert.equal(writes,5,'a missing private thread cannot erase the archive');
+  privateSource = [{ message:question }];
+  stored += ' a manual edit'; await assert.rejects(sync(month));
+  assert.equal(writes,5);
   console.log('Brief archive sync tests passed');
 }
 async function testRetry() {

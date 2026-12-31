@@ -1136,12 +1136,22 @@ often Open was tapped is counted on the device only (`__nw_return_opens`) and sh
 Edit card changes `text` while keeping the destination and original time. Undo after editing, keeping, hiding, finishing
 or switching the card restores the previous card and switch setting, provided a newer card has not replaced it.
 
+## Private proposal review
+
+The only pointer in `brief:today.review` is `{ row, version }`. The connected app looks up the owner's unshared Inbox log, checks that State row and version and reads the private queue. A stale pointer cannot select a different proposal. Neither the app's public answer list nor its monthly talk documents contain proposal text, edits or responses.
+
+- State key `gemini:review` holds the last file change stamps and the immutable proposals. Each has a random ID, a digest of the action (excluding batch, source, confidence and reason), its update day, and any target proof. A practice uses its normalized name. Repetition reuses the earlier decision, even after an edit or Undo. Keep this row and the event rows when moving the log.
+- `review:tap:` rows hold a decision for Inbox. `review:local:` records a practice decision and `review:talk:` records a conversation change. Each event has its own ID, proposal ID, time, answer, optional edited fields and optional brief message. A message keeps its ID across edits. An Undo references a decision and leaves its thread intact. Column E contains raw JSON, continued over `review:part:` rows in the same append for long responses.
+- The same brief conversation UI reads those private events on both screens. Only an explicit **Ask Claude** requests a reply. The private monthly conversations Doc merges the two sources after reading its destination revision. A user's response goes to Brain Dump with its topic and a stable `nw-app:review_` named range. Retries and edits verify that range and its text. No reply or proposed action gets a Brain Dump entry of its own.
+- Device-only draft keys use `__nw_dev_draft:`. The retry queue is `__nw_review_pending` and the last verified read is `__nw_cache:gemini-review`. Only an approved practice enters `practice:playbook` via `pUpdate`. It receives a new ID, `status: new` and `stage: any`.
+- The independent System switch uses the existing `brief:answers` entry `inbox:history`. Only `answer: skip` enables it. The default and `read` run the usual backlog passes. Waiting mail ranges and older line hashes remain available.
+
 ## The brief (brief:today, brief:answers, brief:talk, brief:days)
 
 Since Dec 24, 2026. The consolidator writes `brief:today` (one small doc, made again from the Ledger on every run, so no backup is kept of it);
 the app only reads it. The app writes `brief:answers`; the consolidator carries the answers out on its next run.
 
-`brief:today` = `{ day, tz, at, u, device, lines, marked, maybe, asks?, first?, how?, partial? }`
+`brief:today` = `{ day, tz, at, u, device, lines, marked, maybe, asks?, first?, how?, partial?, review? }`
 
 - `partial` (since Dec 30, 2026) = `{ full, why, read: { ledger, calendar? } }`, only on a short brief (`Fallback.gs`): there was no full run, so only the lines from the Ledger (and the next
   thing with a time in his calendar, `cal:today:<day>`, the time only) are new. `full` is the time of the last full brief (`""` when there was none), which everything else in it is from; `why` is

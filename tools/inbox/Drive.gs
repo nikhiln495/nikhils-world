@@ -605,6 +605,7 @@ var NWD_UPDATE_RE = /\b(?:provider update|(?:draft|update|hand-?off) for dr\b|dr
 // { own } this project's own · { quiet } in a shared drive that is left out whole · { why } left out and why · { kind } to be read. Fills in
 // f.folder, f.folderId, f.path.
 function nwdPlace_(f) {
+  if (typeof nwsDoc_ === 'function' && nwsDoc_(f)) return { own: true };
   var D = NWC.drive;
   if (f.driveId && (D.out || {})[f.driveId]) return { quiet: true };
   var chain = nwdChain_(f), drive = f.driveId ? (D.drives || {})[f.driveId] || '' : '';
@@ -733,6 +734,7 @@ function nwdFollow_(pos, drive) { // true when this list is read to its end
   return !nwcOut_(); // a paused listing resumes from its saved page next hour
 }
 function nwdArrived_(id, f) {
+  if (typeof nwsArrived_ === 'function') nwsArrived_(f);
   var D = NWC.drive;
   if (!f || f.trashed || f.mimeType === NWD_FOLDER) {
     if (nwdFolders_()[id]) { delete D.fold[id]; D.foldNew = true; }
