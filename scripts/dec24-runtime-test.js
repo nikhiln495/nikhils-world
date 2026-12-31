@@ -121,6 +121,67 @@ const lrow = (env, o) => { const t = env.ledger(), h = t[0]; t.push(h.map(k => (
 
 test('a changed Brain Dump and a backlog of files every hour through midnight', () => quiet(require('./hourly-filing-test')));
 
+test('an app check after the hourly run can finish a changed Doc or leave the request open without scanning', () => quiet(() => {
+  const env = cEnv({ props: { CONSOLIDATE_BUDGET_MINUTES: '80' } }).setup(), x = env.ctx;
+  env.advance(30 * MIN); // 14:00, ten hours through midnight
+  assert.equal(hm(env), '14:00');
+  env.setBd([{ h: TODAY }]);
+  x.setupHandoff();
+  const cost = (name, ms) => {
+    const fn = x[name];
+    x[name] = (...args) => { env.advance(ms); return fn(...args); };
+  };
+  cost('nwcLoadLog_', 4000); cost('nwcBdScan_', 69000); cost('nwcBrief_', 47000);
+  env.gemMs = 6100;
+  env.props.CONSOLIDATE_USED = JSON.stringify({ day: '2026-11-29', seconds: 2800 });
+  x.nwiAddVoiceSeconds_(45);
+  const start = clock(env);
+  env.run('runConsolidator');
+  env.advance(start + 12 * MIN - clock(env));
+  const lines = [], requests = () => env.fsVal('brief_answers').entries;
+  const ask = text => {
+    lines.unshift(text);
+    env.setBd([{ h: TODAY }, ...lines]);
+    env.drive.files[env.bd.id].updated = new Date(clock(env));
+    env.say(new RegExp(text), [item({ kind: 'win', quote: text, what: text })]);
+    env.fsPut('brief_answers', { entries: [{ id: 'check' + lines.length, item: 'run', answer: 'now', at: new Date(clock(env)).toISOString(), u: 1 }] });
+    env.fs.brief_answers.fields.key = { stringValue: 'brief:answers' };
+    assert.equal(x.nwiAskedRun_(), true);
+    x.nwiConsolidatorTurn_(clock(env));
+  };
+  const filed = () => env.rows().filter(r => r.Source === 'Brain Dump' && r.Status === 'filed').map(r => r.Quote);
+  const plan = ms => x.nwiHourRoom_(new x.Date(clock(env) + ms), 4800 - usedMin(env) * 60,
+    JSON.parse(env.props.CONSOLIDATE_USED), JSON.parse(env.props.NWI_VOICE_SECONDS));
+  const charged = env.log.skew; // the mock services' charges, independent of test runner speed
+  let older = 0;
+  x.nwcRunGmailOld_ = () => { older++; };
+  ask('I made a blue paper lantern');
+  assert.deepEqual(filed(), [lines[0]], 'the scan left a turn for filing');
+  assert.equal(env.log.skew - charged, 126100, 'one scan, one filing call and one brief');
+  assert.equal(requests()[0].result, 'checked');
+  assert.equal(x.nwiAskedRun_(), false);
+  env.advance(10 * MIN);
+  assert.equal(plan(0).filing, 0);
+  ask('I folded a paper crane');
+  assert.deepEqual(filed(), lines.slice().reverse(), 'even with the entire hour spent');
+  assert.equal(requests()[0].result, 'checked');
+  assert.equal(older, 0, 'older mail cannot use borrowed time');
+  assert.equal(plan(H).filing, (4800 - usedMin(env) * 60) / 9 - 45, 'the nine remaining hours split the balance');
+  const ran = env.props.CONSOLIDATE_RAN_MS, calls = env.gemCalls.length, scan = x.nwcBdScan_;
+  let scans = 0;
+  x.nwcBdScan_ = (...args) => { scans++; return scan(...args); };
+  // Only 60 seconds above the nine later hours' minimum. A scan alone would cost more.
+  env.props.CONSOLIDATE_USED = JSON.stringify({ day: '2026-11-29', hour: '14', inHour: 350, seconds: 4800 - 45 - 9 * 105 - 60 });
+  env.advance(10 * MIN);
+  ask('I finished the paper windmill');
+  assert.equal(scans, 0);
+  assert.equal(env.gemCalls.length, calls);
+  assert.equal(requests()[0].applied, undefined);
+  assert.equal(env.props.CONSOLIDATE_RAN_MS, ran);
+  assert.equal(x.nwiAskedRun_(), true);
+  assert.ok(4800 - usedMin(env) * 60 >= 9 * 105);
+}));
+
 test('today’s recording goes first without changing retry order or dropping a waiting job', () => {
   const e = world({ old: 0 }), x = e.ctx, calls = [];
   const job = offset => ({ at: new Date(Date.parse(MIDNIGHT) + offset).toISOString(), last: offset, ids: [] });

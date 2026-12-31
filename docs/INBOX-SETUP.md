@@ -1115,10 +1115,18 @@ in that hour, including a run requested from the app. Unused seconds carry forwa
 of the time above the combined 105-second minimum before the hourly check. After that check it can use the rest of the hour's share.
 On a short day both minimums shrink in proportion. Running by hand still has the usual execution limit.
 
+**Check everything now.** If the hourly check has used its share, a request from the app can borrow enough for a run
+of up to 155 seconds. Each later hour keeps at least 60 seconds for filing and 45 seconds for voice. The next hour
+divides the remaining seconds evenly again, so the later hours share the actual cost. Older work cannot use borrowed time.
+Before scanning a changed Brain Dump for a request, the reader allows 80 seconds for the scan and 20 seconds to start
+filing. If time is too short or the incoming work stops early, the request stays open for the next check.
+
 **What goes first.** The reader checks today's lines, saves, recordings, messages and Drive changes before spending spare
 time on older items. A change to a large Doc can make the cached copy unusable. The reader leaves time to file after that scan
 and reuses the scan if it needs another turn. Repeated scans that run out of time without filing new lines show up in the brief
 after three hours. A full queue of old files still accepts new changes. Files stay queued until their normal checks finish.
+An active look back import takes a turn in the same rotation as older mail, Brain Dump days, Drive files, calendar dates
+and dry-run rows. When time runs out it continues from its saved row on a later turn.
 
 **A run that finds another one going** used to be lost; with long recordings that was six afternoon hours in a row on Dec 23. The consolidator now
 leaves a note (`CONSOLIDATE_WAITS`), and the voice run does its work as soon as it is through.
@@ -1197,7 +1205,8 @@ mail is that only when it says that something happened (approved, cancelled, del
 **Someone else's words** he quotes are kept as theirs, with the name. In a memo with several numbered speakers and no name, the one who speaks first
 and at least half of the words can be read as him when the model is at least 90% sure and quotes the line that shows it (`VOICE_HIM`).
 
-**"Check everything now"** in the app gives the consolidator its turn after the next voice run, within about 15 minutes.
+**"Check everything now"** in the app asks for a turn after the next voice check, usually within 15 minutes.
+It shows as checked only after the reader finishes the incoming sources.
 
 | Script Property | What it holds |
 |---|---|

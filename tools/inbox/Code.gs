@@ -356,6 +356,7 @@ function nwiVoiceSecondsToday_() {
 // the day nothing he wrote was read. Divide the remaining seconds by the remaining local hours. Both timers draw on the same
 // hour, including a run requested from the app. Unused time carries forward. The two minimums also apply on a short day, scaled down.
 var NWI_KEEP_NEW_S = 60, NWI_KEEP_VOICE_S = 45;
+var NWI_REQUEST_S = 155; // one fresh pass including a slow Doc, filing and the brief
 var NWI_VOICE_MIN_S = 20;          // under this a voice run waits, but one short run an hour always goes ahead
 var NWI_LIGHT_EVERY_MS = 55 * 60000;
 // Seconds the hours after this one keep. runs: how many consolidator runs are still to come today (this hour's too, when it has not run).
@@ -376,7 +377,11 @@ function nwiHourRoom_(now, left, c, v) {
   // A changed Doc alone can cost more than a minute. Keep most of the extra until filing has run.
   var before = nwiProp_('CONSOLIDATE_RAN') !== day + ' ' + hour;
   var keep = before ? fresh + Math.max(0, share - voice - fresh) * 0.75 : 0;
-  return { filing: Math.max(0, room - Math.max(0, voice - spent(v))), voice: Math.max(0, room - keep), short: scale < 1 };
+  var voiceDue = Math.max(0, voice - spent(v)), filing = Math.max(0, room - voiceDue);
+  // A request can draw on the hours' combined surplus. Only actual elapsed time is charged.
+  // Dividing what remains again next hour spreads the cost evenly through midnight.
+  var later = hours - 1, available = left - voiceDue - nwiKept_(later, later);
+  return { first: before, filing: filing, requested: Math.max(filing, Math.min(NWI_REQUEST_S, available)), voice: Math.max(0, room - keep), short: scale < 1 };
 }
 // How long this voice run may go on, in seconds. light: its time is used, so only one short run an hour goes ahead, this long.
 function nwiVoiceRoom_(now) {
@@ -401,14 +406,17 @@ function nwiConsolidatorTurn_(runStart) {
 }
 // Dec 24, 2026 (asked for on Dec 7: run it whenever he wants). "Check everything now" in the app adds an entry { item: 'run' } to
 // brief:answers. The voice run, every 15 minutes, sees it and leaves the same note a turned-away hourly run leaves. An ask counts for 2
-// hours, and a run that started after it answers it.
-function nwiAskedRun_() {
-  if (nwiProp_('CONSOLIDATE_ENABLED') === 'false' || !nwiProp_('CONSOLIDATE_LOG_SHEET_ID')) return false;
-  var doc = nwiFsValue_('brief:answers'), now = Date.now(), ran = Number(nwiProp_('CONSOLIDATE_RAN_MS')) || 0;
-  var asked = ((doc && doc.entries) || []).some(function (e) {
+// hours. A run that finishes checking incoming sources answers it.
+function nwiPendingRun_(doc, now) {
+  var ran = Number(nwiProp_('CONSOLIDATE_RAN_MS')) || 0;
+  return ((doc && doc.entries) || []).some(function (e) {
     var at = e && e.item === 'run' && !e.deleted && !e.applied ? Date.parse(e.at) : NaN;
     return at > now - 2 * 3600000 && at <= now + 5 * 60000 && at > ran;
   });
+}
+function nwiAskedRun_() {
+  if (nwiProp_('CONSOLIDATE_ENABLED') === 'false' || !nwiProp_('CONSOLIDATE_LOG_SHEET_ID')) return false;
+  var now = Date.now(), asked = nwiPendingRun_(nwiFsValue_('brief:answers'), now);
   if (asked) nwiSet_(NWI_CONS_WAITS, String(now));
   return asked;
 }

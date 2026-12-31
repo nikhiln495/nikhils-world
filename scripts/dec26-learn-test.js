@@ -1283,6 +1283,29 @@ test('look back stops safely on a changed Sheet. Even without the Sheet, undo ha
   assert.match(e.undoLook(),/continue/); assert.match(e.undoLook(),/1 taken out/);
   assert.equal(e.ledgerObjs().filter(r=>r.Parent_Task).length,0);
 });
+test('look back gets a turn even when every other older source fills its share', () => quiet(() => {
+  const e = lookSheet(cEnv({ rows: [], props: { CONSOLIDATE_BUDGET_MINUTES: '80' } }).setup(),
+    [lookRow(1, 'I planted the bulbs.'), lookRow(2, 'I watered the seedlings.')]);
+  const x = e.ctx, order = [], resume = x.nvbResume_;
+  x.NVB_PORTION = 1;
+  assert.match(e.look(), /1 of 2/);
+  x.nwcRunBrainDump_ = () => order.push('today');
+  x.nvbResume_ = () => { assert.ok(x.NWC.older); order.push('import'); resume(); };
+  x.nwcReplay_ = x.nwcRunBrainDumpOld_ = x.nwcRunGmailOld_ = () => {
+    order.push('older');
+    e.advance(x.NWC_STEP_DEADLINE - x.Date.now());
+  };
+  for (let i = 0; i < 6 && e.props.NVB_BATCH; i++) {
+    order.length = 0;
+    e.run('runConsolidator');
+    assert.equal(order[0], 'today');
+    assert.ok(order.includes('older'));
+    e.advance(HOUR);
+  }
+  assert.equal(e.progress().mode, 'done', 'the import advanced despite a full backlog');
+  assert.equal(e.ledgerObjs().length, 2);
+  assert.ok(!e.props.NVB_BATCH);
+}));
 test('look back lets new work run first, then continues automatically and reverses a portion at a time', () => {
   const e = lookSheet(cEnv({rows:[]}).setup(),[lookRow(1,'I planted a cherry.'),lookRow(2,'I picked a plum.')]);
   e.ctx.NVB_PORTION = 1;

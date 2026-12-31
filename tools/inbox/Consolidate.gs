@@ -5257,10 +5257,16 @@ function nwcBdOpen_(id, name, part) {
       return;
     }
   }
+  if (part === 'new' && NWC.request && NWC.fileBy && Date.now() + NWC_BD_REQUEST_MS + NWC_SHARE_MIN_MS > NWC.fileBy) {
+    NWC.pending = true;
+    NWC.notes.push('the app check waits for enough time to read the Doc and file its lines');
+    return;
+  }
   if (part !== 'new' && NWC_DEADLINE && Date.now() > NWC_DEADLINE - NWC_BD_SCAN_ROOM_MS) { NWC.notes.push(name + ' waits: no time left in this run to read it'); return; }
   nwcBdDoc_(DocumentApp.openById(id), null, part, stamp);
 }
 var NWC_BD_SCAN_ROOM_MS = 60000; // reading a long doc cannot be stopped half way, and Google ends a run at 6 minutes
+var NWC_BD_REQUEST_MS = 80000; // allow a full changed Doc plus a filing turn before starting an app check
 function nwcRunBrainDumpOld_() {
   // Dec 19, 2026: read every part, including an older part never scanned or left incomplete during an outage. nwcBdDoc_ keeps
   // paragraph hashes, so only unseen or changed text reaches the model; a file's age cannot prove that its text was processed.
@@ -8527,12 +8533,21 @@ function nwcAnswers_() {
   Object.keys(last).forEach(function (item) {
     var e = last[item];
     if (waiting[e.id]) return;
-    if (item === 'run') { if (Date.parse(e.at) <= (NWC.timing || Date.now()) + 1000) took[e.id] = 'checked'; return; } // "Check everything now": this is that run
+    if (item === 'run') { if (Date.parse(e.at) <= (NWC.timing || Date.now())) NWC.request = e; return; }
     try { took[e.id] = nwcAnswer_(item, String(e.answer || ''), String(e.value || ''), e) || 'nothing to change'; } catch (x) { if (x.retry) throw x; NWC.notes.push('an answer from the app waits: ' + x.message); }
   });
+  if (Object.keys(took).length) nwcSaveAnswers_(took, last);
+}
+function nwcSaveAnswers_(took, last) {
   nwcFsWrite_('brief:answers', null, function (v) {
     var n = 0, at = new Date().toISOString();
-    v.entries.forEach(function (e) { if (e && took[e.id] && !e.applied) { e.applied = at; e.result = took[e.id]; var tap = last[e.item]; if (tap && tap.id === e.id && tap.canRestore) e.canRestore = true; e.u = Date.now(); n++; } });
+    v.entries.forEach(function (e) {
+      if (!e || !took[e.id] || e.applied || e.deleted) return;
+      var tap = last[e.item];
+      if (took[e.id] === 'checked' && (!tap || e.at !== tap.at || e.item !== 'run')) return;
+      e.applied = at; e.result = took[e.id]; e.u = Date.now(); n++;
+      if (tap && tap.id === e.id && tap.canRestore) e.canRestore = true;
+    });
     // Answers carried out more than two weeks ago are taken off, so the document stays small.
     if (n && v.entries.length > 100) v.entries = v.entries.filter(function (e) { return !e || !((e.applied || e.deleted) && Date.now() - (Date.parse(e.applied || e.at) || 0) > 14 * 86400000); });
     return n;
@@ -10477,37 +10492,52 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
   try { nwiPropsHold_(true); } catch (e) { nwiPropsHold_(false); } // read one by one when the store cannot be read at once
   try {
     if (nwiProp_(NWI_CONS_WAITS)) nwiPropDrop_(NWI_CONS_WAITS);
-    nwcPut_('CONSOLIDATE_RAN_MS', String(t0)); // an ask from the app before this is answered by this run (nwiAskedRun_, Code.gs)
     if (fromTrigger && !nwcBudgetOk_()) {
       nwcInboxLog_('', 'skipped: daily time budget (' + nwcCfg_('CONSOLIDATE_BUDGET_MINUTES') + ' minutes used today, voice runs included)');
       if (typeof nwfRun_ === 'function') timed('short brief', function () { nwfRun_('budget'); }); // Dec 30, 2026 (Fallback.gs): the Ledger and the calendar only, a few seconds
       return;
     }
     if (!nwcLogId_()) { nwiLog_('consolidator', '', '', '', 'not set up: run setupConsolidator() first'); return; }
-    if (fromTrigger) nwcPut_('CONSOLIDATE_RAN', nwiFmt_(new Date(), 'yyyy-MM-dd HH')); // the voice runs know this hour's run was made
     // Set one end for the whole turn, including the brief, follow-up writes, and cleanup. Calculate it before charging the
     // six-minute reservation. A manual run still has the execution limit but takes nothing from the timer budget.
     var limit = Math.min(NWC_RUN_MS, maxMs || NWC_RUN_MS), budget = fromTrigger ? nwcBudgetLeft_() : Infinity, hours = nwcHoursLeft_() + 1;
-    var mine = fromTrigger ? nwiHourRoom_(new Date(), budget, nwcGetJson_('CONSOLIDATE_USED', {}), nwiJson_('NWI_VOICE_SECONDS', {})).filing : Infinity;
+    var plan = fromTrigger ? nwiHourRoom_(new Date(), budget, nwcGetJson_('CONSOLIDATE_USED', {}), nwiJson_('NWI_VOICE_SECONDS', {})) : { filing: Infinity };
+    // A hard stop runs no cleanup. Reserve before the first app read, including only the
+    // remainder of a voice execution when it gave us this turn.
+    if (fromTrigger) {
+      reserved = Math.max(0, NWI_HARD_STOP_MS - (started - (executionStart || started))) / 1000;
+      nwcAddUsed_(reserved);
+      nwcPutsFlush_(); // the dry run keeps its counter in the log's State tab
+    }
+    var mine = plan.filing, asked = false;
+    if (fromTrigger && mine < NWI_REQUEST_S && nwcIsLive_()) {
+      // Reuse the answers read below. A delayed timer turn alone cannot borrow.
+      try { asked = nwiPendingRun_(nwcFsGet_('brief:answers'), t0); }
+      catch (e) { /* the normal answers step retries the read */ }
+      if (asked) {
+        // Leave the same 3 s for cleanup and 15 s after filing as hourEnd and fileBy below.
+        var forScan = Math.min(limit, finishBy - t0, plan.requested * 1000 - 18000);
+        if (forScan >= NWC_BD_REQUEST_MS + NWC_SHARE_MIN_MS) mine = plan.requested;
+        else if (!plan.first || mine < 5) {
+          NWC.notes.push('the app check waits for time to scan and file');
+          return;
+        } // the first hourly run still checks the other sources and updates the brief
+      }
+    }
     if (mine < 5) {
       NWC.notes.push('this hour’s time is used up');
       if (typeof nwfRun_ === 'function') timed('short brief', function () { nwfRun_('budget'); });
       return;
     }
     var hourEnd = Math.min(finishBy, started + mine * 1000 - 3000);
+    if (fromTrigger) nwcPut_('CONSOLIDATE_RAN', nwiFmt_(new Date(), 'yyyy-MM-dd HH')); // the voice runs know this hour's run was made
     NWC.hourEnd = NWC.finishBy = hourEnd;
     NWC_DEADLINE = Math.min(t0 + limit, hourEnd);
-    // A hard stop runs no cleanup. Keep the full possible cost until the last step,
-    // including only the remainder of a voice execution when it gave us this turn.
-    if (fromTrigger) {
-      reserved = Math.max(0, NWI_HARD_STOP_MS - (started - (executionStart || started))) / 1000;
-      nwcAddUsed_(reserved);
-      nwcPutsFlush_(); // the dry run keeps its counter in the log's State tab
-    }
     // Pay for what this run already did before giving older work any time. Keep a margin for its last call and flush.
     var olderRoom = function () {
       if (NWC.stop || NWC.pending) return 0;
-      var left = NWC_DEADLINE - Date.now();
+      // A requested check may borrow for incoming work only.
+      var left = Math.min(NWC_DEADLINE, started + plan.filing * 1000 - 3000) - Date.now();
       return fromTrigger ? Math.max(0, Math.min(left - 15000, (budget - (Date.now() - started) / 1000 - nwcKeptForNew_()) * 1000 / hours)) : left;
     };
     if (fromTrigger && nwcIsLive_()) {
@@ -10534,7 +10564,8 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     // Dec 24, 2026: his taps in the app count first; then corrections; then what he unticked. The rules Doc is read before the model is asked.
     var safely = function (name, fn) { var bad = null; try { timed(name, fn); } catch (e) { bad = e; NWC.notes.push(name + ': ' + e.message); } if (typeof nwhStep_ === 'function') nwhStep_(name, bad); };
     phase('brief replies and corrections');
-    safely('answers', nwcAnswers_);
+    var answersRead = false;
+    safely('answers', function () { nwcAnswers_(); answersRead = true; });
     safely('comments in the brief', nwcTalk_);
     timed('corrections', nwcApplyCorrections_);
     safely('unticked', nwcUnticked_);
@@ -10569,7 +10600,9 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     };
     var handoffEnd = Math.min(finishBy - 45000, hourEnd, NWC_DEADLINE + 90000), handoffMs = 0;
     var handoff = function () {
-      if (Date.now() + handoffMs >= handoffEnd || Date.now() + atEnd > finishBy) { NWC.notes.push('the handoff Doc and the brief wait for the next run: not enough time left'); return; }
+      // When borrowing, keep the later hours' minimum even if the brief needs its full allowance.
+      var endCost = mine > plan.filing ? Math.max(atEnd, 45000) : 0;
+      if (Date.now() + Math.max(handoffMs, endCost) >= handoffEnd || Date.now() + atEnd > finishBy) { NWC.notes.push('the handoff Doc and the brief wait for the next run: not enough time left'); return; }
       phase('handoff Doc');
       var at = Date.now(); NWC.handoffBy = handoffEnd;
       try { timed('handoff Doc', nwcHandoff_); } catch (e) { NWC.notes.push('daily handoff: ' + e.message); }
@@ -10590,6 +10623,16 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     if (NWC.bdWaiting && typeof nwhStep_ === 'function')
       nwhStep_('Brain Dump filing', waiting && NWC.bdTimedOut && !NWC.bdProgress ? { filing: true } : null);
     NWC.pending = NWC.pending || waiting || NWC.mailWaiting || NWC.appWaiting;
+    // A run that stopped before the incoming queues were checked cannot answer a tap. Use the start time
+    // so that a newer request, including one arriving while this run is in progress, still gets its own turn.
+    if (answersRead && !NWC.pending && !NWC.stop && !nwcOut_()) safely('check requested in the app', function () {
+      if (NWC.request) {
+        var took = {};
+        took[NWC.request.id] = 'checked';
+        nwcSaveAnswers_(took, { run: NWC.request });
+      }
+      nwcPut_('CONSOLIDATE_RAN_MS', String(t0));
+    });
     // Finish deferred parts of these incoming queues before the brief can spend their remaining model calls.
     var deferred = [];
     if (NWC.appLater) deferred.push(['Older app entries', NWC.appLater, 2]);
@@ -10613,6 +10656,7 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
       NWC.older = false;
     }
     if (NWC.drive && typeof nwdRunOld_ === 'function') older.push(['Older Drive files', nwdRunOld_, 2]);
+    if (typeof nvbResume_ === 'function' && nwiProp_('NVB_BATCH')) older.push(['look back', nvbResume_, 2]);
     if (fromTrigger) for (var turn = hours % older.length; turn > 0; turn--) older.push(older.shift());
     // Check incoming reports before deciding whether there is still a wait.
     runStep(['Lines that are gone', function () { if (typeof nweMissing_ === 'function') nweMissing_(); }]);
@@ -10637,8 +10681,6 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
       older.forEach(function (s, i) { runStep(s, i < older.length - 1, false, olderEnd); });
       var rest = stopped; stopped = [];
       rest.forEach(function (s) { runStep(s, false, true, olderEnd); });
-      if (typeof nvbResume_ === 'function' && nwiProp_('NVB_BATCH') && olderEnd - Date.now() >= enough)
-        runStep(['look back', nvbResume_], false, false, olderEnd);
       NWC.older = false; NWC_DEADLINE = workEnd;
     } else if (fromTrigger && Date.now() < NWC_DEADLINE) NWC.notes.push('older mail, Drive files, Brain Dump days and dry-run rows wait: the rest of today\'s run time is kept for what is new');
     if (NWC.made !== made) handoff();
