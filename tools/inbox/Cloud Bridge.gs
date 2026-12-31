@@ -296,6 +296,7 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
   }
   if (state && (state.phase === 'held' || state.phase === 'cleared')) return 'problem';
   if (state && state.phase === 'source-waiting') return 'pending';
+  if ((!state || state.phase === 'uploading' || state.phase === 'ready') && typeof nwtGemini_ === 'function' && !nwtGemini_()) return 'pending'; // Dec 31, 2026: Gemini is off (Recorder.gs)
   if (state && state.retryAt && Date.now() < state.retryAt) return 'pending'; // Dec 12: a failed section, tried again later // Dec 12: its file could not be read; nwiCloudPendingFiles_ checks it
   if (!state) {
     var active = PropertiesService.getScriptProperties().getProperties();
@@ -345,7 +346,7 @@ function nwiCloudVoiceOne_(f, folders, docRef) {
   }
   var result = nwiCloudRead_(prefix + '/result.json');
   if (!result) {
-    if (Date.now() - state.submittedAt > 70 * 60000) {
+    if (Date.now() - state.submittedAt > 70 * 60000 && (typeof nwtGemini_ !== 'function' || nwtGemini_())) {
       if (state.launches >= 2) return nwiCloudHold_(f, folders, prop, state, 'No completed result after two worker launches.');
       nwiCloudStart_(state, prop); // lease/checkpoints prevent overlapping work and redoing saved sections
     }

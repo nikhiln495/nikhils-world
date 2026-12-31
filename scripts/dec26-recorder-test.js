@@ -56,6 +56,20 @@ test('the switch in the app: on Gemini the worker writes everything down as befo
   const route = e.route; e.route = (c) => (/appdata\/settings_recordings/.test(c.url) ? { code: 503, body: {} } : route(c)); const s = e.record([60], '[00:00:01] S1: The lamp is new.', { id: 'EF56GH78' }); e.twoRuns(); assert.equal(e.used(), 2); assert.match(e.block(s.files[0]), /the worker heard/);
   e.route = route; e.fsPut('settings_recordings', { by: 'elevenlabs', at: '2026-11-29T21:00:00Z' }); const t = e.record([60], '[00:00:01] S1: The rug is red.', { id: 'IJ90KL12' }); e.run('runVoiceInbox'); assert.equal(e.used(), 2); assert.match(e.block(t.files[0]), /Speaker 1: The rug is red\./);
 });
+test('Gemini off (geminiVoiceOff): the recorder\'s text is still written down, late and in any script; no sound goes to the worker, and geminiVoiceOn brings it back', () => {
+  const e = voice(); e.run('geminiVoiceOff'); assert.equal(e.props.VOICE_GEMINI, 'false');
+  const r = e.record([60], '[00:00:01] S1: The kettle is on the blue shelf.'), none = e.record([60], null, { id: 'EF56GH78' });
+  const kn = e.record([60], '[00:00:01] S1: ಅಲ್ಲಿ ಹೋಗೋಣ ಬನ್ನಿ ಒಂದು ನಿಮಿಷ ನೋಡೋಣ ಎಷ್ಟು ಅಂತ ಹೋಗೋಕೆ ಮುಂಚೆ ನನಗೆ ಬೇಕು total ಅಂತ', { id: 'IJ90KL12' });
+  e.run('runVoiceInbox'); assert.match(e.block(r.files[0]), /Speaker 1: The kettle/); assert.match(e.block(kn.files[0]), /ಅಲ್ಲಿ ಹೋಗೋಣ/);
+  e.advance(3 * HOUR); e.twoRuns(); assert.equal(e.used(), 0, 'no cloud job'); assert.equal(e.block(none.files[0]), undefined); assert.equal(Object.keys(e.props).filter(k => k.startsWith('NWI_CLOUD_') && /uploading|ready|starting|waiting/.test(e.props[k])).length, 0);
+  none.put('.transcript.txt', '[00:00:01] S1: The lamp is new.', 'text/plain'); e.advance(HOUR); e.twoRuns(); assert.match(e.block(none.files[0]), /Speaker 1: The lamp is new/); assert.equal(e.used(), 0);
+  const back = e.record([60], null, { id: 'MN34OP56' }); e.advance(50 * MIN); e.twoRuns(); assert.equal(e.used(), 0); e.run('geminiVoiceOn'); e.twoRuns(); assert.equal(e.used(), 1); assert.match(e.block(back.files[0]), /the worker heard part 1/);
+});
+test('Gemini off while a job waits to start or needs a new launch: nothing more is sent, and the brief does not call it stuck', () => {
+  const e = voice(), o = e.record([60], null, { start: e.ctx.Date.now() - 3 * HOUR }); delete e.worker[o.files[0].id]; e.run('runVoiceInbox'); assert.equal(e.used(), 1);
+  e.run('geminiVoiceOff'); e.advance(2 * HOUR); e.twoRuns(); assert.equal(e.used(), 1, 'no second launch'); e.advance(12 * HOUR); assert.equal(inCtx(e, 'nwhStuck_(new Date())'), null);
+  const p = voice({ props: { VOICE_GEMINI: 'false' } }); p.fsPut('settings_recordings', { by: 'gemini' }); const s = p.record([60], '[00:00:01] S1: The rug is red.'); p.run('runVoiceInbox'); assert.equal(p.used(), 0); assert.match(p.block(s.files[0]), /The rug is red/, 'also when the app still says Gemini');
+});
 test('two cloud jobs under way do not hold it up', () => {
   const e = voice(); for (const id of ['AAAA1111', 'BBBB2222']) { const o = e.record([60], null, { id, start: e.ctx.Date.now() - 3 * HOUR }); delete e.worker[o.files[0].id]; } e.run('runVoiceInbox'); assert.equal(e.used(), 2);
   const r = e.record([60], '[00:00:01] S1: The kettle is on the blue shelf.'); e.run('runVoiceInbox'); assert.equal(e.used(), 2); assert.match(e.block(r.files[0]), /Speaker 1: The kettle/);

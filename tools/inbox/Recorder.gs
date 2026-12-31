@@ -32,10 +32,15 @@ function nwtBy_() {
   if (by !== was || !nwiProp_('VOICE_TEXT_BY')) nwiSet_('VOICE_TEXT_BY', by);
   return NWT.by = by;
 }
+// Dec 31, 2026: may Gemini listen to recordings at all? geminiVoiceOff in the editor turns it off, geminiVoiceOn back on (VOICE_GEMINI, "false" is off). While it is off no
+// sound goes to the cloud worker: the recorder's own text is written down whenever it comes, in any script, and a recording without one waits in Drive.
+function nwtGemini_() { return nwiProp_('VOICE_GEMINI') !== 'false'; }
+function geminiVoiceOff() { nwiSet_('VOICE_GEMINI', 'false'); nwiSetTriggers_(); Logger.log('Gemini no longer listens to recordings. The recorder\'s own text (ElevenLabs) is still written down, every 15 minutes. geminiVoiceOn turns Gemini back on.'); }
+function geminiVoiceOn() { nwiSet_('VOICE_GEMINI', 'true'); nwiSetTriggers_(); Logger.log('Gemini writes a recording down again when the recorder\'s own text is missing, or always when the app says Gemini.'); }
 // The recorder's text of one part: { text, seconds }. 'wait': it may still come. null: the worker writes it down.
 function nwtPart_(f) {
   var part = nwiPartOf_(f.name);
-  if (!f.keepInPlace || !part || !nwiRecKey_(part.base) || nwtBy_() !== 'elevenlabs') return null;
+  if (!f.keepInPlace || !part || !nwiRecKey_(part.base) || (nwtBy_() !== 'elevenlabs' && nwtGemini_())) return null;
   if (!(part.base in NWT.recs)) {
     var r;
     try { r = nwtLook_(f, part.base); }
@@ -65,7 +70,7 @@ function nwtLook_(f, base) {
   var whole = !!m && m.status === 'finalized' && Array.isArray(m.parts) && m.parts.length > 0, ended = whole ? Math.max(newest, meta.getLastUpdated().getTime()) : newest;
   if (!whole || !text) return Date.now() - ended < NWT_WAIT_MS ? 'wait' : null;
   var turns = nwtTurns_(nwdText_(text.getBlob())), all = turns.map(function (t) { return t.t; }).join(' ');
-  if (!/[\p{L}\p{N}]/u.test(all) || nwtOther_(all)) return null;
+  if (!/[\p{L}\p{N}]/u.test(all) || (nwtOther_(all) && nwtGemini_())) return null;
   var at = 0, ok = true, parts = m.parts.map(function (p, i) { var long = Number(p && p.durationSec); if (!(long > 0) || p.part !== i + 1) ok = false; var o = { file: p && p.file, from: at, to: at + (long || 0) }; at += long || 0; return o; });
   if (!ok) return null;
   var names = nwtNames_(turns), said = [], partAt = function (s) { for (var i = 0; i < parts.length - 1; i++) if (s < parts[i].to) return i + 1; return parts.length; };
@@ -117,7 +122,7 @@ function nwtWrite_(f, folders, docRef, prop, state) {
 // The parts the recorder wrote down itself need no cloud job, so two jobs under way never hold them up: they go first, and the rest is left for the worker.
 function nwtFirst_(fresh, folders) {
   NWT = { by: '', recs: {} };
-  if (!fresh.some(function (f) { return f.keepInPlace; }) || nwtBy_() !== 'elevenlabs') return fresh;
+  if (!fresh.some(function (f) { return f.keepInPlace; }) || (nwtBy_() !== 'elevenlabs' && nwtGemini_())) return fresh;
   return fresh.filter(function (f) {
     if (NWI_DEADLINE && Date.now() > NWI_DEADLINE) return true;
     var own = nwtPart_(f);
