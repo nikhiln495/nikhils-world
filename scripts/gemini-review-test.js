@@ -59,7 +59,6 @@ async function run() {
   };
   const playbook = () => page.evaluate(() => JSON.parse(window.__fakeDocs.get('practice_playbook').value).practices);
   try {
-    page.setDefaultTimeout(12000);
     await response('ADD').waitFor();
     await tap('ADD','Open');
     await card('ADD').getByText('Nothing to open.').waitFor();
@@ -71,8 +70,9 @@ async function run() {
     await card('ADD').getByLabel('Wording').fill('Collect test paint');
     const words = '  The green one.\n\nKeep   spacing.  ';
     await response('ADD').fill(words);
-    await page.reload();
-    await response('ADD').waitFor();
+    // The test needs the rehydrated editor. Slow fonts and Babel can outlive navigation.
+    await page.reload({waitUntil:'commit'});
+    await response('ADD').waitFor({timeout:60000});
     await page.evaluate(() => { Object.defineProperty(navigator,'onLine',{value:false,configurable:true}); });
     await page.locator('nav button').filter({hasText:'System'}).first().click();
     await page.locator('nav button').filter({hasText:'Home'}).first().click();
