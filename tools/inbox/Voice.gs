@@ -68,8 +68,11 @@ function runVoiceInbox(e) {
     if (timed) {
       var room = nwiVoiceRoom_(new Date(runStart));
       if (room.light) {
-        if (Number(nwiProp_('NWI_VOICE_LIGHT_AT')) > runStart - NWI_LIGHT_EVERY_MS) { nwiLog_('', '', '', '', 'voice runs are short, once an hour, for now: the rest of today\'s run time is kept for new Brain Dump lines, app entries and the handoff Doc'); try { askOnly = nwiAskedRun_(); } catch (err) { /* the next run looks again */ } return; }
-        if (room.s < 5) return; // the day's time is gone altogether
+        if (room.s < 5 || Number(nwiProp_('NWI_VOICE_LIGHT_AT')) > runStart - NWI_LIGHT_EVERY_MS) {
+          nwiLog_('', '', '', '', 'voice runs are short, once an hour, for now: the rest of today\'s run time is kept for new Brain Dump lines, app entries and the handoff Doc');
+          try { askOnly = nwiAskedRun_(); } catch (err) { /* the next run looks again */ }
+          return;
+        }
         nwiSet_('NWI_VOICE_LIGHT_AT', String(runStart));
       }
       NWI_RUN_CAP_MS = room.s * 1000;
@@ -82,7 +85,8 @@ function runVoiceInbox(e) {
     // thrown at the end so the run still shows as failed. Until Nov 29, 2026 a stop in the first step skipped the sorter, so a memo
     // that was written was not sorted.
     NWI_DEADLINE = nwiRunEnd_(runStart, NWI_SORT_FIRST_MS);
-    try { step('sorting', nwiSortRun_); } catch (e) { nwiLog_('', '', '', '', 'sort run stopped: ' + e.message); }
+    // Check for newly recorded audio before using the second sorting pass for older transcripts.
+    try { step('sorting', function () { nwiSortRun_(undefined, true); }); } catch (e) { nwiLog_('', '', '', '', 'sort run stopped: ' + e.message); }
     try { step('transcribing', function () { nwiPilotPreflight_(); nwiCloudPreflight_(); nwiVoiceRun_(runStart, step); }); }
     catch (e) { stopped = e; nwiLog_('', '', '', '', 'voice step stopped: ' + e.message); }
     // The look for recordings is timed on its own, inside the voice step.

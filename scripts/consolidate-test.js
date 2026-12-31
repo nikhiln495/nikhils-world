@@ -896,7 +896,7 @@ t('B4. the same worry in a voice memo and in the Brain Dump is filed once', () =
   env.say(/hiding out/, [item({ kind: 'prediction', confidence: 0.9, quote: "I'm worried they're hiding out in the house and laughing", summary: 'hiding', what: "I'm worried they're hiding out in the house and laughing" })]);
   env.go();
   eq(env.fsVal('practice_log_2026_11_28').entries.length, 1, 'still one prediction in the day\'s log');
-  ok(/already/i.test(env.rows()[0].Went_To), 'the log says it was already filed');
+  ok(env.rows().some(r => r.Source === 'Brain Dump' && r.Status === 'ignored' && /already/i.test(r.Went_To)), 'the log says it was already filed, even when a tag update came first');
 });
 
 t('B5. closing a loop: evidence that finishes a task: line appends " - DONE" and marks the Ledger (no open row: check)', () => {
@@ -1571,7 +1571,9 @@ t('RX12. no new work at or past a limit: the day\'s 45 minutes used exactly, a r
   e3.props.CONSOLIDATE_USED = JSON.stringify({ day: '2026-11-29', seconds: 2670 });   // 30 s of the day left
   e3.gemMs = 20000;
   e3.run('runConsolidator');
-  ok(e3.gemCalls.length === 2, '30 s of the day left and 20 s a call: 2 calls, not until 4.5 minutes → ' + e3.gemCalls.length);
+  ok(e3.gemCalls.length === 1 && JSON.parse(e3.props.CONSOLIDATE_USED).seconds <= 2700, '30 s left and 20 s a call, with time kept for voice');
+  e3.gemMs = 0; e3.go();
+  eq(e3.gemCalls.length, 4, 'the next run reads exactly the other three messages');
 });
 t('DU1. a "… from Claude Duet (nightly, verbatim)" section: only his "<time> Nikhil: …" lines are read; Claude\'s lines and the summary lines under them never become his tasks, wins or predictions', () => {
   const env = cEnv().setup();

@@ -14,6 +14,20 @@ const world = (props) => { const env = cEnv({ props }); quiet(() => { env.setup(
 const go = (env) => quiet(() => env.go());
 const lines = (env) => (env.fsVal('brief_today') || { lines: [] }).lines.filter(l => l.k === 'Not coming in');
 
+test('a successful scan that keeps leaving new lines untouched is visible after three hours and clears on progress', () => {
+  const env = world();
+  env.ctx.nwcRunBrainDump_ = () => {
+    env.ctx.NWC.bdWaiting = { current: 2 };
+    env.ctx.NWC.bdTimedOut = true;
+  };
+  go(env); env.advance(2 * HOUR); go(env);
+  assert.equal(lines(env).length, 0);
+  env.advance(HOUR); go(env);
+  assert.match(lines(env)[0].t, /filing new Brain Dump lines.*no filing time left/);
+  env.ctx.nwcRunBrainDump_ = () => { env.ctx.NWC.bdWaiting = { current: 0 }; };
+  env.advance(HOUR); go(env);
+  assert.equal(lines(env).length, 0);
+});
 test('a source that fails in every run for three hours is named, with why in plain words, and the line goes when it works again', () => {
   const env = world(); env.gmailDown = true; go(env);
   assert.equal(lines(env).length, 0, 'the first time is no news');

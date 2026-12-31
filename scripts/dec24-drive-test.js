@@ -591,6 +591,44 @@ test('review 42: a dry position larger than a State cell survives a failed repla
   env.props.CONSOLIDATE_DRY_RUN = 'false';
   assert.equal(read(), second, 'a later dry run cannot change the live position');
 });
+test('a full queue survives a restart and lets a new file through with no spare time', () => {
+  const e = world(), x = e.ctx;
+  e.go(); // establish the changes cursor
+  const count = x.NWD_QUEUE_MAX, at = x.Date.now() - 36 * HOUR;
+  const ids = Array.from({ length: count }, (_, i) => 'sample'.repeat(10) + i);
+  x.NWC.drive.queue = ids.map(id => ({ id, at, tries: 1 }));
+  x.nwdQueueSave_();
+  e.gd.put({ id: 'fresh', name: 'garden.txt', mime: 'text/plain', text: 'I fixed the small blue gate by the pond' });
+  e.props.CONSOLIDATE_USED = JSON.stringify({ day: '2026-11-29', seconds: 45 * 60 - 1000 });
+  e.run('runConsolidator');
+  assert.match(content(e), /gate by the pond/);
+  assert.equal(calls(e).length, 1);
+  inCtx(e, 'NWC = nwcFresh_(); nwcLoadLog_(); nwdStart_();');
+  assert.deepEqual(Array.from(x.NWC.drive.queue, q => q.id), ids);
+  assert.ok(x.NWC.drive.queue.every(q => q.tries === 1));
+});
+test('today across sources comes before yesterday even at the local midnight boundary', () => {
+  const midnight = Date.parse('2026-11-29T09:00:00Z');
+  const e = world({ props: { CONSOLIDATE_DRIVE_SINCE: '2026-11-25T00:00:00Z' } });
+  e.setBd([{ h: 'Sunday, Nov 29, 2026' }, 'I painted a sailboat', { h: 'Saturday, Nov 28, 2026' }, 'I polished a lantern']);
+  for (const [text, when] of [['anvil', midnight - 1], ['basket', midnight], ['candle', midnight]]) {
+    e.addMail({ id: text, body: 'Please return the ' + text + ' to the shop', internalDate: when });
+  }
+  for (const [text, when] of [['hammock', midnight - 1], ['cupboard', midnight]]) {
+    e.gd.put({ id: text, name: text + '.txt', mime: 'text/plain', text: 'I have to mend my ' + text + ' this week', modified: when });
+  }
+  const before = e.gemReply, seen = [];
+  e.gemReply = call => {
+    const body = call.body.contents[0].parts[0].text.split('<<<CONTENT')[1] || '';
+    const found = body.match(/sailboat|lantern|anvil|basket|candle|hammock|cupboard/);
+    if (found) seen.push([found[0], !!e.ctx.NWC.older]);
+    return before(call);
+  };
+  e.go(); next(e);
+  assert.deepEqual(seen.slice(0, 4).map(x => x[0]).sort(), ['basket', 'candle', 'cupboard', 'sailboat']);
+  assert.deepEqual(seen.slice(4).map(x => x[0]).sort(), ['anvil', 'hammock', 'lantern']);
+  assert.ok(seen.every(([, old], i) => old === (i >= 4)));
+});
 test('a long list is read page by page, the place is saved after each, and a run that is cut short goes on where it was', () => {
   const env = world(), G = env.gd; G.page = 3;
   for (let i = 0; i < 9; i++) G.put({ id: 'p' + i, name: `note ${i}.txt`, mime: 'text/plain', text: `I have to water plant number ${i} and my fern too`, modified: Date.parse('2026-11-29T19:00:00Z') + i * 60000 });

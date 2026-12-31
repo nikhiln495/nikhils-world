@@ -369,14 +369,17 @@ function nwiSortSave_(q) {
 }
 
 // Called by runVoiceInbox after the voice run, inside its lock and time budget.
-function nwiSortRun_(settleMs) {
+function nwiSortRun_(settleMs, todayOnly) {
   if (nwiSortCfg_('SORT_ENABLED') === 'false') return;
   var strict = nwiRecMode_(), q = nwiSortQueueRead_();
   var receipts = strict && Object.keys(q).length ? nwiGetList_('SORT_DONE') : [];
   var redos = strict && Object.keys(q).length ? nwiGetList_('SORT_LATE_REDONE') : [];
   var quiet = nwiSortQuietMs_();
-  var keys = Object.keys(q).sort(function (a, b) {
-    return (q[a].nextCheck || 0) - (q[b].nextCheck || 0) || q[a].last - q[b].last;
+  var keys = Object.keys(q), midnight = keys.length && (todayOnly || keys.length > 1) ? nwiMidnight_(new Date()) : 0;
+  if (todayOnly) keys = keys.filter(function (k) { return Date.parse(q[k].at) >= midnight; });
+  keys.sort(function (a, b) {
+    return (Date.parse(q[a].at) < midnight) - (Date.parse(q[b].at) < midnight) ||
+      (q[a].nextCheck || 0) - (q[b].nextCheck || 0) || q[a].last - q[b].last;
   });
   for (var i = 0; i < keys.length; i++) {
     if (NWI_DEADLINE && Date.now() > NWI_DEADLINE) break;
@@ -986,6 +989,9 @@ function nwiConsolidateVoice_() {
     var o = jobs[i], when = new Date(o.at), id = nwiVoiceSource_(o);
     if (+when <= from) { done[o.hash] = true; continue; }
     if (!isFinite(+when) || +when > Date.now()) continue;
+    // The queue can contain yesterday's unfinished transcripts as well as today's recordings.
+    if (NWC.midnight && +when < NWC.midnight && !NWC.older) { NWC.voiceLater = true; continue; }
+    if (NWC.older && +when >= NWC.midnight) continue;
     // Dec 25, 2026: a talk whose voices the recorder told apart is read from that text (Talks.gs), not twice.
     var here = typeof nwkHas_ === 'function' ? nwkHas_(o.group) : '';
     if (here === 'read') { done[o.hash] = true; continue; }

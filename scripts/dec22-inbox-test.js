@@ -88,7 +88,7 @@ test('paragraph text comes from one read of the body; a body that does not line 
   assert.equal(inCtx(env, '__b.length'), 301);
 });
 
-test('a Brain Dump step that is not done stops at its share, the later steps and the older backlog still run, and the time they leave goes back to it', () => {
+test('an unfinished Brain Dump yields to the other incoming sources and gets their unused time before any backlog', () => {
   const env = cEnv().setup();
   const calls = [];
   env.ctx.__advance = (ms) => env.advance(ms);
@@ -101,15 +101,18 @@ test('a Brain Dump step that is not done stops at its share, the later steps and
     nwcFillPredictions_ = function () { __note({ step: 'review', at: Date.now() }); };`);
   env.go();
   const bd = calls.filter(c => c.step === 'bd'), ends = calls.filter(c => c.step === 'bd-end');
-  assert.equal(bd.length, 3, 'the Brain Dump step ran three times: its share, two thirds of the time left, then all of it');
+  assert.equal(bd.length, 2, 'first its share, then all remaining source time');
   const deadline = bd[0].deadline;
   assert.ok(ends[0].at < deadline - 60000, 'its first share ended well before the run\'s limit');
-  const gm = calls.find(c => c.step === 'gmail'), dr = calls.find(c => c.step === 'drive'), rv = calls.find(c => c.step === 'review');
-  assert.ok(gm && dr && rv, 'Gmail, Drive and the prediction review ran');
+  const gm = calls.find(c => c.step === 'gmail'), dr = calls.find(c => c.step === 'drive');
+  assert.ok(gm && dr && calls.indexOf(dr) < calls.indexOf(bd[1]), 'Gmail and Drive ran');
   assert.ok(gm.at > ends[0].at && gm.at < bd[1].start, 'Gmail ran between the two passes');
   const om = calls.find(c => c.step === 'old mail');
-  assert.ok(ends[1].at < deadline && om && om.at >= ends[1].at && om.at < bd[2].start, 'the second pass left time for older mail, which ran after it');
-  assert.ok(ends[2].at >= deadline, 'the last pass used the rest of the run');
+  assert.equal(om, undefined, 'no time is taken for older mail while new lines wait');
+  assert.ok(ends[1].at >= deadline, 'the last pass used the rest of the run');
+  inCtx(env, 'nwcRunBrainDump_ = function () {};');
+  env.go();
+  assert.ok(calls.some(c => c.step === 'review') && calls.some(c => c.step === 'old mail'), 'both review and old mail resume');
   assert.ok(env.logRows().some(r => r[1] === 'consolidator' && /stopped at the time limit/.test(r[5])), 'the run says it stopped at the time limit');
   assert.equal(inCtx(env, 'NWC_STEP_DEADLINE'), 0);
 });
