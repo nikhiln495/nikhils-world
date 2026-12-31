@@ -10596,6 +10596,16 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     if (NWC.voiceLater) deferred.push(['Older voice memos', nwiConsolidateVoice_, 2]);
     if (NWC.screensLater) deferred.push(['Older screenshots', nwcRunScreens_, 2]);
     var spare = olderRoom();
+    // After midnight, a note from last night can settle an open item in this brief. Finish a small
+    // batch already scanned (or an answer already in hand) inside the same allowance for older work.
+    if (spare >= enough) Object.keys(NWC.bdLater || {}).forEach(function (id) {
+      var kept = NWC.bdLater[id];
+      if (!kept.fresh || kept.fresh.length > 8) return;
+      var left = kept.fresh.filter(function (p) { return !kept.seen.map[p.h] && kept.today.indexOf(p) < 0; });
+      var yesterday = nwcDay_(new Date(nwcMidnight_() - 1));
+      if (left.length && (kept.answer || left.every(function (p) { return p.day === yesterday; })))
+        deferred.push(['Older Brain Dump days', function () { nwcBdDoc_(kept.doc, null, 'old'); }, 2]);
+    });
     if (deferred.length && spare >= enough) {
       var until = Date.now() + spare;
       NWC.older = true;
