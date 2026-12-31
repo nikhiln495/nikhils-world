@@ -774,7 +774,7 @@ async function part10() {
 
 // ── 11. Size banners and this device's saved data ─────────────────
 async function part11() {
-  console.log('\n[11. Size banners: none for old archives; one at 1.5 MB for a key outside SEALED_LOG_KEYS; the device meter]');
+  console.log('\n[11. Size banners: none for old archives; one at 5 MB for a key outside SEALED_LOG_KEYS; the device meter]');
   const fake = {
     ...KBASE,
     kaizen3_logs: { key: 'kaizen3:logs', value: JSON.stringify({ '2026-05-01': KL('x'.repeat(938000)) }) },
@@ -793,11 +793,19 @@ async function part11() {
   const ids = await page.$$eval('[data-nw-sizes] tbody tr', trs => trs.map(tr => tr.querySelector('td').firstChild.textContent));
   ok(ids.includes('kaizen3_logs') && ids.includes('kaizen3_logs_archive_2026-06-14'), 'both stay in the size table');
   const big = await page.evaluate(async () => {
-    const w = await window.storage.set('creative-catch', JSON.stringify([{ id: 'c1', text: 'q'.repeat(1.6 * 1024 * 1024) }]));
-    const w2 = await window.storage.set('mystery:big', 'r'.repeat(1.7 * 1024 * 1024));
-    return { w, w2, banners: window.storage.status().banners.filter(b => b.kind === 'big').map(b => b.text) };
+    const texts = () => window.storage.status().banners.filter(b => b.kind === 'big').map(b => b.text), catchOf = (mb) => JSON.stringify([{ id: 'c1', text: 'q'.repeat(mb * 1024 * 1024) }]);
+    await window.storage.set('creative-catch', catchOf(1.6)); const quiet = texts().length;
+    const w = await window.storage.set('creative-catch', catchOf(5.2));
+    await window.storage.set('mystery:big', 'r'.repeat(5.4 * 1024 * 1024));
+    const banners = texts();
+    window.storage.dismiss('big:creative-catch'); const closed = texts().length;
+    await window.storage.set('creative-catch', catchOf(5.3)); const still = texts().length;
+    await window.storage.set('creative-catch', catchOf(6.4)); const again = texts().length;
+    return { quiet, w, banners, closed, still, again };
   });
-  ok(big.w === 'cloud' && big.banners.includes("Creative catch list (key creative-catch) is 1.6 MB in total. Each save now uploads the whole value, and this device's copy may stop fitting.") && big.banners.includes("\"mystery:big\" is 1.7 MB in total. Each save now uploads the whole value, and this device's copy may stop fitting."), 'a key outside SEALED_LOG_KEYS over 1.5 MB gets a banner naming it → ' + JSON.stringify(big.banners));
+  ok(big.quiet === 0, 'none at 1.6 MB: it is split by itself and still saves');
+  ok(big.w === 'cloud' && big.banners.includes('Creative catch list (key creative-catch) is 5.2 MB. Everything in it is saved. It should be stored in smaller parts before it reaches 8 MB.') && big.banners.includes('"mystery:big" is 5.4 MB. Everything in it is saved. It should be stored in smaller parts before it reaches 8 MB.'), 'a key outside SEALED_LOG_KEYS over 5 MB gets a banner naming it → ' + JSON.stringify(big.banners));
+  ok(big.closed === 1 && big.still === 1 && big.again === 2, 'closed, it stays closed until the key grew by another MB');
   const small = await page.evaluate(async () => {
     await window.storage.set('mystery:big', 'small now');
     return window.storage.status().banners.filter(b => b.kind === 'big').length;
