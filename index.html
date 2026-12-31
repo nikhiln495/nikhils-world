@@ -801,7 +801,7 @@
       //  offline — this device's copy of the data, so the app opens offline, plus this device's own settings.
       // A key is a cache if it is listed here or starts with "__nw_cache:" (the way a new cache is marked).
       const DEV_CACHES = { '__nw_dump_hist': 'Brain Dump history (read again from Google)', '__nw_ledger_cache': 'Last Ledger read (read again from Google)' };
-      const DEV_PENDING = /^(__nw_upload_queue$|__nw_ledger_pending$|__nw_dump_queue$|__nw_dev_draft:)/;
+      const DEV_PENDING = /^(__nw_upload_queue$|__nw_ledger_pending$|__nw_dump_queue$|__nw_media|__nw_dev_draft:)/;
       const devKind = (k, queued) => (DEV_PENDING.test(k) || (queued || new Set(queue.map(e => e.key))).has(k) ? 'pending' : (k in DEV_CACHES || k.startsWith('__nw_cache:')) ? 'cache' : 'offline');
       const deviceBreakdown = () => {
         const queued = new Set(queue.map(e => e.key));
@@ -18006,7 +18006,181 @@ function VoiceRecovery({onDraft,canDraft}){
 }
 // VOICE RECOVERY END
 
+// ── Write, photo, record (Dec 31, 2026). His Dec 30 pick from the three designs: only these three, everything else stays as it is ──
+// A photo goes to his Drive folder "NW Screenshots", a recording to "Nikhil's World Voice Inbox". The NW Inbox already reads both. Neither goes to
+// Firestore: until Drive has it the file waits on this device (__nw_media:<id>, a pending send that is never cleared) and goes by itself once he is
+// online and signed in. __nw_media_list = [{ id, kind: photo | audio, name, mime, bytes, at, draft?, tried? }]; draft: picked, not sent yet.
+const NW_MEDIA = '__nw_media:', NW_MEDIA_LIST = '__nw_media_list', NW_MEDIA_EVENT = 'nw-media-changed';
+const NW_MEDIA_FOLDER = { photo: 'NW Screenshots', audio: "Nikhil's World Voice Inbox" };
+const NW_PHOTO_EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/heic': 'heic', 'image/heif': 'heif' };
+const NW_REC_MAX_S = 10 * 60;
+const nwMediaList = () => { const l = nwDev.get(NW_MEDIA_LIST, []); return Array.isArray(l) ? l : []; };
+const nwMediaPut = (list) => { const ok = nwDev.set(NW_MEDIA_LIST, list) !== false; window.dispatchEvent(new Event(NW_MEDIA_EVENT)); return ok; };
+const nwMediaPatch = (ids, patch) => nwMediaPut(nwMediaList().map(x => (ids.includes(x.id) ? { ...x, ...patch } : x)));
+const nwMediaDrop = (id) => { nwMediaPut(nwMediaList().filter(x => x.id !== id)); nwDev.del(NW_MEDIA + id); };
+const nwMediaBase64 = (blob) => new Promise((resolve, reject) => {
+  const r = new FileReader();
+  r.onload = () => resolve(String(r.result).split(',')[1] || ''); r.onerror = () => reject(new Error('The file could not be read.'));
+  r.readAsDataURL(blob);
+});
+// Kept on this device first. null: nothing was stored (the device is full).
+async function nwMediaKeep(kind, blob, at = new Date(), draft = false) {
+  const mime = String(blob.type || '').split(';')[0], ext = kind === 'photo' ? NW_PHOTO_EXT[mime] : /mp4/.test(mime) ? 'm4a' : 'webm';
+  if (!ext || !blob.size) throw new Error(kind === 'photo' ? 'Choose a photo, such as a JPG or PNG.' : 'Nothing was recorded.');
+  const id = `m_${at.getTime().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+  // The time in the name is UTC with a Z, the form the NW Inbox reads as the time of the recording.
+  const name = `${at.toISOString().slice(0, 19).replace(/[-:]/g, '')}Z_app-${id.slice(-4)}.${ext}`;
+  if (nwDev.set(NW_MEDIA + id, await nwMediaBase64(blob)) === false) return null;
+  const item = { id, kind, name, mime: ext === 'm4a' ? 'audio/mp4' : mime, bytes: blob.size, at: at.toISOString(), ...(draft ? { draft: true } : {}) };
+  if (!nwMediaPut([...nwMediaList(), item])) { nwDev.del(NW_MEDIA + id); return null; }
+  return item;
+}
+// A phone photo is several MB; the script reads up to 8. A long side of 2200 pixels keeps the words in it readable.
+async function nwPhotoSmall(file) {
+  if (file.size < 1200000 && NW_PHOTO_EXT[file.type]) return file;
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise((resolve, reject) => { const i = new Image(); i.onload = () => resolve(i); i.onerror = () => reject(new Error('unreadable')); i.src = url; });
+    const k = Math.min(1, 2200 / Math.max(img.naturalWidth, img.naturalHeight)), c = document.createElement('canvas');
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+    const out = await new Promise(resolve => c.toBlob(resolve, 'image/jpeg', 0.86));
+    if (out && out.size) return out;
+  } catch (_) { /* kept as it is, below */ } finally { URL.revokeObjectURL(url); }
+  if (file.size > 8000000) throw new Error('This photo is over 8 MB and could not be made smaller.');
+  return file;
+}
+// Sends one file. A try that got no answer may have arrived all the same: look for it by name before sending it again.
+async function nwMediaSend(item) {
+  const folder = nwVrOnly(await nwVrFiles(`mimeType='application/vnd.google-apps.folder' and name='${NW_MEDIA_FOLDER[item.kind].replace(/'/g, "\\'")}'`), `"${NW_MEDIA_FOLDER[item.kind]}" folder in your Drive`);
+  const whole = (f) => f && Number(f.size) === item.bytes;
+  let file = item.tried ? (await nwVrFiles(`name='${item.name}' and '${folder.id}' in parents`)).find(whole) : null;
+  if (!file) {
+    const data = nwDev.get(NW_MEDIA + item.id);
+    if (!data) throw new Error(`${item.name} is no longer on this device.`);
+    nwMediaPatch([item.id], { tried: true });
+    const mark = `nw_media_${item.id}`, up = 'https://www.googleapis.com/upload/drive/v3/files';
+    const meta = JSON.stringify({ name: item.name, parents: [folder.id] });
+    if (item.bytes <= NW_MULTIPART_MAX_BYTES) {
+      file = await nwGFetch(`${up}?uploadType=multipart&fields=id,name,size`, { method: 'POST', headers: { 'Content-Type': `multipart/related; boundary="${mark}"` },
+        body: `--${mark}\r\nContent-Type: application/json; charset=UTF-8\r\n\r\n${meta}\r\n--${mark}\r\nContent-Type: ${item.mime}\r\nContent-Transfer-Encoding: base64\r\n\r\n${data}\r\n--${mark}--` });
+    } else {
+      const auth = { Authorization: `Bearer ${window.nwGoogle?.token() || ''}` };
+      const start = await fetch(`${up}?uploadType=resumable&fields=id,name,size`, { method: 'POST', headers: { ...auth, 'Content-Type': 'application/json; charset=UTF-8', 'X-Upload-Content-Type': item.mime }, body: meta });
+      const to = start.ok && start.headers.get('Location');
+      if (!to) throw new Error(`Drive didn't start the upload (${start.status}).`);
+      const sent = await fetch(to, { method: 'PUT', headers: { 'Content-Type': item.mime }, body: Uint8Array.from(atob(data), ch => ch.charCodeAt(0)) });
+      file = sent.ok ? await sent.json() : null;
+    }
+    if (!whole(file)) throw new Error('Drive did not get all of it. It is still on this device.');
+  }
+  nwMediaDrop(item.id);
+  return `https://drive.google.com/file/d/${file.id}/view`;
+}
+// Everything that waits, one after the other. → { links: { <id>: its address in Drive }, error }
+let nwMediaSending = null;
+function nwMediaSendWaiting() {
+  if (nwMediaSending) return nwMediaSending.then(() => nwMediaSendWaiting());
+  const run = (async () => {
+    const links = {}; let error = '';
+    if (!nwGoogleOnline() || !window.nwGoogle?.token()) return { links, error: nwGoogleOnline() ? 'Not signed in to Google.' : 'No internet.' };
+    for (const item of nwMediaList().filter(x => !x.draft)) {
+      try { links[item.id] = await nwMediaSend(item); } catch (e) { error = nwGErr(e, 'Drive'); if (e && (e.code === 'no-token' || e.code === 'offline')) break; }
+    }
+    return { links, error };
+  })();
+  nwMediaSending = run;
+  run.finally(() => { if (nwMediaSending === run) nwMediaSending = null; }).catch(() => {});
+  return run;
+}
+['online', 'nw-google-connected'].forEach(e => window.addEventListener(e, () => { if (nwMediaList().some(x => !x.draft)) nwMediaSendWaiting().catch(() => {}); }));
+setTimeout(() => { if (nwMediaList().some(x => !x.draft)) nwMediaSendWaiting().catch(() => {}); }, 6000);
+function useNwMedia() {
+  const [list, set] = useState(nwMediaList);
+  useEffect(() => { const f = () => set(nwMediaList()); window.addEventListener(NW_MEDIA_EVENT, f); return () => window.removeEventListener(NW_MEDIA_EVENT, f); }, []);
+  return list;
+}
+// His words with where each photo is: its address when Drive has it, else its file name. On the last line, so a photo never makes a line of its own
+// (each line can be a task).
+async function nwPhotosIn(text, photos) {
+  nwMediaPatch(photos.map(p => p.id), { draft: false });
+  const { links } = await nwMediaSendWaiting();
+  const where = photos.map(p => links[p.id] || `${p.name} in ${NW_MEDIA_FOLDER.photo}`).join(', ');
+  const words = String(text || '').replace(/\s+$/, '');
+  return words ? `${words} (photo: ${where})` : `Photo: ${where}`;
+}
+const nwRecClock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
+// The three buttons under the Brain Dump box.
+function NwWritePhotoRecord({ tab, onWrite, photos, waiting, off, busy }) {
+  const file = useRef(null), rec = useRef(null);
+  const [secs, setSecs] = useState(-1); // -1: not recording
+  const [msg, setMsg] = useState('');
+  const big = { ...nwQuickBtn, minHeight: 44, flex: 1 };
+  const kept = async (blob, at) => {
+    try {
+      const item = await nwMediaKeep('audio', blob, at);
+      if (!item) { setMsg('Nothing was stored: this device is full.'); return; }
+      const { links, error } = await nwMediaSendWaiting(), link = links[item.id];
+      setMsg(link ? 'Recording saved. The NW Inbox writes it down by itself, usually within the hour.' : `Recording kept on this device. It goes by itself when it can. ${error}`);
+      window.nwShowBar({ tab, mode: 'saved', what: 'Recording', where: link ? 'cloud' : 'device-only', ref: { what: 'Recording' }, undoDone: 'Taken back', undo: async () => {
+        if (!link) { if (!nwMediaList().some(x => x.id === item.id)) return false; nwMediaDrop(item.id); return 'device-only'; }
+        await nwGFetch(`${nwVrApi}/${link.split('/')[5]}`, { method: 'PATCH', body: JSON.stringify({ trashed: true }) }); // Drive keeps it in the trash for 30 days
+        return 'cloud';
+      } });
+    } catch (e) { setMsg(e.message); }
+  };
+  const stop = (keep) => { const r = rec.current; if (!r) return; rec.current = null; clearInterval(r.timer); r.keep = keep; if (r.mr.state !== 'inactive') r.mr.stop(); setSecs(-1); };
+  const record = async () => {
+    setMsg('');
+    let stream;
+    try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); }
+    catch (_) { setMsg('The microphone is blocked. Allow it for this page in your browser settings, then tap Record again.'); return; }
+    try {
+      const type = ['audio/mp4', 'audio/webm'].find(t => MediaRecorder.isTypeSupported(t)) || '';
+      const mr = new MediaRecorder(stream, { ...(type ? { mimeType: type } : {}), audioBitsPerSecond: 48000 }), chunks = [], r = { mr, keep: true, at: new Date() };
+      mr.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data); };
+      mr.onstop = () => { stream.getTracks().forEach(t => t.stop()); if (rec.current === r) stop(true); if (r.keep) kept(new Blob(chunks, { type: mr.mimeType || type || 'audio/webm' }), r.at); };
+      mr.start(1000);
+      rec.current = r; setSecs(0);
+      r.timer = setInterval(() => { const s = Math.floor((Date.now() - r.at.getTime()) / 1000); setSecs(s); if (s >= NW_REC_MAX_S) { stop(true); setMsg('Stopped at 10 minutes and saved.'); } }, 500);
+    } catch (e) { stream.getTracks().forEach(t => t.stop()); setMsg('This browser could not record. Use your watch or phone recorder instead.'); }
+  };
+  useEffect(() => () => stop(true), []); // the panel closed while recording: what was said is kept
+  const pick = async (e) => {
+    const list = [...(e.target.files || [])]; e.target.value = '';
+    setMsg('');
+    for (const f of list) {
+      try { if (!await nwMediaKeep('photo', await nwPhotoSmall(f), new Date(), true)) { setMsg('Nothing was stored: this device is full.'); break; } }
+      catch (err) { setMsg(err.message); }
+    }
+  };
+  return <div data-nw-wpr style={{ marginTop: 8 }}>
+    <div role="group" aria-label="Write, photo or record" style={{ display: 'flex', gap: 6 }}>
+      {secs < 0 ? <>
+        <button style={big} onClick={onWrite}>Write</button>
+        <button style={big} disabled={off || busy} onClick={() => file.current?.click()}>Photo</button>
+        <button style={big} disabled={off || busy} onClick={record}>Record</button>
+      </> : <>
+        <span data-nw-rec-time role="timer" aria-label="Recording" style={{ alignSelf: 'center', fontSize: 15, fontWeight: 700, color: '#fca5a5', minWidth: 76 }}>● {nwRecClock(secs)}</span>
+        <button style={{ ...big, ...nwQuickBtnOn }} onClick={() => stop(true)}>Stop and save</button>
+        <button style={{ ...big, flex: 'none' }} onClick={() => { stop(false); setMsg('Recording thrown away.'); }}>Cancel</button>
+      </>}
+    </div>
+    <input ref={file} type="file" accept="image/*" multiple hidden aria-label="Choose photos" onChange={pick} />
+    {photos.map(p => <div key={p.id} data-nw-photo style={{ display: 'flex', alignItems: 'center', gap: 8, marginTop: 6, fontSize: 13 }}>
+      <img alt="The photo you picked" src={`data:${p.mime};base64,${nwDev.get(NW_MEDIA + p.id, '')}`} style={{ width: 56, height: 56, objectFit: 'cover', borderRadius: 6 }} />
+      <span style={{ flex: 1 }}>{off ? 'Take the photo off to send this as confidential.' : 'Goes with this entry when you tap Send.'}</span>
+      <button style={nwQuickBtn} disabled={busy} onClick={() => nwMediaDrop(p.id)}>Remove</button>
+    </div>)}
+    {off && !photos.length && <div style={{ fontSize: 12, color: '#9ca3af', marginTop: 4 }}>Confidential is for written words only.</div>}
+    {waiting > 0 && <div data-nw-media-waiting style={{ fontSize: 13, color: '#fbbf24', marginTop: 6 }}>{waiting === 1 ? '1 file waits' : `${waiting} files wait`} on this device. {waiting === 1 ? 'It goes' : 'They go'} to Drive when you are online and signed in to Google.</div>}
+    {msg && <div role="status" style={{ fontSize: 13, color: '#fbbf24', marginTop: 6 }}>{msg}</div>}
+  </div>;
+}
+
 function DumpPanel({ tab, onDone }) {
+  const box = useRef(null);
+  const media = useNwMedia(), photos = media.filter(x => x.draft && x.kind === 'photo');
   const [voiceOpen,setVoiceOpen]=useState(false);
   const [text, setText, clearText] = useDeviceDraft('dump-text', '');
   // 'one' | 'lines' | 'mix' | 'pasted' | '': how several lines of tasks, worries or wins are read. Typed lines are one each. A pasted block of several
@@ -18036,7 +18210,7 @@ function DumpPanel({ tab, onDone }) {
   const gConn = useGoogleConnected();
   const signedIn = gConn.connected;
   // Send writes at once (his Nov 6 note): no preview step. The Saved bar says where the capture is kept.
-  const send = wrap(async () => {
+  const sendText = async (text) => {
     if (!when || !nwDumpParas(text, tag).length) return;
     setMsg('');
     const date = whenPicked ? new Date(whenPicked) : new Date();
@@ -18068,7 +18242,8 @@ function DumpPanel({ tab, onDone }) {
     if (r.error) setMsg(`Not in the Brain Dump yet (waiting). ${r.error}`);
     else setMsg(r.doc ? `Sent to "${r.doc.title}".${r.doc.fallback ? " This month's doc was not found, so it went to the newest Brain Dump doc." : ''}` : 'Sent to the Brain Dump.');
     bar(where);
-  });
+  };
+  const send = wrap(async () => { if (when) await sendText(photos.length ? await nwPhotosIn(text, photos) : text); });
   const sendWaiting = wrap(async () => {
     const r = await nwDumpSendWaiting();
     setMsg(r.error ? `Sent ${r.sent}. ${r.error}` : `Sent ${r.sent} to the Brain Dump.`);
@@ -18089,8 +18264,9 @@ function DumpPanel({ tab, onDone }) {
         return true;
       }}/>}
       <div hidden={voiceOpen}>
-      <textarea aria-label="Brain Dump text" rows={4} value={text} onChange={e => setText(e.target.value)} onPaste={e => { const t = (e.clipboardData && e.clipboardData.getData('text')) || ''; if (/\S\s*\n\s*\S/.test(t)) setSplitPick(nwDumpHasMarks(t) ? 'mix' : 'pasted'); }} placeholder="Say or type what is in your head" style={nwQuickInput} />
+      <textarea ref={box} aria-label="Brain Dump text" rows={4} value={text} onChange={e => setText(e.target.value)} onPaste={e => { const t = (e.clipboardData && e.clipboardData.getData('text')) || ''; if (/\S\s*\n\s*\S/.test(t)) setSplitPick(nwDumpHasMarks(t) ? 'mix' : 'pasted'); }} placeholder="Say or type what is in your head" style={nwQuickInput} />
       {finished ? <div role="status">{finished.length} {finished.length === 1 ? 'task' : 'tasks'} marked done</div> : choice && <NwSplit names={nwSplitNames(tag)} text={text} how={mix ? 'mix' : picked === 'one' ? 'one' : 'lines'} setHow={setSplitPick} mix />}
+      <NwWritePhotoRecord tab={tab} onWrite={() => box.current?.focus()} photos={photos} waiting={media.filter(x => !x.draft).length} off={tags.includes('confidential:')} busy={busy} />
       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 8 }}>
         {D_TAGS.map(t => { const on = tags.includes(t); return <button key={t} aria-pressed={on} onClick={() => setTags(on ? tags.filter(x => x !== t) : [...tags, t])} style={{ ...nwQuickBtn, minHeight: 32, padding: '4px 8px', ...(on ? nwQuickBtnOn : {}) }}>{t}</button>; })}
       </div>
@@ -18098,7 +18274,7 @@ function DumpPanel({ tab, onDone }) {
       <DumpWhose words={wordsSel} setWords={setWordsSel} />
       <EntryDateTime value={when} onChange={setWhen} style={nwQuickInput} />
       <div style={{ display: 'flex', gap: 8, marginTop: 8, alignItems: 'center' }}>
-        <button style={{ ...nwQuickBtn, ...nwQuickBtnOn }} disabled={busy || !text.trim() || !when} onClick={send}>Send</button>
+        <button style={{ ...nwQuickBtn, ...nwQuickBtnOn }} disabled={busy || !(text.trim() || photos.length) || !when || photos.length > 0 && tags.includes('confidential:')} onClick={send}>Send</button>
         {waiting > 0 && <button style={nwQuickBtn} disabled={busy || !nwGoogleOnline() || !signedIn} onClick={sendWaiting}>Send waiting ({waiting})</button>}
         {!signedIn && <ConnectGoogle onDone={() => { gConn.recheck(); tick(x => x + 1); }} />}
       </div>

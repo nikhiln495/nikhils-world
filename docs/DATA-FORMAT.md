@@ -715,6 +715,12 @@ write; the Pastes doc itself when the heading cannot be told apart). The capture
 written before stay as they are. In the app, a paste shows its pointer line, with "Show full text" and the link. Joy, prediction, outcome and Went wrong
 edits keep adding an `edit:` line, as before.
 
+**Photos and recordings (Dec 31, 2026).** The Brain Dump panel has three buttons: Write, Photo and Record. A photo goes to the Drive folder
+"NW Screenshots", and the capture's last line ends with `(photo: <its address in Drive>)`, or `(photo: <file name> in NW Screenshots)` when Drive
+did not have it yet. An entry with only a photo is `Photo: <address>`. A recording goes to the folder "Nikhil's World Voice Inbox" and makes no
+capture: the NW Inbox writes it down. No new field is saved. File names are `YYYYMMDDTHHMMSSZ_app-xxxx.<jpg|png|webp|heic|heif|m4a|webm>`, in UTC. Until
+Drive has a file, it waits on the device (`docs/DEVICE-STORAGE.md`).
+
 ## Went wrong (practice:wrong:<YYYY_MM>)
 
 Since build v5 (Nov 15, 2026). `{ "month", "entries": [{ id, at, time, what, did, who[], part, myTry, compare, bd, edits? }] }`,
