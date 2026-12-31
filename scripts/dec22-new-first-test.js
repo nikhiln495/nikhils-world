@@ -28,22 +28,54 @@ const prop = (env, name) => inCtx(env, `(function () { NWC = nwcFresh_(); return
 const OLDER = Array.from({ length: 45 }, (_, i) => "TEST older garden entry number " + (i + 1) + " (from Nikhil's World, 8:00 AM)");
 const backlog = () => book(29, 28).concat([{ h: DAYS[25] }, line(25)], OLDER, book(20));
 
-test('Brain Dump: with few older lines everything is read in the order it was written, in one go', () => {
-  const env = cEnv().setup(); know(env);
+test('a single small read puts today first and only files the older results in spare time', () => {
+  const env = cEnv().setup(), turns = [], settle = env.ctx.nwcSettleOne_;
+  env.say(/birdhouse/, [20, 25, 28, 29].flatMap(d => win(LINES[d].slice(5))));
+  env.ctx.nwcSettleOne_ = (u, it, ...args) => {
+    turns.push([it.quote, !!env.ctx.NWC.older]);
+    return settle(u, it, ...args);
+  };
   env.setBd(book(29, 28, 25, 20));
   env.go();
-  assert.deepEqual(order(env, ['birdhouse', 'attic', 'squeaky', 'garlic']), ['garlic', 'squeaky', 'attic', 'birdhouse']);
+  assert.deepEqual(order(env, ['birdhouse', 'attic', 'squeaky', 'garlic']), ['birdhouse', 'garlic', 'squeaky', 'attic']);
+  assert.deepEqual(turns, [29, 20, 25, 28].map(d => [LINES[d].slice(5), d !== 29]));
   assert.equal(env.gemCalls.length, 1);
   env.go();
   assert.equal(env.gemCalls.length, 1, 'nothing is read twice');
+});
+
+test('even one older line stays out when the hour has no spare time', () => {
+  const env = cEnv().setup(); know(env);
+  env.setBd(book(29, 28));
+  env.props.CONSOLIDATE_USED = JSON.stringify({ day: '2026-11-29', seconds: 45 * 60 - 1000 });
+  env.run('runConsolidator');
+  assert.deepEqual(order(env, ['attic', 'birdhouse']), ['birdhouse']);
+  env.go(); env.go();
+  assert.deepEqual(order(env, ['attic', 'birdhouse']), ['birdhouse', 'attic']);
+  assert.equal(sent(env).length, 2);
+});
+
+test('interrupted after a shared read, only the filed lines get a receipt', () => {
+  const env = cEnv().setup();
+  env.say(/birdhouse/, win(LINES[28].slice(5)).concat(win(LINES[29].slice(5))));
+  env.say(/attic/, win(LINES[28].slice(5)));
+  env.setBd(book(29, 28));
+  const gmail = env.ctx.nwcRunGmail_;
+  env.ctx.nwcRunGmail_ = () => env.advance(300000);
+  env.go();
+  assert.deepEqual(env.rows().filter(r => r.Status === 'filed').map(r => r.Quote), [LINES[29].slice(5)]);
+  env.ctx.nwcRunGmail_ = gmail;
+  env.go(); env.go();
+  assert.deepEqual(env.rows().filter(r => r.Status === 'filed').map(r => r.Quote), [LINES[29].slice(5), LINES[28].slice(5)]);
+  assert.doesNotMatch(sent(env)[1], /birdhouse/);
 });
 
 test('Brain Dump: with many older lines, yesterday and today come first, then the rest in the order it was written', () => {
   const env = cEnv().setup(); know(env);
   env.setBd(backlog());
   env.go();
-  assert.deepEqual(order(env, ['birdhouse', 'attic', 'squeaky', 'garlic', 'entry number 45 ', 'entry number 1 ']), ['attic', 'birdhouse', 'garlic', 'entry number 45 ', 'entry number 1 ', 'squeaky']);
-  assert.ok(!/garden entry|garlic/.test(sent(env)[0]), 'the first call has only the new lines');
+  assert.deepEqual(order(env, ['birdhouse', 'attic', 'squeaky', 'garlic', 'entry number 45 ', 'entry number 1 ']), ['birdhouse', 'attic', 'garlic', 'entry number 45 ', 'entry number 1 ', 'squeaky']);
+  assert.ok(!/attic|garden entry|garlic/.test(sent(env)[0]), 'the first call has only the new lines');
 });
 
 test('a run that runs out of time has read today; the older lines are read by later runs, each once', () => {
@@ -51,7 +83,7 @@ test('a run that runs out of time has read today; the older lines are read by la
   env.setBd(backlog());
   env.gemMs = 300000; // the first call uses up the run
   env.go();
-  assert.deepEqual(order(env, ['birdhouse', 'attic', 'squeaky', 'garlic']), ['attic', 'birdhouse'], 'the new lines went first');
+  assert.deepEqual(order(env, ['birdhouse', 'attic', 'squeaky', 'garlic']), ['birdhouse'], 'the new lines went first');
   env.gemMs = 0; env.go(); env.go();
   const all = sent(env).join('\n');
   ['birdhouse', 'attic', 'squeaky', 'garlic'].concat(OLDER.map((_, i) => 'entry number ' + (i + 1) + ' ')).forEach(w => assert.equal(all.split(w).length - 1, 1, w + ' was read once'));

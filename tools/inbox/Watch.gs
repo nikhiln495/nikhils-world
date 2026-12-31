@@ -18,12 +18,17 @@ function nwhWhy_(e) {
   if (c === 429 || c >= 500 || /busy|timed? ?out|unavailable/i.test(m)) return 'Google was busy each time';
   return 'an error each time; the NW Inbox log has it';
 }
+NWH_STEPS['Brain Dump filing'] = 'filing new Brain Dump lines';
+NWH_STEPS['Older Drive files'] = 'your older Drive files';
+NWH_STEPS['Older app entries'] = 'your older app entries';
+NWH_STEPS['Older voice memos'] = 'your older voice memos';
+NWH_STEPS['Older screenshots'] = 'your older screenshots';
 // After each step of a run (nwcRun_). err: what stopped it, or null. The end of its share of the time is no error.
 function nwhStep_(name, err) {
   if (!nwcIsLive_() || !NWH_STEPS[name]) return;
   var h = NWC.health = NWC.health || nwcGetJson_('NWC_HEALTH', {}), now = Date.now();
   if (err && (err.step || /time limit reached|share of the time/.test(err.message || ''))) return;
-  if (err) h[name] = { since: (h[name] || {}).since || now, last: now, why: nwhWhy_(err) };
+  if (err) h[name] = { since: (h[name] || {}).since || now, last: now, why: err.filing ? 'no filing time left after reading the Doc' : nwhWhy_(err) };
   else if (h[name]) delete h[name]; else return;
   NWC.healthNew = true;
 }

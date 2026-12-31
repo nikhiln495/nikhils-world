@@ -237,13 +237,12 @@ Review the whole queue before going live. The next live run can apply earlier pr
    paragraphs added or changed since the last run (it keeps a short fingerprint of every paragraph it has seen, in the log sheet's
    `State` tab). It skips the lines NW Inbox wrote (they end "(voice, 2:39 AM)"), the lines it wrote itself (they end
    "(consolidator, 1:30 PM)"), lines that already end in DONE, and lines that start `private:` or `confidential:`. Days before
-   `CONSOLIDATE_FROM` (default 2026-11-16) are not read. Since Dec 22, 2026 the newest part of the month's doc is read
-   first; when more than 40 older lines wait, only today's and yesterday's lines come first and the older ones (every part) are read
-   with the time a run has left. Lines are always read in the order they were written: a prediction before its outcome, a task before
-   its done mark.
-2. **Gmail.** New mail first, in the order it came. When the cursor is more than two days behind, the mail before that is kept as a gap
-   (`CONSOLIDATE_GMAIL_GAPS`) and read later, also in the order it came, without Gmail's Promotions, Social and Forums mail and without
-   log rows for old newsletters. A request in mail read more than two days after it came is logged as ignored when its date has already
+   `CONSOLIDATE_FROM` (default 2026-11-16) are not read. Today's lines and edits go first. With time left, the reader returns to
+   yesterday and the older days in every part. Short lines that fit together can share a model call. Older results wait for the
+   older pass. If that pass has to wait, the lines stay unread in the log so a later run can pick them up.
+2. **Gmail.** Today's mail goes first, in arrival order. Unread mail from before local midnight is kept in
+   `CONSOLIDATE_GMAIL_GAPS`. The last two days keep their usual receipt and newsletter checks. For older mail the reader leaves out
+   Promotions, Social and Forums mail and skips log rows for old newsletters. A request in mail read more than two days after it came is logged as ignored when its date has already
    passed, or when he wrote in that thread later (Correct_To "task" still files it). Newsletters and job alerts (any mail with a List-Unsubscribe header,
    an advertising address such as `marketing@…` or `offers@…`, or a sender on the learned ignore list; a new receipt or booking sent like one is read), digests ("Daily digest", "and 10 more from …" from an automated sender), a program's own report (a test run on GitHub, a script that failed), Google
    Calendar's own mail (his calendar already has those events) and anything about the union are set aside before the model sees
@@ -1110,19 +1109,27 @@ script's own log and a timing of each read in the live script:
 | "Brain Dump Dec 2026" (12,635 paragraphs) read again every hour for its unread lines, with no time left to read them | 22 to 79 s an hour | The unread lines are kept in the script's cache; the Doc is opened again only when it changed, after 6 hours, or when an install changed the rules that say whose words a line is |
 | The dry-run rows: each row's plan read on its own, then no time for its Doc | 20 to 60 s an hour | One read for 50 rows; a row that has to wait costs nothing |
 
-**How the day is shared.** Each hour still to come keeps its own part, which nothing before it may use: 60 s for the consolidator (new Brain Dump
-lines, app entries, the handoff Doc) and 45 s for one short voice run. The time over that is spare and is divided evenly by the hours left. The
-older things (dry-run rows, older Brain Dump days, older mail; another of the three goes first each hour) get one share in a run, and the voice
-runs at most three shares in an hour. When the voice runs have used their part, one short run an hour goes on. A run by hand has no such limit.
+**How the day is shared.** Divide the remaining time by the hours left through local midnight, including this hour.
+With 80 minutes at midnight that gives the two timers 200 seconds together for the first hour. They count time already spent
+in that hour, including a run requested from the app. Unused seconds carry forward. Voice keeps 45 seconds and may use a quarter
+of the time above the combined 105-second minimum before the hourly check. After that check it can use the rest of the hour's share.
+On a short day both minimums shrink in proportion. Running by hand still has the usual execution limit.
+
+**What goes first.** The reader checks today's lines, saves, recordings, messages and Drive changes before spending spare
+time on older items. A change to a large Doc can make the cached copy unusable. The reader leaves time to file after that scan
+and reuses the scan if it needs another turn. Repeated scans that run out of time without filing new lines show up in the brief
+after three hours. A full queue of old files still accepts new changes. Files stay queued until their normal checks finish.
 
 **A run that finds another one going** used to be lost; with long recordings that was six afternoon hours in a row on Dec 23. The consolidator now
 leaves a note (`CONSOLIDATE_WAITS`), and the voice run does its work as soon as it is through.
 
-**New lines in a part that is full.** When "… part 3" is made, lines from today and yesterday that were not read yet are still in part 2. They
-are now read right after the new part, before the older backlog.
+**New lines in a part that is full.** When a new part is made, the reader also checks the preceding part for changes today.
+The other parts are still checked in spare time.
 
-**The handoff Doc** is written before the older things and again after them when something was filed, so a run that Google stops at 6 minutes has
-written it. Each timer reserves six minutes in the day's count before its first step. At the end it gives back the unused seconds.
+**The handoff Doc** is rewritten when its text, headings or links change. The generated clock alone can refresh it once in
+three hours. The app brief still updates hourly. The run log includes work for both under `handoff Doc`.
+
+Each timer reserves six minutes in the day's count before its first step. At the end it gives back the unused seconds.
 If Google stops the run without warning, the six minutes still count. An hourly run that takes its turn inside a voice run reserves only
 the time left in that same execution.
 

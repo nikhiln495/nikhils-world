@@ -20,7 +20,7 @@
 var NWD_API = 'https://www.googleapis.com/drive/v3/';
 var NWD_META = 'id,name,mimeType,createdTime,modifiedTime,version,parents,driveId,size,md5Checksum,trashed,ownedByMe,owners(emailAddress,displayName),lastModifyingUser(displayName,me),webViewLink';
 var NWD_FOLDER = 'application/vnd.google-apps.folder';
-var NWD_QUEUE_MAX = 800;           // files that may wait (a State cell holds 50,000 characters)
+var NWD_QUEUE_MAX = 800;           // pause the initial listing here, while still accepting changes
 var NWD_QUIET_MS = 10 * 60000;     // a Google file somebody is typing in is read when it was left alone for 10 minutes …
 var NWD_WAIT_MS = 3 * 3600000;     // … and after 3 hours anyway
 var NWD_TRIES = 3;
@@ -73,7 +73,9 @@ function nwdStart_() {
   st['drive:own'].list.forEach(function (x) { x = x.trim(); if (x.slice(0, 2) === 'f/') D.folders[x.slice(2)] = 1; else if (x) D.files[x] = 1; });
   ['VOICE_INBOX_FOLDER_ID', 'FIREFLIES_FOLDER_ID', 'RECLY_ROOT_FOLDER_ID'].forEach(function (p) { var v = nwiProp_(p); if (v) D.folders[v] = 1; });
   (nwiProp_('CONSOLIDATE_MIRROR_FOLDER_IDS') || '').split(',').forEach(function (x) { x = x.trim(); if (x) D.folders[x] = 1; });
-  D.queue = st['drive:queue'].list.map(nwdWaitRead_).filter(function (q) { return q.id; });
+  var waiting = st['drive:queue'].list;
+  if (/^\{/.test(waiting[0])) waiting = JSON.parse(nwcDriveStateRead_(nwcStateIndex_()['drive:queue'], waiting.join(',')));
+  D.queue = waiting.map(nwdWaitRead_).filter(function (q) { return q.id; });
   if ((nwiProp_('AI_FOLDER_IDS') || st['drive:ai'].exists) &&
       !(typeof nwcDriveStateRead_ === 'function' && typeof nwcDriveStateSave_ === 'function')) throw new Error('Update Consolidate.gs before reading AI folders');
   D.ai = st['drive:ai'].exists ? JSON.parse(nwcDriveStateRead_(nwcStateIndex_()['drive:ai'], st['drive:ai'].list.join(','))) : [];
@@ -82,9 +84,14 @@ function nwdStart_() {
   D.was = D.queue.map(nwdWaitText_).join(',');
   return D;
 }
-// One waiting file as text: id|since (minutes, base 36)|tries|! when it is read whatever its dates say.
-function nwdWaitRead_(x) { var p = String(x).split('|'); return { id: p[0], at: parseInt(p[1] || '0', 36) * 60000, tries: Number(p[2]) || 0, force: p[3] === '!' }; }
-function nwdWaitText_(q) { return [q.id, Math.floor(q.at / 60000).toString(36), q.tries || 0, q.force ? '!' : ''].join('|'); }
+// Keep the original queue age for settling/retries. An old file first discovered today is still old.
+// The last field was either blank or ! (force). A later change can promote a file again.
+function nwdWaitRead_(x) { var p = String(x).split('|'); return { id: p[0], at: parseInt(p[1] || '0', 36) * 60000, tries: Number(p[2]) || 0, force: p[3] === '!', old: p[3] === 'o' }; }
+function nwdWaitText_(q) { return [q.id, Math.floor(q.at / 60000).toString(36), q.tries || 0, q.force ? '!' : q.old ? 'o' : ''].join('|'); }
+function nwdToday_(f, q) {
+  var at = f && Math.max(Date.parse(f.modifiedTime) || 0, Date.parse(f.createdTime) || 0);
+  return at ? at >= NWC.midnight : !q.old && q.at >= NWC.midnight;
+}
 function nwdQueueSave_() {
   var D = NWC.drive, now = D.queue.map(nwdWaitText_).join(',');
   nwdAiSave_(); // keep the result before taking an answer off the pending list
@@ -92,11 +99,19 @@ function nwdQueueSave_() {
   var ai = JSON.stringify(D.ai);
   if (ai !== D.aiWas && typeof nwcDriveStateSave_ === 'function') { nwcDriveStateSave_('drive:ai', ai); D.aiWas = ai; }
   if (now === D.was) return;
-  nwcStateWrite_('drive:queue', 'Drive: files that wait', D.queue.map(nwdWaitText_)); D.was = now;
+  // A page of new changes can arrive on top of a full queue. Never trim a waiting file to fit a cell.
+  if (now.length > 49000) nwcDriveStateSave_('drive:queue', JSON.stringify(D.queue.map(nwdWaitText_)));
+  else nwcStateWrite_('drive:queue', 'Drive: files that wait', D.queue.map(nwdWaitText_));
+  D.was = now;
 }
 function nwdWait_(f, force) {
   var D = NWC.drive, q = D.queue.filter(function (x) { return x.id === f.id; })[0];
-  if (q) { q.tries = 0; if (force) q.force = true; } else D.queue.push({ id: f.id, at: Date.now(), tries: 0, force: !!force });
+  if (q) { q.tries = 0; if (force) q.force = true; }
+  else { q = { id: f.id, at: Date.now(), tries: 0, force: !!force }; D.queue.push(q); }
+  if (NWC.midnight) {
+    q.old = !nwdToday_(f, q);
+    if (!q.old && q.at < NWC.midnight) q.at = Date.now(); // a new revision is settling, even if the old one waited overnight
+  }
 }
 
 // ── Where a file is ──
@@ -327,7 +342,9 @@ function nwdAiWait_(f) {
   if (a && (f.mimeType === NWC_MIME_DOC || typeof nwdAiAnswer_ === 'function' && nwdAiKind_(f))) {
     var was = a.docs[f.id];
     if (!was || was.rev !== nwdAiRevision_(f)) {
-      if (!was || was.rev) { a.docs[f.id] = {}; D.aiDirty = true; }
+      // A Doc can still be settling when its change is delivered. Keep its priority when the next run has no new change.
+      var changed = Math.max(Date.parse(f.modifiedTime) || 0, Date.parse(f.createdTime) || 0);
+      if (!was || was.rev || was.changed !== changed) { a.docs[f.id] = { changed: changed }; D.aiDirty = true; }
       if (D.ai.indexOf(f.id) < 0) D.ai.push(f.id);
     }
   }
@@ -520,22 +537,26 @@ function nwdAiMixed_(f, lines) {
 function nwdAiRun_() {
   var D = NWC.drive, answer = typeof nwdAiAnswer_ === 'function' && nwdAiAnswer_;
   if (!answer || !nwcIsLive_() || D.aiTried || NWC.stop || nwcOut_()) return;
-  while (D.answers && D.answers.folders.length && D.ai.length < NWD_QUEUE_MAX && !NWC.stop && !nwcOut_()) {
+  var incoming = NWC.midnight && !NWC.older;
+  while (!incoming && D.answers && D.answers.folders.length && D.ai.length < NWD_QUEUE_MAX && !NWC.stop && !nwcOut_()) {
     if (!nwdAiPage_()) break;
   }
-  D.aiTried = true;
+  D.aiTried = !incoming;
+  D.aiHeld = D.aiHeld || {};
   for (var i = 0, n = 0; i < D.ai.length && !NWC.stop && !nwcOut_();) {
     var id = D.ai[i], f;
     try {
+      if (D.aiHeld[id] || incoming && !D.meta[id] && !((D.answers.docs[id] || {}).changed >= NWC.midnight)) { i++; continue; }
       f = nwdGet_('files/' + encodeURIComponent(id) + '?fields=' + NWD_META);
+      if (incoming && !nwdToday_(f, {})) { i++; continue; }
       if (!f.trashed && nwdAiKind_(f) && nwdPlace_(f).ai) {
-        if (Date.now() - Date.parse(f.modifiedTime) < NWD_QUIET_MS) { i++; continue; }
+        if (Date.now() - Date.parse(f.modifiedTime) < NWD_QUIET_MS) { D.aiHeld[id] = true; i++; continue; }
         if ((D.answers.docs[id] || {}).rev !== nwdAiRevision_(f)) {
           var lines = nwdAiLines_(f);
           if (!nwdAiMixed_(f, lines).done) return;
           if (f.mimeType === NWC_MIME_DOC) {
             var clean = nwdMostly_(lines) ? [] : nwdClean_(lines).segs.filter(function (l) { return l.t; }).map(function (l) { return l.t; });
-            if (answer(f, clean) !== true) { i++; continue; }
+            if (answer(f, clean) !== true) { D.aiHeld[id] = true; i++; continue; }
           } else nwdAiReceipt_(f, null);
         }
       } else nwdAiMoved_(id);
@@ -678,34 +699,38 @@ function nwdFollow_(pos, drive) { // true when this list is read to its end
   var save = function () { nwdQueueSave_(); if (typeof nwkQueueSave_ === 'function') nwkQueueSave_(); nwcPut_('CONSOLIDATE_DRIVE_POS', JSON.stringify(pos)); };
   var room = function () { return !nwcOut_() && D.queue.length < NWD_QUEUE_MAX; };
   // Where the changes start is asked before the first list is made, so nothing falls between the two.
-  if (!s.next && room()) { s.next = nwdGet_('changes/startPageToken?fields=startPageToken' + (drive ? '&driveId=' + encodeURIComponent(drive) : '')).startPageToken; save(); }
-  while (s.list && room()) {
-    // Drive takes a next page only with the very same question (Dec 25, 2026: the time in it was new each time, so the second page gave "Invalid Value").
-    if (!s.to) { s.to = new Date(Date.now() + 86400000).toISOString(); delete s.page; }
-    var q = "trashed = false and mimeType != 'application/vnd.google-apps.folder' and ((modifiedTime > '" + (s.from || pos.since) + "' and modifiedTime < '" + s.to + "') or createdTime > '" + (s.from || pos.since) + "')";
-    try { r = nwdGet_('files?q=' + encodeURIComponent(q) + '&orderBy=modifiedTime&pageSize=200' + (drive ? '&corpora=drive' : '') + of + (s.page ? '&pageToken=' + encodeURIComponent(s.page) : '') + '&fields=nextPageToken,files(' + NWD_META + ')'); }
-    catch (e) { // a page Drive no longer knows (they last some hours): the list is made again, and what is waiting or read already is not doubled
-      if (e.retry || e.code !== 400 || !s.page) throw e;
-      delete s.page; delete s.to; save(); return false;
-    }
-    (r.files || []).forEach(function (f) { nwdArrived_(f.id, f); });
-    if (r.nextPageToken) s.page = r.nextPageToken; else { delete s.list; delete s.page; delete s.from; delete s.to; }
-    save();
-  }
-  while (s.next && !s.list && room()) {
+  if (!s.next && !nwcOut_()) { s.next = nwdGet_('changes/startPageToken?fields=startPageToken' + (drive ? '&driveId=' + encodeURIComponent(drive) : '')).startPageToken; save(); }
+  // A full queue or an unfinished initial listing must not hide changes since the last run.
+  // Save a page of changes even when the queue is already full. Keep each listing's original query until its last page.
+  while (s.next && !nwcOut_()) {
     var start = Date.now();
     try { r = nwdGet_('changes?pageToken=' + encodeURIComponent(s.next) + '&pageSize=200&spaces=drive&includeRemoved=true' + of + '&fields=nextPageToken,newStartPageToken,changes(changeType,fileId,removed,file(' + NWD_META + '))'); }
     catch (e) { // Drive no longer knows this place: what changed since the last time it was read to its end is listed again
       if (e.retry || (e.code !== 400 && e.code !== 410)) throw e;
-      delete s.next; s.list = true; s.from = new Date((s.ok || D.since) - 3600000).toISOString(); save(); return false;
+      delete s.next;
+      if (!s.list) { s.list = true; s.from = new Date((s.ok || D.since) - 3600000).toISOString(); }
+      save(); return false;
     }
     (r.changes || []).forEach(function (c) { if (c.changeType !== 'drive') nwdArrived_(c.fileId, c.removed ? null : c.file); });
     s.next = r.nextPageToken || r.newStartPageToken || s.next;
     if (!r.nextPageToken) s.ok = start;
     save();
-    if (!r.nextPageToken) return true;
+    if (!r.nextPageToken) break;
   }
-  return false;
+  while (s.list && room()) {
+    // Drive takes a next page only with the very same question (Dec 25, 2026: the time in it was new each time, so the second page gave "Invalid Value").
+    if (!s.to) { s.newest = true; s.to = new Date(Date.now() + 86400000).toISOString(); delete s.page; }
+    var q = "trashed = false and mimeType != 'application/vnd.google-apps.folder' and ((modifiedTime > '" + (s.from || pos.since) + "' and modifiedTime < '" + s.to + "') or createdTime > '" + (s.from || pos.since) + "')";
+    try { r = nwdGet_('files?q=' + encodeURIComponent(q) + '&orderBy=modifiedTime' + (s.newest ? '%20desc' : '') + '&pageSize=200' + (drive ? '&corpora=drive' : '') + of + (s.page ? '&pageToken=' + encodeURIComponent(s.page) : '') + '&fields=nextPageToken,files(' + NWD_META + ')'); }
+    catch (e) { // a page Drive no longer knows (they last some hours): the list is made again, and what is waiting or read already is not doubled
+      if (e.retry || e.code !== 400 || !s.page) throw e;
+      delete s.page; delete s.to; save(); return false;
+    }
+    (r.files || []).forEach(function (f) { nwdArrived_(f.id, f); });
+    if (r.nextPageToken) s.page = r.nextPageToken; else { delete s.list; delete s.page; delete s.from; delete s.to; delete s.newest; }
+    save();
+  }
+  return !nwcOut_(); // a paused listing resumes from its saved page next hour
 }
 function nwdArrived_(id, f) {
   var D = NWC.drive;
@@ -1601,10 +1626,21 @@ function nwdRun_() {
     nwdAiRun_();
     nwdMoves_();
   } finally {
-    // What was read is in the State rows already; the line of waiting files and the Files tab follow, also when something failed on the way.
-    nwcFlush_(); nwdQueueSave_(); nwdSaid_(); nwdFoldersKeep_();
+    nwdFinish_();
   }
-  if (D.queue.length) NWC.notes = NWC.notes.filter(function (n) { return !/^Drive: \d+ files? wait/.test(n); }).concat(['Drive: ' + D.queue.length + ' file' + (D.queue.length > 1 ? 's wait' : ' waits')]);
+}
+// Resume just the waiting files. Never poll the change feed or run the recording readers a second time for this.
+function nwdRunOld_() {
+  if (!NWC.drive) return;
+  try { nwdReadWaiting_(); nwdAiRun_(); nwdMoves_(); }
+  finally { nwdFinish_(); }
+}
+function nwdFinish_() {
+  // What was read is in the State rows already; save the queue and the Files tab even on interruption.
+  nwcFlush_(); nwdQueueSave_(); nwdSaid_(); nwdFoldersKeep_();
+  var n = NWC.drive.queue.length;
+  NWC.notes = NWC.notes.filter(function (s) { return !/^Drive: \d+ files? wait/.test(s); });
+  if (n) NWC.notes.push('Drive: ' + n + ' file' + (n > 1 ? 's wait' : ' waits'));
 }
 // In which order they are read: what is quick and new first (recaps, notes, Docs), then PDFs, then pictures; the newest of each first.
 function nwdTurn_() {
@@ -1613,18 +1649,21 @@ function nwdTurn_() {
 }
 function nwdReadWaiting_() {
   var D = NWC.drive, list = nwdTurn_(), saved = Date.now();
+  var incoming = NWC.midnight && !NWC.older;
   for (var i = 0; i < list.length; i++) {
     if (NWC.stop || nwcOut_()) return;
     var q = list[i], f = D.meta[q.id], r = null, at = NWC.rows.length, now = Date.now();
+    if (incoming && !nwdToday_(f, q)) continue;
     try {
       if (!f || q.tries) f = D.meta[q.id] = nwdGet_('files/' + encodeURIComponent(q.id) + '?fields=' + NWD_META);
+      if (incoming && !nwdToday_(f, q)) { q.old = true; continue; }
       if (f.trashed) r = { done: true, silent: true };
       else if (now - q.at < NWD_WAIT_MS && !q.force && (/^application\/vnd\.google-apps\./.test(f.mimeType) ? now - Date.parse(f.modifiedTime) < NWD_QUIET_MS // somebody is typing in it
         : /^(?:pdf|picture)$/.test(nwdKind_(f).kind) && now - Date.parse(f.createdTime) < NWD_INDEX_MS)) { D.left[q.id] = 1; continue; }
       else r = nwdOne_(f, q);
     } catch (e) {
       var shut = e.bad && f && /^(?:pdf|picture)$/.test(nwdKind_(f).kind); // the model cannot open this one file; nothing is wrong with the others
-      if (!shut && (e.retry || e.cap || e.code === 429 || e.code >= 500)) { NWC.stop = NWC.stop || !!e.cap; NWC.notes.push((e.cap ? 'stopped: ' : 'Drive waits: ') + e.message); return; }
+      if (!shut && (e.retry || e.cap || e.code === 429 || e.code >= 500)) { if (incoming && !e.step) NWC.pending = true; NWC.stop = NWC.stop || !!e.cap; NWC.notes.push((e.cap ? 'stopped: ' : 'Drive waits: ') + e.message); return; }
       q.tries++; D.left[q.id] = 1; // the others go on; this one is tried again next time, three times in all
       if (e.code === 404) r = { done: true, silent: true };
       else if (q.tries >= NWD_TRIES || /^40[03]$/.test(e.code)) r = { done: true, how: 'left out', what: 'could not be read: ' + (shut ? 'it may be locked with a password, or damaged' : nwcClip_(e.message, 160)) };
@@ -1713,8 +1752,10 @@ function nwdMoveList_() {
 }
 function nwdMoves_() {
   var D = NWC.drive, mode = D.set.moves, to = D.set.recaps, slot = nwdSlot_(new Date());
+  if (D.movesTried) return;
   if (!/^(?:list|on)$/.test(mode || '') || !to || nwcGet_('CONSOLIDATE_RECAP_SLOT') === slot + ' ' + mode || nwcOut_() || NWC.stop) return;
   if (D.queue.some(function (q) { var f = D.meta[q.id]; return f && !D.left[q.id] && nwdMovable_(f); })) return; // recaps are still being read: the next run moves them all
+  D.movesTried = true;
   var bad = nwcGetJson_('CONSOLIDATE_RECAP_FAILS', {}), said = [], now = nwiFmt_(new Date(), 'yyyy-MM-dd HH:mm'), n = 0;
   var row = function (f, status, from) { return [now, nwcClip_(f.name.split('\n')[0], 140), from === to ? 'Siri Recaps' : 'My Drive', from === to ? 'My Drive' : 'Siri Recaps', status, '', f.id, from, from === to ? 'root' : to]; };
   try {

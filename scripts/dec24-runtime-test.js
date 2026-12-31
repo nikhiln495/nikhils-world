@@ -119,6 +119,23 @@ function world(opts = {}) {
 }
 const lrow = (env, o) => { const t = env.ledger(), h = t[0]; t.push(h.map(k => (k in o ? o[k] : k === 'Done' ? false : ''))); };
 
+test('a changed Brain Dump and a backlog of files every hour through midnight', () => quiet(require('./hourly-filing-test')));
+
+test('today’s recording goes first without changing retry order or dropping a waiting job', () => {
+  const e = world({ old: 0 }), x = e.ctx, calls = [];
+  const job = offset => ({ at: new Date(Date.parse(MIDNIGHT) + offset).toISOString(), last: offset, ids: [] });
+  const q = { earlier: job(-H), recent: job(0), oldest: job(-2 * H) };
+  x.nwiSortQueueRead_ = () => q;
+  x.nwiRecMode_ = () => false;
+  x.nwiSortPartial_ = key => { calls.push(key); return 'retrying'; };
+  quiet(() => x.nwiSortRun_(undefined, true));
+  assert.deepEqual(calls, ['recent']);
+  calls.length = 0;
+  quiet(() => x.nwiSortRun_());
+  assert.deepEqual(calls, ['recent', 'oldest', 'earlier']);
+  assert.equal(Object.keys(q).length, 3);
+});
+
 test('a quiet day with an older backlog: all 24 hourly runs go ahead, the day stays within its 80 minutes, and the backlog moves on', () => {
   const env = world({ props: { CONSOLIDATE_CLOSE: 'true' } }), out = quiet(() => day(env));
   assert.equal(runs(env).length, 24, 'hours with a run: ' + out.cons.join(' '));

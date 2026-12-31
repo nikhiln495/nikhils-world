@@ -90,6 +90,40 @@ test('review 24: a dry run makes no handoff, writes no brief, and leaves the liv
   assert.match(docText(env), /Bring an umbrella/);
   assert.notEqual(env.props.HANDOFF_SIG, sig);
 });
+test('the app brief updates hourly while a steady Doc refreshes once in three hours', () => {
+  const env = cEnv().setup();
+  env.ctx.setupHandoff();
+  const doc = env.docs[env.props.HANDOFF_DOC_ID];
+  env.go();
+  const first = doc.children;
+  for (let i = 1; i <= 3; i++) {
+    const app = env.fsVal('brief_today').at;
+    env.advance(3600000); env.go();
+    assert.notEqual(env.fsVal('brief_today').at, app);
+    assert.equal(doc.children === first, i < 3, 'hour ' + i);
+  }
+  const refreshed = doc.children;
+  env.advance(3600000); env.go();
+  assert.notEqual(doc.children, refreshed, 'the weekly summary appears before another three hours have passed');
+  assert.match(docText(env), /Your week/);
+  const changed = doc.children;
+  env.advance(3600000); env.go();
+  assert.equal(doc.children, changed);
+});
+test('a failed Doc write leaves the last good signature, and the next run retries', () => {
+  const env = start(); env.ctx.setupHandoff();
+  const x = env.ctx, write = x.nwcHandoffLegacy_, last = env.props.HANDOFF_SIG;
+  const t = env.ledger(), h = t[0];
+  t[1][h.indexOf('Parent_Task')] = 'Polish the brass handles';
+  x.nwsvHandoff_ = () => false;
+  x.nwcHandoffLegacy_ = () => { throw new Error('unavailable'); };
+  env.go();
+  assert.equal(env.props.HANDOFF_SIG, last);
+  assert.doesNotMatch(docText(env), /Polish the brass handles/);
+  x.nwcHandoffLegacy_ = write; env.go();
+  assert.notEqual(env.props.HANDOFF_SIG, last);
+  assert.match(docText(env), /Polish the brass handles/);
+});
 test('a run writes it again only when something changed', () => {
   const env = start(); env.ctx.setupHandoff(); const id = env.props.HANDOFF_DOC_ID;
   env.go(); const kids = env.docs[id].children; env.go();
