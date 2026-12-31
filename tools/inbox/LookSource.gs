@@ -53,6 +53,7 @@ function nvsSafe_(s, cfg) {
 }
 function nvsLocation_(file, cfg) {
   var name = file.getName(), id = file.getId(), folders = nwcFolders_(file), owner = file.getOwner(), mail = owner && owner.getEmail();
+  if (typeof NWS_TITLES !== 'undefined' && NWS_TITLES.indexOf(name) >= 0) return null;
   var watch = NWK_NAME_RE.test(name), transcript = cfg.transcripts.indexOf(id) >= 0;
   if (!mail || mail !== Session.getEffectiveUser().getEmail() && !nwdMyMail_(mail) ||
       NWD_UPDATE_RE.test(name) || NWD_SECRET_NAME.test(name) ||

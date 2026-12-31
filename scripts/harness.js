@@ -168,6 +168,8 @@ const steps = [
   ['speaker attribution and actions', ['attribution-test.js']],
   ['provisional tasks in the Ledger', ['provisional-task-test.js']],
   ['possible entries and received chat turns', ['suggestions-test.js']],
+  ['proposal documents and private receipts', ['gemini-inbox-test.js']],
+  ['proposal conversations and review', ['gemini-review-test.js']],
   ['conditional follow-ups and unsent drafts', ['followup-test.js']],
   ['private Calendar events and reminders', ['agenda-test.js']],
   ['prediction guesses, evidence and calibration', ['pred-logic-test.js']],

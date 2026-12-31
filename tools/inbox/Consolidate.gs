@@ -694,6 +694,9 @@ function nwcRowsMoved_(L, cells) {
     if (why) return;
     var was = L.rows.filter(function (r) { return r.row === n; })[0], cellsNow = ((vr[i] && vr[i].values) || [])[0] || [], now = {};
     L.head.forEach(function (h, j) { if (h) now[h] = cellsNow[j] != null ? String(cellsNow[j]) : ''; });
+    // Proposal approval is for the complete row, including cells outside this write.
+    var guard = NWC.suggestionGuard;
+    if (guard && was && guard.row === n && L.head.some(function (h) { return h && now[h] !== was[h]; })) { why = 'suggested row changed'; return; }
     if (!was || !nwcSameRow_(L, was, now)) { why = 'row ' + n + ' now holds "' + nwcClip_((now.Parent_Task || '') + ' ' + (now.Step_Num || ''), 80) + '"'; return; }
     cols[n].concat(['Done', 'Completed_At']).forEach(function (c) { if (!why && String(now[c] || '') !== String(was[c] || '')) why = 'the ' + c + ' cell of row ' + n + ' changed'; });
   });
@@ -5216,6 +5219,9 @@ function nwcScanRules_() {
     NWC_SPEAKER, NWC_OWN_SPEAKER, NWC_AI_LINE, NWC_CHAT_TITLE, NWC_SIGN_OFF_RE, NWC_PASTED_FROM_RE, NWC_ITS_WORDS_RE, NWC_FROM_AI_RE, NWC_ASKED_SAFE_RE, NWC_LONE_END_RE, NWC_DUET_HEAD, NWC_BD_STAMP, NWC_PASTE_RE].map(String).join('\n'), 12);
   return NWC.scanRules;
 }
+function nwcBdCacheRules_() {
+  return nwcScanRules_() + (NWC.leaveOlder ? ':' + nwcDay_(new Date()) : '');
+}
 function nwcBdKeep_(id, stamp, lines, open, others) {
   if (!stamp) return;
   try {
@@ -5224,7 +5230,7 @@ function nwcBdKeep_(id, stamp, lines, open, others) {
       questions: (NWC.bdQuestions || {})[id] }), parts = {}, n = 0;
     if (json.length > NWC_BD_KEEP_MAX) return;
     for (var i = 0; i < json.length; i += NWC_EVIDENCE_CHUNK) parts['nwc-bd:' + id + ':' + n++] = json.slice(i, i + NWC_EVIDENCE_CHUNK);
-    parts['nwc-bd:' + id] = JSON.stringify({ stamp: stamp, n: n, rules: nwcScanRules_() });
+    parts['nwc-bd:' + id] = JSON.stringify({ stamp: stamp, n: n, rules: nwcBdCacheRules_() });
     CacheService.getScriptCache().putAll(parts, NWC_BD_KEEP_S);
   } catch (e) { console.log('unseen lines not kept: ' + e.message); }
 }
@@ -5232,7 +5238,7 @@ function nwcBdKept_(id, stamp) { // { lines (oldest first), open, others } or nu
   if (!stamp) return null;
   try {
     var c = CacheService.getScriptCache(), head = JSON.parse(c.get('nwc-bd:' + id) || 'null');
-    if (!head || !head.n || head.stamp !== stamp || head.rules !== nwcScanRules_()) return null;
+    if (!head || !head.n || head.stamp !== stamp || head.rules !== nwcBdCacheRules_()) return null;
     var keys = [], json = ''; for (var i = 0; i < head.n; i++) keys.push('nwc-bd:' + id + ':' + i);
     var got = c.getAll(keys);
     for (var j = 0; j < keys.length; j++) { if (got[keys[j]] == null) return null; json += got[keys[j]]; }
@@ -5280,7 +5286,7 @@ function nwcRunBrainDumpOld_() {
   if (typeof nweLastMonth_ === 'function') nweLastMonth_(); // what he changes in last month's Docs (Edits.gs)
 }
 function nwcRunBrainDump_() {
-  var selected = nwiProp_('CONSOLIDATE_PREDICTION_DAY');
+  var selected = NWC.leaveOlder ? '' : nwiProp_('CONSOLIDATE_PREDICTION_DAY');
   if (selected) NWC.checkedToday = {};
   nwcBdMonths_().forEach(function (parts, month) {
     if (!parts.length || NWC.stop || nwcOut_()) return;
@@ -5447,7 +5453,7 @@ function nwcOtherTurns_(text, author, emit) {
 // Resolve ranges and older receipts before looking at text: a guest stamp or a private
 // marker on the last paragraph applies to the whole capture. Never use a paste preview.
 function nwcOtherChatUnits_(doc, paras, emit, read) {
-  var id = doc.getId(), from = nwcDay_(nwcFromStart_()), day, days = [], headings = [], texts = nwcParaTexts_(doc, paras);
+  var id = doc.getId(), from = NWC.leaveOlder ? nwcDay_(new Date()) : nwcDay_(nwcFromStart_()), day, days = [], headings = [], texts = nwcParaTexts_(doc, paras);
   var lines = paras.map(function (p, i) {
     var t = texts[i], date = nwiHeadingDateKey_(t.trim());
     if (date && nwiIsH1_(p)) { day = date; headings[i] = true; }
@@ -5691,7 +5697,8 @@ function nwcBdScan_(doc, paras, emit, reviewSchedule) {
     days[i] = currentDay;
     return raw;
   });
-  var markerFor = nwcBdMarkers_(doc, linesByIndex, days);
+  // Mask responses during the existing marker walk, before interpreting chats.
+  var markerFor = nwcBdMarkers_(doc, linesByIndex, days, true);
   var instructions = nwcAiDocTurns_(paras, linesByIndex, headings, markerFor);
   // Messages with one of the people who treat him, pasted here in the last days: when they last spoke (Talks.gs).
   if (typeof nwkPasted_ === 'function') { var lately = nwcDay_(new Date(Date.now() - 2 * 86400000)); linesByIndex.forEach(function (raw, i) { if (days[i] >= lately && raw.indexOf(']') > 0) nwkPasted_(raw, days[i]); }); }
@@ -5818,12 +5825,13 @@ function nwcBdReceipts_(doc, lines, days) {
 }
 // A capture can span several paragraphs. Only its last paragraph carries the time and speaker.
 // A named range may point at a text run, so resolve the parent paragraph before matching by position.
-function nwcBdMarkers_(doc, lines, days) {
+function nwcBdMarkers_(doc, lines, days, maskReviews) {
   var body = doc.getBody(), byIndex = Object.create(null), marked = Object.create(null);
   (doc.getNamedRanges() || []).forEach(function (range) {
     var m = /^nw-(app|cap):([a-zA-Z0-9_-]+)$/.exec(range.getName());
     if (!m) return;
     var marker = { ours: m[1] === 'cap' }, text = [];
+    if (/^review_/.test(m[2])) marker.review = marker.ours = true;
     range.getRange().getRangeElements().forEach(function (part) {
       var p = part.getElement();
       if (!p.getHeading && p.getParent) p = p.getParent();
@@ -5831,6 +5839,7 @@ function nwcBdMarkers_(doc, lines, days) {
       var i = body.getChildIndex(p);
       if (byIndex[i] === marker) return;
       var raw = p.getText();
+      if (maskReviews && marker.review) lines[i] = '';
       marked[raw] = true; text.push(raw);
       byIndex[i] = byIndex[i] ? { blocked: true } : marker;
     });
@@ -5858,7 +5867,7 @@ function nwcEvidenceKeep_(id, evidence) {
     var ev = {}; Object.keys(NWC.bdNeed).forEach(function (k) { if (evidence[k]) ev[k] = evidence[k]; });
     var json = JSON.stringify({ need: NWC.bdNeed, ev: ev }), parts = {}, n = 0;
     for (var i = 0; i < json.length; i += NWC_EVIDENCE_CHUNK) parts['nwc-ev:' + id + ':' + n++] = json.slice(i, i + NWC_EVIDENCE_CHUNK);
-    parts['nwc-ev:' + id] = JSON.stringify({ stamp: stamp, n: n, rules: nwcScanRules_() });
+    parts['nwc-ev:' + id] = JSON.stringify({ stamp: stamp, n: n, rules: nwcBdCacheRules_() });
     CacheService.getScriptCache().putAll(parts, NWC_EVIDENCE_KEEP_S);
   } catch (e) { NWC.notes.push('evidence of ' + id + ' not kept: ' + e.message); }
 }
@@ -5869,7 +5878,7 @@ function nwcEvidenceLoad_(id) {
   if (!NWC.bdNeed) return false;
   try {
     var c = CacheService.getScriptCache(), head = JSON.parse(c.get('nwc-ev:' + id) || 'null');
-    if (!head || !head.n || head.stamp !== nwcEvidenceStamp_(id) || head.rules !== nwcScanRules_()) return false;
+    if (!head || !head.n || head.stamp !== nwcEvidenceStamp_(id) || head.rules !== nwcBdCacheRules_()) return false;
     var keys = []; for (var i = 0; i < head.n; i++) keys.push('nwc-ev:' + id + ':' + i);
     var got = c.getAll(keys), json = '';
     for (var j = 0; j < keys.length; j++) { if (got[keys[j]] == null) return false; json += got[keys[j]]; }
@@ -5978,6 +5987,7 @@ function nwcBdDoc_(doc, scan, part, stamp) {
   if (!scan) NWC.bdSeen[id] = seen;
   var fromKey = nwcDay_(nwcFromStart_()), day = null, fresh = kept ? kept.fresh.filter(function (p) { return !seen.map[p.h]; }) : have ? have.lines : [], openLines = kept ? kept.openLines : have ? have.open : [], all = null, link = 'https://docs.google.com/document/d/' + id + '/edit';
   // Dec 25, 2026: which lines he typed or changed since the last reading, and what the lines that are gone had become (Edits.gs).
+  var todayOnly = NWC.leaveOlder ? nwcDay_(new Date()) : '';
   var edits = !scan && !kept && !have && typeof nweDoc_ === 'function' ? nweDoc_(id, stamp) : null;
   var questions = !scan && !kept && typeof nwqDoc_ === 'function' && nwcIsLive_();
   if (questions) {
@@ -5986,6 +5996,8 @@ function nwcBdDoc_(doc, scan, part, stamp) {
   }
   // Dec 2: lines the NW Inbox wrote for an entry it already filed (BdSend.gs, marked "nw-cap:<id>") are never read back.
   if (!kept && !have) nwcBdScan_(doc, paras, function (raw, h, day, text, at, mark, ai, question) {
+    // Keep hash presence for the deletion guard. A filtered line is not a deletion.
+    if (todayOnly && day !== todayOnly) { if (edits) edits.now[h] = 1; return; }
     if (edits) nweDocLine_(edits, h, raw);
     if (scan && (day !== scan.day || mark.work || nwcWorkText_(raw) || nwcPrivateLine_(raw) || nwcPrivateLine_(text))) return;
     if (scan && NWC.checkedToday && NWC.checkedToday[id + ':' + h]) { seen.add(h); return; }
@@ -6003,11 +6015,15 @@ function nwcBdDoc_(doc, scan, part, stamp) {
     if (/^task:/i.test(t) && !finished && !nwcPrivateLine_(t) && day && day >= fromKey && openLines.length < 40) openLines.push({ id: h, day: day, text: text, docId: id });
     if (!seen.map[h]) fresh.push({ h: h, text: text, day: day, work: mark.work, origin: mark.origin, stamp: mark.stamp });
   }, scan ? null : function (h, day, speaker, text) {
-    if (!seen.map[h]) fresh.push({ h:h, day:day, text:text, scheduleSpeaker:speaker });
+    if ((!todayOnly || day === todayOnly) && !seen.map[h]) fresh.push({ h:h, day:day, text:text, scheduleSpeaker:speaker });
   });
   if (NWC.timing && !kept) console.log((have ? 'Kept: ' : 'Scanned ' + paras.length + ' paragraphs, ') + fresh.length + ' unseen, ' + (Date.now()-NWC.timing) + ' ms');
   if (!kept) {
     if (!have) fresh.reverse(); // oldest first
+    if (todayOnly) {
+      fresh = fresh.filter(function (p) { return p.day === todayOnly; });
+      openLines = openLines.filter(function (p) { return p.day === todayOnly; });
+    }
     if (edits) try { nweDocEnd_(edits, fresh.filter(function (p) { return !p.scheduleSpeaker; }), doc.getName()); } catch (e) { NWC.notes.push(doc.getName() + ': what changed in it was not worked out: ' + e.message); }
     if (!have && !scan && stamp) all = fresh.slice();
     if (part === 'edits') fresh = fresh.filter(function (p) { return p.said; }); // last month's Doc: only what he changed there
@@ -6960,7 +6976,7 @@ var NWA_FIELDS = {
   'med-log-daily': [['skip', '<day>', '', 'one tick for each tablet and day, which the app counts itself: a finished row for each would bury the rest']],
   'apple-health-import': [['skip', '', '', 'numbers from Apple Health']],
   'nw:return': [['skip', '', 'on at card', 'a copy of the step he was in; the step itself is read where it is']],
-  'brief:today': [['skip', '', 'day tz at u device lines[] marked[] maybe[] first[] how[] asks[] partial', 'made by this script out of the Ledger on every run']],
+  'brief:today': [['skip', '', 'day tz at u device lines[] marked[] maybe[] first[] how[] asks[] partial review', 'made by this script out of the Ledger on every run']],
   'brief:answers': [['else', 'entries[]', 'item answer value', 'his taps in the brief: carried out at the start of the same run (nwcAnswers_)'], ['use', 'entries[]', 'id at u device deleted applied result canRestore']],
   'brief:talk:<month>': [
     ['his', 'entries[]', 'text', 'his comments on a line of the brief; an answer of Claude (who: claude) is read next to them as context'],
@@ -7908,6 +7924,7 @@ function nwaReadsWaking_(day) {
 // ── End app entries ──
 function nwcDriveSkip_(f, own, extraMirrors) {
   var name = f.getName();
+  if (typeof NWS_TITLES !== 'undefined' && NWS_TITLES.indexOf(name) >= 0) return 'proposal data';
   if (own[f.getId()] || NWC_SKIP_NAME.test(name) || nwiSortHash_(f.getId()) === NWC_LEDGER_HASH) return 'this project\'s own file';
   var folders = nwcFolders_(f), voice = nwiProp_('VOICE_INBOX_FOLDER_ID'), ff = nwiProp_('FIREFLIES_FOLDER_ID'), recly = nwiProp_('RECLY_ROOT_FOLDER_ID');
   if (typeof nwdAiFolder_ === 'function' && nwdAiFolder_(folders)) return 'an AI folder';
@@ -8496,7 +8513,10 @@ function nwcTaskQuestions_(L, now) {
 }
 function nwcAnswers_() {
   if (!nwcIsLive_()) return;
-  var doc = nwcFsGet_('brief:answers'), list = ((doc && doc.entries) || []).filter(function (e) { return e && e.id && e.item && !e.deleted && !e.applied; }), took = {};
+  // One persistent setting in the same merged list. Reuse the hourly answers read.
+  var entries = (nwcFsGet_('brief:answers') || {}).entries || [];
+  NWC.leaveOlder = entries.some(function (e) { return e && !e.deleted && e.id === 'inbox:history' && e.answer === 'skip'; });
+  var list = entries.filter(function (e) { return e && e.id && e.id !== 'inbox:history' && e.item && !e.deleted && !e.applied; }), took = {};
   if (!list.length) return;
   var last = {}; // the newest answer about a thing is the one that counts
   list.sort(function (a, b) { return String(a.at) < String(b.at) ? -1 : 1; }).forEach(function (e) { if (last[e.item]) took[last[e.item].id] = 'a later answer counts'; last[e.item] = e; });
@@ -8504,7 +8524,7 @@ function nwcAnswers_() {
   // its exact applied tap and another yes on that same row. Finish the first
   // before the second checks Done, even when both arrived in one sync.
   var waiting = {};
-  doc.entries.forEach(function (old) {
+  entries.forEach(function (old) {
     if (!old || !old.applied || old.result !== 'marked done' || !/^row:/.test(old.item)) return;
     var undo = last['tap:' + old.id], next = last[old.item];
     if (!undo || undo.answer !== 'undo' || !next || next.answer !== 'yes' || next.at < undo.at) return;
@@ -8753,7 +8773,7 @@ function nwcAnswerRow_(tag, answer, value, e) {
 var NWC_TAP_WORDS = 'Done, tapped in the brief';
 function nwcTapDone_(L, r, e, comment, whole, replaced) {
   if (!nwcIsLive_()) return 'dry run';
-  var words = comment ? e.text.trim() : NWC_TAP_WORDS;
+  var words = comment ? e.text.trim() : NWC.suggestionGuard ? NWC.suggestionGuard.text : NWC_TAP_WORDS;
   var id = (comment ? 'reply:' : 'tap:') + e.id, t = Date.parse(comment && e.happenedAt || e.at), at = new Date(t > 0 && t < Date.now() ? t : Date.now());
   if (NWC.ids[id]) return 'marked done';
   var u = { label: "Nikhil's World", from_label: 'the brief', srcKey: 'app', link: '', idBase: id, own: true, work: nwcWorkRow_(r) || nwcWorkText_(words), when: at, text: words, openLines: [] };
@@ -8792,6 +8812,10 @@ function nwcTalkQuiet_(t) { var k = nwiKeepOut_(String(t || '')); return !!(k.ca
 // The Ledger row a comment is about: by the tag of the line, else by its row number when the task there still has the name it had (the step can
 // have got other words since). A mark ("Marked done") stands for the first of its rows.
 function nwcTalkRow_(L, e) {
+  if (NWC.suggestionGuard) {
+    var x = NWC.suggestionGuard;
+    return L.rows.filter(function (r) { return r.row === x.row && nwsFingerprint_(r) === x.expected && !nwcIsDone_(r); })[0];
+  }
   var tags = /^row:/.test(e.item) ? [e.item.slice(4)] : (nwcMarks_().filter(function (m) { return m.i === e.item; })[0] || { k: [] }).k;
   for (var i = 0; i < tags.length; i++) { var hit = L.rows.filter(function (r) { return nwcKeyTag_(nwcRowKey_(L, r)) === tags[i]; }); if (hit.length === 1) return hit[0]; }
   // A reword changes the row tag. The other approvals in that answer (and a retry of the reword)
@@ -8849,6 +8873,10 @@ function nwcTalkDo_(e, c, i) { // what came of a change, in words
   var again = nwcTalkRow_(L, e); if (!again) return 'that step is not in the Ledger any more';
   t = nwcTaskOf_(L, again);
   var base = t.rows[t.rows.length - 1] || again, add = { Parent_Task: again.Parent_Task, Step_Num: nwcStepValue_(nwcLedgerStyle_(L), nwcLastStepNum_(t) + 1), Step_Action: v, Domain: base.Domain, Priority_Labels: base.Priority_Labels, Bucket: base.Bucket, Comments: nwcTalkLine_('added in the brief', c.go) };
+  if (NWC.suggestionGuard && NWC.suggestionGuard.deadline) {
+    if (!nwcWritable_(L, 'Deadline')) return 'the date cannot be written';
+    add.Deadline = NWC.suggestionGuard.deadline;
+  }
   if (['Parent_Task', 'Step_Num', 'Step_Action'].some(function (x) { return !nwcWritable_(L, x); })) return 'a column of the Ledger cannot be written';
   if (t.all.some(function (r) { return nwcNorm_(r.Step_Action) === nwcNorm_(v); })) return 'the step is there already';
   var written = {};
@@ -8880,8 +8908,16 @@ function nwcTalkTask_(e, c, i) {
     return Date.parse(old.u.when) === Date.parse(c.go) && (saved.request || old.u.text === v) ? 'added' : conflict;
   }
   var u = { label: "Nikhil's World", from_label: 'the brief', srcKey: 'app', link: '', idBase: id, own: true, work: nwcWorkText_(v), when: new Date(Date.parse(c.go) || Date.now()), text: v, openLines: [] };
+  if (NWC.suggestionGuard) {
+    u.from_label = 'Gemini'; u.own = false;
+    if (e.deadline) u.text += ' ' + e.deadline;
+  }
   var it = nwcNormItem_({ kind: 'task', quote: v, title: v, confidence: 1, speaker_role: 'mine', match_tasks: [], steps: [] }), plan = { it: it, u: nwcUnitPlan_(u), where: null }, res;
   it.asked = true;
+  if (NWC.suggestionGuard) {
+    it.title = it.quote = v;
+    if (e.deadline) it.deadline = it.deadline_quote = e.deadline;
+  }
   NWC.cur = { id: id, row: 0, mode: 'run', it: it, u: plan.u }; NWC.keyPlan = null;
   try { res = nwcTask_(u, it, true); } finally { NWC.cur = null; }
   nwcSaveWhere_(plan, res);
@@ -9304,6 +9340,8 @@ function nwcBriefSend_(b, now) {
   var body = { day: nwcDay_(now), tz: nwiTz_(now), lines: lines, marked: nwcOpenLines_(b.marked), maybe: nwcOpenLines_(b.maybe) }, how = typeof nwlHow_ === 'function' ? nwlHow_() : [];
   if (how.length) body.how = how; // how he likes messages and answers: every Claude call in the app gets it
   if (b.asks && b.asks.length) body.asks = nwcOpenLines_(b.asks);
+  var version = nwiProp_('NWS_VERSION');
+  if (version) body.review = { version:version, row:nwcStateIndex_()['gemini:review'] };
   var sig = nwcHash_(JSON.stringify([body, b.first]), 24);
   if (b.first.length) body.first = b.first.map(function (x) { return { at: x.at, id: x.id }; });
   var last = nwcGetJson_('BRIEF_SIG', {});
@@ -10315,6 +10353,7 @@ function nwcReplay_(opts) {
     var plan = nwcParsePlan_(r);
     if (!plan) { NWC.notes.push('replay: the plan of log row ' + r.row + ' could not be read (tried again next run)'); note(r, 'waits', 'the plan could not be read'); return; }
     if (!plan.it || !plan.u) return;
+    if (NWC.leaveOlder && /^(email|braindump)$/.test(plan.u.srcKey) && Date.parse(plan.u.when) < nwcMidnight_()) return;
     // Dec 24, 2026: first, is there time to read the doc this row rests on? No other read is spent on a row that has to wait. A row that
     // needs no doc (its words were filed already, or read as someone talking to him) is decided anyway.
     var dupKey = nwcHash_(plan.it.kind + '|' + nwiSortWords_(plan.it.quote || '') + (plan.it.kind === 'done' && plan.it.what ? '|' + nwiSortWords_(plan.it.what) : ''), 16);
@@ -10566,6 +10605,7 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     phase('brief replies and corrections');
     var answersRead = false;
     safely('answers', function () { nwcAnswers_(); answersRead = true; });
+    if (typeof nwsDecisions_ === 'function' && nwiProp_('NWS_VERSION')) safely('proposal answers', nwsDecisions_);
     safely('comments in the brief', nwcTalk_);
     timed('corrections', nwcApplyCorrections_);
     safely('unticked', nwcUnticked_);
@@ -10575,7 +10615,8 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     var steps = [['Brain Dump', nwcRunBrainDump_, 1], ['App entries', nwcAppEntries_, 1],
       ['Voice memos', nwiConsolidateVoice_, 1], ['Screenshots', nwcRunScreens_, 1], ['Gmail', nwcRunGmail_, 1], ['Drive', function () { if (typeof nwdRun_ === 'function') nwdRun_(); }, 1],
       ['Fireflies', nwcRunFireflies_, 1], ['Personal sheets', nwcRunSheetInputs_, 1]];
-    var older = [['Dry-run rows', function () { if (nwcIsLive_()) nwcReplay_(); }, 2], ['Older Brain Dump days', nwcRunBrainDumpOld_, 2], ['Older mail', nwcRunGmailOld_, 2]];
+    var older = [['Dry-run rows', function () { if (nwcIsLive_()) nwcReplay_(); }, 2]];
+    if (!NWC.leaveOlder) older.push(['Older Brain Dump days', nwcRunBrainDumpOld_, 2], ['Older mail', nwcRunGmailOld_, 2]);
     if (typeof nwgOld_ === 'function' && nwgOn_()) older.push(['Older dates for the calendar', nwgOld_, 2]);
     // A source stops at its share while others are waiting. It gets the unused time back before any older work.
     // end: when this step has to stop, whatever its share is (0: the run's own limit).
@@ -10613,7 +10654,7 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     runStep(['Prediction dates', nwcIndexPredictionDates_]);
     phase('incoming sources');
     nwcMidnight_();
-    NWC.pairRoom = function () { return olderRoom() >= NWC_OLDER_MIN_MS && NWC_DEADLINE - Date.now() >= NWC_BD_SCAN_ROOM_MS; };
+    NWC.pairRoom = function () { return !NWC.leaveOlder && olderRoom() >= NWC_OLDER_MIN_MS && NWC_DEADLINE - Date.now() >= NWC_BD_SCAN_ROOM_MS; };
     steps.forEach(function (s) { runStep(s, true, false); });
     var enough = fromTrigger ? NWC_OLDER_MIN_MS : 1, again = stopped; stopped = [];
     again.forEach(function (s) { runStep(s, false, true); });
@@ -10641,7 +10682,7 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     var spare = olderRoom();
     // After midnight, a note from last night can settle an open item in this brief. Finish a small
     // batch already scanned (or an answer already in hand) inside the same allowance for older work.
-    if (spare >= enough) Object.keys(NWC.bdLater || {}).forEach(function (id) {
+    if (!NWC.leaveOlder && spare >= enough) Object.keys(NWC.bdLater || {}).forEach(function (id) {
       var kept = NWC.bdLater[id];
       if (!kept.fresh || kept.fresh.length > 8) return;
       var left = kept.fresh.filter(function (p) { return !kept.seen.map[p.h] && kept.today.indexOf(p) < 0; });
@@ -10658,6 +10699,8 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     if (NWC.drive && typeof nwdRunOld_ === 'function') older.push(['Older Drive files', nwdRunOld_, 2]);
     if (typeof nvbResume_ === 'function' && nwiProp_('NVB_BATCH')) older.push(['look back', nvbResume_, 2]);
     if (fromTrigger) for (var turn = hours % older.length; turn > 0; turn--) older.push(older.shift());
+    // A changed proposal Doc gets only the time left after incoming sources.
+    if (typeof nwsRun_ === 'function') runStep(['Gemini proposals', nwsRun_], true);
     // Check incoming reports before deciding whether there is still a wait.
     runStep(['Lines that are gone', function () { if (typeof nweMissing_ === 'function') nweMissing_(); }]);
     runStep(['Due follow-ups', nwcRunFollowups_]);

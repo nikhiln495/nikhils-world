@@ -95,6 +95,7 @@ function nwfBody_(old, answers, L, cal, read, why, now) {
   var body = { day: today, tz: nwiTz_(now), lines: fresh.concat(kept).slice(0, NWC_BRIEF_MAX - tail.length).concat(tail), marked: marked, maybe: nwaArr_(old.maybe).filter(open),
     partial: { full: full, why: why, read: read } };
   if (old.how) body.how = old.how;
+  if (old.review) body.review = old.review;
   var asks = nwaArr_(old.asks).filter(function (x) { return open(x) && Number(x.until) > now.getTime(); });
   if (asks.length) body.asks = asks;
   var first = nwcFirst_(); // the card with people to call: from where it is kept, not from the old brief
