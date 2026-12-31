@@ -1135,8 +1135,12 @@ or switching the card restores the previous card and switch setting, provided a 
 Since Dec 24, 2026. The consolidator writes `brief:today` (one small doc, made again from the Ledger on every run, so no backup is kept of it);
 the app only reads it. The app writes `brief:answers`; the consolidator carries the answers out on its next run.
 
-`brief:today` = `{ day, tz, at, u, device, lines, marked, maybe, asks?, first?, how? }`
+`brief:today` = `{ day, tz, at, u, device, lines, marked, maybe, asks?, first?, how?, partial? }`
 
+- `partial` (since Dec 30, 2026) = `{ full, why, read: { ledger, calendar? } }`, only on a short brief (`Fallback.gs`): there was no full run, so only the lines from the Ledger (and the next
+  thing with a time in his calendar, `cal:today:<day>`, the time only) are new. `full` is the time of the last full brief (`""` when there was none), which everything else in it is from; `why` is
+  `budget` (the day's run time is used up) or `late` (the run before never got to its brief); `read` holds when each was read, without `calendar` when it could not be read. The app says all of that
+  above the lines. Line ids are the same as in a full brief, so edits and answers keep their lines. The next full brief has no `partial`.
 - `how` (since Dec 26, 2026): at most 8 lines on how he likes messages and answers, learned by `Learn.gs`, no names; `pHow()` adds them to every Claude call.
 - `lines` (at most 12, the most urgent first): `{ k, id, t, s?, when?, first?, up?, mins?, tip?, helped?, see?, old?, url?, row?, work?, taps?, n? }`. `k` is `Do`,
   `Most in the way` (since Dec 25, 2026: the one open thing that takes the most room in his mind; `first` its smallest step, `helped` what worked before, both from

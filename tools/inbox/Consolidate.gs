@@ -6897,7 +6897,7 @@ var NWA_FIELDS = {
   'med-log-daily': [['skip', '<day>', '', 'one tick for each tablet and day, which the app counts itself: a finished row for each would bury the rest']],
   'apple-health-import': [['skip', '', '', 'numbers from Apple Health']],
   'nw:return': [['skip', '', 'on at card', 'a copy of the step he was in; the step itself is read where it is']],
-  'brief:today': [['skip', '', 'day tz at u device lines[] marked[] maybe[] first[] how[] asks[]', 'made by this script out of the Ledger on every run']],
+  'brief:today': [['skip', '', 'day tz at u device lines[] marked[] maybe[] first[] how[] asks[] partial', 'made by this script out of the Ledger on every run']],
   'brief:answers': [['else', 'entries[]', 'item answer value', 'his taps in the brief: carried out at the start of the same run (nwcAnswers_)'], ['use', 'entries[]', 'id at u device deleted applied result canRestore']],
   'brief:talk:<month>': [
     ['his', 'entries[]', 'text', 'his comments on a line of the brief; an answer of Claude (who: claude) is read next to them as context'],
@@ -9055,11 +9055,10 @@ function nwcBriefUp_(r, today) {
   });
   return out;
 }
-// { lines: [...], marked: [...], first: [...] }: see "The brief" in docs/DATA-FORMAT.md.
-function nwcBrief_(L, now) {
-  NWC.checksNow = null; // answers, corrections and new proof since the last brief
+// The lines that come from the Ledger alone. The full brief and the short one (Fallback.gs) both use it, so the same rows are picked in the same order.
+function nwcBriefRows_(L, now, put) {
   var today = nwcDay_(now), hm = nwiFmt_(now, 'HH:mm'), evening = hm >= '18:00', skip = String(nwiProp_('HANDOFF_SKIP') || '').toLowerCase().split(',').map(function (x) { return x.trim(); }).filter(Boolean);
-  var list = [], late = [], seenTask = {}, put = function (rank, key, line) { list.push({ rank: rank, key: key, line: line }); };
+  var late = [], seenTask = {};
   L.rows.map(function (r) { return { r: r, due: nwcIsDone_(r) ? null : nwcHandoffDue_(r.Deadline) }; }).filter(function (x) {
     var r = x.r, b = String(r.Bucket || ''), about = (String(r.Domain || '') + ' ' + b).toLowerCase();
     return x.due && !/STALE|DONE LOG|DROPPED|WAITING/i.test(b) && nwcBriefMine_(r) && !skip.some(function (s) { return about.indexOf(s) >= 0; }) && !nwcPrivateLine_([r.Parent_Task, r.Step_Action, r.Comments].join('\n')) && !nwiCantSay_([r.Parent_Task, r.Step_Action].join('\n')) && !nwiCare_([r.Parent_Task, r.Step_Action].join('\n'));
@@ -9076,6 +9075,12 @@ function nwcBrief_(L, now) {
   // Late ones: the important first, then the latest. A task that has a line for today is not listed twice.
   late.sort(function (a, b) { return (b.big - a.big) || (b.imp - a.imp) || (a.due.day < b.due.day ? 1 : -1); }).filter(function (x) { if (seenTask[x.task]) return false; seenTask[x.task] = 1; return true; }).slice(0, NWC_BRIEF_LATE)
     .forEach(function (x, i) { put(6, String(i), nwcBriefLine_(L, x.r, x.due, { today: today, when: 'was for ' + nwcHandoffLabel_(x.due.day) })); });
+}
+// { lines: [...], marked: [...], first: [...] }: see "The brief" in docs/DATA-FORMAT.md.
+function nwcBrief_(L, now) {
+  NWC.checksNow = null; // answers, corrections and new proof since the last brief
+  var today = nwcDay_(now), list = [], put = function (rank, key, line) { list.push({ rank: rank, key: key, line: line }); };
+  nwcBriefRows_(L, now, put);
   // Drafts that wait for him in Gmail, on one line.
   var drafts = nwcBriefDrafts_(now);
   if (drafts.length) put(3, '0', { k: 'Ready to send', id: 'drafts:' + nwcHash_(drafts.join('|'), 8), t: (drafts.length === 1 ? '1 draft in Gmail: ' : drafts.length + ' drafts in Gmail: ') + drafts.slice(0, 3).join('; ') + (drafts.length > 3 ? '; …' : ''), url: 'https://mail.google.com/mail/u/0/#drafts' });
@@ -9226,13 +9231,13 @@ function nwcBriefSend_(b, now) {
 }
 // brief:days:<YYYY_MM> keeps every day: everything that was in its brief (what is done leaves the brief itself), and what was marked done on it.
 // Written only when something was added or changed.
-function nwcBriefDay_(body, now) {
+function nwcBriefDay_(body, now, own) { // own: the done marks to add (the short brief has none of its own); without it they come from the log
   var mk = body.day.slice(0, 7).replace('-', '_'), join = function (a, b) {
     var by = {}, order = [];
     nwaArr_(a).concat(nwaArr_(b)).forEach(function (x) { if (!x.id) return; if (!by[x.id]) { by[x.id] = {}; order.push(x.id); } Object.assign(by[x.id], x); });
     return order.map(function (id) { return by[id]; });
   };
-  var lines = body.lines.filter(function (x) { return x.id !== 'maybe' && x.id !== 'marked'; }), marked = nwcOpenLines_(nwcBriefMarked_(now, body.day));
+  var lines = body.lines.filter(function (x) { return x.id !== 'maybe' && x.id !== 'marked'; }), marked = own || nwcOpenLines_(nwcBriefMarked_(now, body.day));
   nwcFsWrite_('brief:days:' + mk, { month: mk, entries: [] }, function (v) {
     var e = v.entries.filter(function (x) { return x && x.id === body.day; })[0], was = e ? JSON.stringify([e.lines, e.marked, e.maybe]) : '';
     if (!e) { e = { id: body.day, day: body.day }; v.entries.push(e); }
@@ -10395,7 +10400,11 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
   try {
     if (nwiProp_(NWI_CONS_WAITS)) nwiPropDrop_(NWI_CONS_WAITS);
     nwcPut_('CONSOLIDATE_RAN_MS', String(t0)); // an ask from the app before this is answered by this run (nwiAskedRun_, Code.gs)
-    if (fromTrigger && !nwcBudgetOk_()) { nwcInboxLog_('', 'skipped: daily time budget (' + nwcCfg_('CONSOLIDATE_BUDGET_MINUTES') + ' minutes used today, voice runs included)'); return; }
+    if (fromTrigger && !nwcBudgetOk_()) {
+      nwcInboxLog_('', 'skipped: daily time budget (' + nwcCfg_('CONSOLIDATE_BUDGET_MINUTES') + ' minutes used today, voice runs included)');
+      if (typeof nwfRun_ === 'function') timed('short brief', function () { nwfRun_('budget'); }); // Dec 30, 2026 (Fallback.gs): the Ledger and the calendar only, a few seconds
+      return;
+    }
     if (!nwcLogId_()) { nwiLog_('consolidator', '', '', '', 'not set up: run setupConsolidator() first'); return; }
     if (fromTrigger) nwcPut_('CONSOLIDATE_RAN', nwiFmt_(new Date(), 'yyyy-MM-dd HH')); // the voice runs know this hour's run was made
     // The most this run may take: 4.5 minutes, and what the hours after it do not keep. This hour's own part is always its own (smaller
@@ -10426,6 +10435,8 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
       nwcLoadLog_(); nwcLoadRules_(); nwcReadLedger_();
       nwcJournalRecover_(); // Dec 13: a Ledger write whose log status was not saved is recorded first
     });
+    // Dec 30, 2026 (Fallback.gs): when the run before was stopped before its brief, the short one goes first, so this run can be stopped too and the brief still moves.
+    if (typeof nwfRun_ === 'function') timed('short brief', function () { nwfRun_('late'); });
     // Google is sometimes six times as slow as usual, and then the handoff at the end takes minutes: on Dec 26, 2026 Google stopped such a run at 6 minutes, with nothing in its log. How long
     // the start took says how slow it is right now, so the sources stop early enough for the end.
     var atEnd = 1000 * (10 + 8 * (times.start || 0)); NWC_DEADLINE = Math.min(NWC_DEADLINE, t0 + Math.max(110000, 330000 - 1.1 * atEnd));
