@@ -1324,7 +1324,7 @@ false and null 1; maps and arrays: the sum of what they hold), plus 32.
 | Firestore limit | 1,048,576 |
 | SAFE — nothing is written above this | 900,000 |
 | a banner names a doc that is written again, at or above (85% of SAFE) | 765,000 |
-| a banner names a key outside `SEALED_LOG_KEYS` whose whole value is at or above | 1,572,864 (1.5 MB) |
+| a banner names a key outside `SEALED_LOG_KEYS` whose whole value is at or above (closed, it returns after another 1 MB) | 5,242,880 (5 MB) |
 | keys in `SEALED_LOG_KEYS` seal above | 800,000 |
 | …until the active doc is under | 400,000 |
 | each new part holds at most about | 600,000 |

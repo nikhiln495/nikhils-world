@@ -102,7 +102,7 @@ The app opens and saves without internet (`sw.js`, registered at the end of `ind
    - `listPrefix(prefix)`, `exportRawDocs()`, `setDoc(id, fields)`, `setExact(key, value)` (backups only).
 2. **Nothing seals unless its key is in `SEALED_LOG_KEYS`** (one constant in the storage layer; today only
    `kaizen4:logs`). Every other key is stored whole: over 900,000 bytes it is split into pieces by itself,
-   and a banner warns when a key passes 1.5 MB. Add a key to `SEALED_LOG_KEYS` only for a log that grows
+   and a banner warns when a key passes 5 MB. Add a key to `SEALED_LOG_KEYS` only for a log that grows
    forever and is read with `getAll`; for those, the oldest items move into read-only sealed parts at
    800,000 bytes. Don't build your own rollover or archive docs, and never write, rewrite or delete a part
    doc.

@@ -158,7 +158,7 @@
       const PIECE_MAX = 700000;       // each piece of a split value
       const WARN_AT = Math.round(SAFE * 0.85);
       const MB = 1024 * 1024;
-      const BIG_AT = 1.5 * MB;        // a key outside SEALED_LOG_KEYS this big in total gets a banner
+      const BIG_AT = 5 * MB;          // a key outside SEALED_LOG_KEYS this big in total gets a banner (Dec 31, 2026: 1.5 before; it is split by itself, and one save may hold 8 MB)
       const DEVICE_LIMIT = 5 * MB;    // estimate of what localStorage holds (2 bytes per character): used only when IndexedDB isn't available, and to time the old Kaizen tidy
       const DEVICE_WARN_PCT = 85;     // the "device full" message shows at this percent of the room the browser allows (or when a save did not fit)
       const CLOUD_TIMEOUT_MS = 15000; // a cloud write not settled by then counts as device-only
@@ -884,9 +884,9 @@
           out.push({ id: 'size:' + id, kind: 'size', dismissable: true, text: `${w.what} (doc ${id}) is at ${Math.round(w.bytes / SAFE * 100)}% of the safe size: ${w.bytes.toLocaleString('en-US')} of ${SAFE.toLocaleString('en-US')} bytes. ${w.note}` });
         });
         bigKeys.forEach((bytes, key) => {
-          if (dismissedSizes['big:' + key] === bytes) return;
+          if (bytes < (Number(dismissedSizes['big:' + key]) || 0) + MB) return; // Dec 31, 2026: closed stays closed until it grew by another MB (it came back with every save)
           const name = whatOf(key) === `"${key}"` ? `"${key}"` : `${whatOf(key)} (key ${key})`;
-          out.push({ id: 'big:' + key, kind: 'big', dismissable: true, text: `${name} is ${mbText(bytes)} MB in total. Each save now uploads the whole value, and this device's copy may stop fitting.` });
+          out.push({ id: 'big:' + key, kind: 'big', dismissable: true, text: `${name} is ${mbText(bytes)} MB. Everything in it is saved. It should be stored in smaller parts before it reaches 8 MB.` });
         });
         // Only when room is really short (85% of what the browser allows, or a save that did not fit). Hiding it lasts
         // 24 hours, or until the percent rises 5 points, or until another save does not fit.
