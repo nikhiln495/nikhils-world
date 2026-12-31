@@ -52,6 +52,7 @@ function nwhQuiet_(now) {
 }
 // Recordings of the last three days whose transcript is stuck: held by the worker, or waiting for more than 12 hours.
 function nwhStuck_(now) {
+  if (typeof nwtGemini_ === 'function' && !nwtGemini_()) return null; // Dec 31, 2026: he turned Gemini off, so they wait on purpose (Recorder.gs)
   var props = NWI_HELD_PROPS || PropertiesService.getScriptProperties().getProperties(), n = 0, first = 0;
   Object.keys(props).forEach(function (k) {
     if (k.indexOf('NWI_CLOUD_') !== 0) return;

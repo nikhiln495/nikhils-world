@@ -441,6 +441,7 @@ and attribution corrections do not create those rules on their own.
 | `RECORDINGS_ALL` | `true` | since Dec 26, 2026: a recording that nothing has read 12 hours after it ended is read by the hourly run (Recorder.gs). `false` turns that off |
 | `CONSOLIDATE_CLOSE` | `true` | since Dec 26, 2026: worries, predictions and other open things close by themselves (Close.gs) |
 | `RECORDINGS_FROM` | `2026-12-01` | the first day of recordings that is looked at for it |
+| `VOICE_GEMINI` | unset | since Dec 31, 2026: `false` means no recording is sent to Gemini. The recorder's own text is still written down, also in another script, and a recording without one waits in Drive. Set it by running `geminiVoiceOff` or `geminiVoiceOn` (Recorder.gs), which also puts the 15-minute timer back |
 | `VOICE_TEXT_BY` | `elevenlabs` | written by the script: who wrote the recordings down last time. The switch itself is in the app (System, "Who writes my recordings down") |
 | `CONSOLIDATE_CALENDAR_SENDERS` | unset | older rules only: comma-separated exact email addresses approved for confirmed incoming bookings |
 | `CONSOLIDATE_DRAFTS` | `false` | with suggestions enabled, prepare unsent Gmail drafts for eligible due follow-ups |

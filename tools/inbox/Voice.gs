@@ -169,6 +169,7 @@ function nwiVoiceRun_(runStart, step) {
   });
   poll = poll.concat(resume);
   if (typeof nwtFirst_ === 'function') { fresh = nwtFirst_(fresh, folders); slots = nwiVoiceSlots_(); } // Dec 26, 2026: what the recorder wrote down itself (Recorder.gs)
+  if (typeof nwtGemini_ === 'function' && !nwtGemini_()) fresh = []; // Dec 31, 2026: Gemini is off, so what is left waits in Drive
   // The first free slot alternates between a recent or waiting group and the oldest available file.
   // All parts in a group share the same priority and the earliest part goes first.
   var oldest = nwiProp_('NWI_OLDEST_NEXT') === '1';
