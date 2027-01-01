@@ -18950,7 +18950,8 @@ async function nwBrowserWorries({system,text,signal}) {
   try { return await session.prompt(text,{signal,responseConstraint:NW_ACTION_FORMAT.schema}); }
   finally { session.destroy(); }
 }
-async function nwHaikuWorries({system,text,signal}) {
+async function nwHaikuWorries({system:instructions,text,signal}) {
+  const system = `${P_VOICE}\n\n${instructions}`;
   // Include the full reply and allow for prompt overhead and cache writes.
   const bytes = new TextEncoder().encode(system + pHow() + text + JSON.stringify(NW_ACTION_FORMAT)).length;
   const reserve = ((bytes + 2048) * NW_HAIKU_PRICES.cacheWrite + NW_WORRY_TOKENS * NW_HAIKU_PRICES.output) / 1e6;

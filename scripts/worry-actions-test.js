@@ -93,6 +93,7 @@ async function across() {
     await undo(p);
     await guessed.getByText('guess',{exact:true}).waitFor();
     await btn(guessed,'Undo match').click();
+    await guessed.waitFor({state:'detached'});
     await newer.locator('[data-nw-doc-edit]').filter({hasText:'Doc changed too'}).waitFor();
     assert.ok((await current(p)).at(-1).text.endsWith('TEST cold porch - ADDRESSED'));
     await undo(p);
@@ -107,6 +108,8 @@ async function across() {
     await undo(p);
     assert.equal(touched().length,3);
     await btn(line,'Undo match').click();
+    await line.waitFor({state:'detached'});
+    await newer.locator('[data-nw-doc-edit]').filter({hasText:'Doc changed too'}).waitFor();
     await btn(newer,'Mark as addressed: TEST rain through skylight').waitFor();
     await undo(p);
     assert.equal(touched().length,3);
@@ -177,6 +180,7 @@ async function retry() {
     assert.equal(ctx.proxyCalls.length,2);
     await response(p).fill('TEST trimmed the grass.');
     await btn(dump(p),'Send').click();
+    await action(p).getByText('TEST trimmed the grass.',{exact:true}).waitFor();
     await action(p).getByText('1 worry addressed',{exact:true}).waitFor();
     assert.equal(ctx.proxyCalls.length,3);
     assert.equal((await current(p))[0].worryReplies.length,2);
