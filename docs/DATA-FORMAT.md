@@ -678,6 +678,31 @@ Separate paragraphs keep their own status. A heading never carries over to the n
 `window.nwBrainDump.isDoneLine(line)` and `window.nwBrainDump.doneSplit(line)` (`{ head, mark }` or `null`) are exposed for tests;
 `scripts/dec12-test.js` (4a to 4c) holds these cases.
 
+### Responses to worries
+
+Dump accepts an optional response with or without a new capture. The full block lives in
+`practice:worry-actions:<YYYY_MM>` (month saved), merged by entry id. Each entry keeps
+`id, at, happenedAt, month, owner, text, note, rev, pending, confidential` and optional
+`plan, provider, changed, skipLocal, edits`. Editing the block preserves its earlier wording.
+Deletion uses the usual tombstones. Confidential blocks stay in `__nw_dump_actions`
+on the originating device and use only a local comparison. Both input drafts stay on the device.
+
+The originating device resumes pending work after a reload or reconnect. `NW_WORRY_PROVIDERS`
+in `index.html` lists adapters in preference order. The first uses the browser Prompt API
+only when already available and large enough for the request. The fallback uses Haiku 4.5
+through the existing proxy after checking the monthly budget. No new credential is needed.
+A successful request saves usage without the request or reply in the Claude history.
+A saved plan lets a retry finish without running inference again.
+
+Each capture can have `worryReplies[]`. A reply identifies the source block, item index
+(`-1` for one grouped item), original line, sentence indexes and exact attached words,
+date and guess status. Changing the attachment leaves the original block in place.
+A match uses the capture's normal edit and Doc revision guards. Several replies can coexist.
+Undo removes only the intended response. The original line, including an earlier closing
+mark, returns when its last reply is removed. Reopening a closed item requires an explicit
+edit. The Inbox field list recognizes the response records so the same words need only
+be read from the addressed line.
+
 ### Tasks and worries in Brain Dump
 
 **Dec 21, 2026:** a worry closes with **Mark as addressed** (` - ADDRESSED`, the same rule as a done mark with the word `addressed`;
