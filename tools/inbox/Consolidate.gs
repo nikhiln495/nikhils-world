@@ -752,6 +752,7 @@ function nwcFindByKey_(L, k) {
   var tc = nwcTrelloCol_(L), hits;
   if (k.trello && tc) { hits = L.rows.filter(function (r) { return String(r[tc] || '').trim() === k.trello; }); return hits.length === 1 ? hits[0] : null; }
   hits = L.rows.filter(function (r) { return nwcNorm_(r.Parent_Task) === nwcNorm_(k.task) && nwcNorm_(r.Step_Num) === nwcNorm_(k.step) && (k.action === undefined || nwcNorm_(r.Step_Action) === nwcNorm_(k.action)); });
+  if (!hits.length && !k.trello && k.action !== undefined) hits = nwcTaskTagHits_(L,nwcKeyTag_(k));
   return hits.length === 1 ? hits[0] : null;
 }
 // The row of a task this item is about. Dec 13, 2026: never "the only open step" or "the first open row". It is the row the plan
@@ -2931,6 +2932,284 @@ function nwcSuggestedBefore_(it, title) {
     return (old && nwiSortWords_(old[1]) === name) || quote === words || (' ' + quote + ' ').indexOf(' ' + name + ' ') >= 0;
   });
 }
+// BEGIN shared Ledger matching (mirrored verbatim in index.html).
+function nwTaskText_(s) {
+  return String(s || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\d]+/gu, ' ').trim();
+}
+function nwTaskTag_(r) {
+  var s = [r.Parent_Task, r.Step_Num, r.Step_Action].map(function (v) {
+    return String(v || '').toLowerCase().replace(/[‘’]/g, "'").replace(/[^a-z0-9']+/g, ' ').trim();
+  }).join('|'), a = 0x811c9dc5, b = 0x1b873593;
+  for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); a = Math.imul(a ^ c, 16777619); b = Math.imul(b ^ c, 597399067); }
+  return (a >>> 0).toString(36) + (b >>> 0).toString(36);
+}
+// Follow only a chain ending at the current identity. An unrelated edit breaks the chain.
+function nwTaskAliases_(r) {
+  var tags = [nwTaskTag_(r)];
+  String(r.Comments || '').split('\n').reverse().forEach(function (line) {
+    var m = /^\[Moved ([a-z0-9]+) to ([a-z0-9]+)\] /.exec(line);
+    if (m && m[2] === tags[tags.length - 1]) tags.push(m[1]);
+  });
+  return tags;
+}
+function nwTaskFeatures_(s) {
+  var synonyms = { tickets:'ticket', seat:'ticket', seats:'ticket', flights:'flight', airfare:'flight',
+    airfares:'flight', train:'rail', railway:'rail', plane:'flight', vacation:'trip', journey:'trip', travel:'trip',
+    phone:'call', ring:'call', telephone:'call', purchase:'buy', order:'buy', get:'buy', reserve:'book',
+    reservation:'book', lodging:'hotel', stay:'hotel', accommodation:'hotel', email:'mail', send:'mail', renewals:'renew',
+    renewal:'renew', collect:'pickup', research:'find', check:'find', browse:'find', compare:'find', search:'find', look:'find' };
+  var text = nwTaskText_(String(s).replace(/https?:\/\/\S+/gi, ' ')).replace(/\bpick up\b/g, 'pickup');
+  var words = text.split(' ').map(function (w) { return Object.prototype.hasOwnProperty.call(synonyms, w) ? synonyms[w] : w; });
+  var object = words.filter(function (w) { return /^(ticket|flight|rail|bus|visa|passport|hotel|trip|project|party|wedding|move|conference|concert|event|application|repair|invoice|report|appointment|car)$/.test(w); });
+  var verb = words.filter(function (w) { return /^(book|buy|find|apply|pay|call|mail|pickup|renew|cancel|return|submit|review|print|write|draft|fix|sell|change|update|confirm)$/.test(w); })[0];
+  var names = words.filter(function (w) { return w && w !== verb && object.indexOf(w) < 0 && !/^(the|a|an|i|my|to|of|for|from|at|on|by|with|in|and|about|please|need|must|do|plan|planning|arrange|organize|organise|prepare|finish|complete|new|online|task|options|details|prices|price|cost|link|due|out|into)$/.test(w); });
+  var big = /^(trip|project|party|wedding|move|conference|concert|event|application)$/.test(object[0]) && !verb;
+  return { text:text, names:names, verb:verb, object:object[0], big:big, links:String(s).match(/https?:\/\/\S+/gi) || [] };
+}
+function nwTaskCompare_(a, b) {
+  var both = function (x, y) { return x && y && x !== y; };
+  var overlap = a.names.filter(function (w) { return b.names.indexOf(w) >= 0; }).length;
+  var all = overlap === a.names.length && overlap === b.names.length;
+  var link = a.links.some(function (v) { return b.links.indexOf(v) >= 0; });
+  var travel = /^(ticket|flight|rail|bus|visa|passport|hotel|car)$/;
+  var conflict = a.links.length && b.links.length && !link;
+  // Identical nouns in reverse order can describe the return journey.
+  if (all && overlap > 1 && a.names.join(' ') !== b.names.join(' ')) conflict = true;
+  var score = overlap * 3 + (link ? 7 : 0) + (a.object && a.object === b.object ? 2 : 0) + (a.verb && a.verb === b.verb ? 1 : 0);
+  if (!conflict && (a.text && a.text === b.text || link && !a.text && !b.text)) return { kind:'same', score:100 };
+  if (!conflict && overlap && a.big !== b.big) {
+    var big = a.big ? a : b, small = a.big ? b : a;
+    if (big.names.length === overlap && (big.object === 'trip' ? travel.test(small.object) : small.text.indexOf(big.object) >= 0 || big.names.length > 1 || big.object === 'project') &&
+        !(big.names.some(function (w) { return /\d/.test(w); }) && !all))
+      return { kind:a.big ? 'parent' : 'child', score:score + 10 };
+  }
+  var objectDiff = both(a.object, b.object) && !(a.object === 'ticket' && /^(flight|rail|bus)$/.test(b.object) || b.object === 'ticket' && /^(flight|rail|bus)$/.test(a.object));
+  var buy = /^(book|find|buy)$/;
+  var verbDiff = both(a.verb, b.verb) && !(buy.test(a.verb) && buy.test(b.verb) && (a.object || b.object));
+  var conflictNames = overlap < Math.min(a.names.length, b.names.length);
+  if (a.object === 'trip' && b.object === 'trip' && !all) conflictNames = true;
+  if (objectDiff || verbDiff || conflict || conflictNames) return { kind:'different', score:0 };
+  var date = function (w) { return /^(?:\d+|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|today|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day)$/.test(w); };
+  var addsDate = b.names.length === overlap && a.names.every(function (w) { return date(w) || b.names.indexOf(w) >= 0; });
+  if ((all || addsDate) && (overlap || link) && (link || a.verb && b.verb || a.object && a.object === b.object) && !!a.object === !!b.object)
+    return { kind:'same', score:score + 20 };
+  return { kind:'near', score:overlap || link ? score : 0 };
+}
+function nwTaskPlan_(rows, input, now, isWork) {
+  var work = new Set(rows.filter(isWork).map(function (r) { return nwTaskText_(r.Parent_Task); }));
+  var q = nwTaskFeatures_(input.title), hits = [], blocked = [];
+  rows.forEach(function (r) {
+    var name = nwTaskText_(r.Parent_Task), done = /^true$/i.test(String(r.Done));
+    if (!name || work.has(name) !== !!input.work || /stale|dropped/i.test(r.Bucket) || !done && /done log/i.test(r.Bucket)) return;
+    if (done && !(Date.parse(r.Completed_At) >= now - 14 * 86400000 && Date.parse(r.Completed_At) <= now)) return;
+    var parent = nwTaskFeatures_(r.Parent_Task), action = nwTaskFeatures_(r.Step_Action || r.Parent_Task);
+    var a = nwTaskCompare_(q, action), p = nwTaskCompare_(q, parent);
+    var best = a.score >= p.score ? a : p;
+    if (input.action && input.action !== input.title && best.kind !== 'parent') {
+      var detail = nwTaskCompare_(nwTaskFeatures_(input.action),action);
+      if (detail.kind === 'same' && (p.kind !== 'different' || detail.score === 100 && nwTaskFeatures_(input.action).names.length > 1) && detail.score >= best.score)
+        best = detail;
+    }
+    if (input.parent && name !== nwTaskText_(input.parent) && a.score === 100 && q.names.length < 2 && !q.object) best = { kind:'near', score:4 };
+    if (input.deadline && r.Deadline && String(input.deadline) !== String(r.Deadline) && !input.reschedule ||
+        a.kind === 'different' && p.kind === 'different' || q.links.length && action.links.length && !q.links.some(function (v) { return action.links.indexOf(v) >= 0; })) {
+      blocked.push(r); return;
+    }
+    if (best.score && (!done || best.kind === 'same')) hits.push({ row:r, kind:done ? 'recent' : best.kind, score:best.score, action:a.score });
+  });
+  hits.sort(function (a,b) { return b.score - a.score || Number(a.kind === 'recent') - Number(b.kind === 'recent') || b.action - a.action; });
+  var top = hits[0], near = hits.filter(function (h) { return h.kind !== 'recent'; }).slice(0, 2).map(function (x) { return x.row; });
+  var plan = { kind:'new', rows:[], near:near, blocked:blocked };
+  if (!top) return plan;
+  var same = hits.filter(function (x) { return x.kind === top.kind && x.score === top.score && x.action === top.action; });
+  if (top.kind === 'parent') {
+    var parents = new Set(hits.filter(function (x) { return x.kind === 'parent'; }).map(function (x) { return x.row.Parent_Task; }));
+    var group = rows.filter(function (r) { return parents.has(r.Parent_Task) && !/^true$/i.test(String(r.Done)) && !/stale|dropped|done log/i.test(r.Bucket); });
+    if (group.every(function (r) { return r.Domain === group[0].Domain && r.Bucket === group[0].Bucket; })) {
+      plan.kind = 'parent'; plan.rows = group; return plan;
+    }
+  } else if (top.kind === 'recent' || top.kind === 'same' && same.length === 1 ||
+      top.kind === 'child' && same.every(function (x) { return x.row.Parent_Task === top.row.Parent_Task; })) {
+    plan.kind = top.kind; plan.rows = [top.row]; return plan;
+  }
+  plan.kind = 'ask'; return plan;
+}
+function nwTaskSeparate_(rows, title) {
+  var used = new Set(rows.map(function (r) { return nwTaskText_(r.Parent_Task); }));
+  var name = title, n = 2;
+  while (used.has(nwTaskText_(name))) name = title + ' (' + n++ + ')';
+  return name;
+}
+function nwTaskEdit_(plan, input, stepValue) {
+  var cells = [];
+  plan.rows.forEach(function (r, i) {
+    var next = Object.assign({}, r), lines = [r.Comments || ''];
+    if (plan.kind === 'parent') {
+      next.Parent_Task = input.title;
+      next.Step_Num = stepValue(i + 1);
+      if (!r.Step_Action) next.Step_Action = r.Parent_Task;
+    } else {
+      var old = nwTaskFeatures_(r.Step_Action), fresh = nwTaskFeatures_(input.title);
+      if (!r.Step_Action || old.verb === 'find' && /^(book|buy)$/.test(fresh.verb) && nwTaskCompare_(fresh, old).kind === 'same' ||
+          fresh.links.length && !old.links.length && nwTaskCompare_(fresh, old).kind === 'same') next.Step_Action = input.title;
+      if (input.deadline) next.Deadline = input.deadline;
+    }
+    if (nwTaskTag_(next) !== nwTaskTag_(r)) lines.push('[Moved ' + nwTaskTag_(r) + ' to ' + nwTaskTag_(next) + '] ' + [r.Parent_Task, r.Step_Num, r.Step_Action].join(' · '));
+    if (!i && input.comment && String(r.Comments || '').indexOf(input.comment) < 0) lines.push(input.comment);
+    next.Comments = lines.filter(Boolean).join('\n');
+    ['Parent_Task','Step_Num','Step_Action','Deadline','Comments'].forEach(function (col) {
+      if (String(next[col] || '') !== String(r[col] || '')) cells.push({ row:r.row, col:col, value:next[col] });
+    });
+  });
+  return cells;
+}
+// END shared Ledger matching.
+
+function nwcTaskWork_(r) { return nwcWorkNamed_(r) || nwcWorkText_(r.Trello_Board); }
+function nwcTaskTagHits_(L, tag) {
+  return L.rows.filter(function (r) { return nwTaskAliases_(r).indexOf(tag) >= 0; });
+}
+function nwcTaskNotices_() {
+  return nwiBigJson_('NWC_TASK_NOTICES', []).filter(function (n) { return n.at > Date.now() - 14 * 86400000; });
+}
+// Only opaque pointers leave the private log. The device supplies names from its own sheet.
+function nwcTaskNotice_(L, id, kind, rows, near, input, undo) {
+  var key = 'match:' + id;
+  if (!nwcIsLive_() || !rows.length || !rows[0] || !id) return;
+  var data = { kind:kind, keys:rows.map(function (r) { return nwcRowKey_(L,r); }), near:near.slice(0,2).map(function (r) { return nwcRowKey_(L,r); }), input:input, undo:undo };
+  var saved = nwcBriefReceipt_(key, 'notice', data);
+  if (saved.undone) return;
+  var list = nwcTaskNotices_().filter(function (n) { return n.id !== key; });
+  list.push({ id:key, at:Date.now(), kind:kind, tag:nwcKeyTag_(data.keys[0]), near:data.near.map(nwcKeyTag_) });
+  nwiSetBigJson_('NWC_TASK_NOTICES', list.slice(-60));
+}
+function nwcTaskLines_(put) {
+  var labels = { repeat:'Finished recently. Keep the new task?', same:'Updated a step', child:'Added a step', parent:'Grouped open steps', recent:'Finished recently. Do this again?', ask:'Saved separately. Does it belong with either task?' };
+  nwcTaskNotices_().slice(-6).forEach(function (n) {
+    var taps = n.kind === 'repeat' ? ['keep','drop'] : n.kind === 'recent' ? ['keep','undo'] : n.kind === 'ask' ? ['keep'].concat(n.near.map(function (_,i) { return 'join' + (i+1); })) : ['undo','separate'];
+    put(2, n.id, { k:'Task', id:n.id, t:labels[n.kind], tag:n.tag, near:n.near, taps:taps });
+  });
+}
+function nwcTaskAnswer_(item, answer) {
+  var saved = nwcBriefReceipt_(item,'notice'), refused = 'a later change was kept';
+  if (!saved || saved.undone || !nwcTaskNotices_().some(function (n) { return n.id === item; })) return 'no matching change';
+  var L = nwcLedgerNow_(), rows = saved.keys.map(function (k) { return nwcFindByKey_(L,k); }), r = rows[0];
+  if (rows.some(function (v) { return !v || nwcIsDone_(v); })) return refused;
+  var result = 'kept separate', undo = saved.undo, input = saved.input;
+  if (answer === 'drop' && saved.kind === 'repeat') {
+    var dropped = nwcBucketList_(L).dropped;
+    if (!dropped || !nwcWritable_(L,'Bucket') || nwcBriefWrite_(L,[{row:r.row,col:'Bucket',value:dropped}],item,'drop') !== 1) return refused;
+    result = 'dropped';
+  } else if (/^join[12]$/.test(answer) && saved.kind === 'ask') {
+    var to = nwcFindByKey_(L,saved.near[Number(answer.slice(-1))-1]);
+    if (!to || nwcIsDone_(to) || /stale|done log|dropped/i.test(to.Bucket) || nwcTaskWork_(to) !== nwcTaskWork_(r) || to.Parent_Task === r.Parent_Task) return refused;
+    var n = nwcLastStepNum_(nwcTaskOf_(L,to)), style = nwcLedgerStyle_(L);
+    var cells = nwTaskEdit_({kind:'parent',rows:rows}, {title:to.Parent_Task}, function (i) { return nwcStepValue_(style,n+i); });
+    rows.forEach(function (row) { ['Bucket','Domain'].forEach(function (col) { cells.push({row:row.row,col:col,value:to[col] || ''}); }); });
+    if (cells.some(function (c) { return !nwcWritable_(L,c.col); }) || nwcBriefWrite_(L,cells,item,answer) !== cells.length) return refused;
+    result = 'added to the task';
+  } else if (answer === 'separate' && saved.kind === 'child') {
+    // Retain all fields, including any changes to this step since insertion.
+    var parent = nwTaskSeparate_(L.rows,input.title), layout = nwcLedgerStyle_(L);
+    var split = nwTaskEdit_({kind:'parent',rows:rows},{title:parent},function (i) { return nwcStepValue_(layout,i); });
+    if (split.some(function (c) { return !nwcWritable_(L,c.col); }) || nwcBriefWrite_(L,split,item,answer) !== split.length) return refused;
+  } else if (answer === 'undo' || answer === 'separate') {
+    if (!undo || answer === 'separate' && /^(ask|recent)$/.test(saved.kind)) return refused;
+    if (answer === 'separate' && !undo.split) {
+      var prev = nwcBriefReceipt_(undo.item,undo.id);
+      if (!prev || prev.undone || !prev.cells || prev.cells.some(function (c) {
+        var target = nwcFindByKey_(L,c.after);
+        return !target || nwcShown_(target[c.col]) !== c.value;
+      })) return refused;
+      var name = nwTaskSeparate_(L.rows,input.title), step = nwcStepValue_(nwcLedgerStyle_(L),1);
+      var copy = {Parent_Task:name,Step_Action:input.title,Step_Num:step,Domain:r.Domain,Bucket:r.Bucket,Comments:input.comment || input.title,Deadline:input.deadline || ''};
+      if (Object.keys(copy).some(function (col) { return copy[col] && !nwcWritable_(L,col); })) return refused;
+      nwcBeforeWrite_(); NWC.ledger = null;
+      var fresh = nwcReadLedger_();
+      if (nwcAnyTaskNamed_(fresh,[name]).length) return refused;
+      nwcAppendRows_(fresh,[copy]); NWC.ledger = null;
+    }
+    result = nwcBriefRestore_(undo.item, undo.id);
+    if (result !== 'undone') return result;
+    if (answer === 'separate') result = 'kept separate';
+  } else if (answer !== 'keep') return 'no matching change';
+  nwcBriefConsumed_(saved);
+  nwiSetBigJson_('NWC_TASK_NOTICES', nwcTaskNotices_().filter(function (n) { return n.id !== item; }));
+  return result;
+}
+function nwcMatchId_(u, it) {
+  return nwcHash_(JSON.stringify([NWC.cur && NWC.cur.id, u.idBase, String(u.when), it.quote, it.title]), 24);
+}
+function nwcTaskChange_(L, plan, input, u, it, live) {
+  var style = nwcLedgerStyle_(L), cells = nwTaskEdit_(plan,input,function (i) { return nwcStepValue_(style,i); });
+  var id = nwcMatchId_(u,it), item = 'match:' + id, row = plan.rows[0];
+  if (!cells.length) return {status:'ignored',went:'already filed',note:'already in the Ledger'};
+  if (cells.some(function (c) { return !nwcWritable_(L,c.col); })) return {status:'check',went:'',note:'the matching step has a protected column'};
+  var tw = {task:plan.kind === 'parent' ? input.title : row.Parent_Task,rows:plan.rows.map(function (r) { return r.row; }),
+    keys:plan.rows.map(function (r) { return nwcRowKey_(L,r); }),added:false,comment:input.comment,match:item};
+  if (live) {
+    NWC.intent = tw;
+    if (nwcBriefWrite_(L,cells,item,'change') !== cells.length) { NWC.ledger = null; return nwcMovedCheck_(); }
+    nwcTaskNotice_(L,id,plan.kind,plan.rows,[],input,{item:item,id:'change'});
+  }
+  return nwcResult_(live, 'Ledger: ' + (plan.kind === 'parent' ? 'grouped steps under "' : 'comment on "') + tw.task + '" (row ' + row.row + ')',
+    'comment on the Ledger task "' + tw.task + '"', {ledger:tw});
+}
+function nwcTaskAddedNotice_(L, plan, input, rows, keys, id) {
+  var added = keys.map(function (key) { return nwcFindByKey_(L,key); });
+  if (added.some(function (r) { return !r; })) return;
+  var item = 'match:' + id, inverse = {item:item,id:'change'};
+  var additions = rows.map(function (row,i) {
+    var written = {};
+    Object.keys(row).forEach(function (col) { if (nwcWritable_(L,col) && nwcShown_(row[col])) written[col] = nwcShown_(row[col]); });
+    return {step:keys[i],written:written};
+  });
+  nwcBriefReceipt_(item,'change',{additions:additions});
+  nwcTaskNotice_(L,id,plan.kind,added,plan.kind === 'ask' ? plan.near : [],input,inverse);
+}
+// A checkpoint of open row identities avoids replaying the entire sheet at install.
+// Only acknowledge rows included in a successful comparison. Incoming files get first use of the hour.
+function nwcTaskReview_() {
+  if (!nwcIsLive_() || nwcOut_()) return;
+  var L = nwcLedgerNow_(), all = L.rows.filter(function (r) { return r.Parent_Task && !nwcIsDone_(r) && !/stale|dropped|done log/i.test(r.Bucket); });
+  var before = nwiBigJson_('NWC_TASK_SCAN',null), seen = new Set(before || []), tags = all.map(nwTaskTag_);
+  if (!before) { nwiSetBigJson_('NWC_TASK_SCAN',tags); return; }
+  var fresh = all.filter(function (r) { return !nwTaskAliases_(r).some(function (tag) { return seen.has(tag); }); });
+  var batch = fresh.slice(0,NWC_SAME_MAX);
+  if (batch.length) {
+    var choices = all.filter(function (r) { return seen.has(nwTaskTag_(r)); }).concat(batch);
+    var recent = L.rows.filter(function (r) { return nwcIsDone_(r) && Date.parse(r.Completed_At) >= Date.now() - 14 * 86400000; });
+    var line = function (r) { return nwcContentSafe_(nwcClip_([r.Parent_Task,r.Step_Action,r.Deadline].join(' | '),200)); };
+    var text = ['OPEN TASKS (id, name, step, date):'].concat(choices.map(function (r,i) { return 'T'+(i+1)+' '+line(r); }),['FINISHED LATELY:'],
+      recent.map(function (r,i) { return 'D'+(i+1)+' '+line(r); }),['NEW THINGS:'],
+      batch.map(function (r,i) { return (i+1)+'. NEW TASK (exclude T'+(choices.indexOf(r)+1)+'): '+line(r); })).join('\n');
+    var raw = nwcCall_([{text:text}],NWC_SAME_RULES,NWC_SAME_SCHEMA,true);
+    if (!raw || !Array.isArray(raw.matches)) return;
+    batch.forEach(function (r,i) {
+      var match = raw.matches.filter(function (m) { return m && Number(m.item) === i+1 && Number(m.sure) >= 0.5 && Array.isArray(m.ids); })[0];
+      if (!match) return;
+      var possible = match.ids.map(function (id) { return /^T\d+$/.test(id) && choices[Number(id.slice(1))-1]; }).filter(function (v) {
+        return v && v !== r && v.Parent_Task !== r.Parent_Task && (batch.indexOf(v) < i) && nwcTaskWork_(v) === nwcTaskWork_(r);
+      });
+      if (nwcTaskNotices_().some(function (n) { return n.tag === nwTaskTag_(r); })) return;
+      var finished = match.ids.map(function (id) { return /^D\d+$/.test(id) && recent[Number(id.slice(1))-1]; }).filter(function (v) {
+        return v && nwcTaskWork_(v) === nwcTaskWork_(r);
+      });
+      if (!possible.length && !finished.length) return;
+      // Already saved rows may carry handwritten cells. A model suggestion alone never clears one.
+      var key = nwcHash_('review:'+nwTaskTag_(r),24);
+      if (!possible.length) {
+        nwcTaskNotice_(L,key,'repeat',[r],finished,{title:r.Parent_Task},null);
+        return;
+      }
+      nwcTaskNotice_(L,key,'ask',[r],possible,{title:r.Parent_Task},null);
+    });
+    batch.forEach(function (r) { seen.add(nwTaskTag_(r)); });
+  }
+  var next = all.filter(function (r) { return nwTaskAliases_(r).some(function (tag) { return seen.has(tag); }); }).map(nwTaskTag_);
+  if (JSON.stringify(next) !== JSON.stringify(before)) nwiSetBigJson_('NWC_TASK_SCAN',next);
+}
+
 function nwcTask_(u, it, live) {
   var suggestion = it.suggested ? nwcSuggestedTask_(u, it) : null;
   if (it.suggested && !suggestion) return { status: 'check', went: '', note: 'Check the source before sharing a suggested task in the Ledger.' };
@@ -2940,7 +3219,21 @@ function nwcTask_(u, it, live) {
   // (until then it became a new task).
   var kd = nwcKeyed_(L, it, 'task');
   if (kd && kd.res) return kd.res;
+  var input = {title:title, action:it.steps.length === 1 ? it.steps[0].action : '', work:nwcIsWork_(u,it) || nwcTaskWork_({Parent_Task:title,Domain:it.domain}), comment:nwcCommentLine_(u,it.quote,it)};
+  if (/^\d{4}-\d{2}-\d{2}$/.test(it.deadline) && it.deadline_quote && nwcNorm_(u.text).indexOf(nwcNorm_(it.deadline_quote)) >= 0) input.deadline = it.deadline;
+  var plan = nwTaskPlan_(L.rows,input,Date.now(),nwcTaskWork_);
+  if (!plan.rows.length && it.same && it.same.done && it.same.done.length) {
+    var lately = L.rows.filter(function (r) { return nwcIsDone_(r) && it.same.done.indexOf(r.Parent_Task) >= 0 &&
+      Date.parse(r.Completed_At) >= Date.now() - 14 * 86400000 && nwcTaskWork_(r) === input.work && plan.blocked.indexOf(r) < 0; });
+    if (lately.length) { plan.kind = 'recent'; plan.rows = lately; }
+  }
+  var normal = !kd && !suggestion && !NWC.replayPlan && !NWC.keyPlan;
+  var safe = function (t) { return t.all.some(nwcTaskWork_) === input.work; };
   var names = it.match_tasks.concat([title]);
+  if (normal && it.quote && L.rows.some(function (r) {
+    return !nwcIsDone_(r) && nwcTaskWork_(r) === input.work && String(r.Comments || '').indexOf('From capture: ' + nwcQuoteMark_(it.quote)) >= 0;
+  })) return {status:'ignored',went:'already filed',note:'the capture is in the Ledger'};
+  if (normal) names = nwcAnyTaskNamed_(L,names).filter(safe).map(function (t) { return t.task; });
   if (suggestion && (kd || nwcAnyTaskNamed_(L, names).length || nwcSuggestedBefore_(it, title)))
     return { status: 'ignored', went: 'already reviewed', note: 'A matching task exists or was previously filed or dismissed. Nothing changed.' };
   // A planned request may add a step to an existing job. Preserve every duplicate check,
@@ -2948,13 +3241,34 @@ function nwcTask_(u, it, live) {
   var planned = NWC.replayPlan && !NWC.replayPlan.ident && (NWC.replayPlan.where || {}).ledger;
   var appendTo = planned && planned.added && planned.appendTo;
   var skip = kd ? null : nwcReplaySkip_(L, it, names, 'task', u, appendTo);
-  if (skip) return skip;
+  if (skip && !(normal && skip.went === 'already done' && plan.kind === 'recent' &&
+      Date.parse(plan.rows[0].Completed_At) < new Date(u.when).getTime() &&
+      !nwcHasMark_(nwcTaskOf_(L,plan.rows[0]),it.quote))) return skip;
   var cands = nwcTasksNamed_(L, it.match_tasks);
   if (!cands.length) cands = nwcOpenTasks_(L).filter(function (t) { return nwcNorm_(t.task) === nwcNorm_(title); });
+  if (normal) cands = cands.filter(safe);
+  if (normal && cands.length > 1 && u.own && !it.step_hint) {
+    plan.kind = 'ask'; plan.near = cands.map(function (t) { return t.rows[0]; }).slice(0,2);
+    cands = [];
+  }
   if (kd) cands = [kd.t];
   if (cands.length > 1) return { status: 'check', went: '', note: 'two open tasks could match: ' + cands.map(function (t) { return t.task; }).join('; ') };
   // Only an explicit request can add steps to an existing task. A routing guess never changes its rows.
   var ai = suggestion ? '' : nwcAiValue_(L, nwcRequestedAi_(u, it)), into = ai && cands.length === 1 ? cands[0] : null;
+  if (normal && ai && !into) title = nwTaskSeparate_(L.rows,title);
+  if (normal && !ai) {
+    if (plan.kind === 'parent' && nwcAnyTaskNamed_(L,[title]).length) plan.kind = 'ask';
+    if (plan.kind === 'parent' || plan.kind === 'same') {
+      var target = nwcTaskOf_(L,plan.rows[0]);
+      if (nwcHasMark_(target,it.quote)) return {status:'ignored',went:'already filed',note:'this comment is already in the Ledger'};
+      if (!it.step_hint || plan.kind === 'parent' || nwcNorm_(it.step_hint) === nwcNorm_(plan.rows[0].Step_Action))
+        return nwcTaskChange_(L,plan,input,u,it,live);
+    }
+    if (plan.kind === 'child') into = nwcTaskOf_(L,plan.rows[0]);
+    if (plan.kind === 'recent' && !it.step_hint || cands.length === 1 && cands[0].rows.every(function (r) { return plan.blocked.indexOf(r) >= 0; }) &&
+        /\b(?:ticket|flight|seat|visa|trip|hotel)\b/i.test(title)) cands = [];
+    if (!into && !cands.length) title = nwTaskSeparate_(L.rows,title);
+  }
   if (appendTo) {
     var parent = nwcKeyOk_(appendTo) && nwcFindByKey_(L, appendTo);
     if (!into || !parent || into.rows.indexOf(parent) < 0 || /stale|dropped|done log/i.test(parent.Bucket))
@@ -2987,8 +3301,8 @@ function nwcTask_(u, it, live) {
   // Steps added to a task that is there continue its numbering and take its Domain, Priority and Bucket.
   var tmpl = into ? into.rows[into.rows.length - 1] || into.all[into.all.length - 1] : null, from = into ? nwcLastStepNum_(into) : 0;
   var home = into ? '' : nwcHomeBucket_(L, dom, nwcIsWork_(u, it), title);
-  if (tmpl) { pri = tmpl.Priority_Labels || pri; dom = tmpl.Domain || dom; deadline = ''; }
-  var steps = !suggestion && it.steps.length ? it.steps : [{ action: title, minutes: null, waiting: '' }];
+  if (tmpl) { pri = tmpl.Priority_Labels || pri; dom = tmpl.Domain || dom; if (ai) deadline = ''; }
+  var steps = !suggestion && it.steps.length ? it.steps : [{ action: into && !ai ? input.title : title, minutes: null, waiting: '' }];
   // Dec 22, 2026: the first movement of each step, and minutes he did not say are marked as a guess (~10 mins), so he can fix them.
   var move = function (s) { return s.first && nwcNorm_(s.first) !== nwcNorm_(s.action) ? s.first : ''; };
   var mins = function (s) {
@@ -3033,10 +3347,10 @@ function nwcTask_(u, it, live) {
       nwcJournalDropOwn_(jw); NWC.ledger = null; NWC.lastMoved = 'a task or required column changed'; return nwcMovedCheck_();
     }
     if (named(L2) !== before) { nwcJournalDropOwn_(jw); NWC.ledger = null; NWC.lastMoved = 'a task named "' + title + '" was added meanwhile'; return nwcMovedCheck_(); }
-    if (ai) {
+    if (ai || into) {
       var current = into && nwcFindByKey_(L2, appendTo || nwcRowKey_(L, tmpl));
-      if (!nwcAiWritable_(L2, rows[0], 'AI_Queue') || into && (!current || nwcIsDone_(current) ||
-          /stale|dropped|done log/i.test(current.Bucket) || !work && nwcWorkNamed_(current))) {
+      if (ai && !nwcAiWritable_(L2, rows[0], 'AI_Queue') || into && (!current || nwcIsDone_(current) ||
+          /stale|dropped|done log/i.test(current.Bucket) || !(ai ? work : input.work) && nwcWorkNamed_(current))) {
         nwcJournalDropOwn_(jw); NWC.ledger = null; NWC.lastMoved = 'the request’s parent step or queue changed'; return nwcMovedCheck_();
       }
     }
@@ -3052,6 +3366,8 @@ function nwcTask_(u, it, live) {
       });
     }
   }
+  if (normal && live && at && !ai && /^(ask|recent|child)$/.test(plan.kind))
+    nwcTaskAddedNotice_(L2,plan,input,rows,keys,nwcMatchId_(u,it));
   var rowNums = at || rows.map(function (r, i) { return first + i; }), span = rowNums[0] + (rowNums.length > 1 ? '–' + rowNums[rowNums.length - 1] : ''), forAi = ai ? ' (AI_Queue ' + owners.join(', ') + ')' : '';
   var ledger = { task: title, rows: rowNums, keys: keys, added: true, comment: String(rows[0].Comments || '') };
   if (into && !live) ledger.appendTo = nwcRowKey_(L, tmpl);
@@ -8633,6 +8949,10 @@ function nwcBriefRestore_(item, id) {
       if (log.Status !== 'filed') return refused;
       var plan = nwcParsePlan_(log), w = plan && plan.where && plan.where.ledger;
       // Older versions could issue a second Undo receipt for a different tap on the same suggestion.
+      if (w && w.match && plan.u && Date.parse(plan.u.when) === Date.parse(id)) {
+        if (nwcBriefRestore_(w.match,'change') !== 'undone') return refused;
+        return nwcBriefConsumed_(saved);
+      }
       if (!w || !w.keys || w.keys.length !== 1 || !plan.u || Date.parse(plan.u.when) !== Date.parse(id)) return refused;
       var target = nwcFindByKey_(L, w.keys[0]);
       if (!target || nwcIsDone_(target) || !w.comment || String(target.Comments || '').indexOf(w.comment) < 0) return refused;
@@ -8643,16 +8963,17 @@ function nwcBriefRestore_(item, id) {
     }
     return nwcBriefConsumed_(saved);
   }
-  if (saved.step) {
-    var step = nwcFindByKey_(L, saved.step);
-    if (!step || nwcIsDone_(step)) return refused;
-    // Only clear an untouched step we inserted. A handwritten cell, a new
-    // Trello id or a missing column stops the entire operation.
-    if (Object.keys(L.idx).concat(Object.keys(saved.written)).some(function (col) {
-      if (NWC.formulaCols[col] || col === 'Done') return false;
-      return nwcShown_(step[col]) !== nwcShown_(saved.written[col]);
+  if (saved.step || saved.additions) {
+    // Validate all the rows before clearing any. Later changes stop the entire operation.
+    if ((saved.additions || [saved]).some(function (add) {
+      var step = nwcFindByKey_(L,add.step);
+      if (!step || nwcIsDone_(step)) return true;
+      Object.keys(add.written).forEach(function (col) { cells.push({row:step.row,col:col,value:''}); });
+      return Object.keys(L.idx).concat(Object.keys(add.written)).some(function (col) {
+        if (NWC.formulaCols[col] || col === 'Done') return false;
+        return nwcShown_(step[col]) !== nwcShown_(add.written[col]);
+      });
     })) return refused;
-    cells = Object.keys(saved.written).map(function (col) { return { row: step.row, col: col, value: '' }; });
     if (cells.some(function (cell) { return !nwcWritable_(L, cell.col); }) || nwcSetCells_(L, cells) !== cells.length) return refused;
     NWC.ledger = null;
     return nwcBriefConsumed_(saved);
@@ -8707,6 +9028,7 @@ function nwcReopenQuestion_(item, id) {
   return nwcBriefConsumed_(saved);
 }
 function nwcAnswer_(item, answer, value, e) {
+  if (/^match:/.test(item)) return nwcTaskAnswer_(item,answer);
   var tap = e && e.id;
   if (answer === 'undo' && value && !/^(?:row|talkedit|gone|mine|talk|rec|way|provider|close|settled|went):/.test(item)) {
     var old = nwcBriefReceipt_(item, value);
@@ -8757,7 +9079,7 @@ function nwcAnswer_(item, answer, value, e) {
 // (he may have tapped with no internet, on a brief that has changed since).
 function nwcAnswerRow_(tag, answer, value, e) {
   if (nwiJson_('NWC_BRIEF_ROWS', []).indexOf(tag) < 0 && !nwiBigJson_('NWC_BRIEF_SEEN', {})[tag]) return 'not in the brief any more';
-  var L = nwcLedgerNow_(), r = L.rows.filter(function (x) { return nwcKeyTag_(nwcRowKey_(L, x)) === tag; })[0], cells = [], say = '';
+  var L = nwcLedgerNow_(), hits = nwcTaskTagHits_(L,tag), r = hits.length === 1 && hits[0], cells = [], say = '';
   if (!r) return 'that step is not in the Ledger any more';
   if (nwcIsDone_(r)) return 'already done';
   if (answer === 'yes') {
@@ -8826,7 +9148,7 @@ function nwcTalkRow_(L, e) {
     return L.rows.filter(function (r) { return r.row === x.row && nwsFingerprint_(r) === x.expected && !nwcIsDone_(r); })[0];
   }
   var tags = /^row:/.test(e.item) ? [e.item.slice(4)] : (nwcMarks_().filter(function (m) { return m.i === e.item; })[0] || { k: [] }).k;
-  for (var i = 0; i < tags.length; i++) { var hit = L.rows.filter(function (r) { return nwcKeyTag_(nwcRowKey_(L, r)) === tags[i]; }); if (hit.length === 1) return hit[0]; }
+  for (var i = 0; i < tags.length; i++) { var hit = nwcTaskTagHits_(L,tags[i]); if (hit.length === 1) return hit[0]; }
   // A reword changes the row tag. The other approvals in that answer (and a retry of the reword)
   // may follow only the exact before/after pair in its private receipt. A title or row alone is not proof.
   if (e.who === 'claude') {
@@ -8876,6 +9198,14 @@ function nwcTalkDo_(e, c, i) { // what came of a change, in words
     return 'changed';
   }
   if (c.do !== 'step') return 'left as it is';
+  var input = {title:v,parent:row.Parent_Task,work:nwcTaskWork_(row),comment:nwcTalkLine_(v,c.go),deadline:NWC.suggestionGuard && NWC.suggestionGuard.deadline};
+  var decision = nwTaskPlan_(L.rows,input,Date.now(),nwcTaskWork_);
+  if (decision.kind === 'same' && nwcNorm_(decision.rows[0].Step_Action) !== nwcNorm_(v)) {
+    var edits = nwTaskEdit_(decision,input), item = 'talkedit:' + e.id + ':' + i;
+    if (edits.some(function (cell) { return !nwcWritable_(L,cell.col); }) || nwcBriefWrite_(L,edits,item,c.go) !== edits.length) return 'the task changed meanwhile';
+    nwcTaskNotice_(L,nwcHash_(item+c.go,24),'same',decision.rows,[],input,{item:item,id:c.go});
+    return 'added, row ' + decision.rows[0].row;
+  }
   var t = nwcTaskOf_(L, row), there = t.all.filter(function (r) { return nwcNorm_(r.Step_Action) === nwcNorm_(v); })[0];
   if (there) return nwcBriefReceipt_('talkedit:' + e.id + ':' + i, c.go) ? 'added, row ' + there.row : 'the step is there already';
   nwcBeforeWrite_(); NWC.ledger = null; L = nwcReadLedger_(); // read again right before the row is added
@@ -8971,7 +9301,7 @@ function nwcAnsweredHere_(e, all, i) {
 function nwcBriefStep_(L, e) {
   if (!e || !/^row:/.test(e.item)) return null;
   var tag = e.item.slice(4);
-  var rows = L.rows.filter(function (r) { return nwcKeyTag_(nwcRowKey_(L, r)) === tag; });
+  var rows = nwcTaskTagHits_(L,tag);
   // Unlike a display comment, proof cannot fall back to an old row number.
   if (rows.length !== 1 || e.row && Number(e.row) !== rows[0].row) return null;
   var r = rows[0];
@@ -9212,6 +9542,7 @@ function nwcBrief_(L, now) {
   NWC.checksNow = null; // answers, corrections and new proof since the last brief
   var today = nwcDay_(now), list = [], put = function (rank, key, line) { list.push({ rank: rank, key: key, line: line }); };
   nwcBriefRows_(L, now, put);
+  nwcTaskLines_(put);
   // Drafts that wait for him in Gmail, on one line.
   var drafts = nwcBriefDrafts_(now);
   if (drafts.length) put(3, '0', { k: 'Ready to send', id: 'drafts:' + nwcHash_(drafts.join('|'), 8), t: (drafts.length === 1 ? '1 draft in Gmail: ' : drafts.length + ' drafts in Gmail: ') + drafts.slice(0, 3).join('; ') + (drafts.length > 3 ? '; …' : ''), url: 'https://mail.google.com/mail/u/0/#drafts' });
@@ -10792,6 +11123,7 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     var made = NWC.made; try { nwcFlush_(); } catch (e) { NWC.notes.push('log: ' + e.message); }
     // Dec 25, 2026: the draft for the people who treat him (Provider.gs), once a day and before a session. The brief is written again after it.
     phase('provider and older items');
+    if (fromTrigger && NWC_DEADLINE - Date.now() >= 15000) runStep(['Review new tasks',nwcTaskReview_]);
     if (typeof nwpRun_ === 'function' && Date.now() < handoffEnd) { var wrote = NWC.made; safely('provider update', nwpRun_); if (NWC.made !== wrote) handoff(); made = NWC.made; try { nwcFlush_(); } catch (e) { NWC.notes.push('log: ' + e.message); } }
     var room = olderRoom();
     if (room >= enough) {

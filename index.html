@@ -3236,7 +3236,7 @@ function NwSavedBar() {
   const [note, setNote, clearNote] = useDraft(tab, cur ? 'bar-note' : null, '');
   _nE(() => { const fn = (c) => { setCur(c); setNoteOpen(false); setMsg(''); }; nwBar.fns.add(fn); return () => nwBar.fns.delete(fn); }, []);
   _nE(() => {
-    if (!cur || noteOpen) return undefined;
+    if (!cur || noteOpen || cur.taskMessage && !msg) return undefined;
     const left = Math.max(0, (msg && !undoWithNote ? 4000 : NW_BAR_MS) - (msg ? 0 : Date.now() - cur.shownAt));
     const t = setTimeout(() => { if (nwBar.cur === cur) nwShowBar(null); }, left);
     return () => clearTimeout(t);
@@ -3286,7 +3286,12 @@ function NwSavedBar() {
   return (
     <div data-nw-savedbar role="status" style={bar}>
       <div style={row}>
-        <span style={{ flex: 1, minWidth: 0, color: cur.where === 'cloud' ? '#86efac' : '#fbbf24' }}>{nwWhereText(cur.where, cur.savedLabel || 'Saved')}</span>
+        <span style={{ flex: 1, minWidth: 0, color: cur.where === 'cloud' ? '#86efac' : '#fbbf24' }}>{nwWhereText(cur.where, cur.taskMessage || cur.savedLabel || 'Saved')}</span>
+        {cur.taskActions?.map((a,i) => <button key={i} style={nwBarBtn} disabled={busy} onClick={wrap(async () => {
+          if (fresh()) return;
+          try { await a.run(); } catch (e) { setMsg(e.message || 'Check the Ledger before trying again.'); }
+        })}>{a.label}</button>)}
+        {cur.taskMessage && <button style={nwBarBtn} disabled={busy} onClick={close}>{cur.keepLabel}</button>}
         {!cur.noNote && !noteOpen && <button style={nwBarBtn} disabled={busy} onClick={() => { if (!fresh()) setNoteOpen(true); }}>Add note</button>}
         {cur.undo && !noteOpen && <button style={nwBarBtn} disabled={busy} onClick={undo}>Undo</button>}
       </div>
@@ -15262,6 +15267,247 @@ const nwSheetId = (text) => {
 };
 const nwColLetter = (i) => { let n = i + 1, s = ''; while (n > 0) { const m = (n - 1) % 26; s = String.fromCharCode(65 + m) + s; n = Math.floor((n - 1) / 26); } return s; };
 
+// BEGIN shared Ledger matching (mirrored verbatim in index.html).
+function nwTaskText_(s) {
+  return String(s || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{M}\d]+/gu, ' ').trim();
+}
+function nwTaskTag_(r) {
+  var s = [r.Parent_Task, r.Step_Num, r.Step_Action].map(function (v) {
+    return String(v || '').toLowerCase().replace(/[‘’]/g, "'").replace(/[^a-z0-9']+/g, ' ').trim();
+  }).join('|'), a = 0x811c9dc5, b = 0x1b873593;
+  for (var i = 0; i < s.length; i++) { var c = s.charCodeAt(i); a = Math.imul(a ^ c, 16777619); b = Math.imul(b ^ c, 597399067); }
+  return (a >>> 0).toString(36) + (b >>> 0).toString(36);
+}
+// Follow only a chain ending at the current identity. An unrelated edit breaks the chain.
+function nwTaskAliases_(r) {
+  var tags = [nwTaskTag_(r)];
+  String(r.Comments || '').split('\n').reverse().forEach(function (line) {
+    var m = /^\[Moved ([a-z0-9]+) to ([a-z0-9]+)\] /.exec(line);
+    if (m && m[2] === tags[tags.length - 1]) tags.push(m[1]);
+  });
+  return tags;
+}
+function nwTaskFeatures_(s) {
+  var synonyms = { tickets:'ticket', seat:'ticket', seats:'ticket', flights:'flight', airfare:'flight',
+    airfares:'flight', train:'rail', railway:'rail', plane:'flight', vacation:'trip', journey:'trip', travel:'trip',
+    phone:'call', ring:'call', telephone:'call', purchase:'buy', order:'buy', get:'buy', reserve:'book',
+    reservation:'book', lodging:'hotel', stay:'hotel', accommodation:'hotel', email:'mail', send:'mail', renewals:'renew',
+    renewal:'renew', collect:'pickup', research:'find', check:'find', browse:'find', compare:'find', search:'find', look:'find' };
+  var text = nwTaskText_(String(s).replace(/https?:\/\/\S+/gi, ' ')).replace(/\bpick up\b/g, 'pickup');
+  var words = text.split(' ').map(function (w) { return Object.prototype.hasOwnProperty.call(synonyms, w) ? synonyms[w] : w; });
+  var object = words.filter(function (w) { return /^(ticket|flight|rail|bus|visa|passport|hotel|trip|project|party|wedding|move|conference|concert|event|application|repair|invoice|report|appointment|car)$/.test(w); });
+  var verb = words.filter(function (w) { return /^(book|buy|find|apply|pay|call|mail|pickup|renew|cancel|return|submit|review|print|write|draft|fix|sell|change|update|confirm)$/.test(w); })[0];
+  var names = words.filter(function (w) { return w && w !== verb && object.indexOf(w) < 0 && !/^(the|a|an|i|my|to|of|for|from|at|on|by|with|in|and|about|please|need|must|do|plan|planning|arrange|organize|organise|prepare|finish|complete|new|online|task|options|details|prices|price|cost|link|due|out|into)$/.test(w); });
+  var big = /^(trip|project|party|wedding|move|conference|concert|event|application)$/.test(object[0]) && !verb;
+  return { text:text, names:names, verb:verb, object:object[0], big:big, links:String(s).match(/https?:\/\/\S+/gi) || [] };
+}
+function nwTaskCompare_(a, b) {
+  var both = function (x, y) { return x && y && x !== y; };
+  var overlap = a.names.filter(function (w) { return b.names.indexOf(w) >= 0; }).length;
+  var all = overlap === a.names.length && overlap === b.names.length;
+  var link = a.links.some(function (v) { return b.links.indexOf(v) >= 0; });
+  var travel = /^(ticket|flight|rail|bus|visa|passport|hotel|car)$/;
+  var conflict = a.links.length && b.links.length && !link;
+  // Identical nouns in reverse order can describe the return journey.
+  if (all && overlap > 1 && a.names.join(' ') !== b.names.join(' ')) conflict = true;
+  var score = overlap * 3 + (link ? 7 : 0) + (a.object && a.object === b.object ? 2 : 0) + (a.verb && a.verb === b.verb ? 1 : 0);
+  if (!conflict && (a.text && a.text === b.text || link && !a.text && !b.text)) return { kind:'same', score:100 };
+  if (!conflict && overlap && a.big !== b.big) {
+    var big = a.big ? a : b, small = a.big ? b : a;
+    if (big.names.length === overlap && (big.object === 'trip' ? travel.test(small.object) : small.text.indexOf(big.object) >= 0 || big.names.length > 1 || big.object === 'project') &&
+        !(big.names.some(function (w) { return /\d/.test(w); }) && !all))
+      return { kind:a.big ? 'parent' : 'child', score:score + 10 };
+  }
+  var objectDiff = both(a.object, b.object) && !(a.object === 'ticket' && /^(flight|rail|bus)$/.test(b.object) || b.object === 'ticket' && /^(flight|rail|bus)$/.test(a.object));
+  var buy = /^(book|find|buy)$/;
+  var verbDiff = both(a.verb, b.verb) && !(buy.test(a.verb) && buy.test(b.verb) && (a.object || b.object));
+  var conflictNames = overlap < Math.min(a.names.length, b.names.length);
+  if (a.object === 'trip' && b.object === 'trip' && !all) conflictNames = true;
+  if (objectDiff || verbDiff || conflict || conflictNames) return { kind:'different', score:0 };
+  var date = function (w) { return /^(?:\d+|jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:tember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?|today|tomorrow|(?:mon|tues|wednes|thurs|fri|satur|sun)day)$/.test(w); };
+  var addsDate = b.names.length === overlap && a.names.every(function (w) { return date(w) || b.names.indexOf(w) >= 0; });
+  if ((all || addsDate) && (overlap || link) && (link || a.verb && b.verb || a.object && a.object === b.object) && !!a.object === !!b.object)
+    return { kind:'same', score:score + 20 };
+  return { kind:'near', score:overlap || link ? score : 0 };
+}
+function nwTaskPlan_(rows, input, now, isWork) {
+  var work = new Set(rows.filter(isWork).map(function (r) { return nwTaskText_(r.Parent_Task); }));
+  var q = nwTaskFeatures_(input.title), hits = [], blocked = [];
+  rows.forEach(function (r) {
+    var name = nwTaskText_(r.Parent_Task), done = /^true$/i.test(String(r.Done));
+    if (!name || work.has(name) !== !!input.work || /stale|dropped/i.test(r.Bucket) || !done && /done log/i.test(r.Bucket)) return;
+    if (done && !(Date.parse(r.Completed_At) >= now - 14 * 86400000 && Date.parse(r.Completed_At) <= now)) return;
+    var parent = nwTaskFeatures_(r.Parent_Task), action = nwTaskFeatures_(r.Step_Action || r.Parent_Task);
+    var a = nwTaskCompare_(q, action), p = nwTaskCompare_(q, parent);
+    var best = a.score >= p.score ? a : p;
+    if (input.action && input.action !== input.title && best.kind !== 'parent') {
+      var detail = nwTaskCompare_(nwTaskFeatures_(input.action),action);
+      if (detail.kind === 'same' && (p.kind !== 'different' || detail.score === 100 && nwTaskFeatures_(input.action).names.length > 1) && detail.score >= best.score)
+        best = detail;
+    }
+    if (input.parent && name !== nwTaskText_(input.parent) && a.score === 100 && q.names.length < 2 && !q.object) best = { kind:'near', score:4 };
+    if (input.deadline && r.Deadline && String(input.deadline) !== String(r.Deadline) && !input.reschedule ||
+        a.kind === 'different' && p.kind === 'different' || q.links.length && action.links.length && !q.links.some(function (v) { return action.links.indexOf(v) >= 0; })) {
+      blocked.push(r); return;
+    }
+    if (best.score && (!done || best.kind === 'same')) hits.push({ row:r, kind:done ? 'recent' : best.kind, score:best.score, action:a.score });
+  });
+  hits.sort(function (a,b) { return b.score - a.score || Number(a.kind === 'recent') - Number(b.kind === 'recent') || b.action - a.action; });
+  var top = hits[0], near = hits.filter(function (h) { return h.kind !== 'recent'; }).slice(0, 2).map(function (x) { return x.row; });
+  var plan = { kind:'new', rows:[], near:near, blocked:blocked };
+  if (!top) return plan;
+  var same = hits.filter(function (x) { return x.kind === top.kind && x.score === top.score && x.action === top.action; });
+  if (top.kind === 'parent') {
+    var parents = new Set(hits.filter(function (x) { return x.kind === 'parent'; }).map(function (x) { return x.row.Parent_Task; }));
+    var group = rows.filter(function (r) { return parents.has(r.Parent_Task) && !/^true$/i.test(String(r.Done)) && !/stale|dropped|done log/i.test(r.Bucket); });
+    if (group.every(function (r) { return r.Domain === group[0].Domain && r.Bucket === group[0].Bucket; })) {
+      plan.kind = 'parent'; plan.rows = group; return plan;
+    }
+  } else if (top.kind === 'recent' || top.kind === 'same' && same.length === 1 ||
+      top.kind === 'child' && same.every(function (x) { return x.row.Parent_Task === top.row.Parent_Task; })) {
+    plan.kind = top.kind; plan.rows = [top.row]; return plan;
+  }
+  plan.kind = 'ask'; return plan;
+}
+function nwTaskSeparate_(rows, title) {
+  var used = new Set(rows.map(function (r) { return nwTaskText_(r.Parent_Task); }));
+  var name = title, n = 2;
+  while (used.has(nwTaskText_(name))) name = title + ' (' + n++ + ')';
+  return name;
+}
+function nwTaskEdit_(plan, input, stepValue) {
+  var cells = [];
+  plan.rows.forEach(function (r, i) {
+    var next = Object.assign({}, r), lines = [r.Comments || ''];
+    if (plan.kind === 'parent') {
+      next.Parent_Task = input.title;
+      next.Step_Num = stepValue(i + 1);
+      if (!r.Step_Action) next.Step_Action = r.Parent_Task;
+    } else {
+      var old = nwTaskFeatures_(r.Step_Action), fresh = nwTaskFeatures_(input.title);
+      if (!r.Step_Action || old.verb === 'find' && /^(book|buy)$/.test(fresh.verb) && nwTaskCompare_(fresh, old).kind === 'same' ||
+          fresh.links.length && !old.links.length && nwTaskCompare_(fresh, old).kind === 'same') next.Step_Action = input.title;
+      if (input.deadline) next.Deadline = input.deadline;
+    }
+    if (nwTaskTag_(next) !== nwTaskTag_(r)) lines.push('[Moved ' + nwTaskTag_(r) + ' to ' + nwTaskTag_(next) + '] ' + [r.Parent_Task, r.Step_Num, r.Step_Action].join(' · '));
+    if (!i && input.comment && String(r.Comments || '').indexOf(input.comment) < 0) lines.push(input.comment);
+    next.Comments = lines.filter(Boolean).join('\n');
+    ['Parent_Task','Step_Num','Step_Action','Deadline','Comments'].forEach(function (col) {
+      if (String(next[col] || '') !== String(r[col] || '')) cells.push({ row:r.row, col:col, value:next[col] });
+    });
+  });
+  return cells;
+}
+// END shared Ledger matching.
+
+// Keep the original capture and its delivery intact. Only explicit, first-person
+// tasks are eligible for an immediate Ledger write. Other sources use the Inbox.
+function nwCaptureTaskOps(text, tag, words, whole) {
+  const cache = nwDev.get(NW_DEV.cache,null);
+  if (!cache?.rows || !cache.sheetId || cache.sheetId !== nwLedgerCurrentId() || nwDumpItemTag(tag) !== 'task:' ||
+      words && words !== 'mine' || /(?:private|confidential|done):/i.test(tag + ' ' + text) || nwDoneList(text,tag,words)) return [];
+  return (whole ? [text] : text.split(/\r?\n/)).map(s => s.trim()).filter(s => s && !nwIsDoneLine(s)).map(title => {
+    const split = title.split(/\s+/), quote = split.slice(0,20).join(' ') + (split.length > 20 ? '…' : '');
+    const row = {Parent_Task:title,Step_Action:title,Step_Num:nwStepValue(cache.rows,1),
+      Bucket:cache.rows.find(v => /inbox|backlog/i.test(v.Bucket))?.Bucket || '', Domain:L_WORK.test(tag+' '+title) ? 'Work' : '',
+      Comments:'From capture: "' + quote + '" (consolidator)'};
+    return {kind:'task',sheetId:cache.sheetId,parent:title,rows:[row],capture:true};
+  });
+}
+async function nwCaptureTasks(ops, takeBack) {
+  const backs = [], messages = [], actions = [];
+  for (const op of ops) {
+    const result = await nwLedgerSend(op);
+    if (!result.ok) { messages.push('Kept in the capture for the hourly check'); continue; }
+    const back = nwLedgerAddUndo(result), info = nwLedgerMatchActions(op,result);
+    if (back) backs.push(back);
+    messages.push((result.pending ? 'Waiting to send · ' : '') + (info.taskMessage || 'Added a task'));
+    actions.push(...(info.taskActions || []));
+  }
+  return { taskMessage:messages.join(' · '),taskActions:actions,keepLabel:'Keep',undo:async () => {
+    while (backs.length) { await backs[backs.length-1](); backs.pop(); }
+    return takeBack();
+  }};
+}
+
+function nwLedgerPlan(op, parsed) {
+  const all = (parsed.rows || []).concat(parsed.workRows || []);
+  const step = op.kind === 'step', first = step ? op.row : op.rows[0], title = step ? first.Step_Action : op.parent;
+  const base = step && all.find(r => r.Parent_Task === op.parent);
+  const input = { title, action:first.Step_Action, parent: step && op.parent, work: nwIsWorkRow(base || first) || L_WORK.test(title), deadline: first.Deadline,
+    comment: [title, ...(op.rows || []).map(r => r.Step_Action).filter(s => s && s !== title), first.Comments].filter(Boolean).join('\n') };
+  let plan = nwTaskPlan_(all, input, Date.now(), nwIsWorkRow);
+  if (op.separate) plan = { kind:'new', rows:[], near:[] };
+  if (op.join) {
+    const target = nwLedgerMatch(parsed, op.join);
+    if (nwIsDone(target) || parsed.workRows.includes(target) !== input.work) throw Object.assign(new Error('The selected task changed.'), {code:'no-match'});
+    plan = { kind:'child', rows:[target], near:[] };
+  }
+  if (op.capture && all.some(r => String(r.Comments || '').includes(first.Comments))) plan = {kind:'new',rows:[],near:[]};
+  if (step && !op.join && /^(parent|child|ask)$/.test(plan.kind)) plan = {kind:'new', rows:[], near:[]};
+  if (plan.kind === 'parent' && all.some(r => nwTaskText_(r.Parent_Task) === nwTaskText_(title))) plan.kind = 'ask';
+  return { plan, input, all };
+}
+function nwLedgerMatchActions(op, r) {
+  const m = r.match;
+  if (!m || m.kind === 'new') return {};
+  const target = m.rows[0], labels = {same:'Updated the matching step', parent:'Grouped the open steps', child:'Added a step', recent:'Finished recently. Do it again? Saved separately.', ask:'Saved separately. Does it belong to one of these?'};
+  const taskMessage = (r.pending ? 'Waiting to send · ' : '') + labels[m.kind] + (target ? ' · ' + (m.kind === 'parent' ? op.parent : target.Parent_Task) : '');
+  const revise = async join => {
+    const back = nwLedgerAddUndo(r);
+    const first = op.kind === 'step' ? op.row : op.rows[0], title = op.kind === 'step' ? first.Step_Action : op.parent;
+    const next = { kind:'task', sheetId:op.sheetId || r.addition?.sheetId || nwLedgerCurrentId(), parent:title, separate:!join, join:join && nwLedgerIdentity(join),
+      rows:op.rows || [{ ...first, Parent_Task:title, Step_Num:1 }] };
+    if (r.pending) {
+      const list = nwPending();
+      if (!list.some(x => x.id === r.pending) || !nwPendingSet(list.map(x => x.id === r.pending ? {...x, op:next} : x))) throw Error('Check the pending change.');
+      nwLedgerDoneBar(next, {where:'device-only', pending:r.pending});
+      return;
+    }
+    // Save first. A changed original may refuse reversal, but the input cannot disappear.
+    const saved = await nwLedgerSend(next);
+    if (!saved.ok) throw Error(saved.error);
+    if (back) await back();
+    nwLedgerDoneBar(next, saved);
+  };
+  const taskActions = m.kind === 'ask' ? m.near.map(v => ({ label:'Step of ' + v.Parent_Task + ' · ' + v.Step_Action, run:() => revise(v) }))
+    : m.kind === 'recent' ? [] : [{label:'Make it separate', run:() => revise(null)}];
+  return { taskMessage, taskActions, keepLabel:m.kind === 'recent' ? 'Yes, keep it' : 'Keep', noNote:true };
+}
+async function nwLedgerReconcile(id, parsed, op) {
+  const {plan, input, all} = nwLedgerPlan(op, parsed);
+  if (op.capture && all.some(r => String(r.Comments || '').includes(op.rows[0].Comments))) return {match:{kind:'new'}};
+  const added = (rows, match) => ({ match, addition:{kind:'undo-add', sheetId:id, parent:rows[0].Parent_Task, rows} });
+  if (plan.kind === 'same' || plan.kind === 'parent') {
+    const cells = nwTaskEdit_(plan, input, n => nwStepValue(all,n));
+    if (!cells.length) return {match:plan};
+    const values = await nwLedgerRaw(id), raw = nwParseLedger(values);
+    const restore = cells.map(c => {
+      const old = all.find(v => v.row === c.row), row = nwLedgerMatch(raw, nwLedgerIdentity(old));
+      if (row.row !== c.row || nwIsDone(row) || String(row[c.col] || '') !== String(old[c.col] || ''))
+        throw Object.assign(new Error('The matching step changed. Check it again.'), {code:'no-match'});
+      const next = {...old};
+      cells.filter(v => v.row === c.row).forEach(v => { next[v.col] = v.value; });
+      return { target:nwLedgerIdentity(next), col:c.col, before:nwLedgerCell(values,raw,c.row,c.col), after:c.value };
+    });
+    await nwLedgerBatchWrite(id, raw, cells, {});
+    return {match:plan, addition:{kind:'undo-add', sheetId:id, parent:input.title, edits:restore}};
+  }
+  if (plan.kind === 'child') {
+    const base = plan.rows[0], mine = all.filter(r => r.Parent_Task === base.Parent_Task);
+    const last = Math.max(0, ...mine.map(r => nwStepNo(r.Step_Num) || 0));
+    const rows = (op.rows || [op.row]).map((r,i) => ({...r, Parent_Task:base.Parent_Task, Step_Num:nwStepValue(all,last+i+1),
+      Step_Action:r.Step_Action || input.title, Bucket:base.Bucket, Domain:base.Domain, ...(!i ? {Comments:input.comment} : {})}));
+    await nwLedgerAppendRows(id, parsed, rows);
+    return {...added(rows,plan), wrote:rows[0]};
+  }
+  if (op.kind === 'step' && plan.kind === 'new') return null;
+  const title = nwTaskSeparate_(all, input.title);
+  const rows = (op.rows || [op.row]).map((r,i) => ({...r, Parent_Task:title, ...(op.rows ? {} : {Step_Num:nwStepValue(all,i+1)})}));
+  await nwLedgerAppendRows(id, parsed, rows);
+  return added(rows, plan);
+}
+
 // ── Ledger: read ──
 const L_BUCKET_SPARK = 'TODAY SPARK', L_BUCKET_WEEK = 'THIS WEEK';
 const L_WORK = /\b(vine|asmp|starr|rti|work)\b/i;
@@ -15446,7 +15692,11 @@ function nwLedgerMatch(parsed, op) {
   const all = parsed.rows.concat(parsed.workRows || []);
   const rowAt = op.row ? all.find(r => r.row === op.row) : null;
   if (rowAt && same(rowAt)) return rowAt;
-  const hits = all.filter(same);
+  let hits = all.filter(same);
+  if (!hits.length && op.stepAction != null) {
+    const tag = nwTaskTag_({Parent_Task:op.parent,Step_Num:op.stepNum,Step_Action:op.stepAction});
+    hits = all.filter(r => nwTaskAliases_(r).slice(1).includes(tag));
+  }
   if (hits.length !== 1) throw Object.assign(new Error(hits.length ? 'More than one row matches that step, so nothing was written.' : 'That step is not in the Ledger any more (or its row changed), so nothing was written.'), { code: 'no-match' });
   return hits[0];
 }
@@ -15499,6 +15749,10 @@ async function nwLedgerApply(op, redo = false) {
   if (op.kind === 'step' || op.kind === 'task') {
     const res = await nwGFetch(`https://sheets.googleapis.com/v4/spreadsheets/${id}/values/Ledger?valueRenderOption=FORMATTED_VALUE`);
     const parsed = nwParseLedger(res.values || []);
+    if (!op.separate && !op.join && op.rows?.length > 1 && op.rows.every(a => parsed.rows.some(b => a.Parent_Task.trim() === b.Parent_Task.trim() && nwStepNo(a.Step_Num) === nwStepNo(b.Step_Num) && a.Step_Action.trim() === b.Step_Action.trim())))
+      throw Object.assign(new Error('That task already has a matching step. Nothing was added.'), { code: 'no-match' });
+    const matched = await nwLedgerReconcile(id, parsed, op);
+    if (matched) return matched;
     if (op.kind === 'step') {
       const mine = parsed.rows.filter(r => String(r.Parent_Task).trim() === String(op.parent).trim());
       if (!mine.length) throw Object.assign(new Error('That task is not in the Ledger any more, so nothing was written.'), { code: 'no-match' });
@@ -15507,12 +15761,6 @@ async function nwLedgerApply(op, redo = false) {
       const wrote = { Parent_Task: base.Parent_Task, Bucket: base.Bucket, Domain: base.Domain, Step_Num: nwStepValue(parsed.rows, next), Step_Action: op.row.Step_Action, ...(op.row.Hands_On_Mins ? { Hands_On_Mins: op.row.Hands_On_Mins } : {}) };
       await nwLedgerAppendRows(id, parsed, [wrote]);
       return { wrote, addition: { kind: 'undo-add', sheetId: id, parent: op.parent, rows: [wrote] } };
-    } else {
-      const all = parsed.rows.concat(parsed.workRows);
-      if (op.rows.some(a => all.some(b => a.Parent_Task.trim() === b.Parent_Task.trim() && nwStepNo(a.Step_Num) === nwStepNo(b.Step_Num) && a.Step_Action.trim() === b.Step_Action.trim())))
-        throw Object.assign(new Error('That task already has a matching step. Nothing was added.'), { code: 'no-match' });
-      await nwLedgerAppendRows(id, parsed, op.rows);
-      return { addition: { kind: 'undo-add', sheetId: id, parent: op.parent, rows: op.rows } };
     }
   }
   if (op.kind === 'undone') {
@@ -15619,10 +15867,15 @@ function LedgerPreview({ op, onConfirm, onCancel, busy, error }) {
 async function nwLedgerSend(op) {
   op = { ...op, sheetId: op.sheetId || nwLedgerCurrentId() };
   delete op.afterSave;
-  if (!nwGoogleOnline()) return nwLedgerQueue(op);
+  const queue = () => {
+    const cache = nwDev.get(NW_DEV.cache, null);
+    const match = /^(step|task)$/.test(op.kind) && cache && cache.sheetId === op.sheetId ? nwLedgerPlan(op, cache).plan : null;
+    return {...nwLedgerQueue(op), match};
+  };
+  if (!nwGoogleOnline()) return queue();
   try { const done = await nwLedgerApply(op); await nwLedgerLoad(); return { ok: true, where: 'cloud', ...done }; }
   catch (e) {
-    if (e.code === 'offline') return nwLedgerQueue(op);
+    if (e.code === 'offline') return queue();
     return { ok: false, code: e.code, error: e.code === 'no-link' ? nwGErr(e) : (e.code && /formula-col|never|no-col|no-match|no-copy|already-done/.test(e.code) ? e.message : nwGErr(e, 'Sheets')) };
   }
 }
@@ -15634,7 +15887,7 @@ function nwLedgerAddStep(op, setErr) {
       const r = await nwLedgerSend(op);
       if (!r.ok) { setErr && setErr(r.error); return null; }
       setErr && setErr('');
-      return { where: r.where, undo: nwLedgerAddUndo(r), ref: { what: `Ledger: ${nwOpSummary(op)}` } };
+      return { where: r.where, ...nwLedgerMatchActions(op, r), undo: nwLedgerAddUndo(r), ref: { what: `Ledger: ${nwOpSummary(op)}` } };
     },
   });
 }
@@ -15784,7 +16037,7 @@ function nwCompletionActions(actions, linked, key, saved) {
 }
 const nwLedgerDoneBar = (op, r) => {
   op.afterSave?.();
-  window.nwShowBar({ tab: 'practice', mode: 'saved', what: `Ledger: ${nwOpSummary(op)}`, where: r.where, undo: nwLedgerAddUndo(r), ref: { what: `Ledger: ${nwOpSummary(op)}` } });
+  window.nwShowBar({ tab: 'practice', mode: 'saved', what: `Ledger: ${nwOpSummary(op)}`, where: r.where, ...nwLedgerMatchActions(op, r), undo: nwLedgerAddUndo(r), ref: { what: `Ledger: ${nwOpSummary(op)}` } });
 };
 
 // ── Part 2 (v4-A): the Ledger found in Drive by its name, so a new device needs no pasted link ──
@@ -16264,6 +16517,7 @@ function LedgerStrip() {
         let result;
         try { result = await nwLedgerApply(p.op); } catch (e) { if (e.code !== 'already-done') throw e; }
         nwLedgerAddSent(p.id, result);
+        if (result?.match && result.match.kind !== 'new') nwLedgerDoneBar(p.op, {...result,where:'cloud'});
         if (p.op.kind === 'undone') nwLedgerRemember(p.op, null);
         sent++; nwPendingSet(nwPending().filter(x => x.id !== p.id));
       }
@@ -18222,20 +18476,24 @@ function DumpPanel({ tab, onDone }) {
     const add = (t, whole, ms = 0) => window.nwBrainDump.add(t, tag, { ...(words && words !== 'mine' ? { words } : {}), ...(whole ? { taskSplit: 'one' } : {}), happenedAt: new Date(date.getTime() + ms).toISOString(), day: pLocalISO(date) });
     if (mix) {
       // Each group is an entry of its own, in the order written. All of them are kept, or none is and the text stays in the box.
+      const ops = nwDumpGroups(text).flatMap(t => nwCaptureTaskOps(t,tag,words,true));
       const made = nwDumpGroups(text).map((t, i) => add(t, nwDumpLineCount(t) > 1, i));
       const kept = await Promise.all(made.map(c => c.saved)), back = async () => { let w = 'cloud'; for (const c of made) w = await nwDumpLineTakeBack(c.id); return w; };
       if (kept.some(w => !w)) { await back(); setMsg('Nothing was stored: this device is full. Copy the text somewhere safe.'); return; }
       const where = kept.includes('device-only') ? 'device-only' : 'cloud', what = `${made.length} ${nwSplitNames(tag).many} in the Brain Dump`;
       clearText(); clearSplitPick(); clearWhen(); setTags([]); setWordsSel(['mine']); setLastSent(made[0].text.split('\n')[0]);
+      const tasks = await nwCaptureTasks(ops,back);
       const r = nwGoogleOnline() && signedIn ? await nwDumpSendWaiting() : null;
       setMsg(!r ? `${what}: waiting. They go to the Doc when you are online and signed in to Google.` : r.error ? `Not in the Brain Dump yet (waiting). ${r.error}` : `${made.length} sent to the Brain Dump.`);
-      window.nwShowBar({ tab, mode: 'saved', what, where, ref: { what }, undo: back });
+      window.nwShowBar({ tab, mode: 'saved', what, where, ref: { what }, ...tasks });
       return;
     }
+    const ops = nwCaptureTaskOps(text,tag,words,one);
     const c = add(text, one);
     const where = await c.saved;
     if (where) { clearText(); clearSplitPick(); clearWhen(); setTags([]); setWordsSel(['mine']); setLastSent(c.text.split('\n')[0]); }
-    const bar = (w) => window.nwShowBar({ tab, mode: 'saved', what: 'Brain Dump capture', where: w, ref: { what: `Brain Dump: ${c.text.slice(0, 40)}` }, undo: () => nwDumpLineTakeBack(c.id) });
+    const tasks = where ? await nwCaptureTasks(ops,() => nwDumpLineTakeBack(c.id)) : {};
+    const bar = (w) => window.nwShowBar({ tab, mode: 'saved', what: 'Brain Dump capture', where: w, ref: { what: `Brain Dump: ${c.text.slice(0, 40)}` }, ...tasks });
     if (where === false) { setMsg('Nothing was stored: this device is full. Copy the text somewhere safe.'); bar(false); return; }
     if (!nwGoogleOnline() || !signedIn) {
       setMsg(`${!nwGoogleOnline() ? 'Waiting: it goes to the Brain Dump when you are online.' : 'Waiting: connect Google, then tap Send waiting.'}${where === 'device-only' ? ' Kept on this device only for now.' : ''}`);
@@ -18562,7 +18820,13 @@ async function nwLedgerRemoveAddition(id, op) {
   const formulas = await nwLedgerFormulaCols(id, true);
   const refuse = () => { throw Object.assign(new Error('That Ledger addition changed. Nothing was removed.'), { code: 'no-match' }); };
   const cells = [];
-  if (op.rows) {
+  if (op.edits) {
+    for (const c of op.edits) {
+      const hit = nwLedgerMatch(parsed, c.target);
+      if (nwIsDone(hit) || nwLedgerCell(values, parsed, hit.row, c.col) !== c.after) refuse();
+      cells.push({ row:hit.row, col:c.col, value:c.before });
+    }
+  } else if (op.rows) {
     // Check every new step before clearing any. A later comment, a tick,
     // a value added by hand, or a formula in a written column blocks Undo.
     for (const saved of op.rows) {
@@ -22513,10 +22777,15 @@ const nwbAllRows = (L) => (L.rows || []).concat(L.workRows || []);
 function nwbRow(x, L) {
   const tag = x.tag || (/^row:/.test(x.id || '') ? x.id.slice(4) : (/^row:/.test(nwbTalkId(x)) ? nwbTalkId(x).slice(4) : ''));
   if (!tag) return null;
-  if (NWB_NAMES.at !== L.readAt || !NWB_NAMES.by) { NWB_NAMES.at = L.readAt; NWB_NAMES.by = new Map(nwbAllRows(L).map(r => [nwbTag(r), r])); }
+  if (NWB_NAMES.at !== L.readAt || !NWB_NAMES.by) { NWB_NAMES.at = L.readAt; NWB_NAMES.by = new Map();
+    nwbAllRows(L).forEach(r => nwTaskAliases_(r).forEach(k => NWB_NAMES.by.set(k, NWB_NAMES.by.has(k) ? null : r))); }
   return NWB_NAMES.by.get(tag) || null;
 }
 function nwbName(x, L) {
+  if (/^match:/.test(x.id)) {
+    const names = [x.tag,...(x.near || [])].map(tag => nwbRow({tag},L)).map(r => r ? [r.Parent_Task,r.Step_Action].filter(Boolean).join(' · ') : 'Open the Ledger to see this task');
+    return [x.t,...names].join(' — ');
+  }
   if (!x.work || x._edit?.t != null) return x.t;
   const r = nwbRow(x, L);
   if (!r) return x.t;
@@ -22542,7 +22811,7 @@ function nwbOpenAnswers(brief) {
   return by;
 }
 const NWB_SAID = { yes: 'done', no: 'not done', undo: 'undone', drop: 'dropped', time: 'new time', not: 'not this', put: 'put it in the handoff', again: 'write it again' };
-const NWB_TAPS = { yes: 'Yes', no: 'No', undo: 'Undo', not: 'Not this', put: 'Put it in the handoff', again: 'Write it again' };
+const NWB_TAPS = { separate:'Make it separate', join1:'Use first', join2:'Use second', keep:'Keep separate', yes: 'Yes', no: 'No', undo: 'Undo', not: 'Not this', put: 'Put it in the handoff', again: 'Write it again' };
 // Where a line stands now, for a day that is over: his last answer, or this device's copy of the Ledger, whichever is newer. open: its buttons
 // still do something.
 function nwbStateOf(x, L) {
@@ -23489,11 +23758,11 @@ function NwBriefCheckTask({ x, r, words, L, done }) {
   const add = wrap(async () => {
     const out = await window.nwLog({ tab: 'home', what: 'A line of the private log', scope: 'check-task', sig: x.id, run: async () => {
       const rows = nwbCheckRows({ ...d, bucket: d.bucket ?? home }, r, all), name = rows[0].Parent_Task;
-      if (nwbAllRows(NWL.state).some(v => nwbNorm(v.Parent_Task) === nwbNorm(name) && !nwIsDone(v))) { setError('The Ledger has an open task with this name already. Give this one another name.'); return null; }
-      const led = await nwLedgerSend({ kind: 'task', parent: name, rows });
+      if (nwbAllRows(NWL.state).filter(v => nwbNorm(v.Parent_Task) === nwbNorm(name) && !nwIsDone(v)).length > 1) { setError('The Ledger has an open task with this name already. Give this one another name.'); return null; }
+      const op = { kind:'task', parent:name, rows }, led = await nwLedgerSend(op);
       if (!led.ok) { setError(led.error); return null; }
       const back = nwLedgerAddUndo(led), seen = await nwbAnswer(x.id, 'seen');
-      return { where: led.where, savedLabel: 'Saved. It is in the Ledger now', noNote: true, undoDone: 'Taken out of the Ledger',
+      return { where: led.where, ...nwLedgerMatchActions(op,led), savedLabel: 'Saved. It is in the Ledger now', noNote: true, undoDone: 'Taken out of the Ledger',
         undo: back && (async () => { await back(); return nwbTakeBack(seen.entry.id); }) };
     } });
     if (out?.where) { clear(); done(); }

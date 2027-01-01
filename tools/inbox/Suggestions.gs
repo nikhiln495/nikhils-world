@@ -287,7 +287,7 @@ function nwsApply_(x, e) {
   if (x.kind === 'ADD' && !x.row) {
     if (x.deadline && !nwcWritable_(L, 'Deadline')) return 'The date cannot be written. Nothing changed.';
     var title = x.text.replace(/^add (?:task:\s*)?/i, '').trim();
-    if (!title || nwcTalkQuiet_(title) || !NWC.ids['talk:' + e.id + ':0'] && nwcAnyTaskNamed_(L, [title]).length)
+    if (!title || nwcTalkQuiet_(title))
       return 'No new task added. Check the Ledger.';
     NWC.suggestionGuard = x;
     var added;
