@@ -1218,6 +1218,23 @@ same buttons. Lines of the last 60 days can be answered. A device keeps its own 
 On this device only: `__nw_brief_talk`, `__nw_brief_hidden` (the day he hid it for), `__nw_care` (times he typed such words here, never the words),
 `__nw_care_seen`, `__nw_care_small`, `__nw_care_person` (`{ name, phone }`).
 
+## The daily schedule (a private sheet, not in appdata)
+
+The Ledger row whose Comments hold `NW daily source: <sheet link>` names the sheet. The app reads it only when his Google account owns it and it isn't shared.
+
+- `Daily!A:H`: Day (`YYYY-MM-DD`, or `*` for every day), Time (`HH:mm`), Action, Ledger tag (`nwbTag` of the step, or empty), ID (unique, never reused), Link (https), Kind, and since
+  Jan 1, 2027 Details: what the block is about, in plain words, with what he needs to do it right there. Whoever writes the plan gives every block a Ledger tag, a link or Details.
+  Blocks with the same link or the same Ledger step are one thread.
+- `DayLog!A:E`, append-only: Change (a unique id), Block, Action, After (the id of the change before it on that Block, or `-`), Time. A change whose After is not the latest one is kept but does
+  not count, so a second device or a late Undo never erases a newer one.
+  - Block `<day>/<ID>`: Action `done`, `skip` or `open`.
+  - Since Jan 1, 2027 Action can be one JSON cell. Block `edit/<ID>`: `{ set, was }`, his values over the sheet's for label, time, day, url and details; a field counts only while the sheet still
+    holds the value in `was`. Block `note/<ID>/<nid>`: a comment `{ nid, who: "me" | "ai", text, at, happenedAt, tags?, gone? }`. Block `work/<ID>` (`work/<ID>/<day>` for an every-day block):
+    what he wrote there, `{ text, label, start }`. Every version stays.
+- In the Brain Dump a comment has the heading line "About my schedule: …" and his words; what he wrote in a block carries `words: his draft`, so nothing in a scene or a list is taken for his
+  life. The named range is `nw-app:day_…`. Words he changed in the Doc himself are left alone.
+- On the device: `__nw_cache:day-plan:<sheet>` (the last read), `__nw_day_changes:<sheet>` and `__nw_day_dump:<sheet>` (waiting to be sent) and drafts.
+
 ## Feedback for the app (feedback:app)
 
 `{ "entries": [{ id, at, date, screen, text, status: new|planned|done }] }`, append-only, merged by `id`.

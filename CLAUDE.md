@@ -228,4 +228,8 @@ Every entry the app records can be edited later, including the date and time it 
   Ledger by the row's tag (`nwbTag` = `nwcKeyTag_`). The card with people to call (`NwCareCard`) shows by itself over every screen, with a date and time
   and numbers, never his words, and the person to call stays on the device. "Write it" (Dec 26, 2026) writes the message a step is about; the app never sends it, it opens WhatsApp, Messages or Mail with it. Its word lists are the same as `nwiCare_` in `tools/inbox/Code.gs`
   (`scripts/dec24-app-test.js` compares them): change both.
+- **Every block of the daily schedule opens in place** (Jan 1, 2027, his feedback myblitotmzn6; `NwDayOpen`): what it is about, its link, the Ledger rows behind it, what he wrote earlier in
+  the thread, a timer, a place to write, comments with Claude's answers, and Edit. The plan is a private sheet (`Daily`, `DayLog`; shapes in `docs/DATA-FORMAT.md`). His edits, comments and words
+  are appended to `DayLog`, never written over `Daily`; a comment on a Ledger step also goes into that row, any other comment and what he writes also go to the Brain Dump. Nothing of it goes
+  into appdata, and the shared bar gets only a general name for it. A new kind of block must open too.
 - **`Completed_At` is written as `YYYY-MM-DD HH:mm` in local time** (`nwLedgerStamp`), the Ledger's own format.
