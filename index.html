@@ -23329,7 +23329,7 @@ function NwBriefEditor({ source, L, day, plain, done }) {
   const stamp = JSON.stringify([prior?.id, initial]);
   const [draft, set, clear] = useDeviceDraft('brief-edit:' + day + ':' + item, { stamp, fields: initial });
   const [busy, wrap] = window.useBusy(), [error, setError] = React.useState('');
-  const local = !!(prior?.local || source.work || source.tag || nwbRow(x, L) || /^row:/.test(item) || source.more ||
+  const local = !!(prior?.local || source.local || source.work || source.tag || nwbRow(x, L) || /^row:/.test(item) || source.more ||
     Object.values(draft.fields).some(t => nwbPrivate(t) || /\b(?:private|confidential)\s*:/i.test(t)));
   const changed = Object.keys(draft.fields).filter(k => draft.fields[k] !== initial[k]);
   const save = wrap(async () => {
@@ -23344,7 +23344,7 @@ function NwBriefEditor({ source, L, day, plain, done }) {
     if (result?.where) { clear(); done(); } else setError('Could not save this version. Your draft is still here.');
   });
   return <div data-nw-brief-editor style={{ flexBasis: '100%', minWidth: 0, padding: '6px 0' }}>
-    <div style={nwbSmall}>Changes this day's brief only. Use New time to move a task.{local ? ' These words stay on this device.' : ''}</div>
+    <div style={nwbSmall}>{source.local ? 'The private log keeps the original.' : "Changes this day's brief only. Use New time to move a task."}{local ? ' These words stay on this device.' : ''}</div>
     {Object.keys(draft.fields).map(k => <label key={k} style={{ ...nwbSmall, display: 'block', marginTop: 8 }}>{nwbFields[k]}
       <textarea aria-label={'Edit ' + nwbFields[k].toLowerCase()} rows={2} style={nwbInput} value={draft.fields[k]}
         onChange={ev => { const value = ev.target.value; set(d => ({ ...d, fields: { ...d.fields, [k]: value } })); }} />
@@ -23432,6 +23432,12 @@ function nwbQuestions(b, answered) {
 const NWB_CHECKS = { rows: new Map(), want: new Map(), timer: null, error: '', file: '' };
 const nwbCheckRow = x => (/^check:/.test(x?.id || '') ? Number((/^Check (?:the proposed rule in )?row (\d+) of the private log/.exec(x.t || '') || [])[1]) || 0 : 0);
 const nwbCheckId = async item => 'check:' + [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(item)))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 12);
+// What the Inbox made of it: only a name, steps and a last day to start a task from, in memory like the words.
+function nwbCheckPlan(cell) {
+  let it = {}; try { it = JSON.parse(cell).it || {}; } catch (_) {}
+  return { name: String(it.title || '').trim(), steps: (Array.isArray(it.steps) ? it.steps : []).map(v => String(v?.action ?? v ?? '').trim()).filter(Boolean),
+    by: it.deadline_quote && /^\d{4}-\d\d-\d\d$/.test(it.deadline || '') ? it.deadline : '' };
+}
 async function nwbChecksLoad() {
   const list = [...NWB_CHECKS.want.values()].filter(x => !NWB_CHECKS.rows.has(x.id)); NWB_CHECKS.want.clear();
   if (!list.length) return;
@@ -23443,10 +23449,10 @@ async function nwbChecksLoad() {
       NWB_CHECKS.file = f.id;
     }
     for (let i = 0; i < list.length; i += 40) {
-      const part = list.slice(i, i + 40), res = await nwGFetch(nwdAPI(NWB_CHECKS.file) + ':batchGet?' + part.map(x => `ranges=Log!A${nwbCheckRow(x)}:K${nwbCheckRow(x)}`).join('&'));
+      const part = list.slice(i, i + 40), res = await nwGFetch(nwdAPI(NWB_CHECKS.file) + ':batchGet?' + part.map(x => `ranges=Log!A${nwbCheckRow(x)}:L${nwbCheckRow(x)}`).join('&'));
       for (let n = 0; n < part.length; n++) {
         const c = res.valueRanges?.[n]?.values?.[0] || [], same = c[10] && await nwbCheckId(c[10]) === part[n].id; // a row can have moved: only the very same item counts
-        NWB_CHECKS.rows.set(part[n].id, same ? { row: nwbCheckRow(part[n]), time: c[0], source: c[1], link: nwrLink(c[2]), kind: c[3], quote: c[4], went: c[5] || '', item: c[10] } : { gone: true });
+        NWB_CHECKS.rows.set(part[n].id, same ? { row: nwbCheckRow(part[n]), time: c[0], source: c[1], link: nwrLink(c[2]), kind: c[3], quote: c[4], went: c[5] || '', item: c[10], plan: nwbCheckPlan(c[11]) } : { gone: true });
       }
     }
     NWB_CHECKS.error = '';
@@ -23464,6 +23470,46 @@ async function nwbCheckSet(r, from, to) {
   if (cur[3] !== r.item || cur[0] !== 'check' || String(cur[1] || '') !== from) throw new Error('The Inbox changed this line meanwhile. Nothing was written.');
   await nwGFetch(api + `/Log!I${r.row}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [[to]] }) });
 }
+// His words on such a line. They are kept by the day of the log row, so they are still there tomorrow; the log keeps the original.
+const nwbCheckSource = (x, r) => ({ id: x.id, k: 'Check', t: String(r.quote || '').trim(), local: true });
+const nwbCheckDay = (r, day) => (/^\d{4}-\d\d-\d\d/.exec(r.time || '') || [day])[0];
+// "Make it a task" on any of them (his Jan 1 feedback). The app writes the rows itself, at once: the Inbox refuses "task" on a row whose Ledger target was never certain
+// (Dec 14, 2026), which was most of them, so a correction in the log could wait there forever. The comment has the Inbox's own mark for a quote, so it can tell that the
+// words are filed already. Nothing goes into the log: "ignore" there would teach the Inbox to leave such words out.
+function nwbCheckRows(d, r, rows) {
+  const name = d.name.trim(), steps = d.steps.split('\n').map(v => v.trim()).filter(Boolean), words = String(r.quote || '').replace(/\s+/g, ' ').trim().split(' ');
+  const mark = `From ${r.source || 'the private log'}, ${nwbStamp(String(r.time || '').slice(0, 16))}: "${words.slice(0, 20).join(' ')}${words.length > 20 ? '…' : ''}" (consolidator)${r.link ? ' ' + r.link : ''}`;
+  return (steps.length ? steps : [name]).map((v, i) => ({ Parent_Task: name, Step_Num: nwStepValue(rows, i + 1), Step_Action: v, ...(d.bucket ? { Bucket: d.bucket } : {}), ...(d.by ? { Deadline: d.by } : {}), ...(i ? {} : { First_Physical_Step: v, Comments: mark }) }));
+}
+function NwBriefCheckTask({ x, r, words, L, done }) {
+  const all = nwbAllRows(L), buckets = [...new Set(all.map(v => v.Bucket).filter(b => b && !/done log|dropped|stale/i.test(b)))], work = L_WORK.test(words);
+  const home = buckets.find(b => /inbox|backlog/i.test(b)) || buckets.find(b => (work ? /\bwork\b/i : /\b(?:personal|life)\b/i).test(b)) || '';
+  const [d, set, clear] = useDeviceDraft('check-task:' + x.id, { name: words !== String(r.quote || '').trim() || !r.plan.name ? words : r.plan.name, steps: r.plan.steps.join('\n'), by: r.plan.by, bucket: null });
+  const [busy, wrap] = window.useBusy(), [error, setError] = React.useState(''), put = k => e => { const v = e.target.value; set(o => ({ ...o, [k]: v })); };
+  const add = wrap(async () => {
+    const out = await window.nwLog({ tab: 'home', what: 'A line of the private log', scope: 'check-task', sig: x.id, run: async () => {
+      const rows = nwbCheckRows({ ...d, bucket: d.bucket ?? home }, r, all), name = rows[0].Parent_Task;
+      if (nwbAllRows(NWL.state).some(v => nwbNorm(v.Parent_Task) === nwbNorm(name) && !nwIsDone(v))) { setError('The Ledger has an open task with this name already. Give this one another name.'); return null; }
+      const led = await nwLedgerSend({ kind: 'task', parent: name, rows });
+      if (!led.ok) { setError(led.error); return null; }
+      const back = nwLedgerAddUndo(led), seen = await nwbAnswer(x.id, 'seen');
+      return { where: led.where, savedLabel: 'Saved. It is in the Ledger now', noNote: true, undoDone: 'Taken out of the Ledger',
+        undo: back && (async () => { await back(); return nwbTakeBack(seen.entry.id); }) };
+    } });
+    if (out?.where) { clear(); done(); }
+  });
+  const label = { ...nwbSmall, display: 'block', marginTop: 8 }, one = { ...nwbInput, minHeight: 44, resize: 'none' };
+  return <div data-nw-check-task style={{ marginTop: 8 }}>
+    <label style={label}>Task<textarea aria-label="Task" rows={2} style={nwbInput} value={d.name} onChange={put('name')} /></label>
+    <label style={label}>Steps, one per line, the first movement first (optional)<textarea aria-label="Steps" rows={2} style={nwbInput} value={d.steps} onChange={put('steps')} /></label>
+    <label style={label}>Last day (optional)<input aria-label="Last day" type="date" style={one} value={d.by} onChange={put('by')} /></label>
+    {buckets.length > 0 && <label style={label}>List<select aria-label="List" style={one} value={d.bucket ?? home} onChange={put('bucket')}><option value="">None</option>{buckets.map(b => <option key={b} value={b}>{b}</option>)}</select></label>}
+    {error && <div role="alert" style={{ ...nwbSmall, color: '#f87171', marginTop: 6 }}>{error}{/Not signed in|expired/.test(error) ? <> <ConnectGoogle play /></> : null}</div>}
+    <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
+      <button data-nw-check-add style={{ ...nwbBtn, minHeight: 44, background: '#4ECDC4', color: '#0f1117', border: 'none' }} disabled={busy || !d.name.trim()} onClick={add}>Add to the Ledger</button>
+      <button style={{ ...nwbBtn, minHeight: 44 }} disabled={busy} onClick={() => { clear(); done(); }}>Cancel</button></div>
+  </div>;
+}
 function NwBriefCheck({ x, L, day, onAnswer }) {
   const r = NWB_CHECKS.rows.get(x.id), [busy, wrap] = window.useBusy(), [talk, talkBtn] = useBriefTalk(x), [all, setAll] = React.useState(false);
   React.useEffect(() => { if (!r) nwbCheckWant(x); }, [x.id]);
@@ -23472,22 +23518,26 @@ function NwBriefCheck({ x, L, day, onAnswer }) {
     const seen = await nwbAnswer(x.id, 'seen');
     return { where: seen.where, savedLabel: label, noNote: true, undoDone: 'Taken back', undo: async () => { await nwbCheckSet(r, to, ''); return nwbTakeBack(seen.entry.id); } };
   } }))();
-  const quote = String(r?.quote || '').trim(), long = quote.length > 320 && !all;
+  const has = r && !r.gone, source = has && nwbCheckSource(x, r), own = has ? nwbCheckDay(r, day) : day, [task, setTask] = React.useState(false);
+  const quote = has ? nwbEdited(source, own).t : '', edited = has && quote !== source.t, long = quote.length > 320 && !all;
   return <div data-nw-brief-line="Check" data-nw-brief-check style={{ padding: '10px 0', borderTop: '1px solid #2a2e3d' }}>
     <div style={{ fontSize: 12, color: '#a78bfa', fontWeight: 700 }}>{['Check', r && !r.gone && r.source, r && !r.gone && nwbStamp(String(r.time || '').slice(0, 10))].filter(Boolean).join(' · ')}</div>
     {r && !r.gone ? <>
-      <div data-nw-brief-text style={{ fontSize: 15.5, lineHeight: 1.45, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>“{long ? quote.slice(0, 320) + '…' : quote}”</div>
+      <div data-nw-brief-text style={{ fontSize: 15.5, lineHeight: 1.45, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>{edited ? '' : '“'}{long ? quote.slice(0, 320) + '…' : quote}{edited ? '' : '”'}</div>
+      {edited && <div data-nw-check-was style={nwbSmall}>Your words. The log has: “{source.t.length > 160 ? source.t.slice(0, 160) + '…' : source.t}”</div>}
       <div style={nwbSmall}>It looked like {NWB_CHECK_KIND[r.kind] || 'something to keep'}. {nwbCheckWhy(r.went)}</div>
     </> : <div style={{ fontSize: 15, lineHeight: 1.45, overflowWrap: 'anywhere' }}>{x.t}
       <div style={nwbSmall}>{r?.gone ? 'This line has moved or is settled.' : NWB_CHECKS.error === 'signin' ? <>Connect Google to see the words. <ConnectGoogle play onDone={() => nwbCheckWant(x)} /></> : NWB_CHECKS.error ? <>{NWB_CHECKS.error} <button style={{ ...nwbBtn, minHeight: 32, padding: '2px 10px', fontSize: 13 }} onClick={() => nwbCheckWant(x)}>Try again</button></> : 'Reading the words…'}</div></div>}
     <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
       <button style={nwbBtn} disabled={busy} onClick={wrap(() => onAnswer(x, 'seen'))}>Seen</button>
-      {r && !r.gone && !/^(?:done|outcome|win|joy|task_update)$/.test(r.kind) && <button style={nwbBtn} disabled={busy} onClick={() => put('task', 'Saved. It becomes a task with the next check')}>Make it a task</button>}
-      {r && !r.gone && <button style={nwbBtn} disabled={busy} onClick={() => put('not mine', 'Saved. It is left out')}>Not mine</button>}
+      {has && <button style={nwbBtn} aria-expanded={task} disabled={busy} onClick={() => setTask(v => !v)}>Make it a task</button>}
+      {has && <NwBriefEdit source={source} L={L} day={own} plain />}
+      {has && <button style={nwbBtn} disabled={busy} onClick={() => put('not mine', 'Saved. It is left out')}>Not mine</button>}
       {long && <button style={nwbBtn} onClick={() => setAll(true)}>The whole line</button>}
       {r?.link && <a href={r.link} target="_blank" rel="noreferrer" style={{ ...nwbBtn, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', boxSizing: 'border-box' }}>Open source</a>}
       {talkBtn}
     </div>
+    {task && has && <NwBriefCheckTask key={quote} x={x} r={r} words={quote} L={L} done={() => setTask(false)} />}
     {talk && <NwBriefTalk x={x} L={L} day={day} />}
   </div>;
 }
