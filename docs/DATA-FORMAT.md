@@ -703,6 +703,23 @@ mark, returns when its last reply is removed. Reopening a closed item requires a
 edit. The Inbox field list recognizes the response records so the same words need only
 be read from the addressed line.
 
+### Evidence links
+
+The response matcher searches app entries and text in connected Drive and Calendar sources.
+A separate **Look for evidence** action can check a prior capture without a typed response.
+The worker ranks relevant text locally. Up to six excerpts of at most 240 characters each
+can enter the same structured request. The model supplies indexes. It cannot supply a link
+or text to save. The app can display a selected excerpt from a disposable device cache
+(`__nw_cache:worry:*`). A public reply has only the existing worry, any independently
+typed response, match status and `refs` (source kind and id, plus the storage key for an
+app entry). Evidence alone adds no quotation to the capture or the Doc.
+
+The hourly check also uses its existing Gmail read-only grant. When time permits, it
+looks up at most three sent-message snippets for open worries alongside its normal
+read of sent mail. An external `settled` match has `sourceLink` and `guess`, with
+empty `words` and `say`. The private proof and normal reopening rules still apply.
+No browser Gmail permission or new OAuth scope is required.
+
 ### Tasks and worries in Brain Dump
 
 **Dec 21, 2026:** a worry closes with **Mark as addressed** (` - ADDRESSED`, the same rule as a done mark with the word `addressed`;
