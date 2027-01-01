@@ -1220,9 +1220,18 @@ On this device only: `__nw_brief_talk`, `__nw_brief_hidden` (the day he hid it f
 
 ### The words behind "Check row N of the private log" (Jan 1, 2027)
 
-Such a question holds no words. With Google signed in the app reads `Log!A<row>:K<row>` of the private "NW Consolidator log" (owned by him, not shared) and shows the row only when
-`check:` + the first 12 hex digits of the SHA-256 of its Item_Id is the question's id. The words stay in memory. "Make it a task" and "Not mine" write that row's Correct_To (`task`, `not mine`), only while
-its Status is still `check` and Correct_To is empty; Undo empties it again under the same condition. "Mark all as seen" saves one `seen` answer for each line with a shared `batch`, already `applied`,
+Such a question holds no words. With Google signed in the app reads `Log!A<row>:L<row>` of the private "NW Consolidator log" (owned by him, not shared) and shows the row only when
+`check:` + the first 12 hex digits of the SHA-256 of its Item_Id is the question's id. The words, and the name, steps and last day in its Plan, stay in memory. Every such line, whatever it looked like:
+
+- **Edit** keeps his words on this device (`__nw_brief_edits:<YYYY_MM>`, under the day of the log row, so they are there tomorrow too). The log keeps the original and the line shows it.
+- **Make it a task** opens a small form (task, steps, last day, list; a device draft `check-task:<id>`) and writes the rows into the Ledger at once. Comments of the first row end with the Inbox's own
+  mark for a quote (`From <source>, <when>: "<first 20 words>" (consolidator) <link>`), so it can tell that the words are filed already. The log row is left as it is and the question is answered `seen`. Undo
+  takes the rows out while they are unchanged, then brings the question back. It doesn't write Correct_To `task`: `nwcCorrectItem_` refuses a Ledger kind on a row whose plan is `uncertain`, and
+  `ignore` would teach the Inbox to leave such words out.
+- **Not mine** writes that row's Correct_To (`not mine`), only while
+  its Status is still `check` and Correct_To is empty; Undo empties it again under the same condition.
+
+"Mark all as seen" saves one `seen` answer for each line with a shared `batch`, already `applied`,
 so the Inbox has nothing to carry out (`nwcSeenChecks_` reads `seen` either way). Its Undo marks the whole batch deleted.
 
 ## The daily schedule (a private sheet, not in appdata)
