@@ -194,7 +194,7 @@ function nwlNumbers_(k, asked) {
       if (e.suggested && (e.consolidator || {}).attribution !== 'mine' && !e.confirmedMine) return;
       var est = e.est || {}, num = function (x) { return typeof x === 'number' && isFinite(x); };
       if (e.practiceId === 'prediction-log') { if (e.result in n && !est.result) { // a guessed result proves nothing
-         n[e.result]++; if (num(e.before) && num(e.after)) { dread.push(e.before); after.push(e.after); } } return; }
+         n[e.result]++; if (!est.before && !est.after && num(e.before) && num(e.after)) { dread.push(e.before); after.push(e.after); } } return; }
       if (e.practiceId === 'waking-ladder') { var m = /^(\d{1,2}):(\d\d)$/.exec(String(e.time || '')); if (m && now.getTime() - Date.parse(nwaDayOf_(d)) < 21 * 86400000) up.push(Number(m[1]) * 60 + Number(m[2])); return; }
       if (num(e.before) && num(e.after) && !est.before && !est.after) (pr[e.practiceId] = pr[e.practiceId] || []).push([e.before, e.after]);
     });
@@ -226,7 +226,7 @@ function nwlWeek_(k) {
   days.map(function (d) { return d.slice(0, 7); }).filter(function (m, i, a) { return a.indexOf(m) === i; }).forEach(function (m) {
     var v = nwcFsGet_('practice:joy:' + m); nwaLive_(v && v.entries).forEach(function (e) { var l = nwcMomentLabels_(e); if (nwiEntryMs_(e, nwaDayOf_(m) + '-01') >= from && (l.indexOf('win') >= 0 || l.indexOf('joy') >= 0) && !(e.suggested && (e.consolidator || {}).attribution !== 'mine' && !e.confirmedMine)) w.good++; });
   });
-  days.forEach(function (d) { var v = nwcFsGet_('practice:log:' + d), day = nwaDayOf_(d); nwaLive_(v && v.entries).forEach(function (e) { if (e.practiceId !== 'prediction-log' || !(nwpChecked_(e, day) >= from)) return; w.fears++; if (e.result === 'came true') w.came++; if (e.result === 'partly') w.partly++; }); });
+  days.forEach(function (d) { var v = nwcFsGet_('practice:log:' + d), day = nwaDayOf_(d); nwaLive_(v && v.entries).forEach(function (e) { if (e.practiceId !== 'prediction-log' || (e.est || {}).result || !(nwpChecked_(e, day) >= from)) return; w.fears++; if (e.result === 'came true') w.came++; if (e.result === 'partly') w.partly++; }); });
   nwcLedgerNow_().rows.forEach(function (r) { var due = nwcIsDone_(r) && nwcHandoffDue_(r.Completed_At); if (due && due.day > nwcDay_(new Date(from))) tasks[nwcNorm_(r.Parent_Task || r.Step_Action)] = 1; });
   w.done = Object.keys(tasks).length; w.worries = nwlWorries_(now.getTime() - 60 * 86400000, now).lately; if (!nwcOut_()) { k.week = w; k.dirty = true; nwcPut_('LEARN_WEEK', JSON.stringify(w)); }
 }

@@ -19598,8 +19598,17 @@ const pPredHit = (result) => result === 'came true' || result === 'partly';
 const pPredMissed = (result) => result === "didn't" || result === 'partly';
 const pPredHasConsequence = (p) => !!(p.consequence || p.consequenceBad != null);
 function pPredCounts(list) {
-  const c = { came: 0, partly: 0, didnt: 0, waiting: 0, total: list.length };
-  list.forEach(p => { if (p.result === 'came true') c.came++; else if (p.result === 'partly') c.partly++; else if (p.result === "didn't") c.didnt++; if (pPredWaiting(p)) c.waiting++; });
+  const counts = () => ({ came:0, partly:0, didnt:0, total:0 });
+  const c = { ...counts(), waiting:0, total:list.length, guessed:counts() };
+  list.forEach(p => {
+    if (pPredWaiting(p)) c.waiting++;
+    const bucket = p.entry?.est?.result ? c.guessed : c;
+    if (p.result === 'came true') bucket.came++;
+    else if (p.result === 'partly') bucket.partly++;
+    else if (p.result === "didn't") bucket.didnt++;
+    else return;
+    if (bucket === c.guessed) bucket.total++;
+  });
   return c;
 }
 // One line for the context sent to Claude: the last 30 days. '' when there are none.
@@ -19613,19 +19622,20 @@ async function pPredictionLine(now = new Date()) {
     const what = est.prediction ? `${p.prediction.slice(0, 80)} (guessed)` : `"${p.prediction.slice(0, 80)}"`;
     return `${what} -> ${p.outcome ? p.outcome.slice(0, 80) : 'no outcome written'}${est.outcome ? ' (guessed)' : ''}${p.result ? ` (${p.result})` : ''}${est.result ? ' · result guessed' : ''}`;
   });
-  const guessed = list.filter(p => p.entry.est?.result).length;
-  return `Predictions, last 30 days: ${c.total} logged; came true ${c.came}, partly ${c.partly}, didn't ${c.didnt}${guessed ? ` (${guessed} guessed)` : ''}.${newest.length ? ` Newest with outcomes: ${newest.join('; ')}.` : ''}`;
+  const guessed = c.guessed.total;
+  return `Predictions, last 30 days: ${c.total} logged; came true ${c.came}, partly ${c.partly}, didn't ${c.didnt}${guessed ? `. Guessed results, counted separately: ${guessed}` : ''}.${newest.length ? ` Newest with outcomes: ${newest.join('; ')}.` : ''}`;
 }
 
 function pRepRatingText(e, short = false) {
   if (e.before == null && e.after == null) return '';
-  if (pIsPrediction(e) && e.before == null && ('likelihood' in e || 'severity' in e)) return ` · after ${e.after}`;
-  return short ? ` · ${e.before ?? '–'} → ${e.after ?? '–'}` : ` · before ${e.before ?? '–'}, after ${e.after ?? '–'}`;
+  const value = field => (e[field] ?? '–') + (e.est?.[field] ? ' (guessed)' : '');
+  if (pIsPrediction(e) && e.before == null && ('likelihood' in e || 'severity' in e)) return ` · after ${value('after')}`;
+  return short ? ` · ${value('before')} → ${value('after')}` : ` · before ${value('before')}, after ${value('after')}`;
 }
 const pTagNames = text => (text || '').split(',').map(x => x.trim()).filter(Boolean);
 const P_PRED_RATINGS = [['likelihood', 'How sure'], ['severity', 'How bad if it happens']];
 const pPredScores = e => P_PRED_RATINGS.filter(([field]) => e[field] != null)
-  .map(([field, label]) => `${label} ${e[field]}/10${e.est?.[field] ? ' (guessed)' : ''}`).join(' · ');
+  .map(([field, label]) => `${label} ${e[field]}/10${(e.entry || e).est?.[field] ? ' (guessed)' : ''}`).join(' · ');
 function PredScores({ p, controls }) {
   return <span style={{ color: PC.muted }}>
     {p.before != null && <>(before {p.before}/10){controls?.('before')}</>}
@@ -19770,8 +19780,9 @@ function PredConsequences({ list, onChanged }) {
       <div style={pLabel}>What happened because of it, by month</div>
       {months.map(ym => {
         const all = list.filter(p => (p.iso || '').slice(0, 7) === ym);
-        const hits = all.filter(p => pPredHit(p.result));
-        const logged = hits.filter(pPredHasConsequence).length;
+        const confirmed = all.filter(p => !p.entry.est?.result);
+        const hits = confirmed.filter(p => pPredHit(p.result));
+        const logged = hits.filter(p => p.consequence && !p.entry.est?.consequence || p.consequenceBad != null && !p.entry.est?.consequenceBad).length;
         return (
           <React.Fragment key={ym}>
           <div data-pr-pred-month style={{ marginTop: 10 }}>
@@ -19792,10 +19803,10 @@ function PredConsequences({ list, onChanged }) {
               );
             })}
           </div>
-          {all.some(p => p.result === "didn't") && (
+          {confirmed.some(p => p.result === "didn't") && (
               <div data-pr-pred-better-month style={{ marginTop: 8 }}>
-                <div style={{ fontSize: 15, color: PC.text, fontWeight: 600 }}>Didn't come true: {all.filter(p => p.result === "didn't").length}; what went better written for {all.filter(p => p.result === "didn't" && p.wentBetter).length}</div>
-                {all.filter(p => p.result === "didn't").map(p => {
+                <div style={{ fontSize: 15, color: PC.text, fontWeight: 600 }}>Didn't come true: {confirmed.filter(p => p.result === "didn't").length}; what went better written for {confirmed.filter(p => p.result === "didn't" && p.wentBetter && !p.entry.est?.wentBetter).length}</div>
+                {confirmed.filter(p => p.result === "didn't").map(p => {
                   const bk = `better|${p.storageDay}|${p.id || p.index}`;
                   return (
                     <div key={bk} data-pr-pred-better-item style={{ borderTop: `1px solid ${PC.line || '#262626'}`, padding: '6px 0', fontSize: 14, color: PC.text, lineHeight: 1.5, overflowWrap: 'anywhere' }}>
@@ -19836,8 +19847,9 @@ function PredGuessNote({ entry }) {
 
 // Count reviews, not later edits to a rating. An accepted guess contributes a gap of zero.
 function PredScoreHistory({ list }) {
-  const rows = list.flatMap(p => (p.entry.edits || []).filter(e => e.wasGuess && !e.undone && !e.conflict &&
-    ['before', 'after'].includes(e.field) && [e.from, e.to].every(n => Number.isFinite(n) && n >= 0 && n <= 10)));
+  const fields = ['before','likelihood','severity','after','consequenceBad'];
+  const rows = list.flatMap(p => (p.entry.edits || []).filter(e => !p.entry.est?.[e.field] && e.wasGuess && !e.undone && !e.conflict &&
+    fields.includes(e.field) && [e.from, e.to].every(n => Number.isFinite(n) && n >= 0 && n <= 10)));
   const summary = sample => {
     if (!sample.length) return 'No scores reviewed yet.';
     const mean = fn => sample.reduce((sum, e) => sum + fn(e.from - e.to), 0) / sample.length;
@@ -19853,7 +19865,7 @@ function PredScoreHistory({ list }) {
     <div style={{ color: PC.muted, fontSize: 13, margin: '5px 0' }}>The gap is the distance between a guess and your score on the 0–10 scale. A confirmed guess counts as zero. Cleared scores and reviews you undo are left out.</div>
     {months.map(ym => <div data-pr-pred-accuracy-month key={ym} style={{ borderTop: `1px solid ${PC.border}`, color: PC.text, padding: '6px 0' }}>
       <strong>{pMonthName(ym)}</strong>
-      {['before', 'after'].map(field => {
+      {fields.map(field => {
         const sample = rows.filter(e => month(e) === ym && e.field === field);
         return sample.length ? <div key={field}>{P_GUESS_LABELS[field]} · {summary(sample)}</div> : null;
       })}
@@ -20286,7 +20298,11 @@ function PredictionsScreen({ refreshKey }) {
           <div>This week ({week.total} logged): {line(week)}</div>
           <div>All time ({all.total} logged): {line(all)}</div>
           <div>Waiting for what happened: {all.waiting}</div>
-          {personal.some(p => p.entry.est?.result) && <div style={{ color: PC.muted, fontSize: 13 }}>These totals include guessed results.</div>}
+          {all.guessed.total > 0 && <div data-pr-guessed-results style={{ color: PC.warn, fontSize: 14, marginTop: 8 }}>
+            <strong>Guessed results</strong>
+            <div>This week ({week.guessed.total}) · {line(week.guessed)}</div>
+            <div>All time ({all.guessed.total}) · {line(all.guessed)}</div>
+          </div>}
           {personal.length < list.length && <div style={{ color: PC.muted, fontSize: 13 }}>Only your predictions count toward your record and score accuracy.</div>}
         </div>
       </div>
