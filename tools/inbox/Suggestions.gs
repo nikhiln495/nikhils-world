@@ -179,7 +179,7 @@ function nwsRun_() {
       if (!f.isTrashed() && f.getMimeType() === NWC_MIME_DOC && owner && owner.getEmail() === Session.getEffectiveUser().getEmail()) hits.push(f);
     }
     if (hits.length !== 1) {
-      if (hits.length) NWC.notes.push('Duplicate suggestion title. This source waits.');
+      if (hits.length) { complete = false; NWC.notes.push('Duplicate suggestion title. This source waits.'); }
       return;
     }
     var file = hits[0], stamp = file.getId() + ':' + file.getLastUpdated().getTime();
@@ -212,6 +212,7 @@ function nwsRun_() {
     if (!nwiProp_('NWS_LISTED')) nwiSet_('NWS_LISTED', '1');
     if (nwiProp_('NWS_DIRTY')) nwiPropDrop_('NWS_DIRTY');
   }
+  return complete;
 }
 
 // Resolve a sender, subject and date to one thread. Only request identifiers,

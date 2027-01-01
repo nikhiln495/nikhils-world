@@ -289,7 +289,8 @@ function nwjRun_() {
     fresh = rows.map(nwjTelling_).filter(Boolean);
     if (!fresh.length) {
       // A deletion can empty a section even when no more stories arrive.
-      if (!id || !m.doc || !nwjPrivate_(id) || DriveApp.getFileById(id).getLastUpdated().getTime() <= (m.checked || 0)) {
+      if (id && m.doc && !nwjPrivate_(id)) return false;
+      if (!id || !m.doc || DriveApp.getFileById(id).getLastUpdated().getTime() <= (m.checked || 0)) {
         if (through > m.row) { m.row = through; nwcStateText_('history', JSON.stringify(m)); }
         return;
       }
@@ -299,7 +300,7 @@ function nwjRun_() {
     var d = DocumentApp.create(NWJ_TITLE);
     id = d.getId(); nwiSet_('HISTORY_DOC_ID', id); d.saveAndClose();
   }
-  if (!nwjPrivate_(id)) return;
+  if (!nwjPrivate_(id)) return false;
   var checked = Date.now(), stories = nwjStories_(m), doc = nwiDocsGet_(id);
   if (!m.pending) {
     nwjRead_(doc, stories);
@@ -307,7 +308,7 @@ function nwjRun_() {
     m.doc = id;
     m = nwjStage_(m, stories, through);
   }
-  nwjWrite_(m, stories, doc, checked);
+  return !!nwjWrite_(m, stories, doc, checked);
 }
 function nwjWithdraw_(prefix) {
   var m = JSON.parse(nwjCell_('history') || '{}'), id = nwiProp_('HISTORY_DOC_ID');

@@ -253,7 +253,71 @@ function nwsvPublish_(id, view, stamp) {
   return gid;
 }
 
-// Replace hundreds of DocumentApp formatting calls for the generated handoff, with a revision guard.
+// Compare the actual Docs paragraphs, including the links read by other tools. A
+// repeated line can match only once. Never move a range across a table or an image.
+function nwsvParagraphs_(body) {
+  var rows = [], offset = 1;
+  body.forEach(function (block) {
+    if (block.sectionBreak && !rows.length) return;
+    if (!block.paragraph) throw new Error('Unexpected handoff structure');
+    var p = block.paragraph, style = (p.paragraphStyle || {}).namedStyleType, text = '', links = {};
+    p.elements.forEach(function (e) {
+      if (!e.textRun) throw new Error('Unexpected handoff element');
+      var t = e.textRun, link = (t.textStyle || {}).link;
+      text += t.content;
+      if (t.content.replace(/\n$/, '')) links[link ? link.url || '?' : ''] = true;
+    });
+    rows.push({ start: offset, key: JSON.stringify([style, text.replace(/\n$/, ''), Object.keys(links).join('|')]) });
+    offset += text.length;
+  });
+  return { rows: rows, end: offset };
+}
+
+// Unchanged paragraphs split the document into small edits. Build them from
+// the bottom so every offset still addresses the revision we read (UTF-16).
+function nwsvChanges_(old, next, end) {
+  var positions = Object.create(null), anchors = [], after = -1;
+  old.forEach(function (r, i) { (positions[r.key] || (positions[r.key] = [])).push(i); });
+  next.forEach(function (r, i) {
+    var matches = positions[JSON.stringify(r)] || [];
+    for (var j = 0; j < matches.length; j++) {
+      if (matches[j] <= after) continue;
+      after = matches[j]; anchors.push([after, i]); break;
+    }
+  });
+  var requests = [], a = old.length, b = next.length;
+  anchors.unshift([-1, -1]);
+  anchors.reverse().forEach(function (pair) {
+    var i = pair[0] + 1, j = pair[1] + 1;
+    if (i < a || j < b) {
+      // Include the preceding newline except at the top. The final newline
+      // belongs to Docs and must never be deleted.
+      var top = !i, start = top ? 1 : (old[i] ? old[i].start : end) - 1;
+      var stop = a < old.length ? old[a].start - (top ? 0 : 1) : end - 1;
+      if (stop > start) requests.push({ deleteContentRange: { range: { startIndex: start, endIndex: stop } } });
+      if (j < b) {
+        var rows = next.slice(j, b), text = rows.map(function (r) { return r[1]; }).join('\n');
+        var insert = (top ? '' : '\n') + text + (top && a < old.length ? '\n' : '');
+        if (insert) requests.push({ insertText: { location: { index: start }, text: insert } });
+        var at = start + (top ? 0 : 1), all = { startIndex: at, endIndex: at + text.length };
+        if (text.length) {
+          requests.push({ updateParagraphStyle: { range: all, paragraphStyle: { namedStyleType: 'NORMAL_TEXT' }, fields: 'namedStyleType' } },
+            { updateTextStyle: { range: all, textStyle: {}, fields: 'link' } });
+        }
+        rows.forEach(function (r) {
+          var range = { startIndex: at, endIndex: at + r[1].length };
+          at = range.endIndex + 1;
+          if (!r[1]) return;
+          if (r[0] === 'HEADING_1') requests.push({ updateParagraphStyle: { range: range, paragraphStyle: { namedStyleType: r[0] }, fields: 'namedStyleType' } });
+          if (r[2]) requests.push({ updateTextStyle: { range: range, textStyle: { link: { url: r[2] } }, fields: 'link' } });
+        });
+      }
+    }
+    a = pair[0]; b = pair[1];
+  });
+  return requests;
+}
+
 // The companion can be added or removed independently. A conflict must never fall back to an unguarded write.
 function nwsvHandoff_(id, parts) {
   var ready = nwiProp_('PRIVATE_REVIEW_READY');
@@ -261,27 +325,19 @@ function nwsvHandoff_(id, parts) {
   if (ready !== id) throw new Error('Review handoff destination changed');
   if (!nwcIsLive_() || !id || id !== nwiProp_('HANDOFF_DOC_ID') || !parts.length) throw new Error('Check handoff destination');
   var url = 'https://docs.googleapis.com/v1/documents/' + encodeURIComponent(id);
-  var doc = nwcFetch_(url + '?fields=revisionId,body/content(endIndex,paragraph/elements/textRun/content)');
+  var doc = nwcFetch_(url + '?fields=revisionId,body/content(endIndex,sectionBreak,paragraph(paragraphStyle/namedStyleType,elements/textRun(content,textStyle/link)))');
   var body = doc.body && doc.body.content, end = body && body.length && body[body.length - 1].endIndex;
   if (!doc.revisionId || !end) throw new Error('Cannot verify handoff revision');
   var first = body.filter(function (x) { return x.paragraph; })[0], title = first && first.paragraph.elements.map(function (x) { return (x.textRun || {}).content || ''; }).join('');
   if (end > 2 && !/^Brief for /.test(title || '')) throw new Error('This is not the generated handoff');
-  var requests = [], text = '', formats = [];
-  if (end > 2) requests.push({ deleteContentRange: { range: { startIndex: 1, endIndex: end - 1 } } });
-  parts.forEach(function (p, i) {
-    if (i) text += '\n';
-    var start = text.length + 1;
-    text += String(p[1] || '').replace(/[\u0000-\u0009\u000b-\u001f\ue000-\uf8ff]/g, ' ');
-    var range = { startIndex: start, endIndex: text.length + 1 };
-    if (range.endIndex <= start) return;
-    if (p[0] === 'h') formats.push({ updateParagraphStyle: { range: range, paragraphStyle: { namedStyleType: 'HEADING_1' }, fields: 'namedStyleType' } });
-    if (p[2] && /^https:\/\//i.test(p[2])) formats.push({ updateTextStyle: { range: range, textStyle: { link: { url: p[2] } }, fields: 'link' } });
+  var old = nwsvParagraphs_(body), next = [];
+  parts.forEach(function (p) {
+    String(p[1] || '').replace(/[\u0000-\u0009\u000b-\u001f\ue000-\uf8ff]/g, ' ').split('\n').forEach(function (line) {
+      next.push([p[0] === 'h' ? 'HEADING_1' : 'NORMAL_TEXT', line, /^https:\/\//i.test(p[2]) ? p[2] : '']);
+    });
   });
-  if (!text.trim()) throw new Error('Empty handoff');
-  var all = { startIndex: 1, endIndex: text.length + 1 };
-  requests.push({ insertText: { location: { index: 1 }, text: text } },
-    { updateParagraphStyle: { range: all, paragraphStyle: { namedStyleType: 'NORMAL_TEXT' }, fields: 'namedStyleType' } },
-    { updateTextStyle: { range: all, textStyle: {}, fields: 'link' } });
-  nwcPost_(url + ':batchUpdate', { writeControl: { requiredRevisionId: doc.revisionId }, requests: requests.concat(formats) });
+  if (!next.some(function (r) { return r[1].trim(); })) throw new Error('Empty handoff');
+  var requests = nwsvChanges_(old.end === end ? old.rows : [], next, end);
+  if (requests.length) nwcPost_(url + ':batchUpdate', { writeControl: { requiredRevisionId: doc.revisionId }, requests: requests });
   return true;
 }

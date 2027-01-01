@@ -75,6 +75,8 @@ function nwfBody_(old, answers, L, cal, read, why, now) {
   var today = nwcDay_(now), same = old.day === today, full = (old.partial && old.partial.full) || old.at || '', list = [];
   nwcBriefRows_(L, now, function (rank, key, line) { list.push({ rank: rank, key: key, line: line }); });
   if (cal && cal.length) list.push({ rank: 1, key: '0', line: { k: 'Calendar', id: 'cal:today:' + today, when: nwfClock_(cal[0].at), t: cal.length === 1 ? 'the last thing with a time today' : 'the next thing with a time; ' + (cal.length - 1) + ' more today', url: 'https://calendar.google.com/calendar/u/0/r/day' } });
+  var late = typeof nwhLate_ === 'function' && nwhLate_(now);
+  if (late) list.push(late);
   list.sort(function (a, b) { return a.rank - b.rank || (a.key < b.key ? -1 : a.key > b.key ? 1 : 0); });
   // What he has answered since the last full brief is settled, whatever that brief still says about it.
   var said = {};
@@ -82,7 +84,7 @@ function nwfBody_(old, answers, L, cal, read, why, now) {
   var open = function (x) { return x && x.id && !said[x.id]; };
   // Lines of the last full brief that come from somewhere else stay as they were. On a new day only the ones that are not about yesterday.
   var kept = nwaArr_(old.lines).filter(open).filter(function (x) {
-    if (/^(?:row:|cal:today:|cal:next:|marked$|maybe$)/.test(x.id)) return false;
+    if (/^(?:watch:late:|row:|cal:today:|cal:next:|marked$|maybe$)/.test(x.id)) return false;
     if (/^cal:leave:/.test(x.id)) return same && nwfLater_(x.when, now);
     return same || /^(?:drafts|provider|way):/.test(x.id);
   });
