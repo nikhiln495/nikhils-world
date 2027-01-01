@@ -134,6 +134,7 @@ const steps = [
   ['backups and Drive', ['backup-test.js', 'all']],
   ['NW Inbox project: no function missing or defined twice, after each paste step', ['gs-refs-check.js']],
   ['NW Inbox scripts (voice memos, Fireflies)', ['inbox-test.js', 'all']],
+  ['Task matching on the device and in the Inbox', ['task-match-test.js']],
   ['NW Inbox consolidator (Brain Dump, Gmail, Drive to the Ledger and Nikhil\'s World)', ['consolidate-test.js', 'all']],
   ['NW Inbox: Brain Dump lines sent by itself, app entries after 5 minutes, monthly docs and parts, delete by instruction', ['bd-send-test.js', 'all']],
   ['offline (service worker)', ['sw-test.js']],

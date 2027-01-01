@@ -233,3 +233,11 @@ Every entry the app records can be edited later, including the date and time it 
   are appended to `DayLog`, never written over `Daily`; a comment on a Ledger step also goes into that row, any other comment and what he writes also go to the Brain Dump. Nothing of it goes
   into appdata, and the shared bar gets only a general name for it. A new kind of block must open too.
 - **`Completed_At` is written as `YYYY-MM-DD HH:mm` in local time** (`nwLedgerStamp`), the Ledger's own format.
+
+## Matching incoming Ledger tasks
+
+The source of the shared rule is the block marked `BEGIN shared Ledger matching` in
+`tools/inbox/Consolidate.gs`. Keep its copy in `index.html` identical. Both runtimes
+run directly from source. `node scripts/task-match-test.js` compares the blocks and
+exercises both writers. Preserve the quote mark, the previous row identity in Comments,
+and the work boundary. Keep Undo details in the private log or device storage.
