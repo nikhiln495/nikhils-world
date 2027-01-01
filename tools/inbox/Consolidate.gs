@@ -4500,7 +4500,7 @@ function nwcFillPredictions_() {
   }
   list = list.concat(olderScores.filter(function (r) { return r.day !== extra; }));
   history = history.filter(nwcRatingAllowed_);
-  if (live && !NWC.byHand) nwcRatingHints_(list,history);
+  if (live && !NWC.byHand && (!NWC.ratingRoom || NWC.ratingRoom())) nwcRatingHints_(list,history);
   var count = 0;
   list.some(function (r) {
     if (nwcOut_() || count >= 12) return true;
@@ -11135,6 +11135,7 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     runStep(['Prediction dates', nwcIndexPredictionDates_]);
     phase('incoming sources');
     nwcMidnight_();
+    NWC.ratingRoom = function () { return olderRoom() >= 10000; };
     NWC.pairRoom = function () { return !NWC.leaveOlder && olderRoom() >= NWC_OLDER_MIN_MS && NWC_DEADLINE - Date.now() >= NWC_BD_SCAN_ROOM_MS; };
     steps.forEach(function (s) { runStep(s, true, false); });
     var enough = fromTrigger ? NWC_OLDER_MIN_MS : 1, again = stopped; stopped = [];
