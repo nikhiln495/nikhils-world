@@ -76,7 +76,7 @@ function nwzSave_(s) {
 
 // ── What is open ──
 // [{ i: id, k: kind, t: his words, at, ref }]. i stays the same as long as the words do.
-function nwzOpen_(now) {
+function nwzOpen_(now, worriesOnly) {
   var out = [], from = now.getTime() - NWZ_DAYS * 86400000, soft = now.getTime() - NWZ_SOFT_DAYS * 86400000, months = [];
   for (var i = 0; i < 4; i++) { var m = nwiFmt_(new Date(now.getTime() - i * 27 * 86400000), 'yyyy_MM'); if (months.indexOf(m) < 0) months.push(m); }
   var put = function (i, k, t, at, ref, who, work) { // who: in whose words, when they are not his
@@ -92,6 +92,7 @@ function nwzOpen_(now) {
       var who = !c.words || /^(?:mine|nikhil)$/i.test(c.words) ? '' : nwcClip_(String(c.words), 40);
       nwzWorries_(c).forEach(function (w) { if (!w.closed && !w.quiet) put('w:' + c.id + ':' + w.h, 'worry', w.t, Math.max(Date.parse(c.happenedAt || c.at) || 0, w.again), { key: 'dump:captures:' + m, id: c.id, l: w.h }, who, w.work || c.work || c.is_work); });
     });
+    if (worriesOnly) return;
     v = nwcFsGet_('practice:joy:' + m);
     nwaLive_(v && v.entries).forEach(function (e) {
       if (e.private || e.confidential || e.settled && !e.settled.off || (e.suggested && !e.confirmedMine && (e.consolidator || {}).attribution !== 'mine') || nwcMomentLabels_(e).indexOf('challenge') < 0) return;
@@ -103,6 +104,7 @@ function nwzOpen_(now) {
       put('g:' + e.id, 'went_wrong', e.what, Math.max(nwiEntryMs_(e, m.replace('_', '-') + '-01') || 0, Date.parse((e.settled || {}).off) || 0), { key: 'practice:wrong:' + m, id: e.id }, '', e.work || e.is_work);
     });
   });
+  if (worriesOnly) return out;
   nwcWaiting_(now, true).forEach(function (w) { put('p:' + w.id, 'prediction', w.text, w.at || nwcBdWhen_(w.day.replace(/_/g, '-'), '').getTime(), { id: w.id, day: w.day }, '', w.work); });
   var q = nwcFsGet_('practice:shobha-queue');
   nwaArr_(q && q.items).forEach(function (x) { if (x && !x.private && !x.confidential && x.item && x.status === 'open') put('s:' + nwcHash_(nwcNorm_(x.item), 10), 'session', x.item, nwcBdWhen_(String(x.since || x.added || '').slice(0, 10), '').getTime(), { item: x.item }, '', x.work || x.is_work); });
@@ -184,6 +186,58 @@ function nwzSentEvidence_(open, notes, k, now) {
   });
   notes.sort(function (a,b) { return a.at-b.at; });
 }
+// During filing, shortlist only relevant passages from new, authenticated
+// sent turns. Never put an archive into now:heard or a browser search index.
+// The small private queue bridges a deferred proof pass, including catch-up
+// messages older than its normal cursor. No separate model call.
+var NWZ_MESSAGE_KEY = 'close:message-evidence';
+function nwzMessageQueue_() {
+  if (!NWC.messageQueue) {
+    var row = nwcStateIndex_()[NWZ_MESSAGE_KEY];
+    NWC.messageQueue = row ? JSON.parse((nwcValues_(nwcLogId_(), 'State!E' + row)[0] || [])[0] || '[]') : [];
+  }
+  return NWC.messageQueue;
+}
+function nwzMessageSave_(list) {
+  nwcStateText_(NWZ_MESSAGE_KEY, JSON.stringify(list));
+  NWC.messageQueue = list;
+}
+function nwzMessageTurns_(u, hushed) {
+  if (!u.own || u.work || u.inject || !/^drive:[\w-]+$/.test(u.srcId) || !nwzOn_()) return;
+  var open = NWC.messageWorries || (NWC.messageWorries = nwzOpen_(new Date(), true).filter(function (o) {
+    return !o.work && !o.who && nwzSafe_(o.t);
+  }));
+  if (!open.length) return;
+  var kept = nwzMessageQueue_(), list = kept.slice();
+  u.turns.forEach(function (g) {
+    if (g.by !== 'me' || g.old || !g.t || !nwzSafe_(g.t) || +g.at > Date.now() ||
+        (hushed || []).some(function (s) { return nwcNorm_(g.t).indexOf(s) >= 0; })) return;
+    var h = nwcHash_('evidence|' + g.id,16);
+    if (list.some(function (x) { return h === x.h; })) return;
+    var best = 0, text = '';
+    nwcPieces_(g.t,240).forEach(function (part) {
+      var stems = nwcStems_(part);
+      open.forEach(function (o) {
+        var score = +g.at > o.at + 60000 ? nwcCover_(o.t,stems) : 0;
+        if (score > best) { text = part; best = score; }
+      });
+    });
+    if (best) list.push({at:+g.at, src:u.label, kind:'his words', text:text, score:best, h:h, archive:true,
+      sourceLink:{kind:'drive',id:u.srcId.slice(6)}});
+  });
+  list.sort(function (a,b) { return b.score - a.score || b.at - a.at; });
+  list = list.slice(0,3);
+  if (JSON.stringify(list) !== JSON.stringify(kept)) nwzMessageSave_(list);
+}
+function nwzMessageEvidence_(open, notes, k) {
+  nwzMessageQueue_().forEach(function (x) {
+    if (k.seen.indexOf(x.h) >= 0 || !nwzSafe_(x.text) || !open.some(function (o) {
+      return o.k === 'worry' && !o.work && !o.who && x.at > o.at + 60000 && nwcCover_(o.t,x.text);
+    })) return;
+    notes.push(x); k.next.push(x.h);
+  });
+  notes.sort(function (a,b) { return a.at - b.at; });
+}
 function nwzRun_(asked) {
   if (!nwzOn_() || typeof nwyNotes_ !== 'function') return;
   nwyHeardKeep_();
@@ -193,6 +247,8 @@ function nwzRun_(asked) {
   if (!asked && NWC_DEADLINE && NWC_DEADLINE - Date.now() < 75000) return false; // it needs up to a minute: the next run
   var k = { to: s.to, seen: s.seen, proof: true }, notes = nwyNotes_(k, now, NWZ_FIRST_MS, 140000), open = nwzOpen_(now), gone = {}, n = 0, said = 0;
   if (nwcOut_()) return;
+  try { nwzMessageEvidence_(open, notes, k); }
+  catch (e) { NWC.notes.push('Message evidence waits for another run.'); }
   try { nwzSentEvidence_(open, notes, k, now); }
   catch (e) { NWC.notes.push('The sent-mail evidence search was unavailable. Other notes were checked.'); }
   s.made.slice().forEach(function (m) { if (open.some(function (o) { return o.i === m.i; })) nwzAgain_(s, m, now.getTime()); }); // open although it was closed: he opened it himself
@@ -204,6 +260,7 @@ function nwzRun_(asked) {
     var off = {}; left.forEach(function (x) { off[x.h] = 1; });
     s.seen = nwaArr_(k.next).filter(function (h) { return !off[h]; }); s.at = left.length || k.cut ? now.getTime() - NWZ_GAP_MS + 3000000 : now.getTime(); if (!left.length && !k.cut) s.to = now.getTime(); // the rest in the next run
     nwzSave_(s);
+    if (NWC.messageQueue && NWC.messageQueue.length) nwzMessageSave_(NWC.messageQueue.filter(function (x) { return off[x.h]; }));
   };
   var end = open.length ? nwzEach_(notes, function () { return open.filter(function (o) { return !gone[o.i]; }); }, s, now, function (ans) {
     said += ans.length;
@@ -231,6 +288,7 @@ function nwzEarlier_(x) {
 }
 // The source, the actual words (never the model's summary), and the person they are about.
 function nwzProof_(s, o, note, quote, how, sure) {
+  if (note && note.archive && (o.k !== 'worry' || o.work || o.who || !note.sourceLink)) return null;
   if (!note || note.at <= o.at + 60000 || note.at <= (s.no[o.i] || 0) || !nwcEvidenceOk_(note.text)) return null;
   var words = nwcSourceSpan_(note.text, quote), norm = nwcNorm_(words), sentence = nwcSentence_(note.text, words);
   if (!norm || !sentence || !nwcEvidenceOk_(words) || /(?:^|\s)(?:assistant|claude|chatgpt|gemini|codex)\s*:/i.test(sentence)) return null;

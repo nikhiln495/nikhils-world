@@ -141,6 +141,7 @@ const steps = [
   ['Home search', ['find-test.js']],
   ['Dump worry responses', ['worry-actions-test.js']],
   ['Worry evidence links and privacy', ['worry-evidence-test.js']],
+  ['Daily message archives', ['drive-archive-test.js']],
   ['Compiled page recovery and clearing', ['jsx-cache-test.js']],
   ['offline (service worker)', ['sw-test.js']],
   ['drafts, notes, saved bar, cost, device room', ['notes-test.js', 'all']],
