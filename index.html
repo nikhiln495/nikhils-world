@@ -818,6 +818,7 @@
       const clearCaches = () => {
         const b = deviceBreakdown();
         b.cacheKeys.forEach(c => dev.removeItem(c.key));
+        if (window.__nwCompiled) window.__nwCompiled.clearing = window.__nwCompiled.clear().catch(() => false);
         dev.clearQuota();
         measureDevice(); emit();
         return { removed: b.cacheKeys.map(c => c.key), bytes: b.caches };
@@ -25761,6 +25762,7 @@ function NwAppInfo({ active }) {
     return () => { off = true; if (unsub) unsub(); };
   }, [active]);
   const offline = { yes: 'yes', next: 'after the next open', none: 'not set up yet', no: "this browser can't" }[sw] || 'checking…';
+  const compiled = window.__nwCompiled?.bytes || 0;
   const pct = usage ? usage.pct : 0;
   const mb = (n) => `${((n || 0) / 1048576).toFixed(2)} MB`;
   const size = (n) => (n >= 1073741824 ? `${(n / 1073741824).toFixed(1)} GB` : mb(n));
@@ -25788,11 +25790,18 @@ function NwAppInfo({ active }) {
         <div style={row}><span>Caches (can be read again)</span><span data-nw-meter-caches>{mb(bd.caches)}</span></div>
         <div style={row}><span>Waiting to upload</span><span data-nw-meter-pending>{mb(bd.pending)}</span></div>
         <div style={row}><span>Kept by the browser</span><span data-nw-persisted>{bd.persisted === true ? 'yes' : bd.persisted === false ? "no (the browser may clear it if this device runs low on space)" : "can't ask"}</span></div>
-        {!confirm && <button data-nw-clear-caches disabled={!bd.caches} onClick={() => { setMsg(''); setConfirm(true); }} style={{ ...btn, opacity: bd.caches ? 1 : 0.5 }}>Clear caches</button>}
+        {!!compiled && <div style={row}><span>Compiled page</span><span>{mb(compiled)}</span></div>}
+        {!confirm && <button data-nw-clear-caches disabled={!bd.caches && !compiled} onClick={() => { setMsg(''); setConfirm(true); }} style={{ ...btn, opacity: bd.caches || compiled ? 1 : 0.5 }}>Clear caches</button>}
         {confirm && <div data-nw-clear-confirm style={{ background: '#222', borderRadius: 8, padding: 10, marginTop: 6, fontSize: 12, color: '#ddd', lineHeight: 1.5 }}>
-          This removes only: {bd.cacheKeys.map(c => `${c.what} (${mb(c.bytes)})`).join('; ')}. They are read again from Google when you are online. Nothing waiting to upload and none of your data is removed.
+          This removes only {bd.cacheKeys.map(c => `${c.what} (${mb(c.bytes)})`).concat(compiled ? ['the compiled page'] : []).join(', ')}. The page can rebuild itself offline. Google data can be read again online. Nothing waiting to upload and none of your data is removed.
           <div style={{ display: 'flex', gap: 8, marginTop: 8 }}>
-            <button data-nw-clear-go onClick={() => { const r = window.storage.clearCaches(); setConfirm(false); setMsg(`Cleared ${mb(r.bytes)}.`); setBd(window.storage.deviceBreakdown()); }} style={btn}>Clear now</button>
+            <button data-nw-clear-go onClick={async () => {
+              const r = window.storage.clearCaches();
+              const cleared = await window.__nwCompiled?.clearing;
+              setConfirm(false);
+              setMsg(cleared === false ? 'Could not remove the compiled page.' : `Cleared ${mb(r.bytes + compiled)}.`);
+              setBd(window.storage.deviceBreakdown());
+            }} style={btn}>Clear now</button>
             <button onClick={() => setConfirm(false)} style={btn}>Cancel</button>
           </div>
         </div>}
@@ -26375,6 +26384,78 @@ Promise.resolve(window.storage.deviceReady).catch(() => {}).then(() => { window.
     window.__nwVersionSource = Array.from(document.querySelectorAll('body script')).map(function (s) {
       return s.getAttribute('src') ? 'src:' + s.getAttribute('src') : 'inline:' + s.textContent;
     }).join('\n');
+    // Keep one compiled page in the worker's scoped files cache. Nothing here is app data.
+    // Bind the entire array to the full page version and verify it before running even the first block.
+    (function () {
+      if (!window.Babel || !window.crypto || !crypto.subtle || !window.isSecureContext) return;
+      const scope = new URL('./', location.href).href;
+      const name = 'nw-files:' + scope, key = new URL('__nw_compiled', scope).href;
+      const digest = async s => {
+        const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(s));
+        return Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('');
+      };
+      let stopped = false, writing;
+      const copy = window.__nwCompiled = {
+        bytes: 0,
+        async clear() {
+          stopped = true;
+          await writing;
+          if (await caches.has(name)) await (await caches.open(name)).delete(key);
+          copy.bytes = 0;
+        }
+      };
+      async function read(version, count) {
+        const response = await caches.match(key, { cacheName: name });
+        if (!response || response.headers.get('x-version') !== version) return;
+        const text = await response.text();
+        if (await digest(version + text) !== response.headers.get('x-checksum')) return;
+        const code = JSON.parse(text);
+        if (!Array.isArray(code) || code.length !== count || !code.every(x => typeof x === 'string' && x.length)) return;
+        copy.bytes = new Blob([text]).size;
+        return code;
+      }
+      async function save(version, code) {
+        // Wait for the worker on a first install, off the startup path. A self-removing worker
+        // must not cause another cache to appear on the network reload after the kill switch.
+        if (navigator.serviceWorker) await navigator.serviceWorker.ready;
+        if (stopped) return;
+        const text = JSON.stringify(code);
+        const checksum = await digest(version + text);
+        if (stopped) return;
+        const cache = await caches.open(name);
+        if (stopped) return;
+        writing = cache.put(key, new Response(text, { headers: {
+          'Content-Type': 'application/json', 'x-version': version, 'x-checksum': checksum
+        } }));
+        await writing;
+        if (!stopped) copy.bytes = new Blob([text]).size;
+      }
+      Babel.disableScriptTags();
+      window.addEventListener('DOMContentLoaded', async () => {
+        const blocks = Array.from(document.querySelectorAll('script[type="text/babel"]'));
+        let code, version;
+        try {
+          version = await digest(window.__nwVersionSource);
+          code = await read(version, blocks.length);
+        } catch (_) {} // Storage denied, unreadable or malformed. The original scripts are still here.
+        copy.reused = !!code;
+        const cold = !code;
+        if (cold) {
+          // The pinned standalone compiler's classic inline script defaults, without inline source maps.
+          code = blocks.map((block, i) => Babel.transform(block.textContent, {
+            filename: 'Inline Babel script ' + (i + 1), presets: ['react', 'env'],
+            plugins: ['transform-class-properties', 'transform-object-rest-spread', 'transform-flow-strip-types']
+          }).code);
+        }
+        for (const text of code) {
+          const script = document.createElement('script');
+          script.text = text;
+          document.head.appendChild(script);
+          script.remove();
+        }
+        if (cold && version) save(version, code).catch(() => {});
+      }, { once: true });
+    })();
     // The service worker (sw.js, next to this page) keeps a copy so the app opens offline. Registered with a
     // relative path, so it works at https://nikhils-world.web.app/ and https://nikhiln495.github.io/nikhils-world/.
     if ('serviceWorker' in navigator && window.isSecureContext) {
