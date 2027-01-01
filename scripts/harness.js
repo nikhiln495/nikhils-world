@@ -138,6 +138,7 @@ const steps = [
   ['Task matching on the device and in the Inbox', ['task-match-test.js']],
   ['NW Inbox consolidator (Brain Dump, Gmail, Drive to the Ledger and Nikhil\'s World)', ['consolidate-test.js', 'all']],
   ['NW Inbox: Brain Dump lines sent by itself, app entries after 5 minutes, monthly docs and parts, delete by instruction', ['bd-send-test.js', 'all']],
+  ['Compiled page recovery and clearing', ['jsx-cache-test.js']],
   ['offline (service worker)', ['sw-test.js']],
   ['drafts, notes, saved bar, cost, device room', ['notes-test.js', 'all']],
   ['build v3: waking record, counts, joy, Ledger, Brain Dump, What now, predictions', ['v3-test.js', 'all']],

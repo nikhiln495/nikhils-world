@@ -89,6 +89,10 @@ async function oneAddress(browser, port, state, mount) {
   await page.goto(base);
   await navReady();
   const onlineMs = Date.now() - t0;
+  const compiled = () => page.waitForFunction(() => window.__nwCompiled?.bytes > 0, null, { timeout: 30000 });
+  const warm = () => page.evaluate(() => !!window.__nwCompiled?.reused);
+  await compiled();
+  ok(!await warm(), 'first open compiled the page and stored it');
   const reg = await page.evaluate(async () => {
     const r = await navigator.serviceWorker.ready;
     await document.fonts.ready;
@@ -137,6 +141,7 @@ async function oneAddress(browser, port, state, mount) {
   await page.reload();
   await navReady();
   let offlineMs = Date.now() - t0;
+  ok(await warm(), 'offline open reused the compiled page');
   // On a busy machine one load can take seconds longer than another. Waiting for the network (3 s) would be in every load, so a slow one is measured again, twice at most.
   for (let i = 0; i < 2 && offlineMs > onlineMs + 3000; i++) { t0 = Date.now(); await page.reload(); await navReady(); offlineMs = Math.min(offlineMs, Date.now() - t0); }
   // Everything that loaded while online must come from the worker. (A font file for characters the online
@@ -179,6 +184,8 @@ async function oneAddress(browser, port, state, mount) {
     + "\n// deploy check: a new worker\nself.addEventListener('message', (e) => { if (e.data && e.data.type === 'nw-test-version' && e.source) e.source.postMessage({ type: 'nw-test-version', v: 2 }); });\n";
   await page.reload();
   await navReady();
+  await compiled();
+  ok(!await warm(), 'a changed page was compiled again');
   const v2 = await page.evaluate(() => window.nwRunningVersion());
   await page.getByRole('button', { name: 'System', exact: true }).click();
   await page.waitForFunction((v) => (document.querySelector('[data-nw-version]') || {}).textContent === v, v2, { timeout: 10000 }).catch(() => {});
