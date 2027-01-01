@@ -412,6 +412,13 @@ and attribution corrections do not create those rules on their own.
 
 ### Limits
 
+- **Hourly checks.** New inputs keep their first pass and second turn. The enabled checks after them run in order of last completion.
+  The oldest due check can use the day's spare time once an hour. A failed check yields priority for the next hour.
+  The script keeps the first start, last attempt and last finish in `NWC_TURNS`. After 24 hours without a finish,
+  both the full and short brief name the overdue checks. No setup step is needed.
+- **Handoff.** With private review enabled, the script compares the generated paragraphs, headings and links
+  with the current Doc. It sends changed ranges together against the revision it read. If that revision changed,
+  it waits for the next pass. The app brief still runs on every pass.
 - **Time.** One run stops at about 4.5 minutes and carries on from the cursors next run. The trigger is hourly and exits in seconds when
   nothing is new. Each run's length is written to "NW Inbox log" (file `consolidator`). Once the consolidator's own runs add up to 45
   minutes in a day (`CONSOLIDATE_BUDGET_MINUTES`) the next hourly run is skipped ("skipped: daily time budget"). Since Dec 22 a minute

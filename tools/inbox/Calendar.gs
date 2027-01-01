@@ -101,7 +101,8 @@ function nwgTake_(u, it, mode, live) {
 // What came since the last one: the log rows after CALENDAR_POS. The first time it starts at the end of the log; the rows before that are nwgOld_'s.
 function nwgRun_() {
   if (!nwgOn_() || !nwcIsLive_()) return;
-  try { nwgTaken_(); } catch (e) { NWC.notes.push('calendar: what he took out is read in the next run (' + nwcClip_(e.message, 80) + ')'); }
+  var complete = true;
+  try { nwgTaken_(); } catch (e) { complete = false; NWC.notes.push('calendar: what he took out is read in the next run (' + nwcClip_(e.message, 80) + ')'); }
   var pos = Number(nwcGet_('CALENDAR_POS') || 0);
   if (!pos) { pos = NWC.logRows.length ? NWC.logRows[NWC.logRows.length - 1].row : 1; nwcPut_('CALENDAR_BACK', 2); nwcPut_('CALENDAR_BACK_TO', pos); nwcPut_('CALENDAR_POS', pos); }
   nwcFlush_();
@@ -109,7 +110,7 @@ function nwgRun_() {
   var mine = rows.filter(function (r) { return NWG_KIND.test(r.Kind) && !r.Correct_To && r.Status === 'check' && r.Went_To.indexOf(NWG_WAITS) >= 0; });
   // Hold the cursor before the first waiting row, but keep filing unrelated batches.
   for (var i = 0, wait = 0; i < mine.length; i += NWG_MAX) {
-    if (!nwgRoom_(40000)) return;
+    if (!nwgRoom_(40000)) return false;
     var got = nwgSettle_(mine.slice(i, i + NWG_MAX));
     if (!wait) {
       wait = nwgWait_(got);
@@ -117,7 +118,8 @@ function nwgRun_() {
     }
   }
   if (rows.length && !mine.length) nwcPut_('CALENDAR_POS', pos + rows.length);
-  if (!nwcOut_()) try { nwgLeave_(); } catch (e) { NWC.notes.push('calendar, when to leave: ' + nwcClip_(e.message, 120)); }
+  if (!nwcOut_()) try { nwgLeave_(); } catch (e) { complete = false; NWC.notes.push('calendar, when to leave: ' + nwcClip_(e.message, 120)); }
+  return complete && !wait;
 }
 // What was found before this step was there, or was held back: from the oldest on, so a plan comes before the words that moved it. In the time kept for older things.
 var NWG_LEFT = /^(?:dropped|an advert|automated mail|about work|a private line|not for the calendar|already in his calendar|he took this|the same as|Calendar: |Someone else only|the original|intimate|Follow-up due)/;

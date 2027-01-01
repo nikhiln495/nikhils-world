@@ -176,8 +176,8 @@ function nwyRun_(asked) {
   if (!nwcIsLive_() || nwcCfg_('CONSOLIDATE_FACTS') === 'false' || !nwiProp_('HANDOFF_DOC_ID')) return;
   nwyHeardKeep_();
   var k = nwyKeep_(), now = new Date();
-  if (k.broken || !asked && (now.getTime() - k.at < NWY_GAP_MS || nwiFmt_(now, 'HH') < '05') || nwcOut_()) return;
-  if (!asked && NWC_DEADLINE && NWC_DEADLINE - Date.now() < 70000) return; // it needs about a minute: the next run
+  if (k.broken || !asked && (now.getTime() - k.at < NWY_GAP_MS || nwiFmt_(now, 'HH') < '05') || nwcOut_()) return false;
+  if (!asked && NWC_DEADLINE && NWC_DEADLINE - Date.now() < 70000) return false; // it needs about a minute: the next run
   var notes = nwyNotes_(k, now), n = 0, said = 0, left = [], why = null; if (nwcOut_()) return; // not everything was read: the next run
   // In portions, the oldest first (Dec 26, 2026): the first time there are a week of notes, and one answer about all of them at once came back with nothing in it.
   var parts = [], size = 0;
@@ -203,6 +203,7 @@ function nwyRun_(asked) {
   var kept = nwyHeardList_().filter(function (x) { return now.getTime() - x.a < 2 * 86400000; }); if (kept.length !== nwyHeardList_().length) nwyHeardSave_(kept);
   if (n) NWC.made++;
   if (why) throw why;
+  return !none && !left.length && !k.cut;
 }
 // Words that may be in no fact: nwiCantSay_ and nwiCare_ (Code.gs), the union, work names, and what people don't want passed on.
 var NWY_NOT_RE = /\b(?:teacher|student|mentee|mentor|participant)s?\b|\b(?:divorc\w*|affair|cheat(?:ed|ing)|miscarr\w*|pregnan\w*|infertil\w*|bankrupt\w*|in debt|abus\w*|assault\w*)\b/i;

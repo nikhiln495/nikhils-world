@@ -294,6 +294,14 @@ function nwcFetch_(url, opts) {
   if (NWC && String(opts.method || 'get').toLowerCase() === 'get' && url.indexOf('https://sheets.googleapis.com/') === 0) NWC.reads = (NWC.reads || 0) + 1;
   for (var tries = 0; ; tries++) {
     r = UrlFetchApp.fetch(url, opts); code = r.getResponseCode(); text = r.getContentText();
+    // A transient failure of the opening read used to lose the whole hour.
+    // Never replay a write, even if its response was lost.
+    if (code === 503 && !tries && String(opts.method || 'get').toLowerCase() === 'get' && opts.payload == null &&
+        /^https:\/\/(?:[a-z0-9-]+\.)*googleapis\.com\//i.test(url) && !nwcOut_() &&
+        (!NWC || !NWC.finishBy || Date.now() + 2000 < (NWC.handoffBy || NWC.finishBy))) {
+      Utilities.sleep(750);
+      continue;
+    }
     if (code !== 429 || tries >= 2 || url.indexOf('https://sheets.googleapis.com/') !== 0) break;
     if (NWC && NWC.finishBy && Date.now() + 25000 >= (NWC.handoffBy || NWC.finishBy)) break;
     if (NWC_DEADLINE && Date.now() + 20000 > NWC_DEADLINE + 60000) break;
@@ -1007,7 +1015,7 @@ function nwcAsk_(parts, system, schema, room, temperature, late) {
   var day = nwcDay_(new Date()), calls = nwcGetJson_('CONSOLIDATE_CALLS', {}), max = Number(nwcCfg_('CONSOLIDATE_DAILY_MAX')), count = NWC.byHand ? 'hand' : 'n';
   if (calls.day !== day) calls = { day: day, n: 0, hand: 0 };
   if ((calls[count] || 0) >= max) { var e = new Error('daily model cap'); e.cap = true; throw e; }
-  if (NWC.older && !NWC.byHand && calls.n >= max - NWC_KEEP_CALLS * nwcHoursLeft_()) {
+  if ((NWC.older || NWC.late) && !NWC.byHand && calls.n >= max - NWC_KEEP_CALLS * nwcHoursLeft_()) {
     if (NWC.notes.indexOf(NWC_CALLS_KEPT) < 0) NWC.notes.push(NWC_CALLS_KEPT);
     NWC.callsKept = true; // this older step is over (nwcOut_), the ones after it still get their turn
     var w = new Error(NWC_CALLS_KEPT); w.retry = true; w.step = true; throw w;
@@ -2819,7 +2827,7 @@ function nwcFollowupDue_(row,p,a,live) {
 }
 function nwcRunFollowups_() {
   if (!nwcSuggestions_()) return;
-  var count = 0, live = nwcIsLive_();
+  var count = 0, live = nwcIsLive_(), complete = true;
   NWC.logRows.forEach(function(r) {
     if (count >= 6 || nwcOut_() || r.Kind !== 'follow_up' || r.Status !== 'filed' || r.Correct_To ||
         !/^Follow-up due /.test(r.Went_To) || !(Date.parse(r.Went_To.split(' ')[2]) <= Date.now())) return;
@@ -2845,9 +2853,10 @@ function nwcRunFollowups_() {
         cells.Plan = nwcPlanCell_(r.Item_Id,p);
       }
       nwcSetLogCells_(r,cells);
-    } catch (_) { NWC.notes.push('A due follow-up could not be verified. It will be checked again.'); }
+    } catch (_) { complete = false; NWC.notes.push('A due follow-up could not be verified. It will be checked again.'); }
     finally { NWC.beforeWrite = before; }
   });
+  return complete;
 }
 
 // Keep one reminder for a wait-and-check request. A task remains independent.
@@ -10507,6 +10516,39 @@ function nwcShare_(end) {
 var NWC_OLDER_MIN_MS = 20000; // less than this is not worth starting them; it stays for the next hour
 function nwcHoursLeft_() { return Math.max(0, 23 - Number(nwiFmt_(new Date(), 'HH'))); }
 function nwcKeptForNew_() { var n = nwcHoursLeft_(); return nwiKept_(n, n); }
+// A turn means a finished pass, including a check that found nothing to do.
+// A quiet period, read failure, partial pass or timeout never resets its age.
+// Only fixed step names and times are stored. A disabled feature has no clock.
+function nwcLateSteps_() {
+  var live = nwcIsLive_(), doc = nwiProp_('HANDOFF_DOC_ID'), steps = [];
+  function add(name, run, seconds, enabled) {
+    if (enabled || !live) steps.push([name, run, seconds]);
+  }
+  if (typeof nwsRun_ === 'function') add('Gemini proposals', nwsRun_, 20, true);
+  add('Due follow-ups', nwcRunFollowups_, 25, nwcSuggestions_());
+  add('Prediction review', nwcFillPredictions_, 25, true);
+  if (typeof nwgRun_ === 'function') add('Calendar', nwgRun_, 50, nwgOn_());
+  if (typeof nwlRun_ === 'function') add('learning', nwlRun_, 45, doc && nwcCfg_('CONSOLIDATE_LEARN') !== 'false');
+  if (typeof nwyRun_ === 'function') add('true now', nwyRun_, 80, doc && nwcCfg_('CONSOLIDATE_FACTS') !== 'false');
+  if (typeof nwzRun_ === 'function') add('open things', nwzRun_, 85, nwzOn_());
+  if (typeof nwjRun_ === 'function') add('history', nwjRun_, 30, true);
+  return steps;
+}
+function nwcTurns_(steps, now) {
+  var saved = nwiJson_('NWC_TURNS', {}), turns = {};
+  steps.forEach(function (s) { turns[s[0]] = saved[s[0]] || { since: now }; });
+  if (JSON.stringify(saved) !== JSON.stringify(turns)) nwiSet_('NWC_TURNS', JSON.stringify(turns));
+  return turns;
+}
+function nwcLateOrder_(steps, turns, now) {
+  // If a source keeps failing, the next hourly reservation goes to someone
+  // else. Retry it with any spare time, without claiming it has finished.
+  function retry(t) { return t.tried > (t.done || 0) && now - t.tried < 90 * 60000 ? 1 : 0; }
+  return steps.sort(function (a, b) {
+    var x = turns[a[0]], y = turns[b[0]];
+    return retry(x) - retry(y) || (x.done || 0) - (y.done || 0) || (x.tried || 0) - (y.tried || 0);
+  });
+}
 // Dec 24, 2026: a run that found another one going (a long voice run) was lost, and on Dec 23 that was six afternoon hours in a row. It
 // now leaves a note (CONSOLIDATE_WAITS), and the voice run does this one's work when it is through (nwiConsolidatorTurn_, Code.gs).
 // maxMs: the time that is left of Google's 6 minutes then.
@@ -10531,6 +10573,7 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
   try { nwiPropsHold_(true); } catch (e) { nwiPropsHold_(false); } // read one by one when the store cannot be read at once
   try {
     if (nwiProp_(NWI_CONS_WAITS)) nwiPropDrop_(NWI_CONS_WAITS);
+    var lateSteps = nwcLateSteps_(), turns = fromTrigger && nwcIsLive_() ? nwcTurns_(lateSteps, t0) : null;
     if (fromTrigger && !nwcBudgetOk_()) {
       nwcInboxLog_('', 'skipped: daily time budget (' + nwcCfg_('CONSOLIDATE_BUDGET_MINUTES') + ' minutes used today, voice runs included)');
       if (typeof nwfRun_ === 'function') timed('short brief', function () { nwfRun_('budget'); }); // Dec 30, 2026 (Fallback.gs): the Ledger and the calendar only, a few seconds
@@ -10628,16 +10671,17 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
       if (shared) nwcShare_(end);
       if (end) NWC_STEP_DEADLINE = NWC_STEP_DEADLINE ? Math.min(NWC_STEP_DEADLINE, end) : end;
       var at = Date.now();
-      var bad = null, on = !NWC.stop;
-      try { timed(s[0], s[1]); } catch (e) { bad = e; if (e.retry || e.cap) NWC.notes.push(e.message); else NWC.notes.push(s[0] + ': ' + e.message); }
+      var bad = null, on = !NWC.stop, done = false;
+      try { done = timed(s[0], s[1]) !== false && !nwcOut_() && (!on || !NWC.stop); } catch (e) { bad = e; if (e.retry || e.cap) NWC.notes.push(e.message); else NWC.notes.push(s[0] + ': ' + e.message); }
       finally {
         if (typeof nwhStep_ === 'function') nwhStep_(s[0], bad || (on && NWC.stop ? new Error(NWC.notes.filter(function (n) { return /^stopped/.test(n); }).pop() || 'stopped') : null)); // Watch.gs (Dec 26, 2026): what stops coming in is said in the brief
         if (s[2] === 1 && (bad && !bad.step || NWC.stop || Date.now() >= NWC_DEADLINE)) NWC.pending = true;
-        if (NWC_STEP_DEADLINE && Date.now() >= NWC_STEP_DEADLINE && !(NWC_DEADLINE && Date.now() >= NWC_DEADLINE)) stopped.push(s);
+        if (!NWC.late && NWC_STEP_DEADLINE && Date.now() >= NWC_STEP_DEADLINE && !(NWC_DEADLINE && Date.now() >= NWC_DEADLINE)) stopped.push(s);
         NWC_STEP_DEADLINE = 0; NWC.callsKept = false;
       }
       if (Date.now() - at >= 1000) console.log(s[0] + (again ? ' (second pass)' : '') + ': ' + (Date.now() - at) + ' ms');
-      try { nwcFlush_(); } catch (e) { NWC.notes.push('log: ' + e.message); }
+      try { nwcFlush_(); } catch (e) { done = false; NWC.notes.push('log: ' + e.message); }
+      return !bad && done;
     };
     var handoffEnd = Math.min(finishBy - 45000, hourEnd, NWC_DEADLINE + 90000), handoffMs = 0;
     var handoff = function () {
@@ -10699,17 +10743,49 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     if (NWC.drive && typeof nwdRunOld_ === 'function') older.push(['Older Drive files', nwdRunOld_, 2]);
     if (typeof nvbResume_ === 'function' && nwiProp_('NVB_BATCH')) older.push(['look back', nvbResume_, 2]);
     if (fromTrigger) for (var turn = hours % older.length; turn > 0; turn--) older.push(older.shift());
-    // A changed proposal Doc gets only the time left after incoming sources.
-    if (typeof nwsRun_ === 'function') runStep(['Gemini proposals', nwsRun_], true);
-    // Check incoming reports before deciding whether there is still a wait.
+    // Finish the incoming work on its original clock. Only now can a late
+    // step use the saved handoff time. One overdue step can also draw from
+    // today's surplus, leaving each later voice and filing turn protected.
     runStep(['Lines that are gone', function () { if (typeof nweMissing_ === 'function') nweMissing_(); }]);
-    runStep(['Due follow-ups', nwcRunFollowups_]);
-    runStep(['Prediction review', nwcFillPredictions_]);
-    if (typeof nwgRun_ === 'function') runStep(['Calendar', nwgRun_], false, true); // Dec 26, 2026: what has a day, from all the sources above, in one go
-    if (typeof nwlRun_ === 'function') runStep(['learning', nwlRun_], false, true); // what he did with what was made for him (Learn.gs)
-    if (typeof nwyRun_ === 'function') runStep(['true now', nwyRun_], false, true); // the facts every AI reads first, twice a day (Now.gs)
-    if (typeof nwzRun_ === 'function') runStep(['open things', nwzRun_], false, true); // worries, predictions and other open things that are dealt with (Close.gs)
-    if (typeof nwjRun_ === 'function') runStep(['history', nwjRun_], false, true);
+    if (!turns) {
+      lateSteps.forEach(function (s) { runStep(s, s[0] === 'Gemini proposals'); });
+    } else {
+      var normalEnd = NWC_DEADLINE, allowance = 15000;
+      var available = Math.min(t0 + limit, finishBy - 45000,
+        started + 1000 * plan.available - 3000);
+      var hourly = plan.first && !asked;
+      var regular = hourly ? Math.max(normalEnd, Math.min(workEnd, handoffEnd - allowance)) : normalEnd;
+      // A model call refused at the source deadline stops that queue. It
+      // must not suppress a separate turn with time of its own.
+      var sourceStop = NWC.stop;
+      if (sourceStop && Date.now() >= normalEnd) NWC.stop = false;
+      var reservedTurn = false;
+      nwcLateOrder_(lateSteps, turns, Date.now()).forEach(function (s) {
+        var name = s[0], state = turns[name], start = Date.now(), need = s[2] * 1000;
+        if (name === 'true now' && nwiFmt_(new Date(), 'HH') < '05') return;
+        if (state.done && (name === 'true now' && start - state.done < NWY_GAP_MS ||
+            name === 'open things' && start - state.done < NWZ_GAP_MS)) return;
+        var urgent = hourly && !reservedTurn && (!state.done || start - state.done >= 12 * 3600000);
+        var end = regular;
+        if (urgent) end = Math.max(end, Math.min(available - allowance, start + need));
+        if (start + need > end || NWC.stop && s[1] !== nwcRunFollowups_) return;
+        if (urgent) reservedTurn = true;
+        // A step cannot take another hour's model calls. Never give a
+        // requested run's extra filing time to the older queues.
+        NWC_DEADLINE = end;
+        if (end + allowance > handoffEnd && end > regular) {
+          handoffEnd = Math.min(available, end + allowance);
+          NWC.finishBy = NWC.hourEnd = Math.max(hourEnd, handoffEnd);
+        }
+        state.tried = start;
+        NWC.late = true;
+        try {
+          if (runStep(s, false, false, end)) state.done = Date.now();
+        } finally { NWC.late = false; NWC_DEADLINE = normalEnd; }
+      });
+      NWC.stop = sourceStop || NWC.stop;
+      nwiSet_('NWC_TURNS', JSON.stringify(turns));
+    }
     // Dec 24, 2026: the handoff Doc is written here, before the older things, so a run that is stopped in them has written it.
     handoff();
     NWC_DEADLINE = workEnd;

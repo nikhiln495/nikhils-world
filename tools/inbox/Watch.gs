@@ -76,6 +76,23 @@ function nwhAccess_() {
   if (nwcCfg_('CONSOLIDATE_DRAFTS') !== 'true') gone = gone.filter(function (s) { return s !== 'gmail.compose'; });
   return gone.map(function (s) { return NWH_ACCESS[s]; }).filter(Boolean).join(' and ');
 }
+// One warning even if several steps are behind. Use only fixed labels, never
+// data from a source or an error message. Both kinds of brief refresh it.
+function nwhLate_(now) {
+  var turns = nwiJson_('NWC_TURNS', {}), missing = [], names = {
+    'Gemini proposals': 'checking Gemini suggestions', 'Due follow-ups': 'checking follow-ups',
+    'Prediction review': 'reviewing predictions', Calendar: 'updating the calendar',
+    learning: 'learning from changes', 'true now': 'updating what is true now',
+    'open things': 'checking what is still open', history: 'updating history'
+  };
+  Object.keys(names).forEach(function (name) {
+    var t = turns[name];
+    if (t && now.getTime() - (t.done || t.since) >= NWH_DAY) missing.push(names[name]);
+  });
+  if (!missing.length) return null;
+  return { rank: 0.45, key: 'late', line: { k: 'Behind', id: 'watch:late:' + nwcDay_(now),
+    t: 'The hourly check has gone 24 hours without finishing ' + missing.join(', ') + '. It will try again.' } };
+}
 function nwhBrief_(now) {
   var no = nwhAccess_(), out = no ? [{ rank: 0.4, key: '0', line: { k: 'Needs your yes', id: 'watch:access:' + nwcDay_(now), t: no + ': Google has no permission from you for it. At the Mac open the NW Inbox script, run accessNow and tick every box' } }] : [], add = function (id, t) { out.push({ rank: 0.5, key: String(out.length), line: { k: 'Not coming in', id: 'watch:' + id + ':' + nwcDay_(now), t: t } }); }, h = NWC.health || nwcGetJson_('NWC_HEALTH', {}), bad = {};
   Object.keys(h).forEach(function (k) {
@@ -84,5 +101,6 @@ function nwhBrief_(now) {
   });
   try { nwhQuiet_(now).forEach(function (q) { var step = q.k === 'email' ? 'Gmail' : q.k === 'Voice memo' ? 'Voice memos' : q.k; if (!bad[step]) add(nwcHash_(q.k, 8), NWH_SOURCES[q.k] + ': nothing new was read since ' + nwcHandoffLabel_(q.last.slice(0, 10)) + ', ' + nwcHandoffClock_(q.last.slice(11, 16)) + ', and usually something comes every day'); }); } catch (e) { /* the log's times could not be read */ }
   try { var s = nwhStuck_(now); if (s) add('voice', (s.n === 1 ? 'the transcript of one recording is' : 'the transcripts of ' + s.n + ' recordings are') + ' stuck, the first from ' + nwhAt_(s.first) + '. The recordings are safe in Drive'); } catch (e) { /* looked at again next time */ }
-  return out.slice(0, 3);
+  var late = nwhLate_(now);
+  return out.slice(0, 3).concat(late ? [late] : []);
 }

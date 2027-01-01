@@ -381,7 +381,7 @@ function nwiHourRoom_(now, left, c, v) {
   // A request can draw on the hours' combined surplus. Only actual elapsed time is charged.
   // Dividing what remains again next hour spreads the cost evenly through midnight.
   var later = hours - 1, available = left - voiceDue - nwiKept_(later, later);
-  return { first: before, filing: filing, requested: Math.max(filing, Math.min(NWI_REQUEST_S, available)), voice: Math.max(0, room - keep), short: scale < 1 };
+  return { first: before, available: available, filing: filing, requested: Math.max(filing, Math.min(NWI_REQUEST_S, available)), voice: Math.max(0, room - keep), short: scale < 1 };
 }
 // How long this voice run may go on, in seconds. light: its time is used, so only one short run an hour goes ahead, this long.
 function nwiVoiceRoom_(now) {

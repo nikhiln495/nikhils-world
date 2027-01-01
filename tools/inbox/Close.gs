@@ -150,8 +150,8 @@ function nwzRun_(asked) {
   nwyHeardKeep_();
   var s = nwzKeep_(), now = new Date();
   if (!s.broken && s.pending) nwzRecover_(s);
-  if (s.broken || (!asked && now.getTime() - s.at < NWZ_GAP_MS) || nwcOut_()) return;
-  if (!asked && NWC_DEADLINE && NWC_DEADLINE - Date.now() < 75000) return; // it needs up to a minute: the next run
+  if (s.broken || (!asked && now.getTime() - s.at < NWZ_GAP_MS) || nwcOut_()) return false;
+  if (!asked && NWC_DEADLINE && NWC_DEADLINE - Date.now() < 75000) return false; // it needs up to a minute: the next run
   var k = { to: s.to, seen: s.seen, proof: true }, notes = nwyNotes_(k, now, NWZ_FIRST_MS, 140000), open = nwzOpen_(now), gone = {}, n = 0, said = 0;
   if (nwcOut_()) return;
   s.made.slice().forEach(function (m) { if (open.some(function (o) { return o.i === m.i; })) nwzAgain_(s, m, now.getTime()); }); // open although it was closed: he opened it himself
@@ -174,6 +174,7 @@ function nwzRun_(asked) {
   kept(end.left); if (n) NWC.made++;
   NWC.closeSaid = open.length + ' open, ' + notes.length + ' notes, ' + said + ' closed by the model, ' + n + ' taken' + (end.left.length ? ', ' + end.left.length + ' notes wait' : '');
   if (end.why) throw end.why;
+  return !end.left.length && !k.cut;
 }
 function nwzSig_(o) { return nwcHash_([o.at, o.who || '', !!o.work, nwcNorm_(o.t)].join('|'), 12); }
 function nwzHint_(s, o) {

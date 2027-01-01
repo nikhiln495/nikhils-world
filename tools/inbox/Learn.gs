@@ -286,12 +286,13 @@ function nwlBare_(t) { return String(t || '').replace(/\s*\(seen [^)]*\)\s*$/, '
 
 function nwlRun_(asked) {
   if (!nwcIsLive_() || nwcCfg_('CONSOLIDATE_LEARN') === 'false' || !nwiProp_('HANDOFF_DOC_ID')) return; // the page is read by the others through the handoff
-  var k = nwlKeep_(); if (k.broken) return;
+  var k = nwlKeep_(), complete = true; if (k.broken) return false;
   [['drafts', function () { nwlDrafts_(k); }], ['messages', function () { nwlMessages_(k); }], ['what he did', function () { nwlDid_(k); }], ['numbers', function () { nwlNumbers_(k, asked); }], ['his week', function () { nwlWeek_(k); }], ['what he changed there', function () { nwlHis_(k); }], ['learning', function () { nwlDigest_(k, asked); }], ['the page', function () { nwlPage_(k, asked); }]].forEach(function (s) {
     if (nwcOut_()) return;
-    try { s[1](); } catch (e) { if (e.cap) throw e; NWC.notes.push('learning, ' + s[0] + ': ' + nwcClip_(e.message, 120)); }
+    try { s[1](); } catch (e) { if (e.cap) throw e; complete = false; NWC.notes.push('learning, ' + s[0] + ': ' + nwcClip_(e.message, 120)); }
   });
   nwlSave_(k);
+  return complete;
 }
 // In the brief, for a day: how many new lines there are. What they say stands on his rules page, not in the app.
 function nwlBrief_(now) {
