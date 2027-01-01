@@ -23427,7 +23427,91 @@ function nwbQuestions(b, answered) {
   const now = Date.now(), until = Date.parse(b.at) + 14 * 86400000;
   return (b.asks || []).filter(q => q && q.id && !answered.has(q.id) && (q.until || until) > now);
 }
+// A "Check row N of the private log" line (Jan 1, 2027): the words behind it are only in the private log, so the line said nothing he could open. With Google signed in
+// the app reads that row and shows what was said, what it looked like and why it is asked. Kept in memory only; never in appdata, a comment or a request to Claude.
+const NWB_CHECKS = { rows: new Map(), want: new Map(), timer: null, error: '', file: '' };
+const nwbCheckRow = x => (/^check:/.test(x?.id || '') ? Number((/^Check (?:the proposed rule in )?row (\d+) of the private log/.exec(x.t || '') || [])[1]) || 0 : 0);
+const nwbCheckId = async item => 'check:' + [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(item)))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 12);
+async function nwbChecksLoad() {
+  const list = [...NWB_CHECKS.want.values()].filter(x => !NWB_CHECKS.rows.has(x.id)); NWB_CHECKS.want.clear();
+  if (!list.length) return;
+  if (!nwGoogleOnline() || !window.nwGoogle?.token()) { NWB_CHECKS.error = 'signin'; nwbEmit(); return; }
+  try {
+    if (!NWB_CHECKS.file) {
+      const f = nwVrOnly(await nwVrFiles("mimeType='application/vnd.google-apps.spreadsheet' and name='NW Consolidator log'"), 'private Inbox log');
+      if (f.shared !== false) throw new Error('shared');
+      NWB_CHECKS.file = f.id;
+    }
+    for (let i = 0; i < list.length; i += 40) {
+      const part = list.slice(i, i + 40), res = await nwGFetch(nwdAPI(NWB_CHECKS.file) + ':batchGet?' + part.map(x => `ranges=Log!A${nwbCheckRow(x)}:K${nwbCheckRow(x)}`).join('&'));
+      for (let n = 0; n < part.length; n++) {
+        const c = res.valueRanges?.[n]?.values?.[0] || [], same = c[10] && await nwbCheckId(c[10]) === part[n].id; // a row can have moved: only the very same item counts
+        NWB_CHECKS.rows.set(part[n].id, same ? { row: nwbCheckRow(part[n]), time: c[0], source: c[1], link: nwrLink(c[2]), kind: c[3], quote: c[4], went: c[5] || '', item: c[10] } : { gone: true });
+      }
+    }
+    NWB_CHECKS.error = '';
+  } catch (e) { NWB_CHECKS.error = e.message === 'shared' ? 'The log is shared with somebody, so it is not read here.' : 'Could not read the log. Check Google and try again.'; }
+  nwbEmit();
+}
+function nwbCheckWant(x) { NWB_CHECKS.want.set(x.id, x); clearTimeout(NWB_CHECKS.timer); NWB_CHECKS.timer = setTimeout(nwbChecksLoad, 60); }
+window.addEventListener('nw-google-connected', () => { NWB_CHECKS.error = ''; nwbEmit(); });
+const NWB_CHECK_KIND = { event: 'something for your calendar', reminder: 'a reminder', task: 'a task', task_update: 'an update to a task', done: 'something finished', follow_up: 'a follow-up', win: 'a win', joy: 'a joy', challenge: 'a challenge', went_wrong: 'something that went wrong', outcome: 'how something turned out', prediction: 'a prediction', worry: 'a worry', note: 'a note' };
+const nwbCheckWhy = w => (/could not be read/i.test(w) ? 'A part of it could not be read.' : /speaker uncertain/i.test(w) ? 'It was not clear who said it.' : /said to you/i.test(w) ? 'Somebody said it to you.' : /nearly the same words/i.test(w) ? 'Nearly the same words are saved already.'
+  : /no open Ledger task/i.test(w) ? 'No open task fits it.' : /names? none of them|does not name|has no step/i.test(w) ? 'It was not clear which step it is about.' : /do not say that/i.test(w) ? 'The words do not say that it is finished.' : /recap/i.test(w) ? 'It is a summary, not your exact words.' : 'The Inbox was not sure what to do with it.');
+// Correct_To is the log's own column for his corrections; the next check carries it out. Written only while the row is still the same open question.
+async function nwbCheckSet(r, from, to) {
+  const api = nwdAPI(NWB_CHECKS.file), at = `Log!H${r.row}:K${r.row}`, cur = (await nwGFetch(api + ':batchGet?ranges=' + at)).valueRanges?.[0]?.values?.[0] || [];
+  if (cur[3] !== r.item || cur[0] !== 'check' || String(cur[1] || '') !== from) throw new Error('The Inbox changed this line meanwhile. Nothing was written.');
+  await nwGFetch(api + `/Log!I${r.row}?valueInputOption=RAW`, { method: 'PUT', body: JSON.stringify({ values: [[to]] }) });
+}
+function NwBriefCheck({ x, L, day, onAnswer }) {
+  const r = NWB_CHECKS.rows.get(x.id), [busy, wrap] = window.useBusy(), [talk, talkBtn] = useBriefTalk(x), [all, setAll] = React.useState(false);
+  React.useEffect(() => { if (!r) nwbCheckWant(x); }, [x.id]);
+  const put = (to, label) => wrap(() => window.nwLog({ tab: 'home', what: 'A line of the private log', run: async () => {
+    await nwbCheckSet(r, '', to);
+    const seen = await nwbAnswer(x.id, 'seen');
+    return { where: seen.where, savedLabel: label, noNote: true, undoDone: 'Taken back', undo: async () => { await nwbCheckSet(r, to, ''); return nwbTakeBack(seen.entry.id); } };
+  } }))();
+  const quote = String(r?.quote || '').trim(), long = quote.length > 320 && !all;
+  return <div data-nw-brief-line="Check" data-nw-brief-check style={{ padding: '10px 0', borderTop: '1px solid #2a2e3d' }}>
+    <div style={{ fontSize: 12, color: '#a78bfa', fontWeight: 700 }}>{['Check', r && !r.gone && r.source, r && !r.gone && nwbStamp(String(r.time || '').slice(0, 10))].filter(Boolean).join(' · ')}</div>
+    {r && !r.gone ? <>
+      <div data-nw-brief-text style={{ fontSize: 15.5, lineHeight: 1.45, overflowWrap: 'anywhere', whiteSpace: 'pre-wrap' }}>“{long ? quote.slice(0, 320) + '…' : quote}”</div>
+      <div style={nwbSmall}>It looked like {NWB_CHECK_KIND[r.kind] || 'something to keep'}. {nwbCheckWhy(r.went)}</div>
+    </> : <div style={{ fontSize: 15, lineHeight: 1.45, overflowWrap: 'anywhere' }}>{x.t}
+      <div style={nwbSmall}>{r?.gone ? 'This line has moved or is settled.' : NWB_CHECKS.error === 'signin' ? <>Connect Google to see the words. <ConnectGoogle play onDone={() => nwbCheckWant(x)} /></> : NWB_CHECKS.error ? <>{NWB_CHECKS.error} <button style={{ ...nwbBtn, minHeight: 32, padding: '2px 10px', fontSize: 13 }} onClick={() => nwbCheckWant(x)}>Try again</button></> : 'Reading the words…'}</div></div>}
+    <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 8 }}>
+      <button style={nwbBtn} disabled={busy} onClick={wrap(() => onAnswer(x, 'seen'))}>Seen</button>
+      {r && !r.gone && !/^(?:done|outcome|win|joy|task_update)$/.test(r.kind) && <button style={nwbBtn} disabled={busy} onClick={() => put('task', 'Saved. It becomes a task with the next check')}>Make it a task</button>}
+      {r && !r.gone && <button style={nwbBtn} disabled={busy} onClick={() => put('not mine', 'Saved. It is left out')}>Not mine</button>}
+      {long && <button style={nwbBtn} onClick={() => setAll(true)}>The whole line</button>}
+      {r?.link && <a href={r.link} target="_blank" rel="noreferrer" style={{ ...nwbBtn, textDecoration: 'none', display: 'inline-flex', alignItems: 'center', boxSizing: 'border-box' }}>Open source</a>}
+      {talkBtn}
+    </div>
+    {talk && <NwBriefTalk x={x} L={L} day={day} />}
+  </div>;
+}
+// All of them at once, with one Undo. Nothing is taken out of the log. The tap needs nothing from the Inbox, so it is saved as carried out.
+const nwbSeenAll = list => window.nwLog({ tab: 'home', what: `${list.length} lines marked as seen`, run: async () => {
+  const at = new Date().toISOString(), batch = nwNewId('bs'), add = list.map((x, i) => nwbDevice({ id: `${batch}_${i}`, at, item: x.id, answer: 'seen', applied: at, result: 'seen', batch, u: Date.now() }));
+  return { where: await nwbSave(l => l.concat(add)), noNote: true, undoDone: 'Back in the list', undo: () => nwbSeenBack(batch) };
+} });
+const nwbSeenBack = batch => nwbSave(l => (l.some(e => e.batch === batch && !e.deleted) ? l.map(e => (e.batch === batch && !e.deleted ? { ...e, deleted: true, u: Date.now() } : e)) : null));
+function NwBriefChecks({ list, L, day, onAnswer }) {
+  const [open, setOpen] = React.useState(false), [n, setN] = React.useState(10), [busy, wrap] = window.useBusy();
+  if (!list.length) return null;
+  return <div data-nw-brief-checks style={{ marginTop: 8 }}>
+    <button aria-expanded={open} onClick={() => setOpen(v => !v)} style={{ ...nwbBtn, width: '100%', textAlign: 'left' }}>Lines the Inbox wasn't sure about: {list.length} {open ? '▾' : '▸'}</button>
+    {open && <>
+      <div style={{ ...nwbSmall, marginTop: 8 }}>Nothing waits on these. They stay in your private log either way.</div>
+      <button data-nw-brief-seenall style={{ ...nwbBtn, marginTop: 8 }} disabled={busy} onClick={wrap(() => nwbSeenAll(list))}>Mark all {list.length} as seen</button>
+      {list.slice(0, n).map(x => <NwBriefCheck key={x.id} x={x} L={L} day={day} onAnswer={onAnswer} />)}
+      {list.length > n && <button style={{ ...nwbBtn, marginTop: 8 }} onClick={() => setN(v => v + 10)}>Show 10 more</button>}
+    </>}
+  </div>;
+}
 function NwBriefQuestion(props) {
+  if (nwbCheckRow(props.x)) return <NwBriefCheck {...props} />;
   if (props.x.k !== 'Probably done?') return <NwBriefItem {...props} />;
   return <div data-nw-brief-maybe style={{ padding: '10px 0', borderTop: '1px solid #2a2e3d' }}>
     <div style={{ fontSize: 12, color: '#a78bfa', fontWeight: 700 }}>Probably done?</div>
@@ -23436,12 +23520,13 @@ function NwBriefQuestion(props) {
 }
 function NwBriefCatch({ active, questions = [], L, day, onAnswer }) {
   const [open, setOpen] = React.useState(false), changes = window.useChangeQuestions(active);
-  const count = questions.length + changes.count;
-  if (!count) return null;
+  const checks = questions.filter(nwbCheckRow), asked = questions.filter(x => !nwbCheckRow(x)), count = asked.length + changes.count;
+  if (!count && !checks.length) return null;
   return <div data-nw-brief-catch style={{ padding: '10px 0', borderTop: '1px solid #2a2e3d' }}>
-    <button aria-expanded={open} onClick={() => setOpen(v => !v)} style={{ ...nwbBtn, width: '100%', textAlign: 'left' }}>Catch up: {count} {count === 1 ? 'question' : 'questions'} {open ? '▾' : '▸'}</button>
-    {open && questions.map(x => <NwBriefQuestion key={x.id} x={x} L={L} day={day} onAnswer={onAnswer} />)}
+    {count > 0 && <button aria-expanded={open} onClick={() => setOpen(v => !v)} style={{ ...nwbBtn, width: '100%', textAlign: 'left' }}>Catch up: {count} {count === 1 ? 'question' : 'questions'} {open ? '▾' : '▸'}</button>}
+    {open && asked.map(x => <NwBriefQuestion key={x.id} x={x} L={L} day={day} onAnswer={onAnswer} />)}
     {open && changes.j && <window.NwChangeAsk key={changes.j.id} {...changes} />}
+    <NwBriefChecks list={checks} L={L} day={day} onAnswer={onAnswer} />
   </div>;
 }
 // Applied actions remain reversible after the Saved bar goes away, even
@@ -23450,14 +23535,18 @@ function NwBriefActions({ L, brief }) {
   const [open, setOpen] = React.useState(false), [busy, wrap] = window.useBusy();
   const list = NWB.answers.filter(e => !e.deleted).slice().sort((a, b) => String(b.at).localeCompare(String(a.at)));
   const seen = new Set(), recent = list.filter(e => {
-    if (seen.has(e.item) || e.answer === 'undo' || /^first:/.test(e.item)) return false;
+    if (seen.has(e.item) || e.answer === 'undo' || e.batch || /^first:/.test(e.item)) return false;
     seen.add(e.item);
     return nwbReversible(e) && Date.now() - Date.parse(e.applied) < 14 * 86400000;
   });
-  if (!recent.length) return null;
+  const batches = [...new Set(list.filter(e => e.batch && Date.now() - Date.parse(e.applied) < 14 * 86400000).map(e => e.batch))];
+  if (!recent.length && !batches.length) return null;
   const days = open ? [brief, ...nwbDayList()] : [];
   return <div style={{ marginTop: 8 }} data-nw-actions>
     <button style={nwbBtn} aria-expanded={open} onClick={() => { if (!open) nwbDaysLoad(); setOpen(!open); }}>Recent actions</button>
+    {open && batches.map(b => <div key={b} style={{ display: 'flex', flexWrap: 'wrap', padding: '8px 0', alignItems: 'center', gap: 8 }}>
+      <div style={{ flex: '1 1 160px' }}>{list.filter(e => e.batch === b).length} lines marked as seen</div>
+      <button style={nwbBtn} disabled={busy} onClick={wrap(() => nwbSeenBack(b))}>Undo</button></div>)}
     {open && recent.map(e => {
       const source = days.flatMap(b => [b.lines, b.maybe, b.asks, b.marked].flat()).find(x => x?.id === e.item);
       const reversal = list.find(r => r.answer === 'undo' && (r.value === e.id || r.item === 'tap:' + e.id));

@@ -97,6 +97,7 @@
 // 60. dec30-fallback-test.js — Dec 30 build (NW Inbox): the short brief from the Ledger and the calendar when there is no full run: once an hour, one writer, his corrections stay, and it ends by itself.
 // 61. dec31-capture-test.js — Dec 31 build (app): Write, Photo and Record under the Brain Dump box: where each file goes, that it waits on this device until Drive
 //     has it and is not sent twice, Cancel and Undo, private words, a blocked microphone, a large photo.
+// 63. jan1-checks-test.js — Jan 1, 2027 build (app): "Check row N of the private log" shows the words, is corrected there, and all of them are marked as seen with one Undo.
 // 62. jan1-day-open-test.js — Jan 1, 2027 build (app): every block of the daily schedule opens in place: what it is about, its link and timer, a place to write with versions,
 //     comments with answers, Edit, each with Undo and offline; Ledger steps, the Brain Dump, and nothing of it in appdata.
 // 37. dec24-coverage-test.js — runs last: every key and field the browser tests saved (scripts/p1-check.js writes them down) is in the
@@ -209,6 +210,7 @@ const steps = [
   ['Dec 26 build: what closed by itself, and one question at a time (app)', ['dec26-close-app-test.js']],
   ['Dec 30 build: the brief does not stand still when a full run was stopped or has no time left (NW Inbox)', ['dec30-fallback-test.js']],
   ['Dec 31 build: write, photo or record in the Brain Dump panel (app)', ['dec31-capture-test.js']],
+  ['Jan 1 build: the words behind a check of the private log, and all of them seen at once (app)', ['jan1-checks-test.js']],
   ['Jan 1 build: every block of the daily schedule opens, and can be worked on, commented and edited (app)', ['jan1-day-open-test.js']],
 ];
 // After all the others: it looks at what the pages saved while they ran.
