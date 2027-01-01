@@ -327,6 +327,7 @@ const checks = {
     const { page } = ctx;
     const waking = () => page.evaluate(() => window.nwBrainDump.captures().filter(c => c.tag === 'waking:').map(c => ({ id: c.id, text: c.text, status: c.status, deleted: !!c.deleted })));
     await page.locator('#pr-wk-situation').fill('TEST I woke up slowly, then my\nphone buzzed');
+    ok(await btn(page, 'Use note as app feedback').count() === 1, 'the "right now" line can be sent as app feedback too (Jan 1, 2027)');
     await btn(page.locator('[data-pr-eyes]'), '60+ min ago').click();
     await btn(R(page), 'Eyes closed').click();
     await btn(R(page), "Heavy, can't move").click();
