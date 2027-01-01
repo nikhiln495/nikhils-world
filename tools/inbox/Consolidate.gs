@@ -7332,7 +7332,12 @@ var NWA_FIELDS = {
     ['read', 'notes[]', 'at happenedAt tab screen practice step ref.what ref.time ref.tab tags[]'],
     ['use', 'notes[]', 'id u bd ref.id ref.day device deleted deletedAt restoredAt edits[]'],
   ],
+  'practice:worry-actions:<month>': [
+    ['skip', 'entries[]', 'id at happenedAt month owner device u rev pending plan[] provider changed skipLocal confidential deleted deletedAt restoredAt edits[]', 'app matching queue, timing and edit history'],
+    ['else', 'entries[]', 'text note', 'matched words are read on the worry line in the Brain Dump. Unassigned words and notes stay in the app for manual attachment'],
+  ],
   'dump:captures:<month>': [
+    ['else', 'entries[]', 'worryReplies[]', 'the exact response is already included in the addressed line'],
     ['else', 'entries[]', 'text', 'in the Brain Dump, where it is read; one that has not got there after a day is read here'],
     ['read', 'entries[]', 'tag words at happenedAt'],
     ['use', 'entries[]', 'id status deleted deletedAt day pasted cascade dev device u source'],
