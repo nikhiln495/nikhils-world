@@ -125,6 +125,7 @@ const path = require('path');
 
 const dir = __dirname;
 const steps = [
+  ['Harness partitions and coverage transfer', ['harness-shards-test.js']],
   ['storage-layer check', ['storage-layer-check.js']],
   ['capture storage: conditional claims, split lists and stale edits', ['capture-storage-test.js']],
   ['capture delivery: identities, edits and interrupted retries', ['capture-delivery-test.js']],
@@ -223,12 +224,23 @@ const direct = (html.match(/api\.anthropic\.com/g) || []).length;
 const forced = (html.match(/(tool_choice|toolChoice)\s*:\s*\{\s*type\s*:\s*['"](tool|any)['"]/g) || []).length;
 
 // The files that take a minute or more, slowest first (seconds in CI). They start first, so none of them is left running alone at the end.
-const SLOW = { 'v3-test.js': 987, 'v5-test.js': 568, 'storage-test.js': 523, 'p1-test.js': 521, 'v4a-test.js': 427, 'notes-test.js': 386, 'review-fixes-test.js': 249, 'wake-log-test.js': 219,
-  'part2-test.js': 171, 'backup-test.js': 153, 'edit-entries-test.js': 143, 'sw-test.js': 136, 'dec22-app-test.js': 89, 'v6-test.js': 88, 'pred-dump-test.js': 88, 'v7-test.js': 84, 'delete-test.js': 74, 'dec24-app-test.js': 70, 'dec24-brief-talk-test.js': 75, 'dec25-app-test.js': 80, 'dec25-many-test.js': 90, 'dec25-changed-test.js': 120, 'phase0-test.js': 61 };
-
+const SLOW = {
+  'v3-test.js': 1034, 'dec12-test.js': 694, 'storage-test.js': 590, 'p1-test.js': 581, 'v5-test.js': 576,
+  'notes-test.js': 426, 'v4a-test.js': 414, 'dec24-brief-talk-test.js': 365, 'edit-entries-test.js': 331,
+  'review-fixes-test.js': 303, 'dec24-app-test.js': 267, 'wake-log-test.js': 215, 'dec25-changed-test.js': 212,
+  'dec25-app-test.js': 190, 'part2-test.js': 184, 'backup-test.js': 167, 'dec26-write-test.js': 153,
+  'sw-test.js': 150, 'dec25-many-test.js': 149, 'v6-test.js': 125, 'dec31-capture-test.js': 119,
+  'pred-dump-test.js': 115, 'dec22-app-test.js': 110, 'dec18-test.js': 96, 'delete-test.js': 88, 'phase0-test.js': 68,
+  'v7-test.js': 66, 'dec21-test.js': 59, 'dec26-close-app-test.js': 57,
+};
+const shards = require('./harness-shards');
+const batches = process.env.HARNESS_COUNT && shards.distribute(steps, Number(process.env.HARNESS_COUNT), SLOW);
+const join = process.argv[2] === '--gather';
+if (batches && !join && (!batches[process.env.HARNESS_INDEX] || process.argv.length !== 2)) throw Error('Invalid harness partition');
+if (join && !batches) throw Error('Missing harness count');
 const only = process.argv.slice(2);
-const picked = steps.filter(([, args]) => !only.length || only.some(w => args[0].includes(w)));
-const last = !only.length || only.some(w => LAST[1][0].includes(w)) || picked.some(([, args]) => !/^(?:storage-layer|capture|gs-refs|inbox|consolidate|bd-send)/.test(args[0]));
+const picked = join ? [] : batches ? batches[process.env.HARNESS_INDEX] : steps.filter(([, args]) => !only.length || only.some(w => args[0].includes(w)));
+const last = join || !batches && (!only.length || only.some(w => LAST[1][0].includes(w)) || picked.some(([, args]) => !/^(?:storage-layer|capture|gs-refs|inbox|consolidate|bd-send)/.test(args[0])));
 const jobs = Math.max(1, Number(process.env.HARNESS_JOBS) || Math.min(4, Math.max(2, os.cpus().length)));
 
 // A name on the command line that fits no file is a mistake, never "everything passed".
@@ -261,11 +273,13 @@ function run([label, args]) {
   // Every page that is opened writes down the keys and fields it saves (scripts/p1-check.js).
   const saved = process.env.NW_FIELDS_DIR || fs.mkdtempSync(path.join(os.tmpdir(), 'nw-fields-'));
   process.env.NW_FIELDS_DIR = saved;
+  if (join) shards.gather(process.argv[3],batches,process.env.GITHUB_SHA,saved);
   const results = [
     { label: 'no direct api.anthropic.com calls', pass: direct === 0, note: `${direct} found` },
     { label: 'no forced tool_choice (type tool or any)', pass: forced === 0, note: `${forced} found` },
   ];
-  const queue = picked.map((s, i) => ({ s, i })).sort((a, b) => (SLOW[b.s[1][0]] || 0) - (SLOW[a.s[1][0]] || 0) || a.i - b.i);
+  const queue = picked.map((s, i) => ({ s, i }));
+  if (!batches) queue.sort((a, b) => (SLOW[b.s[1][0]] || 0) - (SLOW[a.s[1][0]] || 0) || a.i - b.i);
   const byIndex = [];
   console.log(`${picked.length} test files, ${Math.min(jobs, picked.length)} at once`);
   await Promise.all(Array.from({ length: Math.min(jobs, picked.length) }, async () => {
@@ -282,5 +296,6 @@ function run([label, args]) {
   console.log(`\n${results.length - bad.length} of ${results.length} passed in ${mins((Date.now() - t0) / 1000)} (${mins(total)} one after another)`);
   if (bad.length) console.log('Failed:\n' + bad.map(r => '  - ' + r.label).join('\n'));
   // Not process.exit(): that dropped whatever the log had not taken yet (in CI everything after the first 64 KB a slow reader left).
+  if (batches && !join && !bad.length) shards.finish(saved,picked,process.env.GITHUB_SHA);
   process.exitCode = bad.length ? 1 : 0;
 })().catch(e => { console.error(e); process.exitCode = 1; });

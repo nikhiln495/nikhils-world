@@ -1,7 +1,5 @@
 name: Test harness
 
-# Runs the full harness (scripts/harness.js) in GitHub's cloud on every pull request,
-# so nobody has to run it on a laptop. Uses fakes only: no secrets, the live Firestore is never touched.
 on:
   pull_request:
   workflow_dispatch:
@@ -9,28 +7,75 @@ on:
 permissions:
   contents: read
 
-jobs:
-  harness:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          fetch-depth: 0  # scripts/v5-test.js reads an older main commit with git show
+env:
+  HARNESS_COUNT: 12
 
-      - name: Set up Node
-        uses: actions/setup-node@v4
+jobs:
+  fast:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - run: bash scripts/check.sh
 
+  part:
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        index: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # v5 reads an older main commit
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       - name: Install Playwright and Chromium
         run: |
           npm install -g playwright
           npx -y playwright install --with-deps chromium
+      - name: Run assigned tests
+        env:
+          HARNESS_INDEX: ${{ matrix.index }}
+          HARNESS_JOBS: 2
+          NW_FIELDS_DIR: ${{ runner.temp }}/fields
+        run: |
+          mkdir "$NW_FIELDS_DIR"
+          NODE_PATH=$(npm root -g) node scripts/harness.js
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fields-${{ matrix.index }}
+          path: ${{ runner.temp }}/fields
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 2
 
-      - name: Run the fast checks (the same ones the cloud-session Stop hook runs)
-        run: bash scripts/check.sh
-
-      - name: Run the harness
-        run: NODE_PATH=$(npm root -g) node scripts/harness.js
+  harness:
+    if: always()
+    needs: [fast, part]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require successful fast checks and every partition
+        run: |
+          test "${{ needs.fast.result }}" = success
+          test "${{ needs.part.result }}" = success
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: fields-*
+          path: ${{ runner.temp }}/parts
+      - name: Verify manifests and check coverage across all machines
+        env:
+          NW_FIELDS_DIR: ${{ runner.temp }}/combined
+        run: node scripts/harness.js --gather "${{ runner.temp }}/parts"

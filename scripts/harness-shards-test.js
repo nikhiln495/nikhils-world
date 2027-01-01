@@ -1,0 +1,32 @@
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const {distribute,finish,gather} = require('./harness-shards');
+
+const names = ['v3','dec12','storage','v5','p1','v4a','notes'];
+const groups = distribute(names.map(n => [n,[n+'-test.js','all']]).concat([['other',['extra.js']]]), 3, {});
+const args = groups.flat().map(([,args])=>args.join(' '));
+assert.equal(args.length,52);
+assert.equal(new Set(args).size,52);
+assert(args.includes('extra.js'));
+const root = fs.mkdtempSync(path.join(os.tmpdir(),'fields-test-'));
+const parts = path.join(root,'parts');
+fs.mkdirSync(parts);
+groups.forEach((group,i) => {
+  const dir = path.join(parts,'fields-'+i);
+  fs.mkdirSync(dir);
+  assert.throws(()=>finish(dir,group,'test'),/No saved fields/);
+  fs.writeFileSync(path.join(dir,'501.txt'),'test:sample\tvalue'+i+'\n');
+  finish(dir,group,'test');
+});
+const out = path.join(root,'combined');
+gather(parts,groups,'test',out);
+assert.equal(fs.readdirSync(out).length,3);
+for (let i=0;i<3;i++) assert.equal(fs.readFileSync(path.join(out,i+'-501.txt'),'utf8'),'test:sample\tvalue'+i+'\n');
+assert.throws(()=>gather(parts,groups,'old',out+'-old'),/Incomplete/);
+fs.writeFileSync(path.join(parts,'fields-0','501.txt'),'');
+assert.throws(()=>gather(parts,groups,'test',out+'-empty'),/Incomplete/);
+fs.renameSync(path.join(parts,'fields-2'),path.join(root,'missing'));
+assert.throws(()=>gather(parts,groups,'test',out+'-missing'),/Missing/);
+console.log('Section assignment, PID collisions, stale results and missing field files passed');
