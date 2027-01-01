@@ -968,6 +968,7 @@
       const queryPrefix = async (prefix) => {
         if (isOffline()) throw nwErr(OFFLINE);
         const f = firebase.firestore.FieldPath.documentId();
+        if (!prefix) return (await timed(db.collection(COLL).get(), prefix)).docs.map(d => ({ id: d.id, fields: d.data() || {} }));
         const s = await timed(db.collection(COLL).where(f, '>=', prefix).where(f, '<', prefix + '\uf8ff').get(), prefix);
         return s.docs.map(d => ({ id: d.id, fields: d.data() || {} }));
       };
@@ -1535,12 +1536,12 @@
       };
 
       // Sealed parts + the active doc, merged; deleted markers respected. `a` is readActive's result.
-      const getAllFrom = async (key, a, inChain) => {
+      const getAllFrom = async (key, a, inChain, deviceOnly = false) => {
         const id = sanitiseKey(key);
         const plain = a.value !== null && a.value !== undefined ? { value: a.value } : null;
         let f = a.fields;
         const known = seen[id] && seen[id].parts > 0;
-        if (!f && db && !isOffline() && !fromDevice.has(id) && (seals(key) || known || (metaCache.get(id) || metaOf(null)).parts.length)) {
+        if (!deviceOnly && !f && db && !isOffline() && !fromDevice.has(id) && (seals(key) || known || (metaCache.get(id) || metaOf(null)).parts.length)) {
           // This device's copy is the value (it is waiting to upload); the cloud doc gives the parts list.
           try { f = await readRaw(id); } catch (_) { f = null; }
         }
@@ -1548,14 +1549,20 @@
         if (meta.folding) return plain;
         const legacy = LEGACY_PARTS[key];
         const unlisted = !f && !meta.parts.length && known;
-        if (!meta.parts.length && !legacy && !unlisted) return plain;
+        const snapshot = deviceOnly && parse(localGet('__nw_cache:find-parts:' + key));
+        if (!meta.parts.length && !legacy && !unlisted && !snapshot) return plain;
         // Old Kaizen archive copies on this device, for when the cloud can't be read.
         const localParts = () => ((legacy || {}).localKeys || []).map(k => {
           const p = parse(localGet(k));
           return p && typeof p === 'object' ? { id: sanitiseKey(k), parsed: p, shape: shapeOf(p) || 'empty' } : null;
         }).filter(Boolean);
         let parts, complete = false;
-        try {
+        if (deviceOnly) {
+          const have = cachedParts(key, meta);
+          const saved = Array.isArray(snapshot) ? snapshot : [];
+          const byId = new Map(saved.concat(have).map(p => [p.id, p]));
+          parts = [...byId.values(), ...localParts().filter(p => !byId.has(p.id))];
+        } else try {
           if (!db) throw nwErr(NO_DB);
           if (fromDevice.has(id) && !inQueue(id)) throw nwErr("the cloud couldn't be reached");
           if (unlisted) throw nwErr(isOffline() ? OFFLINE : "its list of older parts couldn't be read");
@@ -1983,26 +1990,53 @@
         // queried on the doc-ID range of the sanitised prefix. Keys only on this device are included; the
         // cloud copy wins unless this device's copy is waiting to upload. Each value is the key's whole
         // history (sealed parts included). Returns null if Firestore is up but the query fails.
-        listPrefix: async (prefix) => {
+        // Find uses the normal merge in two passes. Never wait on Firestore for the device pass.
+        // Only cache read-only parts. The active copy and its deletion markers always win.
+        findLabel: whatOf,
+        listPrefix: async (prefix, { find = false, deviceOnly = false } = {}) => {
           await ready();
-          const out = {};
+          const out = Object.create(null);
+          let incomplete = false, count = 0;
+          const include = (k, id) => !find || (k && !/^(__|gdrive_token|firebase)/i.test(k) && !isInternalId(id) && !isLegacyPartId(id));
           try {
-            dev.entries().forEach(([k, v]) => { if (k.startsWith(prefix)) out[k] = { id: sanitiseKey(k), key: k, value: v }; });
+            dev.entries().forEach(([k, v]) => { if (k.startsWith(prefix) && include(k, sanitiseKey(k))) out[k] = { id: sanitiseKey(k), key: k, value: v }; });
           } catch (_) {}
-          if (db && !isOffline()) {
+          if (find) {
+            for (const key of new Set([...Object.keys(out), ...SEALED_LOG_KEYS])) {
+              const id = sanitiseKey(key);
+              if (!seals(key) && !seen[id]?.parts && !metaCache.get(id)?.parts.length) continue;
+              const all = await getAllFrom(key, { value: localGet(key), fields: null }, false, true);
+              if (all) out[key] = { key, id, value: all.value };
+            }
+          }
+          if (!deviceOnly && db && !isOffline()) {
             try {
               const docs = await queryPrefix(sanitiseKey(prefix));
               for (const d of docs) {
                 const f = d.fields;
                 if (isInternalId(d.id) || f.sealed || f.splitOf || f.conflictOf) continue;
                 const k = typeof f.key === 'string' ? f.key : d.id;
-                const localKey = Object.keys(out).find(lk => out[lk].id === d.id);
+                if (!include(k, d.id)) continue;
+                if (find && ++count % 25 === 0) await new Promise(res => setTimeout(res,0));
+                const localKey = out[k]?.id === d.id ? k : Object.keys(out).find(lk => out[lk].id === d.id);
                 if (localKey && inQueue(d.id)) continue;
+                let value;
+                try { value = await assemble(d.id, f); }
+                catch (err) { if (!find) throw err; incomplete = true; continue; }
+                if (find && inQueue(d.id)) continue;
                 if (localKey) delete out[localKey];
                 metaCache.set(d.id, metaOf(f));
                 measure(d.id, f);
-                let value = await assemble(d.id, f);
-                if (Array.isArray(f.parts) && f.parts.length && !f.folding) { const all = await window.storage.getAll(k); if (all) value = all.value; }
+                if (find && localGet(k) == null && (!f.parts?.length || seals(k))) refreshDevice(k,d.id,value,f);
+                if (find && (seals(k) || f.parts?.length)) {
+                  setMarks(k, metaOf(f).deleted);
+                  const all = await getAllFrom(k, { value, fields: f });
+                  if (all) value = all.value;
+                  if (all?.complete && all.all?.length) {
+                    const cacheKey = '__nw_cache:find-parts:' + k, parts = JSON.stringify(all.all);
+                    if (localGet(cacheKey) !== parts && !dev.setItem(cacheKey,parts)) incomplete = true;
+                  } else if (f.parts?.length) incomplete = true;
+                } else if (Array.isArray(f.parts) && f.parts.length && !f.folding) { const all = await window.storage.getAll(k); if (all) value = all.value; }
                 out[k] = { id: d.id, key: k, value };
               }
             } catch (e) {
@@ -2010,7 +2044,9 @@
               return null;
             }
           }
-          return Object.values(out);
+          const result = Object.values(out);
+          if (find && incomplete) result.partial = true;
+          return result;
         },
 
         // Every appdata doc with ALL its fields (sealed parts, pieces and conflict copies included), for
@@ -2162,6 +2198,205 @@
       };
     })();
     // ══ NW-STORAGE-LAYER END ════════════════════════════════════════
+  </script>
+
+  <script>
+    // A dedicated worker owns parsing, indexing, sorting and matching. No network or storage
+    // access in this function. The page gets a small result window and just the entry it opens.
+    function nwFindIndex(bus) {
+      const groups = new Map(), versions = new Map(), days = new Map(), edits = new Map();
+      let query = '', limit = 40, rev = 0, timer, serial = 0, history;
+      const live = x => x != null && !x.deleted && !x.gone && !x.withdrawn && !/^(removed|deleted)$/.test(x.status);
+      const fold = s => s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'');
+      const parse = s => { try { return JSON.parse(s); } catch (_) { return s; } };
+      const stamp = v => {
+        if (typeof v === 'number') return v > 1e11 && v < 8e15 ? v : 0;
+        const s = String(v || '').replace(/_/g,'-');
+        const t = Date.parse(s);
+        return /\b(?:19|20)\d\d/.test(s) && Number.isFinite(t) ? t : 0;
+      };
+      const time = (e, fallback) => stamp(e.happenedAt) || stamp(e.at) || stamp(e.date) || stamp(e.day) || stamp(e.createdAt) || stamp(e.u) || stamp(fallback);
+      const content = (x, words = []) => {
+        if (!live(x)) return words;
+        if (typeof x !== 'object') {
+          if (typeof x !== 'boolean' && !/^(?:blob:|data:)/.test(String(x))) words.push(String(x));
+        } else for (const [k,v] of Object.entries(x)) {
+          if (!/^(id|uid|u|device|deleted|deletedAt|blobURL|sentParas|sentDoc|original|proof|revisions|edits|prior|__.*)$/i.test(k)) content(v,words);
+        }
+        return words;
+      };
+      const rows = group => { const a = []; groups.set(group, a); return a; };
+      function add(a,label,at,value,ref) {
+        const text = typeof value === 'string' ? value : content(value).join(' · ');
+        if (!text.trim()) return;
+        const date = at ? new Date(at).toISOString().slice(0,10) : '';
+        a.push({ label, at, date, text, index:fold(text), source:fold(label + ' ' + date), ref, serial:++serial });
+      }
+      function briefs() {
+        const group = rows('brief'), lines = new Map();
+        for (const list of days.values()) for (const d of list) {
+          if (!d?.day) continue;
+          for (const x of [].concat(d.lines || [], d.asks || [], d.marked || [], d.maybe || [])) {
+            if (!x?.id) continue;
+            const id = d.day + '/' + x.id;
+            if (!lines.has(id) || d.at >= lines.get(id).at) lines.set(id,{ day:d.day, at:d.at, x });
+          }
+        }
+        const gone = new Set([...days.values()].flat().filter(d => d?.deleted).map(d => d.day));
+        const corrections = new Map();
+        for (const entries of edits.values()) for (const e of entries.filter(live)) {
+          const k = e.day + '/' + e.item;
+          if (!corrections.has(k) || corrections.get(k).u <= e.u) corrections.set(k,e);
+        }
+        for (const [k,{day,x}] of lines) if (live(x) && !gone.has(day)) {
+          const edit = corrections.get(k);
+          add(group,'Brief',stamp(day),{...x,...edit?.fields},{kind:'brief',day,x});
+        }
+      }
+      function app({key,value,label}) {
+        const obj = parse(value), group = rows('app/'+key);
+        if (!live(obj)) return;
+        if (key === 'brief:today' || key.startsWith('brief:days:') || key === 'device-days') {
+          days.set(key, key === 'brief:today' ? [obj] : key === 'device-days' ? Object.values(obj) : obj.entries || []);
+          return;
+        }
+        if (key.startsWith('brief:edits:')) { edits.set(key,Array.isArray(obj) ? obj : obj.entries || []); return; }
+        const day = (key.match(/\d{4}_\d\d(?:_\d\d)?/) || [])[0];
+        const one = (entry, path, date) => {
+          if (!live(entry) || (path[0] === 'drafts' && entry.v == null)) return;
+          const visible = key === 'feedback:app' ? Object.assign({},entry,...(entry.revisions || [])) : entry;
+          if (!live(visible)) return;
+          if (key === 'med-log-daily' && date) {
+            for (const [name,taken] of Object.entries(entry)) if (taken === true) {
+              const timing = entry.__timing?.[name];
+              add(group,label,time(timing || {},date),name,{kind:'app',key,path:[date,name],entry:timing});
+            }
+            return;
+          }
+          add(group,label,time(visible,date || day),visible,{kind:'app',key,path,entry});
+        };
+        if (Array.isArray(obj)) obj.forEach((e,i) => one(e,[i]));
+        else if (typeof obj !== 'object') one(obj,[]);
+        else {
+          const rest = {};
+          for (const [k,v] of Object.entries(obj)) {
+            if (/^(?:edits|revisions|deletedItems|deletedAt)$/.test(k)) continue;
+            if (key === 'apple-health-import' && k === 'daily') {
+              for (const [when,e] of Object.entries(v || {})) one(e,[k,when],when);
+            } else if (Array.isArray(v)) v.forEach((e,i) => one(e,[k,i]));
+            else if (/^\d{4}[-_]\d{2}[-_]\d{2}/.test(k)) one(v,[k],k);
+            else if (k === 'drafts' && v) for (const [id,d] of Object.entries(v)) one(d,[k,id]);
+            else rest[k] = v;
+          }
+          if (Object.keys(rest).some(k => !/^(date|month|day|at|version|u)$/.test(k))) one(rest,[]);
+        }
+      }
+      function doc(id, d, fresh = false) {
+        if (!d?.n || !Array.isArray(d.p) || (!fresh && versions.get(id) >= d.m)) return;
+        versions.set(id,d.m);
+        const a = rows('doc/'+id);
+        for (const p of d.p) {
+          if (!p.t) continue;
+          const t = stamp(p.h) || stamp(d.m);
+          add(a,d.n,t,(p.h ? p.h+' · ' : '')+p.t,{kind:'doc',id});
+        }
+        if (!a.length) add(a,d.n,stamp(d.m),d.n,{kind:'doc',id});
+      }
+      function unpack({file,bytes}) {
+        const raw = JSON.parse(new TextDecoder().decode(bytes)), p = [];
+        let h = '';
+        function walk(els) {
+          for (const el of els || []) {
+            if (el.table) for (const row of el.table.tableRows || []) for (const cell of row.tableCells || []) walk(cell.content);
+            if (el.tableOfContents) walk(el.tableOfContents.content);
+            if (!el.paragraph) continue;
+            const para = el.paragraph;
+            const t = (para.elements || []).map(e => e.textRun?.content || e.richLink?.richLinkProperties?.title || '').join('').trim();
+            if (!t) continue;
+            if (/^HEADING/.test(para.paragraphStyle?.namedStyleType || '')) h = t;
+            p.push({h:h === t ? '' : h,t});
+          }
+        }
+        function tab(x) {
+          h = '';
+          const part = x.documentTab || x;
+          walk(part.body?.content);
+          for (const k of ['headers','footers','footnotes']) for (const s of Object.values(part[k] || {})) walk(s.content);
+          for (const child of x.childTabs || []) tab(child);
+        }
+        if (raw.tabs?.length) raw.tabs.forEach(tab);
+        else if (raw.body) tab(raw);
+        else throw Error();
+        const d = {n:file.name,m:file.modifiedTime,p};
+        doc(file.id,d,true);
+        bus.postMessage({type:'store',id:file.id,value:JSON.stringify(d)});
+      }
+      function manifest(files) {
+        const ids = new Set(files.map(f => f.id)), drop = [];
+        for (const file of files) {
+          const old = history?.docs?.[file.id];
+          if (old?.m && old.m === file.modifiedTime && versions.get(file.id) !== old.m) doc(file.id,old,true);
+        }
+        for (const id of versions.keys()) if (!ids.has(id)) {
+          groups.delete('doc/'+id); versions.delete(id); drop.push(id);
+        }
+        if (history?.docs && drop.some(id => history.docs[id])) {
+          drop.forEach(id => delete history.docs[id]);
+          bus.postMessage({type:'trim',value:JSON.stringify(history)});
+        }
+        bus.postMessage({type:'fetch',drop,files:files.filter(f => !f.modifiedTime || versions.get(f.id) !== f.modifiedTime)});
+      }
+      function snippet(row, terms) {
+        const pos = [...new Set(terms.map(w => row.index.indexOf(w)).filter(i => i >= 0))].sort((a,b) => a-b);
+        const ranges = [];
+        for (const i of pos.length ? pos : [0]) {
+          const last = ranges[ranges.length-1];
+          if (last && i < last[1]+38) last[1] = i+82;
+          else if (ranges.length < 5) ranges.push([Math.max(0,i-45),i+82]);
+        }
+        return ranges.map(([a,b]) => (a ? '…' : '') + row.text.slice(a,b).replace(/\s+/g,' ') + (b < row.text.length ? '…' : '')).join(' ');
+      }
+      function search() {
+        timer = null;
+        const terms = [...new Set(fold(query).trim().split(/\s+/).filter(Boolean))];
+        const hits = [];
+        if (terms.length) for (const [group,a] of groups) for (let i=0; i<a.length; i++) {
+          const row = a[i];
+          if (terms.every(w => row.index.includes(w) || row.source.includes(w))) hits.push({row,group,i});
+        }
+        hits.sort((a,b) => b.row.at-a.row.at || b.row.serial-a.row.serial);
+        const list = hits.slice(0,limit).map(({row,group,i}) => ({ group,i,serial:row.serial,label:row.label,
+          date:row.date,doc:row.ref.kind === 'doc' ? row.ref.id : '',snippet:snippet(row,terms) }));
+        bus.postMessage({type:'hits',rev,list,count:hits.length});
+      }
+      bus.onmessage = ({data:d}) => {
+        try {
+          if (d.type === 'app') { for (const item of d.items) app(item); if (d.last) briefs(); }
+          if (d.type === 'history') {
+            history = JSON.parse(d.value);
+            for (const [id,x] of Object.entries(history.docs || {})) if (/^Brain Dump/i.test(x.n)) doc(id,x);
+          }
+          if (d.type === 'stored') doc(d.id,JSON.parse(d.value));
+          if (d.type === 'manifest') manifest(d.files);
+          if (d.type === 'remove') {
+            groups.delete('doc/'+d.id); versions.delete(d.id);
+            if (history?.docs?.[d.id]) { delete history.docs[d.id]; bus.postMessage({type:'trim',value:JSON.stringify(history)}); }
+          }
+          if (d.type === 'bytes') unpack(d);
+          if (d.type === 'rows') {
+            const a = rows(d.group);
+            for (const r of d.items) if (live(r.value)) add(a,r.label,stamp(r.date),r.value,r.ref);
+          }
+          if (d.type === 'query') { query = d.query; limit = d.limit; rev = d.rev; clearTimeout(timer); timer = null; }
+          if (d.type === 'open') {
+            const row = groups.get(d.hit.group)?.[d.hit.i];
+            bus.postMessage({type:'entry',ref:row?.serial === d.hit.serial ? row.ref : null});
+            return;
+          }
+          if (!timer && query) timer = setTimeout(search,35);
+        } catch (_) { bus.postMessage({type:'unreadable'}); }
+      };
+    }
   </script>
 
   <!-- ─────────────────────────────────────────────────────────────
@@ -3617,6 +3852,22 @@ function KaizenApp() {
   const [logs,      setLogsRaw]     = useState({});
   const [archiveLogs, setArchiveLogs] = useState({});
   const [view,      setView]        = useState('today');
+  const [found,setFound] = useState(null);
+  useEffect(() => {
+    const open = ({detail:d}) => {
+      if (d.tab !== 'kaizen') return;
+      setFound(d);
+      if (d.key === SK.logs && d.path[0]) {
+        setArchiveLogs(old => ({...old,[d.path[0]]:d.entry}));
+        setView('found');
+      } else setView(d.key === SK.tasks ? 'tasks' : d.key === SK.projects ? 'projects' : d.key === 'transition-log' ? 'today' : 'trajectory');
+    };
+    window.addEventListener('nw-find-open',open);
+    return () => window.removeEventListener('nw-find-open',open);
+  },[]);
+  useEffect(() => {
+    if (found) requestAnimationFrame(() => document.querySelector('[data-nw-found]')?.scrollIntoView({block:'start'}));
+  },[found]);
   useEffect(() => { window.nwSetContext('kaizen', { screen: { today: 'Today', tasks: 'Tasks', projects: 'Projects', reflect: 'Reflect', trajectory: 'Arc', templates: 'Specs' }[view] || view }); }, [view]);
 
   // 'booting' | 'active' | 'offline'
@@ -3945,12 +4196,14 @@ function KaizenApp() {
   };
 
   const VIEWS = {
-    today:     <TodayView    log={todayLog} updateLog={updateTodayLog} tasks={sorted} allTasks={tasks} setTasks={changeTasks} projects={projects} toggleDone={toggleDone} addTada={(item) => addTada(today, item)}/>,
-    tasks:     <TasksView    tasks={sorted} allTasks={tasks} projects={projects} setTasks={changeTasks} toggleDone={toggleDone}/>,
-    projects:  <ProjectsView projects={projects} tasks={tasks} saveLists={saveLists}/>,
+    today:     <TodayView found={found} log={todayLog} updateLog={updateTodayLog} tasks={sorted} allTasks={tasks} setTasks={changeTasks} projects={projects} toggleDone={toggleDone} addTada={(item) => addTada(today, item)}/>,
+    found: found && <div data-nw-found><h2>{found.path[0]}</h2>
+      <DayLogEditor key={found.path[0]} log={mergedLogs[found.path[0]] || found.entry} date={found.path[0]} updateLog={(patch,cb) => updateLog(found.path[0],patch,cb)} addTada={item => addTada(found.path[0],item)}/></div>,
+    tasks:     <TasksView found={found} tasks={sorted} allTasks={tasks} projects={projects} setTasks={changeTasks} toggleDone={toggleDone}/>,
+    projects:  <ProjectsView found={found} projects={projects} tasks={tasks} saveLists={saveLists}/>,
     templates: <TemplatesView/>,
     reflect:   <ReflectView  logs={mergedLogs} updateLog={updateLog} addTada={addTada} tasks={enriched} allTasks={tasks} setTasks={setTasks} projects={projects} deletedDays={deletedDays} onDeleteDay={deleteLogDay} onRestoreDay={restoreLogDay}/>,
-    trajectory:<TrajectoryView logs={mergedLogs} updateLog={updateLog} tasks={enriched}/>,
+    trajectory:<TrajectoryView found={found} logs={mergedLogs} updateLog={updateLog} tasks={enriched}/>,
   };
 
   return (
@@ -4117,7 +4370,7 @@ function TadaEdit({ entry, updateLog, onClose, date }) {
 }
 const kaizenTadaNewest = (items) => [...(items || [])].reverse().sort((a, b) => String(b.happenedAt || b.at || '').localeCompare(String(a.happenedAt || a.at || '')));
 const kaizenTadaTime = (entry) => entry.happenedAt ? new Date(entry.happenedAt).toLocaleString('en-US', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '';
-function TodayView({ log, updateLog, tasks, allTasks, setTasks, projects, toggleDone, addTada }) {
+function TodayView({ found, log, updateLog, tasks, allTasks, setTasks, projects, toggleDone, addTada }) {
   const date = todayISO();
   const [tada, setTada, clearTada] = window.useDraft('kaizen', 'tada', { text: '', domain: '' });
   const when = tada?.when || window.nwEntryDateTime();
@@ -4280,7 +4533,7 @@ function TodayView({ log, updateLog, tasks, allTasks, setTasks, projects, toggle
       )}
 
       {/* Transition timer */}
-      <TransitionTimer />
+      <TransitionTimer found={found} />
 
       {/* Brain dump */}
       <Collapsible open={brainOpen} setOpen={setBrainOpen} label="Brain dump" icon={<FileText size={12}/>}>
@@ -4312,7 +4565,7 @@ function TodayView({ log, updateLog, tasks, allTasks, setTasks, projects, toggle
 // ── Witness Mode ────────────────────────────────────────
 // Transition support: witness levels, body-need gate, stuck menu, partial-credit close.
 // Drop-in upgrade of TransitionTimer. Same name, same mount, same 'transition-log' key (additive fields).
-function TransitionTimer() {
+function TransitionTimer({found}) {
   const LEVELS = {
     copilot: { label: 'Co-pilot', blurb: 'I hold the clock, your steps are on screen, I stay present the whole gap.' },
     spotter: { label: 'Spotter',  blurb: 'You name the one next step. I just hold time and check in once.' },
@@ -4343,6 +4596,16 @@ function TransitionTimer() {
   const { stuckTool, voo, smallMove } = w; // stuckTool: null | 'A' | 'B' | 'C'
   const setStuckTool = wField('stuckTool'), setVoo = wField('voo'), setSmallMove = wField('smallMove');
   const [nudgeOff, setNudgeOff] = useState(false);
+
+  useEffect(() => {
+    if (found?.key !== 'transition-log' || !allEntries.length || edit) return;
+    const i = allEntries.findIndex(e => e.at === found.entry.at && e.from === found.entry.from && e.to === found.entry.to);
+    if (i < 0) return;
+    const e = allEntries[i], when = window.nwEditStart(e.happenedAt || e.at);
+    setShowHistory(true); setShownHistory(allEntries.length); setEditingAt(i);
+    setEdit({from:e.from,to:e.to,whatMoved:e.whatMoved || '',when,start:when});
+    requestAnimationFrame(() => document.querySelector('[aria-label="Edit activity before"]')?.scrollIntoView({block:'center'}));
+  },[found,allEntries.length]);
 
   // ── load history + suggest a starting level from past reps ──
   useEffect(() => {
@@ -4780,7 +5043,8 @@ function TaskRow({task,onToggle,expanded,onToggleExpand,onToggleSubtask}) {
 // TASKS VIEW
 // ─────────────────────────────────────────────────────
 
-function TasksView({tasks,allTasks,projects,setTasks,toggleDone}) {
+function TasksView({tasks,allTasks,projects,setTasks,toggleDone,found}) {
+  useEffect(() => { if (found?.key === SK.tasks) { setFilter('all'); setEditing(found.entry.id); } },[found]);
   const [filter,  setFilter]  = useState('open');
   const [editing, setEditing] = useState(null);
   const [adding,  setAdding]  = useState(false);
@@ -5083,7 +5347,8 @@ function TaskEditor({task,projects,onSave,onCancel,onDelete}) {
 // PROJECTS VIEW
 // ─────────────────────────────────────────────────────
 
-function ProjectsView({projects,tasks,saveLists}) {
+function ProjectsView({projects,tasks,saveLists,found}) {
+  useEffect(() => { if (found?.key === SK.projects) setEditingId(found.entry.id); },[found]);
   const [adding,  setAdding]  = useState(false);
   const [confDel, setConfDel] = useState(null);
   const [editingId, setEditingId] = useState(null);
@@ -5340,7 +5605,11 @@ function KzFociEdit({ value, onSave, onClose }) {
   </div>;
 }
 
-function SessionsPanel() {
+function SessionsPanel({found}) {
+  useEffect(() => {
+    if (found?.key === SESSIONS_KEY) { setExpanded(found.entry.id); setEditing(found.entry); }
+    if (found?.key === 'trajectory-foci') setEditingFoci(true);
+  },[found]);
   const [summaries,   setSummaries]   = useState([]);
   const [foci,        setFoci]        = useState(null);
   const [editingFoci, setEditingFoci] = useState(false);
@@ -5650,7 +5919,8 @@ Return 3-5 foci. Focus on what's genuinely active, not historical.`,
   );
 }
 
-function TrajectoryView({ logs, updateLog, tasks }) {
+function TrajectoryView({ logs, updateLog, tasks, found }) {
+  useEffect(() => { if ([SESSIONS_KEY,'trajectory-foci'].includes(found?.key)) setArcTab('sessions'); },[found]);
   const [bigPicture,   setBigPicture]   = useState('');
   const savedPicture = useRef('');
   const [catchEntries, setCatchEntries] = useState([]);
@@ -5770,7 +6040,7 @@ function TrajectoryView({ logs, updateLog, tasks }) {
         ))}
       </div>
 
-      {arcTab === 'sessions' && <SessionsPanel />}
+      {arcTab === 'sessions' && <SessionsPanel found={found}/>}
 
       {arcTab === 'wins' && <>
 
@@ -7795,6 +8065,14 @@ function WeekSummary({ log }) {
 }
 
 function FoodLog() {
+  useEffect(() => {
+    const open = ({detail:d}) => {
+      if (d.key !== STORAGE_KEY || !d.path[0]) return;
+      setActiveDate(d.path[0]); setPickerDate(d.path[0]); setShowSummary(false); setCreatingDay(false);
+    };
+    window.addEventListener('nw-find-open',open);
+    return () => window.removeEventListener('nw-find-open',open);
+  },[]);
   const [log, setLog, status, loaded] = window.useDebouncedPersist(STORAGE_KEY, null);
   const glance = window.useGlanceData();
   const todayKey = (() => { const d = new Date(); d.setHours(0,0,0,0); return d.toISOString().slice(0,10); })();
@@ -8526,7 +8804,12 @@ const VitalsTab = () => {
 };
 
 // ── TAB: MEDICATIONS ──────────────────────────────
-const MedsTab = ({ medLog = {}, setMedLog }) => {
+const MedsTab = ({ medLog = {}, setMedLog, found }) => {
+  useEffect(() => {
+    if (found?.key !== 'med-log-daily') return;
+    setEditing({day:found.path[0],name:found.path[1]});
+    requestAnimationFrame(() => document.querySelector('[aria-label="Edit medication date and time"]')?.scrollIntoView({block:'center'}));
+  },[found]);
   const categories = [...new Set(medications.map(m => m.category))];
   const today = (() => { const d = new Date(); d.setHours(0,0,0,0); return d.toISOString().slice(0,10); })();
   const trackedMeds = ['Etilaam','Bupropion','Dutasteride','Minoxidil','Ksheerabala','Dhanavantaram','M.S. Ayurvedic'];
@@ -8728,7 +9011,12 @@ function HealthImportEdit({ source, chosen, onSave, onClose, busy }) {
   </div>;
 }
 
-const LiveTab = ({ healthImport = {}, setHealthImport, medLog = {}, setMedLog }) => {
+const LiveTab = ({ healthImport = {}, setHealthImport, medLog = {}, setMedLog, found }) => {
+  useEffect(() => {
+    if (found?.key !== 'apple-health-import') return;
+    setChosen(found.path[0] === 'workouts' ? 'w:'+found.path[1] : found.path[1] || '');
+    requestAnimationFrame(() => document.querySelector('[aria-label="Edit imported health entry"]')?.scrollIntoView({block:'center'}));
+  },[found]);
   const [importBusy, wrapImport] = window.useBusy();
   const [chosen, setChosen] = useState('');
   const changeImport = wrapImport(async (next, what) => {
@@ -9501,6 +9789,14 @@ Brighton ~April. Need something NOW. Seven Centers ($5K/6mo) considered. Alterna
 
 // ── MAIN ──────────────────────────────────────────
 function HealthDashboard() {
+  const [found,setFound] = useState(null);
+  useEffect(() => {
+    const open = ({detail:d}) => {
+      if (d.tab === 'health') { setFound(d); setTab(d.key === 'med-log-daily' ? 'meds' : 'live'); }
+    };
+    window.addEventListener('nw-find-open',open);
+    return () => window.removeEventListener('nw-find-open',open);
+  },[]);
   const [tab, setTab] = useState("live");
   useEffect(() => { window.nwSetContext('health', { screen: tab }); }, [tab]);
   const [healthImport, setHealthImport, healthStatus] = window.useDebouncedPersist('apple-health-import', { daily: {}, workouts: [], lastImportAt: null });
@@ -9554,9 +9850,9 @@ function HealthDashboard() {
         </div>
 
         {/* Content */}
-        {tab === "live"     && <LiveTab healthImport={healthImport} setHealthImport={setHealthImport} medLog={medLog} setMedLog={setMedLog}/>}
+        {tab === "live"     && <LiveTab found={found} healthImport={healthImport} setHealthImport={setHealthImport} medLog={medLog} setMedLog={setMedLog}/>}
         {tab === "vitals"   && <VitalsTab healthImport={healthImport}/>}
-        {tab === "meds"     && <MedsTab medLog={medLog} setMedLog={setMedLog}/>}
+        {tab === "meds"     && <MedsTab found={found} medLog={medLog} setMedLog={setMedLog}/>}
         {tab === "habits"   && <HabitsTab />}
         {tab === "support"  && <SupportTab />}
         {tab === "timeline" && <TimelineTab />}
@@ -9834,6 +10130,22 @@ function CreativeRoulette() {
   const playDateTime = window.nwEntryDateTime;
   const whenValue = entryWhen || playDateTime();
   const occurrence = (entry) => entry.happenedAt || entry.date;
+  useEffect(() => {
+    const open = ({detail:d}) => {
+      if (d.tab !== 'roulette' || !d.entry) return;
+      const c = d.entry, date = new Date(occurrence(c));
+      const when = Number.isFinite(+date) ? playDateTime(date) : '';
+      if (d.key === 'creative-catch') {
+        setView('catch');
+        if (!catchEdit || catchEdit.id !== c.id && !catchEdit.text) setCatchEdit({id:c.id,text:c.text || '',link:c.fileLink || '',when,start:when});
+      } else {
+        setView('log'); setLogFilter('all');
+        if (!editDraft && c.date) setEditDraft({date:c.date,text:c.notes || '',link:c.fileLink || '',prompt:c.prompt || '',when,start:when});
+      }
+    };
+    window.addEventListener('nw-find-open',open);
+    return () => window.removeEventListener('nw-find-open',open);
+  },[editDraft,catchEdit]);
   const happenedAt = () => entryWhen ? new Date(entryWhen).toISOString() : new Date().toISOString();
   const playDateStyle = { width: '100%', padding: 8, borderRadius: 6, background: '#0f0f0f', color: '#eee', border: '1px solid #444', fontSize: 16 };
   const editText = editDraft ? editDraft.text || "" : "";
@@ -18763,7 +19075,8 @@ async function pPastDumps(words, max = 80, budget = 14000) {
     for (const f of files) {
       const c = cache.docs && cache.docs[f.id];
       if (c && c.m === f.modifiedTime) { keep[f.id] = c; continue; }
-      keep[f.id] = { n: f.name, m: f.modifiedTime, p: pDocParas(await nwDumpRead(f.id)) };
+      const found = nwDev.get(nwFindDocKey(f.id));
+      keep[f.id] = found && found.m === f.modifiedTime ? found : { n: f.name, m: f.modifiedTime, p: pDocParas(await nwDumpRead(f.id)) };
     }
     nwDev.set(NW_DEV.hist, { docs: keep });
     const stems = pWordList(words).map(pStem5);
@@ -24148,8 +24461,8 @@ function useDayPlan(active,L,b) {
     await refresh();
     return {id:w[0],where:nwDev.get(queue,[]).some(v => v[0] === w[0]) ? 'device-only' : 'cloud'};
   };
-  const saveWork = async (i,text) => {
-    const k = nwdWorkKey(i,view.day), prior = nwdJournal(nwdLogOf(id)).latest.get(k)?.data, at = prior?.start || new Date().toISOString();
+  const saveWork = async (i,text,day = view.day) => {
+    const k = nwdWorkKey(i,day), prior = nwdJournal(nwdLogOf(id)).latest.get(k)?.data, at = prior?.start || new Date().toISOString();
     const r = await put(k,{text,label:i.label,start:at});
     if (!r) return r;
     const note = (t,was) => { if (nwbPrivate(t)) return; nwdDumpAdd(id,{cid:'day_' + nwbTag({Parent_Task:k}) + '_' + Date.parse(at).toString(36),at,label:i.label,text:t,draft:true,was:was?.text ? {text:was.text,label:was.label} : undefined}); nwdDumpSend(id); };
@@ -24908,6 +25221,317 @@ function NwInboxHistory() {
 }
 window.NwInboxHistory = NwInboxHistory;
 
+// Find is mounted only while the Home search is open. All index data dies with its worker.
+// Only Google source copies survive, in the clearable device cache.
+const nwFindPrefix = '__nw_cache:find-doc:';
+const nwFindDocKey = id => nwFindPrefix + id;
+const nwFindPause = () => new Promise(resolve => setTimeout(resolve,0));
+function nwFindWorker() {
+  const url = URL.createObjectURL(new Blob(['(' + nwFindIndex.toString() + ')(self)'],{type:'text/javascript'}));
+  try { return new Worker(url); }
+  finally { URL.revokeObjectURL(url); }
+}
+async function nwFindFiles(signal) {
+  const q = "trashed=false and mimeType='application/vnd.google-apps.document' and (name contains 'Brain Dump' or name contains 'NW Inbox' or name contains 'Voice Memo Transcript')";
+  const files = new Map(), pages = new Set();
+  let token = '';
+  do {
+    if (pages.has(token)) throw Error();
+    pages.add(token);
+    const params = new URLSearchParams({q,pageSize:'100',fields:'nextPageToken,files(id,name,modifiedTime,trashed)',orderBy:'modifiedTime desc'});
+    if (token) params.set('pageToken',token);
+    const result = await nwGFetch('https://www.googleapis.com/drive/v3/files?' + params,{signal});
+    if (!Array.isArray(result?.files)) throw Error();
+    for (const f of result.files) if (!f.trashed && /^[\w-]+$/.test(f.id) &&
+        /^(?:Brain Dump|(?:NW Inbox\s*[—–-]\s*)?(?:Automatic )?Voice Memo Transcripts?\b)/i.test(f.name)) files.set(f.id,f);
+    token = result.nextPageToken;
+  } while (token);
+  return [...files.values()];
+}
+// Transfer the body to the worker before decoding or parsing it. No text or query in the URL.
+async function nwFindReadDoc(file,signal) {
+  const token = window.nwGoogle?.token();
+  if (!token) throw Error();
+  const res = await fetch('https://docs.googleapis.com/v1/documents/' + file.id + '?includeTabsContent=true',
+    { headers:{ Authorization:'Bearer ' + token }, signal });
+  if (!res.ok) throw Object.assign(Error(),{ status:res.status });
+  return res.arrayBuffer();
+}
+function nwFindSheetRows(L,schedule) {
+  const items = [], work = new Set((L.workRows || []).map(r => r.Parent_Task));
+  for (const r of nwbAllRows(L)) {
+    const privateRow = work.has(r.Parent_Task) || nwIsWorkRow(r);
+    items.push({label:privateRow ? 'Ledger · work' : 'Ledger',value:r,
+      date:r.Completed_At || r.Done_At || r.Updated_At || r.Created_At || r.Deadline || L.readAt,
+      ref:{kind:'ledger',tag:nwbTag(r),row:r.row,sheet:L.reviewSheet,work:privateRow}});
+  }
+  for (const p of nwPending()) if (p.op) items.push({label:'Ledger · waiting',value:p.op,date:p.at,ref:{kind:'pending',id:p.id}});
+  const reviewMessages = nwrMessages();
+  for (const x of NWB.review?.items || []) {
+    const messages = reviewMessages.filter(m => m.item === x.id);
+    items.push({label:'Gemini suggestion',value:[x,nwrDecision(x)?.edit,messages],date:x.date?.day,ref:{kind:'review',id:x.id}});
+  }
+  for (const e of schedule.cal?.events || []) {
+    items.push({label:'Calendar',value:[e.title,e.calendar],date:e.start,ref:{kind:'event',event:e}});
+  }
+  const {id,view} = schedule;
+  if (id && view) for (const r of view.rows) {
+    const day = r.day === '*' ? view.day : r.day, ref = {kind:'schedule',sheet:id,id:r.id,day};
+    const base = [r.label,r.details,r.url,r.time];
+    items.push({label:'Schedule',value:base,date:day+'T'+r.time,ref});
+    for (const note of nwdNotes(r,view)) items.push({label:'Schedule · comment',value:[r.label,note.data],
+      date:note.data.happenedAt || note.data.at || note.at,ref});
+    for (const [key,w] of view.latest) if ((key === 'work/'+r.id || key.startsWith('work/'+r.id+'/')) && !w.data?.gone && w.data?.text) {
+      const when = key.split('/')[2] || day;
+      items.push({label:'Schedule · writing',value:[r.label,w.data.text],date:w.data.start || w.at || when,ref:{...ref,day:when}});
+    }
+  }
+  return items;
+}
+function nwFindSources(worker,signal,report,receive) {
+  const dev = window.storage.dev, local = dev.entries(), stored = new Set();
+  let legacy = dev.getItem(NW_DEV.hist);
+  const post = (d,transfer) => { if (!signal.aborted) worker.postMessage(d,transfer); };
+  const warn = msg => { if (!signal.aborted) report('issue',msg); };
+  const refresh = async deviceOnly => {
+    const rows = await window.storage.listPrefix('',{ find:true,deviceOnly });
+    if (!rows) throw Error();
+    if (rows.partial) warn('Some saved history could not be refreshed or kept offline.');
+    const named = rows.filter(r => typeof r.key === 'string' && !/^(__|gdrive_token|firebase|practice:moved:)/i.test(r.key));
+    const device = local.filter(([k]) => [NW_DEV.dump,NWB_DAYS_DEV,NWB_TALK_DEV,NW_WRONG_WORK].includes(k) || k.startsWith('__nw_brief_edits:'));
+    for (const [k,value] of device) {
+      const key = k === NWB_DAYS_DEV ? 'device-days' : k.startsWith('__nw_brief_edits:') ? 'brief:edits:device:'+k.slice(-7) : k;
+      named.push({key,value});
+    }
+    let items = [], size = 0;
+    for (const {key,value} of named) {
+      if (signal.aborted) return;
+      if (!value) continue;
+      const label = key === NW_DEV.dump ? 'Brain Dump · device' : key === NWB_TALK_DEV ? 'Brief · device' :
+        key === NW_WRONG_WORK ? 'Went wrong' : window.storage.findLabel?.(key) || key;
+      items.push({key,value,label});
+      size += value.length;
+      if (size > 250000 || items.length >= 35) {
+        post({type:'app',items}); items = []; size = 0; await nwFindPause();
+      }
+    }
+    post({type:'app',items,last:true});
+  };
+  const read = async files => {
+    let missed = 0;
+    for (const file of files) {
+      if (signal.aborted) return;
+      try {
+        const bytes = await nwFindReadDoc(file,signal);
+        post({type:'bytes',file,bytes},[bytes]);
+      } catch (e) {
+        if (signal.aborted) return;
+        missed++;
+        if (e.status === 404 || e.status === 403) {
+          nwDev.del(nwFindDocKey(file.id));
+          post({type:'remove',id:file.id});
+        }
+      }
+    }
+    if (!signal.aborted) report('docs',missed ? missed + ' Docs could not be refreshed.' : '');
+  };
+  worker.onmessage = ({data:d}) => {
+    if (signal.aborted) return;
+    if (d.type === 'fetch') {
+      for (const id of d.drop) if (stored.has(id)) nwDev.del(nwFindDocKey(id));
+      read(d.files);
+    } else if (d.type === 'store') {
+      if (!dev.setItem(nwFindDocKey(d.id),d.value)) warn('A Doc could not be kept offline.');
+    } else if (d.type === 'trim') {
+      if (legacy === dev.getItem(NW_DEV.hist)) {
+        if (dev.setItem(NW_DEV.hist,d.value)) legacy = d.value;
+        else warn('Could not update the offline Doc list.');
+      }
+    } else if (d.type === 'unreadable') warn('A source could not be read.');
+    else receive(d);
+  };
+  const google = nwGoogleOnline() && window.nwGoogle?.token();
+  const files = google ? nwFindFiles(signal).catch(() => null) : null;
+  (async () => {
+    try { await refresh(true); } catch (_) { warn('Some device entries are unavailable.'); }
+    report('app',nwGoogleOnline() ? 'Checking saved entries…' : '');
+    if (nwGoogleOnline()) refresh(false).then(() => report('app',''),() => report('app','Could not check all saved entries.'));
+    if (legacy) post({type:'history',value:legacy});
+    for (const [key,value] of local) if (key.startsWith(nwFindPrefix)) {
+      const id = key.slice(nwFindPrefix.length);
+      stored.add(id);
+      post({type:'stored',id,value});
+      await nwFindPause();
+    }
+    if (!files || signal.aborted) return;
+    const list = await files;
+    if (list) post({type:'manifest',files:list});
+    else report('docs','Could not check Brain Dumps or voice transcripts.');
+  })().catch(() => warn('Some sources are unavailable.'));
+}
+function nwFindNavigate(ref) {
+  const k = ref.key || '';
+  const tab = /^kaizen|^session-summaries|^trajectory-|^transition-log/.test(k) ? 'kaizen' :
+    k === STORAGE_KEY ? 'food' : /^(med-log|apple-health|body-needs)/.test(k) ? 'health' :
+    /^creative-/.test(k) ? 'roulette' : '';
+  if (tab) window.dispatchEvent(new CustomEvent('nw-find-open',{detail:{...ref,tab}}));
+  return !!tab;
+}
+function NwFindLedger({r,L}) {
+  const [error,setError] = React.useState(''), [op,setOp] = React.useState(null), [busy,wrap] = window.useBusy();
+  const rows = nwbAllRows(L);
+  const send = wrap(async () => {
+    if (op.kind === 'done') {
+      if (await nwLedgerToggleDone(op,false,setError)) { op.afterSave?.(); setOp(null); }
+      return;
+    }
+    const result = await nwLedgerSend(op);
+    if (result.ok) { nwLedgerDoneBar(op,result); setOp(null); setError(''); }
+    else setError(result.error);
+  });
+  return <>
+    <NwBriefLedger r={r} L={L}/>
+    <LedgerTask task={r.Parent_Task} rows={rows} busy={busy} onOp={setOp}
+      onDone={wrap((step,undo) => nwLedgerToggleDone(step,undo,setError))}/>
+    {op ? <LedgerPreview op={op} onConfirm={send} onCancel={() => setOp(null)} busy={busy} error={error}/> : error && <div role="alert">{error}</div>}
+  </>;
+}
+function NwFindDetail({item,L,schedule,done}) {
+  if (!item) return <div role="status">That result changed. Try the search again.</div>;
+  if (item.kind === 'ledger') {
+    const r = nwbAllRows(L).find(x => x.row === item.row && nwbTag(x) === item.tag);
+    if (!r || L.reviewSheet !== item.sheet) return <div>That step changed. Search again.</div>;
+    const id = nwLedgerCurrentId(), tab = nwLSession.tabSheet === id ? nwLSession.tabId : null;
+    const target = 'https://docs.google.com/spreadsheets/d/' + id + '/edit#' +
+      (tab == null ? 'range=Ledger!' : 'gid='+tab+'&range=') + 'A'+r.row+':ZZ'+r.row;
+    return <>
+      <strong>{r.Parent_Task}</strong><p>{r.Step_Action}</p>
+      {id && <a style={{color:'#4ECDC4'}} href={target} target="_blank" rel="noopener noreferrer">Edit row {r.row} in Sheets</a>}
+      <NwFindLedger r={r} L={L}/>
+    </>;
+  }
+  if (item.kind === 'event') return <div>{item.event.title} · {new Date(item.event.start).toLocaleString()}</div>;
+  if (item.kind === 'review') {
+    const x = NWB.review?.items?.find(x => x.id === item.id);
+    return x ? <NwReviewCard x={x} L={L}/> : <div>That suggestion changed.</div>;
+  }
+  if (item.kind === 'schedule') {
+    const v = schedule.view, r = v?.rows.find(x => x.id === item.id);
+    if (schedule.id !== item.sheet || !r) return <div>This schedule has changed.</div>;
+    const i = {...r,row:r.tag ? nwbRow({tag:r.tag},L) : null};
+    const model = {...schedule,view:{...v,day:item.day},saveWork:(block,text) => schedule.saveWork(block,text,item.day)};
+    return <><strong>{r.label}</strong><NwDayOpen i={i} m={model}/></>;
+  }
+  if (item.kind === 'brief') return <NwBriefEditor source={item.x} L={L} day={item.day} done={done}/>;
+  if (item.kind === 'pending') return <button style={nwbBtn} onClick={() => window.dispatchEvent(new CustomEvent('nw-find-open',{detail:{tab:'practice'}}))}>Open pending Ledger changes</button>;
+  const {key,entry,path} = item, index = path[path.length-1];
+  if (key === 'feedback:app') return <FeedbackEdit entry={entry} onDone={done}/>;
+  if (key === NWB_TALK_DEV || key.startsWith('brief:talk:')) {
+    const x = {id:entry.item,t:entry.t,work:key === NWB_TALK_DEV};
+    return <NwBriefMsg x={x} r={nwbRow(x,L)} L={L} m={entry}/>;
+  }
+  let editor = {key,index,entry};
+  if (key.startsWith('notes:')) editor = {...editor,type:'note',entry:{...entry,key}};
+  else if (key.startsWith('practice:log:')) editor.type = 'rep';
+  else if (/^practice:(asks|ramp|three):/.test(key)) { editor.type = 'text'; editor.field = key.startsWith('practice:three:') ? 'text' : 'words'; }
+  else if (key.startsWith('practice:joy:')) editor = {...editor,type:'joy',entry:pJoyRows(key.slice(-7),{entries:[entry]})[0]};
+  else if (key.startsWith('practice:wrong:') || key === NW_WRONG_WORK) editor = {...editor,type:'wrong',entry:{...entry,mk:key.slice(-7),onlyHere:key === NW_WRONG_WORK,iso:pWhenDay(entry,nwISODate())}};
+  else if (key.startsWith('dump:captures:') || key === NW_DEV.dump) editor = {...editor,type:'dump',entry:{...entry,storageMonth:key.slice(-7),onlyHere:key === NW_DEV.dump}};
+  if (editor.type && editor.entry) return <HistoryEntryEdit editor={editor} onClose={done} onChanged={done}/>;
+  if (key.startsWith('practice:') && key !== 'practice:drafts' && Number.isInteger(index)) {
+    const scalar = typeof entry === 'string';
+    const labels = scalar ? {text:'Entry text'} : {...P_WRITING,due:'Due',status:'Status',when:'When',firstStep:'First step'};
+    if (scalar || pWritingFields(entry,labels).length) return <PWritingEdit id={'find:'+key+':'+path.join(':')}
+      entry={scalar ? {text:entry} : entry} labels={labels} noteKey={!scalar && 'note'} onClose={done}
+      put={pPutListItem(key,d => path.length === 1 ? d : d[path[0]],index,scalar)} />;
+  }
+  const screen = key.startsWith('drafts:') ? key.slice(7) : key.startsWith('brief:') ? 'home' : 'practice';
+  return <><div style={{whiteSpace:'pre-wrap'}}>{typeof entry === 'string' ? entry : Object.values(entry).filter(v => typeof v === 'string').join('\n')}</div>
+    <button style={nwbBtn} onClick={() => {done(); window.dispatchEvent(new CustomEvent('nw-find-open',{detail:{tab:screen}}));}}>Open {screen}</button></>;
+}
+function NwFind({active,L,schedule}) {
+  const [open,setOpen] = React.useState(false);
+  return <section data-nw-find aria-label="Find" style={{margin:'10px 16px',color:'#e5e7eb',fontFamily:"'DM Sans',system-ui,sans-serif",overflowWrap:'anywhere'}}>
+    {!open ? <button style={{...nwbBtn,width:'100%',textAlign:'left',background:'#1a1d27',borderRadius:12,padding:'8px 14px',display:'flex',gap:10,alignItems:'center'}}
+      onClick={() => setOpen(true)}><svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="#4ECDC4" strokeWidth="2" aria-hidden="true"><circle cx="8" cy="8" r="6"/><path d="M13 13l5 5"/></svg>Find</button> :
+      <NwFindBox L={L} schedule={schedule} active={active} close={() => setOpen(false)}/>}
+  </section>;
+}
+function NwFindBox({active,L,schedule,close}) {
+  const [query,setQuery] = React.useState(''), [limit,more] = React.useState(40);
+  const [results,show] = React.useState({list:[],count:0}), [status,say] = React.useState({});
+  const [choice,select] = React.useState(null), [refresh,again] = React.useState(0);
+  const worker = React.useRef(null), version = React.useRef(0), top = React.useRef(null);
+  const google = !!(nwGoogleOnline() && window.nwGoogle?.token());
+  React.useEffect(() => {
+    if (!active) return;
+    const controller = new AbortController(), {signal} = controller;
+    const report = (k,msg) => { if (!signal.aborted) say(s => ({...s,[k]:msg})); };
+    say({app:'Checking this device…',docs:google ? 'Checking Docs…' : ''});
+    let w;
+    try { w = worker.current = nwFindWorker(); }
+    catch (_) { say({issue:'This browser could not start the search worker.'}); return; }
+    w.onerror = () => report('issue','Could not start search. Reopen Find.');
+    nwFindSources(w,signal,report,d => {
+      if (d.type === 'hits' && d.rev === version.current) show(d);
+      if (d.type === 'entry') {
+        if (d.ref && nwFindNavigate(d.ref)) return;
+        if (d.ref?.kind === 'brief' || d.ref?.key?.startsWith('brief:talk:')) {
+          const talk = d.ref.kind !== 'brief', month = talk ? d.ref.key.slice(-7) : nwbMonth(d.ref.day);
+          const all = talk ? NWB.talk : NWB.edits;
+          if (!all[month]) {
+            nwbRead(talk ? nwbTalkKey(month) : nwbEditKey(month)).then(doc => {
+              if (signal.aborted) return;
+              if (doc && !all[month]) all[month] = nwbEntries(doc);
+              select({item:d.ref});
+              top.current?.scrollIntoView({block:'start'});
+            });
+            return;
+          }
+        }
+        select({item:d.ref});
+        top.current?.scrollIntoView({block:'start'});
+      }
+    });
+    return () => { controller.abort(); w.terminate(); worker.current = null; };
+  },[active,google,refresh]);
+  React.useEffect(() => {
+    if (worker.current) worker.current.postMessage({type:'rows',group:'sheet',items:nwFindSheetRows(L,schedule)});
+  },[active,google,refresh,L,schedule.plan,schedule.waits.length,schedule.cal?.readAt,NWB.review]);
+  React.useEffect(() => {
+    worker.current?.postMessage({type:'query',query,limit,rev:++version.current});
+  },[query,limit,active,google,refresh]);
+  const done = () => {select(null); again(n => n+1);};
+  const btn = {...nwbBtn,padding:'7px 10px',flexShrink:0};
+  return <div ref={top} style={{background:'#1a1d27',padding:12,borderRadius:12}}>
+    <div style={{display:'flex',alignItems:'center',gap:8}}>
+      <input autoFocus type="search" aria-label="Find" placeholder="Find words in any order" value={query}
+        autoComplete="off" style={{...nwbInput,minHeight:42,minWidth:0}} onChange={e => {setQuery(e.target.value); more(40); select(null);show({list:[],count:0,pending:true});}}/>
+      <button style={btn} onClick={close}>Close</button>
+    </div>
+    <div role="status" style={{...nwbSmall,marginTop:7}}>
+      {!google ? 'Searching this device. Connect to Google to check for newer Ledger rows, Brain Dumps, voice transcripts and schedule changes. ' :
+        !L.linked ? 'Link the Ledger to include it and the schedule. ' : L.error ? 'The Ledger could not be refreshed. ' :
+        !schedule.id ? 'No schedule linked. ' : !schedule.view ? 'Schedule unavailable. ' : ''}
+      {schedule.notice && <span>{schedule.notice} </span>}
+      {Object.values(status).filter(Boolean).join(' ')}
+    </div>
+    {!google && nwGoogleOnline() && <button style={btn} onClick={async () => {try { await window.nwGoogle.connect(); again(n => n+1); } catch (_) { say(s => ({...s,issue:'Could not connect.'})); }}}>Connect Google</button>}
+    {choice ? <div data-nw-find-entry style={{marginTop:8}}><button style={{...btn,marginBottom:10}} onClick={done}>Back to results</button>
+      <NwFindDetail item={choice.item} L={L} schedule={schedule} done={done}/></div> :
+      query.trim() && <div>
+        <div style={{...nwbSmall,margin:'8px 0'}}>{results.pending ? 'Searching…' : results.count + (results.count === 1 ? ' result' : ' results') + ' · newest first'}</div>
+        {results.list.map(h => {
+          const style = {display:'block',width:'100%',boxSizing:'border-box',textDecoration:'none',padding:'12px 0',fontSize:15,lineHeight:1.45,fontFamily:'inherit',background:'transparent',border:'none',borderTop:'1px solid #363d4b',textAlign:'left',color:'inherit',overflowWrap:'anywhere',cursor:'pointer'};
+          const body = <><span style={{...nwbSmall,display:'block',color:'#76d9d1'}}>{h.date || 'Undated'} · {h.label}</span>{h.snippet}</>;
+          return h.doc ? <a data-nw-result key={h.serial} style={style} target="_blank" rel="noopener noreferrer" href={'https://docs.google.com/document/d/'+encodeURIComponent(h.doc)+'/edit'}>{body}</a> :
+            <button data-nw-result key={h.serial} style={style} onClick={() => worker.current?.postMessage({type:'open',hit:h})}>{body}</button>;
+        })}
+        {results.count > results.list.length && <button style={btn} onClick={() => more(limit+40)}>Show more</button>}
+      </div>}
+  </div>;
+}
+
 function NwBrief({ active }) {
   const S = useBrief(), L = useLedger();
   const [hidden, setHidden] = React.useState(() => nwDev.get(NWB_HIDDEN, ''));
@@ -24918,7 +25542,8 @@ function NwBrief({ active }) {
   React.useEffect(() => { const iv = setInterval(() => { if (document.visibilityState !== 'visible') return; tick(n => n + 1); if (active && navigator.onLine !== false) nwbLoad(); }, 5 * 60000); return () => clearInterval(iv); }, [active]);
   const b = S.brief, box = { margin: '12px 16px 0', padding: '12px 14px', background: '#1a1d27', border: '1px solid #2a2e3d', borderRadius: 12, color: '#e4e4e7', fontFamily: "'DM Sans', system-ui, sans-serif" };
   const schedule = useDayPlan(active,L,b);
-  if (!b) return S.loaded ? <section data-nw-brief-none aria-label="Brief" style={box}><span style={{ fontSize: 17, fontWeight: 700 }}>Brief</span><div style={{ fontSize: 15, padding: '8px 0 2px' }}>{schedule.view ? 'Other updates arrive hourly.' : 'No brief yet. It is written once an hour.'}</div><NwDayPlan model={schedule} /><NwBriefCatch active={active} /></section> : null;
+  const find = <NwFind active={active} L={L} schedule={schedule} />;
+  if (!b) return <>{find}{S.loaded ? <section data-nw-brief-none aria-label="Brief" style={box}><span style={{ fontSize: 17, fontWeight: 700 }}>Brief</span><div style={{ fontSize: 15, padding: '8px 0 2px' }}>{schedule.view ? 'Other updates arrive hourly.' : 'No brief yet. It is written once an hour.'}</div><NwDayPlan model={schedule} /><NwBriefCatch active={active} /></section> : null}</>;
   const answered = nwbOpenAnswers(b), left = (id) => !answered.has(id);
   const asks = nwbQuestions(b, answered), needed = asks.filter(x => x.need), others = asks.filter(x => !x.need);
   const lines = b.lines.filter(x => !nwbTail(x) && left(x.id)), maybe = (b.maybe || []).filter(x => left(x.id)), marked = (b.marked || []).filter(x => left(x.id));
@@ -24949,7 +25574,7 @@ function NwBrief({ active }) {
   const list = days ? nwbDayList() : [], shown = days ? list.find(d => d.day === day) || null : null;
   const openDays = wrap(async () => { if (days) { setDays(false); return; } await nwbDaysLoad(); const l = nwbDayList(), first = l.find(d => d.day < b.day) || l[0]; setDay(first ? first.day : ''); setDays(true); });
   return (
-    <section data-nw-brief aria-label="Brief" style={box}>
+    <>{find}<section data-nw-brief aria-label="Brief" style={box}>
       <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
         <span style={{ fontSize: 17, fontWeight: 700 }}>Brief</span>
         <span data-nw-brief-at style={{ ...nwbSmall, flex: 1, minWidth: 0 }}>{nwbDate(b.day)}, as of {nwbTime(b.at)}</span>
@@ -24987,7 +25612,7 @@ function NwBrief({ active }) {
           </div>
         </>
       )}
-    </section>
+    </section></>
   );
 }
 // Earlier days: a button for each day, and that day's lines with what came of them. "All of today" is everything the brief had today, also what
@@ -25949,6 +26574,11 @@ function NwWakeUpTop() {
   );
 }
 function App() {
+  useEffect(() => {
+    const open = e => { if (['home','kaizen','practice','health','roulette','wins','food','system'].includes(e.detail?.tab)) setActiveTab(e.detail.tab); };
+    window.addEventListener('nw-find-open',open);
+    return () => window.removeEventListener('nw-find-open',open);
+  },[]);
   const [activeTab, setActiveTab] = useState(NW_START_WAKING ? 'practice' : 'home');
   // "Wake up" from the first screen opens the waking flow on the Practice tab.
   useEffect(() => {
