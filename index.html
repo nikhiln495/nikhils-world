@@ -23902,7 +23902,7 @@ async function nwdAsk(i, m, rows, typed) {
   });
   if (history.length && history[history.length-1].role === 'user') history.push({role:'assistant',content:'(no answer)'});
   out.push('Local time now: ' + pClock() + ', ' + nwISODate() + '.');
-  const {data} = await pCallClaude({system:P_VOICE + '\n\n' + NWD_ASK_RULE,text:out.join('\n\n') + '\n\n' + (now.length ? 'He writes:\n' + now.join('\n') : 'He tapped "Ask Claude" without words: say where to start.'),
+  const {data} = await pCallClaude({system:`${P_VOICE}\n\n${NWD_ASK_RULE}`,text:out.join('\n\n') + '\n\n' + (now.length ? 'He writes:\n' + now.join('\n') : 'He tapped "Ask Claude" without words: say where to start.'),
     history,ask:{kind:'brief',words:'',redact:true},screen:'day-' + i.id});
   const text = (data.content || []).filter(c => c && c.type === 'text').map(c => c.text).join('').trim();
   if (data.stop_reason === 'refusal' || !text) throw new Error("Claude's answer could not be read. Ask again.");
