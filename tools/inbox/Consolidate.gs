@@ -6977,7 +6977,7 @@ var NWA_FIELDS = {
   'apple-health-import': [['skip', '', '', 'numbers from Apple Health']],
   'nw:return': [['skip', '', 'on at card', 'a copy of the step he was in; the step itself is read where it is']],
   'brief:today': [['skip', '', 'day tz at u device lines[] marked[] maybe[] first[] how[] asks[] partial review', 'made by this script out of the Ledger on every run']],
-  'brief:answers': [['else', 'entries[]', 'item answer value', 'his taps in the brief: carried out at the start of the same run (nwcAnswers_)'], ['use', 'entries[]', 'id at u device deleted applied result canRestore']],
+  'brief:answers': [['else', 'entries[]', 'item answer value', 'his taps in the brief: carried out at the start of the same run (nwcAnswers_)'], ['use', 'entries[]', 'id at u device deleted applied result canRestore batch']],
   'brief:talk:<month>': [
     ['his', 'entries[]', 'text', 'his comments on a line of the brief; an answer of Claude (who: claude) is read next to them as context'],
     ['read', 'entries[]', 'who t day happenedAt changes[].do changes[].value changes[].done tags[]'],

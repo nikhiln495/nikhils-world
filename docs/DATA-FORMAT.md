@@ -1180,7 +1180,7 @@ the app only reads it. The app writes `brief:answers`; the consolidator carries 
 - **Work has no names here** (anyone can read this database): `{ t: "a work task (Ledger row N)", work: 1 }`. The app shows the name from its own
   device copy of the Ledger, found by the row's tag (`nwbTag` in the app = `nwcKeyTag_` in the script: a hash of task, step and action).
 
-`brief:answers` = `{ entries: [{ id, at, item, answer, value?, u, device, deleted?, applied?, result? }] }`, merged by `id` like the practice
+`brief:answers` = `{ entries: [{ id, at, item, answer, value?, u, device, deleted?, applied?, result?, batch? }] }`, merged by `id` like the practice
 entries. `item` is a line's `id`, an `asks`, `marked` or `maybe` id, `first:<id>` (seen) or `run` ("Check everything now"). `answer`: `yes`, `no`, `undo`,
 `drop`, `time` (with `value` `YYYY-MM-DD HH:mm`), `seen`, `now`, `not` (this is not what is in the way), `put` (copy the provider update into the handoff he shares) or
 `again` (write it again), `take it off` or `keep it` (`gone:<hash>`: he took the words out that something came from). The consolidator sets `applied` and `result` (in words). Undo before that sets
@@ -1217,6 +1217,13 @@ same buttons. Lines of the last 60 days can be answered. A device keeps its own 
 
 On this device only: `__nw_brief_talk`, `__nw_brief_hidden` (the day he hid it for), `__nw_care` (times he typed such words here, never the words),
 `__nw_care_seen`, `__nw_care_small`, `__nw_care_person` (`{ name, phone }`).
+
+### The words behind "Check row N of the private log" (Jan 1, 2027)
+
+Such a question holds no words. With Google signed in the app reads `Log!A<row>:K<row>` of the private "NW Consolidator log" (owned by him, not shared) and shows the row only when
+`check:` + the first 12 hex digits of the SHA-256 of its Item_Id is the question's id. The words stay in memory. "Make it a task" and "Not mine" write that row's Correct_To (`task`, `not mine`), only while
+its Status is still `check` and Correct_To is empty; Undo empties it again under the same condition. "Mark all as seen" saves one `seen` answer for each line with a shared `batch`, already `applied`,
+so the Inbox has nothing to carry out (`nwcSeenChecks_` reads `seen` either way). Its Undo marks the whole batch deleted.
 
 ## The daily schedule (a private sheet, not in appdata)
 
