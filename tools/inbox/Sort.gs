@@ -1343,7 +1343,7 @@ function nwiPredScoreValue_(n) {
 function nwiPredRating_(quote, field) {
   var words = ['zero', 'one', 'two', 'three', 'four', 'five', 'six', 'seven', 'eight', 'nine', 'ten'];
   var number = '(10|[0-9]|' + words.join('|') + ')\\b(?![.:]\\d|/(?!10\\b)|/10[/.-]\\d)';
-  var cue = { before: 'before|how sure or bad|fear(?: score)?|anxiety|like a', after: 'after(?:wards)?|now|fear(?: score)?|anxiety', consequenceBad: 'how bad|consequence(?: bad)?' }[field];
+  var cue = { likelihood:'likelihood|how sure(?! or bad)|probability', severity:'severity|how bad if it happens', before: 'before|how sure or bad|fear(?: score)?|anxiety|like a', after: 'after(?:wards)?|now|fear(?: score)?|anxiety', consequenceBad: 'how bad|consequence(?: bad)?' }[field];
   var text = String(quote || '').toLowerCase();
   var re = new RegExp('\\b(?:' + cue + ')\\b\\s*[:=]?\\s*(?:(?:is|was|at|of|about|a)\\s+){0,3}' + number, 'g');
   var match, found = [];
@@ -1351,7 +1351,7 @@ function nwiPredRating_(quote, field) {
     if (/^\s+[a-z]/.test(text.slice(re.lastIndex)) && !/^\s+(?:out of (?:10|ten)|and|but|now|before|after)\b/.test(text.slice(re.lastIndex))) continue;
     found.push(match[1]);
   }
-  if (!found.length && field !== 'consequenceBad' && !/\b(before|after|how bad|consequence)\b/.test(text)) {
+  if (!found.length && /^(before|after)$/.test(field) && !/\b(before|after|how bad|how sure|likelihood|severity|probability|consequence)\b/.test(text)) {
     re = new RegExp('(?:^|[^\\w./-])' + number + '\\s*(?:/|out of)\\s*10\\b(?![/.-]\\d)', 'g');
     while ((match = re.exec(text))) {
       // "on 5/10", "missed 3/10 trains" and grades are not explicit fear ratings.
@@ -1377,13 +1377,20 @@ function nwiPredTags_(text) {
 // Scores are local to the writer. Use a language prior until he has rated similar situations. His
 // corrected values and the direction of past misses get more weight than general history.
 function nwiPredEstimate_(entry, field, proposed, history) {
-  var before = field === 'before', text = before ? nwiPredText_(entry) : entry.outcome;
+  var before = /^(before|likelihood|severity)$/.test(field);
+  var text = before ? nwiPredText_(entry) : [entry.outcome || nwiSortStepNote_(entry,3), field === 'consequenceBad' ? entry.consequence : ''].join(' ');
+  var result = (entry.est || {}).result ? '' : entry.result;
   var prior = nwiPredScoreValue_(proposed);
   if (prior === null) {
-    prior = before ? 5 : entry.result === "didn't" ? 2 : entry.result === 'partly' ? 4 : 6;
+    prior = before ? 5 : result === "didn't" ? 2 : result === 'partly' ? 4 : 6;
     if (/\b(terrified|panic\w*|dread\w*|petrified|horrified|unbearable|overwhelm\w*)\b/i.test(text)) prior = 9;
     else if (/\b(relie\w+|calm|slightly|little|mildly|kinda|bit)\b/i.test(text)) prior = before ? 4 : 2;
     else if (/\b(scared|scary|afraid|anxious|nervous|worr\w+|fear\w*)\b/i.test(text)) prior = 7;
+  }
+  if (nwiPredScoreValue_(proposed) === null) {
+    if (field === 'likelihood') prior = /\b(unlikely|doubt|slim chance|probably not)\b/i.test(text) ? 2 :
+      /\b(certain|definitely|inevitable|bound to)\b/i.test(text) ? 9 : /\b(probably|likely)\b/i.test(text) ? 7 : 5;
+    if (field === 'consequenceBad' && /\b(no harm|nothing happened|no impact|no consequences?)\b/i.test(text)) prior = 0;
   }
   var context = function (e) {
     var estimates = e === entry ? {} : e.est || {};
@@ -1401,7 +1408,8 @@ function nwiPredEstimate_(entry, field, proposed, history) {
     var sample = context(e), common = nwiPredOverlap_(target.terms, sample.terms);
     var weight = Math.min(2, common) + (nwiPredOverlap_(target.tags, sample.tags) ? 2 : 0) +
       (nwiPredOverlap_(target.people, sample.people) ? 2 : 0);
-    if (!before && e.result && entry.result !== e.result) weight *= 0.5;
+    if (!before && e.result && !(e.est || {}).result && result && result !== e.result) weight *= 0.5;
+    if (!weight && field !== 'before' && field !== 'after') return;
     total += actual; count++;
     weighted += weight * actual; mass += weight;
     var reviews = (Array.isArray(e.edits) ? e.edits : []).filter(function (x) {
@@ -1538,7 +1546,7 @@ function nwiPredDetails_(entry, raw, history, set) {
   set('wentBetter', better, !raw.wentBetter || evidence.indexOf(better) < 0);
 }
 // Historical entries may hold only guided step notes. Read them in place, without rewriting the steps.
-function nwiPredBackfill_(entry, history, editAt) {
+function nwiPredBackfill_(entry, history, editAt, estimates) {
   if (!entry || entry.deleted || nwiPredProvisional_(entry) || !/prediction/i.test(entry.practiceId || '') || !Array.isArray(entry.edits || []) ||
       !nwiPredText_(entry) || nwiPredCleared_(entry, 'prediction')) return false;
   var n = (entry.edits || []).length;
@@ -1547,7 +1555,7 @@ function nwiPredBackfill_(entry, history, editAt) {
   set('outcome', nwiSortStepNote_(entry, 3), false);
   var result = nwiSortStepNote_(entry, 4);
   if (/^(came true|partly|didn't)$/.test(result)) set('result', result, false);
-  nwiPredDetails_(entry, {}, history, set);
+  nwiPredDetails_(entry, {after:estimates && estimates.after}, history, set);
   if (entry.outcome || nwiSortStepNote_(entry, 3)) {
     var recorded = (entry.outcomeVoice || {}).memoAt || (entry.outcomeConsolidator || {}).at;
     var edit = (entry.edits || []).find(function (x) { return x && x.field === 'outcome' && !x.undone && !x.conflict && x.at; });

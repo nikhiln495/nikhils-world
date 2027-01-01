@@ -182,6 +182,7 @@ const steps = [
   ['predictions in app entries', ['pred-app-source-test.js']],
   ['prediction backups and conditional saves', ['pred-storage-test.js']],
   ['prediction replay, existing entries and voice', ['pred-integration-test.js']],
+  ['Missing prediction scores and offline review', ['pred-score-gaps-test.js']],
   ['prediction audit and corrections', ['pred-audit-test.js']],
   ['Hourly Inbox turns and guarded handoff edits', ['hourly-turns-test.js']],
   ['Dec 24 build: whole days on a realistic clock, the day\'s run time shared by the hour (NW Inbox)', ['dec24-runtime-test.js']],
