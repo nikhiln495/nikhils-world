@@ -182,7 +182,7 @@ async function retry() {
     assert.equal(ctx.proxyCalls.length,2);
     await response(p).fill('TEST trimmed the grass.');
     await btn(dump(p),'Send').click();
-    await action(p).getByText('TEST trimmed the grass.',{exact:true}).waitFor();
+    await action(p).locator('[data-nw-action-original]').filter({hasText:/^TEST trimmed the grass[.]$/}).waitFor();
     await action(p).getByText('1 worry addressed',{exact:true}).waitFor();
     assert.equal(ctx.proxyCalls.length,3);
     assert.equal((await current(p))[0].worryReplies.length,2);
