@@ -4987,11 +4987,11 @@ function nwcFirstAdd_(u, when, id) {
 // ── One source unit: rules before the model, the model, then each item ──
 // u: { label, from_label, srcKey, link, desc, text, when, idBase, from?, domain?, folder?, head, work, openLines, paras? }
 function nwcUnitPlan_(v) {
-  return { speakerChecked: !!v.paras, mixedChat: !!v.mixedChat, label: v.label, from_label: v.from_label, srcKey: v.srcKey, link: v.link, idBase: v.idBase, from: v.from || '', domain: v.domain || '', folder: v.folder || '', folderId: v.folderId || '',
+  return { archive: v.archive || undefined, speakerChecked: !!v.paras, mixedChat: !!v.mixedChat, label: v.label, from_label: v.from_label, srcKey: v.srcKey, link: v.link, idBase: v.idBase, from: v.from || '', domain: v.domain || '', folder: v.folder || '', folderId: v.folderId || '',
     work: !!v.work, own: !!v.own, automated: !!v.automated, proven: !!v.proven, chatTurn: !!v.chatTurn, aiPersonal: v.aiPersonal || undefined, srcId: v.srcId || '', appOrigin: v.appOrigin, voiceOrigin: v.voiceOrigin,
     inChat: v.inChat, turn: v.inChat ? v.turn : undefined, before: v.before, question: v.question,
     speaker: v.speaker, speakerUncertain: v.speakerUncertain, otherChat: v.otherChat, reviewOnly: !!v.reviewOnly, pasted: !!v.pasted,
-    threadId: v.threadId, sheetOrigin: v.sheetOrigin, ffOrigin: v.ffOrigin, recap: v.recap || undefined, talk: v.talk || undefined, phoneCall: v.phoneCall || undefined, hisDone: v.hisDone || undefined, chat: v.chat || undefined, saved: v.saved || undefined, dated: v.dated || undefined, mailPart: v.mailPart, said: v.said || undefined, undated: !!v.undated, ticked: !!v.ticked, when: v.when.toISOString(), text: nwcClip_(v.text, 600) };
+    threadId: v.threadId, sheetOrigin: v.sheetOrigin, ffOrigin: v.ffOrigin, recap: v.recap || undefined, talk: v.talk || undefined, phoneCall: v.phoneCall || undefined, hisDone: v.hisDone || undefined, chat: v.chat || undefined, saved: v.saved || undefined, dated: v.dated || undefined, mailPart: v.mailPart, said: v.said || undefined, undated: !!v.undated, ticked: !!v.ticked, when: v.when.toISOString(), text: nwcClip_(v.archive ? v.archiveSpan || '' : v.text, 600) };
 }
 function nwcUnitFromPlan_(p) {
   var u = {}; Object.keys(p).forEach(function (k) { u[k] = p[k]; });
@@ -5397,7 +5397,7 @@ function nwcHandleUnit_(u) {
   catch (e) {
     if (stopped(e)) return false;
     if (e.garbled) {
-      if (!NWC.ids[u.idBase + ':unread']) nwcLogRow_(u, null, { kind: 'note', quote: nwcClip_(u.text, 300), status: 'check', went: '', note: 'check: this part could not be read (twice). Read it yourself, or paste it in the Brain Dump again.', id: u.idBase + ':unread' });
+      if (!NWC.ids[u.idBase + ':unread']) nwcLogRow_(u, null, { kind: 'note', quote: u.archive ? '' : nwcClip_(u.text, 300), status: 'check', went: '', note: 'check: this part could not be read (twice). Read it yourself, or paste it in the Brain Dump again.', id: u.idBase + ':unread' });
       NWC.notes.push('one part could not be read; it is in the check list');
       return true;
     }

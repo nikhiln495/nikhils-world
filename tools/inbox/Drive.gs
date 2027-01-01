@@ -86,8 +86,8 @@ function nwdStart_() {
 }
 // Keep the original queue age for settling/retries. An old file first discovered today is still old.
 // The last field was either blank or ! (force). A later change can promote a file again.
-function nwdWaitRead_(x) { var p = String(x).split('|'); return { id: p[0], at: parseInt(p[1] || '0', 36) * 60000, tries: Number(p[2]) || 0, force: p[3] === '!', old: p[3] === 'o' }; }
-function nwdWaitText_(q) { return [q.id, Math.floor(q.at / 60000).toString(36), q.tries || 0, q.force ? '!' : q.old ? 'o' : ''].join('|'); }
+function nwdWaitRead_(x) { var p = String(x).split('|'); return { id: p[0], at: parseInt(p[1] || '0', 36) * 60000, tries: Number(p[2]) || 0, force: p[3] === '!', old: p[3] === 'o', archive: p[4] || '' }; }
+function nwdWaitText_(q) { return [q.id, Math.floor(q.at / 60000).toString(36), q.tries || 0, q.force ? '!' : q.old ? 'o' : ''].join('|') + (q.archive ? '|' + q.archive : ''); }
 function nwdToday_(f, q) {
   var at = f && Math.max(Date.parse(f.modifiedTime) || 0, Date.parse(f.createdTime) || 0);
   return at ? at >= NWC.midnight : !q.old && q.at >= NWC.midnight;
@@ -108,6 +108,7 @@ function nwdWait_(f, force) {
   var D = NWC.drive, q = D.queue.filter(function (x) { return x.id === f.id; })[0];
   if (q) { q.tries = 0; if (force) q.force = true; }
   else { q = { id: f.id, at: Date.now(), tries: 0, force: !!force }; D.queue.push(q); }
+  q.archive = nwdArchiveFile_(f);
   if (NWC.midnight) {
     q.old = !nwdToday_(f, q);
     if (!q.old && q.at < NWC.midnight) q.at = Date.now(); // a new revision is settling, even if the old one waited overnight
@@ -623,6 +624,7 @@ function nwdPlace_(f) {
   if (NWC.rules.some(function (r) { return r.type === 'folder' && chain.some(function (x) { return !/^0A[\w-]{15,20}$/.test(x.id) && (x.name.toLowerCase() === r.value || x.id.toLowerCase() === r.value); }); })) return { why: 'ignored: his rule for its folder (Learned_Rules)' };
   if (nwdNamed_(D.set.work, names, mails, ids) || names.some(function (n) { return NWC_WORK_RE.test(n); }) || (mails.some(function (m) { return nwcWorkDomain_(String(m || '').split('@')[1]) && !nwdMyMail_(m); }) && !NWD_CLASS_RE.test(f.name)))
     return { why: 'a work file: it can name teachers or hold unpublished work, so no model reads it here' };
+  if (/\.jsonl$/i.test(f.name)) return nwdKind_(f);
   if (nwdAiFolder_(chain)) {
     if (chain.some(function (x) { return !x.name; })) return { why: 'an AI folder could not be opened' };
     return { ai: true };
@@ -631,8 +633,14 @@ function nwdPlace_(f) {
 }
 var NWD_EXT = { txt: 'text', text: 'text', md: 'text', markdown: 'text', log: 'text', ics: 'text', vtt: 'text', srt: 'text', csv: 'csv', tsv: 'csv', htm: 'html', html: 'html', rtf: 'rtf', docx: 'word', docm: 'word', dotx: 'word',
   xlsx: 'book', xlsm: 'book', pptx: 'deck', pptm: 'deck', pdf: 'pdf', png: 'picture', jpg: 'picture', jpeg: 'picture', webp: 'picture', heic: 'picture', heif: 'picture' };
-var NWD_KIND_NAMES = { doc: 'Google Doc', sheet: 'Google Sheet', slides: 'Google Slides', text: 'text file', csv: 'table (CSV)', html: 'web page (HTML)', rtf: 'RTF', word: 'Word', book: 'Excel', deck: 'PowerPoint', pdf: 'PDF', picture: 'picture', chat: 'WhatsApp export (zip)' };
+var NWD_KIND_NAMES = { doc: 'Google Doc', sheet: 'Google Sheet', slides: 'Google Slides', text: 'text file', csv: 'table (CSV)', html: 'web page (HTML)', rtf: 'RTF', word: 'Word', book: 'Excel', deck: 'PowerPoint', pdf: 'PDF', picture: 'picture', chat: 'WhatsApp export (zip)', archive:'Daily messages' };
 function nwdKind_(f) {
+  if (/\.jsonl$/i.test(f.name)) {
+    var service = nwdArchiveFile_(f), path = f.chain || [];
+    return service && path.length === 4 && path[0].name === service &&
+      path[1].name === NWD_ARCHIVE_SERVICES.join(' and ') + ' Archive' && path[2].name === nwdArchiveParent_() ?
+      {kind:'archive'} : {why:'outside the message archive'};
+  }
   if (NWD_RECORDER_RE.test(f.name)) return { why: 'a file of his recorder: voice memos have their own reader' };
   var m = String(f.mimeType || ''), g = /^application\/vnd\.google-apps\.(.+)$/.exec(m), ext = ((/\.([a-z0-9]{1,8})\s*$/i.exec(f.name) || [])[1] || '').toLowerCase();
   if (g) {
@@ -1220,6 +1228,7 @@ function nwdUnit_(f, o, segs) {
     var source = best.messages && best.messages.filter(function (g) { return nwaHolds_(g.t, it.quote); })[0] || best;
     if (source.at) { v.when = source.at; v.undated = false; v.dated = true; }
     if (source.id) v.idBase = source.id;
+    if (u.archive) v.archiveSpan = nwcSourceSpan_(best.t, it.quote) || '';
     if (o.labels || best.comment || best.quoted) v.text = segs.filter(function (g) { return g.by === best.by && (g.name || '') === (best.name || '') && g.t; }).map(function (g) { return g.t; }).join('\n');
     v.currentAgendaText = o.labels || best.comment || best.quoted ? best.t : segs.filter(function (g) { return g.t && g.by !== 'old'; }).map(function (g) { return g.t; }).join('\n');
     if (!v.own) { v.speaker = best.name || ''; if (o.chat || best.comment) { v.reviewOnly = true; v.chat = true; } }
@@ -1247,6 +1256,7 @@ function nwdSift_(u, o, it) {
     if (!NWC.ids[id]) nwcLogRow_(v, it, { status: status || 'ignored', went: status ? '' : why, note: status ? why : '', id: id, plan: { it: it, u: nwcUnitPlan_(v), where: null } });
     return false;
   };
+  if (u.archive && (it.kind === 'no_action' || !v.archiveSpan)) return false;
   if (o.aiPersonal && it.kind !== 'no_action' && (!v.own || v.notHis || !u.paras.some(function (p) { return !!nwcSourceSpan_(p.text, it.quote); }))) return false;
   if (it.kind === 'no_action' || v.notHis) return true;
   if (typeof nwgOn_ === 'function' && NWG_KIND.test(it.kind) && nwgOn_()) return true; // the calendar step looks at the day, whose it is and what is there already (Dec 26, 2026)
@@ -1332,20 +1342,24 @@ function nwdChatName_(f) { return f.name.split('\n')[0].replace(/\.(?:txt|zip)\s
 // { done, how, what, whose } — done is false when the run had to stop.
 function nwdChat_(f, text) {
   var name = nwdChatName_(f), id = 'wa:' + nwcHash_(nwiSortWords_(name) || name, 12), st = nwdSeen_(nwcStateRead_(id)), last = st.t ? parseInt(st.t, 36) : 0, now = Date.now();
+  if (nwdChatBlocked_(name,true)) return {done:true,how:'left out',what:'excluded conversation'};
   var from = last ? last - 2 * 86400000 : now - NWD_OLD_MS, day0 = nwcDay_(new Date(from - 86400000)), all = nwdMessages_(text), list = [];
   all.forEach(function (c, i) {
-    if (c.day < day0) return;
+    if (c.day < day0 || nwdChatBlocked_(c.name,true) || nwdChatCode_(c.t)) return;
     try { c.at = Utilities.parseDate(c.day + ' ' + c.hm + ':00', nwiTz_(c.day), 'yyyy-MM-dd HH:mm:ss'); } catch (e) { return; }
     if (+c.at < from || +c.at > now + 86400000) return;
     c.i = i; c.h = nwdName_([c.name, c.day, c.t].join('|')); list.push(c);
   });
   list.sort(function (a, b) { return a.at - b.at || a.i - b.i; });
-  var segs = [], fresh = 0, people = {}, seen = {};
+  var segs = [], fresh = 0, people = {}, seen = {}, receipts = nwdReceipts_(), zip = {};
   if (list.length && typeof nwkMet_ === 'function') nwkMet_([name].concat(list.map(function (c) { return c.name; })).filter(function (x, i, l) { return l.indexOf(x) === i; }), +list[list.length - 1].at);
   list.forEach(function (c) {
     if (seen[c.h]) return; seen[c.h] = 1; // the same message twice: two exports in one file
     if (typeof nwcAiJob_ === 'function' && nwcAiJob_(c.t, false)) return;
     var mine = NWD_HIM_RE.test(c.name), old = !!st.has[c.h];
+    var twin = nwdTwinKey_(name,c.day,c.hm,mine,c.name,c.t);
+    if (receipts.has['w' + twin]) return;
+    zip[c.h] = ['z' + twin, 'l' + id.slice(3) + c.h];
     if (!mine) people[c.name] = 1;
     if (!old) fresh++;
     nwcPieces_(c.t, 4000).forEach(function (t) { segs.push({ t: t, by: mine ? (nwdPasted_(c.t) ? 'ai' : 'me') : 'other', name: mine ? '' : c.name, at: c.at, id: id + ':' + c.h, h: [c.h], old: old, index: c.i }); });
@@ -1355,9 +1369,21 @@ function nwdChat_(f, text) {
     nwcStateText_(id, st.list.concat(['~t' + st.t]).join(','));
   };
   clean.now.forEach(function (g) { if (!g.old) nwcFirstAdd_({ srcKey: 'drive', when: g.at }, g.at, g.id); });
+  var turns = nwdChatTurns_(clean.segs);
+  var o = { label: 'WhatsApp', labels: true, chat: true, desc: 'new messages of his WhatsApp chat "' + nwcClip_(name, 60) + '", saved as a file. HIS WORDS: a message he sent. Every other line was written by the person named in it, to him' + (Object.keys(people).length > 1 ? ' or to the group' : '') + '. An appointment they agree on is one event: quote both lines when the date and time are consecutive messages' };
+  var ok = nwdHandle_(f, o, turns, function (cur) {
+    var twins = [];
+    cur.forEach(function (g) { (g.h || []).forEach(function (h) { if (zip[h]) twins = twins.concat(zip[h]); }); });
+    receipts.add(twins);
+    cur.forEach(function (g) { (g.h || []).forEach(st.add); if (g.at && (!last || +g.at > last)) last = +g.at; }); st.t = last.toString(36); save(); });
+  if (ok) { news.forEach(function (g) { g.h.forEach(st.add); if (+g.at > last) last = +g.at; }); st.t = (last || now).toString(36); save(); }
+  return { done: ok, how: 'read whole', what: 'WhatsApp chat "' + nwcClip_(name, 60) + '": ' + (fresh ? fresh + ' new message' + (fresh > 1 ? 's' : '') + ' of ' + all.length : 'nothing new') + (nwdLeftOut_(clean) ? '; ' + nwdLeftOut_(clean) : ''), whose: 'his, and ' + (Object.keys(people).slice(0, 3).join(', ') || nwcClip_(name, 60)) };
+}
+
+function nwdChatTurns_(segments) {
   // Join only consecutive fresh messages. Keep every original hash for interrupted exports.
   var turns = [];
-  clean.segs.forEach(function (g) {
+  segments.forEach(function (g) {
     var prev = turns[turns.length - 1];
     if (g.by === 'other' && !g.old && g.t && prev && prev.by === g.by && !prev.old && prev.t && prev.name === g.name &&
         prev.index + 1 === g.index && g.at - prev.at <= NWC_CHAT_MINUTES * 60000 && nwcDay_(g.at) === nwcDay_(prev.at) && prev.t.length + g.t.length < 4000) {
@@ -1366,10 +1392,256 @@ function nwdChat_(f, text) {
       prev.t += '\n' + g.t; prev.h = prev.h.concat(g.h);
     } else turns.push(Object.assign({}, g));
   });
-  var o = { label: 'WhatsApp', labels: true, chat: true, desc: 'new messages of his WhatsApp chat "' + nwcClip_(name, 60) + '", saved as a file. HIS WORDS: a message he sent. Every other line was written by the person named in it, to him' + (Object.keys(people).length > 1 ? ' or to the group' : '') + '. An appointment they agree on is one event: quote both lines when the date and time are consecutive messages' };
-  var ok = nwdHandle_(f, o, turns, function (cur) { cur.forEach(function (g) { (g.h || []).forEach(st.add); if (g.at && (!last || +g.at > last)) last = +g.at; }); st.t = last.toString(36); save(); });
-  if (ok) { news.forEach(function (g) { g.h.forEach(st.add); if (+g.at > last) last = +g.at; }); st.t = (last || now).toString(36); save(); }
-  return { done: ok, how: 'read whole', what: 'WhatsApp chat "' + nwcClip_(name, 60) + '": ' + (fresh ? fresh + ' new message' + (fresh > 1 ? 's' : '') + ' of ' + all.length : 'nothing new') + (nwdLeftOut_(clean) ? '; ' + nwdLeftOut_(clean) : ''), whose: 'his, and ' + (Object.keys(people).slice(0, 3).join(', ') || nwcClip_(name, 60)) };
+  return turns;
+}
+
+// ── Daily message files ──
+// Resolve a unique, owned path starting at My Drive. Do not trust a cached
+// display path, a shared folder, a shortcut or a filename on its own.
+var NWD_ARCHIVE_START = '2026-12-29', NWD_ARCHIVE_SERVICES = ['WhatsApp', 'iMessage'];
+function nwdArchiveParent_() { return NWI_VOICE_FOLDER.replace(/ Voice Inbox$/, ' and Claude'); }
+function nwdArchiveFile_(f) {
+  var m = /^(whatsapp|imessage)-(\d{4}-\d\d-\d\d)\.jsonl$/.exec(f.name || '');
+  if (!m || m[2] < NWD_ARCHIVE_START || !f.ownedByMe || f.trashed || f.driveId ||
+      /^application\/vnd\.google-apps\./.test(f.mimeType) || !f.parents || f.parents.length !== 1) return '';
+  var day = Date.parse(m[2] + 'T00:00:00Z');
+  return isFinite(day) && new Date(day).toISOString().slice(0,10) === m[2] ? (m[1] === 'whatsapp' ? 'WhatsApp' : 'iMessage') : '';
+}
+function nwdArchiveRoom_(ms) {
+  return !NWC.stop && !nwcOut_() && Math.min(NWC_STEP_DEADLINE || Infinity, NWC_DEADLINE || Infinity) - Date.now() >= ms;
+}
+function nwdArchiveFolder_(parent, name) {
+  var D = NWC.drive, cache = D.archiveFolders || (D.archiveFolders = {}), key = parent + '/' + name;
+  if (!parent || cache[key] !== undefined) return cache[key] || '';
+  if (!nwdArchiveRoom_(3000)) return '';
+  var q = "'" + parent + "' in parents and trashed = false and mimeType = '" + NWD_FOLDER +
+    "' and 'me' in owners and name = '" + name.replace(/'/g, "\\'") + "'";
+  var r = nwdGet_('files?q=' + encodeURIComponent(q) + '&pageSize=2&fields=nextPageToken,incompleteSearch,files(id,name,mimeType,ownedByMe,trashed)');
+  if (r.incompleteSearch) return '';
+  var a = r.files || [], x = a[0];
+  return cache[key] = a.length === 1 && !r.nextPageToken && x.name === name && x.mimeType === NWD_FOLDER &&
+    x.ownedByMe && !x.trashed && /^[\w-]+$/.test(x.id) ? x.id : '';
+}
+function nwdArchiveRoot_(service) {
+  var top = nwdArchiveFolder_('root', nwdArchiveParent_());
+  var both = nwdArchiveFolder_(top, NWD_ARCHIVE_SERVICES.join(' and ') + ' Archive');
+  return nwdArchiveFolder_(both, service);
+}
+// This cursor belongs to the one-time inventory, independent of the change
+// feed and the old Files verdicts. Publish the waiting ids before the cursor.
+function nwdArchiveCatchUp_() {
+  if (Date.now() < Date.parse(NWD_ARCHIVE_START + 'T00:00:00+05:30') || !nwdArchiveRoom_(6000)) return;
+  var key = 'drive:archive:inventory', st = nwcStateRead_(key), pos = st.exists ? JSON.parse(st.list.join(',')) : {};
+  if (pos.retry > Date.now()) return;
+  for (var i = 0; i < NWD_ARCHIVE_SERVICES.length && nwdArchiveRoom_(4000); i++) {
+    var service = NWD_ARCHIVE_SERVICES[i];
+    if (pos[service] === true) continue;
+    var parent = nwdArchiveRoot_(service);
+    if (!parent) {
+      pos.retry = Date.now() + 86400000;
+      nwcStateText_(key, JSON.stringify(pos));
+      continue;
+    }
+    var q = "'" + parent + "' in parents and trashed = false and name contains '" + service.toLowerCase() + "-'";
+    var token = pos[service], page;
+    try {
+      page = nwdGet_('files?q=' + encodeURIComponent(q) + '&orderBy=name&pageSize=30&fields=nextPageToken,incompleteSearch,files(' +
+          NWD_META + ')' + (token ? '&pageToken=' + encodeURIComponent(token) : ''));
+    } catch (e) {
+      if (e.code !== 400 || !token) throw e;
+      delete pos[service]; nwcStateText_(key, JSON.stringify(pos)); continue;
+    }
+    if (page.incompleteSearch) continue;
+    (page.files || []).forEach(function (f) {
+      if (nwdArchiveFile_(f) !== service || f.parents[0] !== parent) return;
+      var D = NWC.drive;
+      if (!D.queue.some(function (x) { return x.id === f.id; })) { D.meta[f.id] = f; nwdWait_(f); }
+    });
+    nwdQueueSave_();
+    pos[service] = page.nextPageToken || true;
+    nwcStateText_(key, JSON.stringify(pos));
+  }
+}
+
+// Permanent message receipts, shared across days, file replacements and zip
+// exports. Only fixed-length hashes. Seal full cells instead of trimming ids.
+// Read the index once per run and update just the last page after a batch.
+function nwdReceipts_() {
+  var D = NWC.drive;
+  if (D.receipts) return D.receipts;
+  var prefix = 'drive:receipts:', keys = Object.keys(nwcStateIndex_()).filter(function (k) { return k.indexOf(prefix) === 0; });
+  var rows = nwcStateReadMany_(keys), has = Object.create(null), pages = keys.length, last = [];
+  for (var i = 0; i < pages; i++) {
+    last = rows[prefix + i].list;
+    if (!last.length || last[0] !== '~') throw new Error('Incomplete message receipts');
+    last.slice(1).forEach(function (h) { has[h] = true; });
+  }
+  var page = Math.max(0,pages - 1);
+  return D.receipts = { has:has, add:function (hashes) {
+    var pending = [];
+    hashes.forEach(function (h) { if (!has[h]) { pending.push(h); has[h] = true; } });
+    try {
+      while (pending.length) {
+        if (last.length >= 2100 || last.length && pending.length + last.length > 2100) { page++; last = []; }
+        if (!last.length) last = ['~'];
+        var next = last.concat(pending.splice(0,2100 - last.length));
+        nwcStateText_(prefix + page, next.join(','));
+        last = next;
+      }
+    } catch (e) { delete D.receipts; throw e; }
+  }};
+}
+// Cross-format keys only suppress a message from the other format. Two
+// different ids can legitimately have identical words in the same minute.
+function nwdTwinKey_(thread, day, hm, mine, sender, text) {
+  return nwcHash_([nwiSortWords_(thread) || thread, day, hm, mine ? 'me' : 'from:' + (nwiSortWords_(sender) || sender),
+    text.replace(/[\u200e\u200f\u202a-\u202e]/g,'').replace(/\s+/g,' ').trim()].join('|'), 18);
+}
+function nwdChatCode_(value) {
+  var t = String(value || '').trim();
+  return /^(?:\d[ \t-]?){4,10}$/.test(t) || /^(?=[A-Z\d-]*\d)(?=[A-Z\d-]*[A-Z])[A-Z\d]{3,5}-?[A-Z\d]{2,5}$/.test(t) ||
+    /\b(?:code|pin)\b.{0,20}\d{4,8}|\d{4,8}.{0,20}\b(?:code|pin)\b/i.test(t);
+}
+function nwdChatBlocked_(value, field) {
+  var t = String(value || '').trim(), set = NWC.drive.set;
+  if (!t) return false;
+  var emails = t.match(/[\w.+-]+@[\w.-]+/g) || [];
+  return NWD_SECRET_NAME.test(t) || NWD_SECRET_LINE.test(t) || NWA_MARK_RE.test(t) ||
+    /\b(?:private|confidential|sign[ -]?in|log[ -]?in|verification code|security code|one.time (?:code|password)|otp|2fa|passcode)\b/i.test(t) ||
+    (field ? !!nwiCare_(t) : nwdChatCode_(t)) ||
+    nwcWorkText_(t) || NWC_INJECT_RE.test(t) || nwiCantSay_(t) ||
+    nwdNamed_(set.union, [t], emails) || nwdNamed_(set.work, [t], emails) ||
+    emails.some(function (mail) { return nwcWorkDomain_(mail.split('@')[1]); }) || !!nwcRuleHit_({head:t});
+}
+function nwdArchiveDate_(m) {
+  var utc = String(m.timestamp_utc || '').trim(), ist = String(m.timestamp_ist || '').trim();
+  var parse = function (t, zone) {
+    if (!/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d/.test(t)) return NaN;
+    t = t.replace(' ', 'T').replace(/\s*IST$/i,'+05:30').replace(/\s*UTC$/i,'Z');
+    return Date.parse(t + (/(?:Z|[-+]\d\d:?\d\d)$/i.test(t) ? '' : zone));
+  };
+  var ms = parse(utc,'Z');
+  return new Date(isFinite(ms) ? ms : parse(ist,'+05:30'));
+}
+function nwdArchiveThreads_(service, text) {
+  var threads = Object.create(null), trouble = 0, seen = Object.create(null), receipts = nwdReceipts_();
+  var checked = Object.create(null), blocked = function (t) {
+    if (checked[t] === undefined) checked[t] = nwdChatBlocked_(t,true);
+    return checked[t];
+  };
+  var lines = text.split(/\r?\n/);
+  for (var i = 0; i < lines.length; i++) {
+    if (!(i % 100) && !nwdArchiveRoom_(3000)) return null;
+    var m, raw = lines[i].trim();
+    if (!raw) continue;
+    try { m = JSON.parse(raw); } catch (e) { trouble++; continue; }
+    if (!m || String(m.source).toLowerCase() !== service.toLowerCase() || typeof m.is_from_me !== 'boolean' ||
+        !(typeof m.message_id === 'string' && m.message_id.trim() || Number.isSafeInteger(m.message_id)) ||
+        typeof m.thread_key !== 'string' || !m.thread_key.trim()) { trouble++; continue; }
+    var name = String(m.thread_name || '').trim(), sender = String(m.sender || '').trim();
+    var group = threads[m.thread_key] || (threads[m.thread_key] = { name:name, list:[] });
+    if (name && !group.name) group.name = name;
+    if (blocked(name) || blocked(m.thread_key) ||
+        Array.isArray(m.participants) && m.participants.some(function (p) { return blocked(typeof p === 'object' ? JSON.stringify(p) : p); })) group.blocked = true;
+    var index = group.count = (group.count || 0) + 1;
+    if (group.blocked || m.deleted || m.is_deleted || typeof m.text !== 'string' || !m.text.trim() || !m.is_from_me && !sender) continue;
+    var h = 'm' + nwcHash_(service + '|' + m.message_id, 18);
+    if (group.shut && nwdLabel_(m.text)) group.shut = false;
+    if (/(?:private|confidential)\s*:\s*$/i.test(m.text)) group.shut = true;
+    if (group.shut || seen[h] || receipts.has[h]) continue;
+    var at = nwdArchiveDate_(m);
+    if (!isFinite(+at) || +at > Date.now() + 86400000) { trouble++; continue; }
+    var t = m.text.trim();
+    if (blocked(sender) || t.split(/\r?\n/).some(function (line) { return nwdChatBlocked_(line); }) ||
+        /^(?:null|<(?:media|attached|image|video|audio)\b[^>]*>)$/i.test(t) || nwcAiJob_(t, false)) continue;
+    seen[h] = true;
+    group.list.push({ h:h, at:at, t:t, mine:m.is_from_me, sender:sender, i:index });
+  }
+  return { groups:Object.keys(threads).map(function (k) { return threads[k]; }).filter(function (g) { return !g.blocked && g.list.length; }), trouble:trouble };
+}
+function nwdArchiveTurns_(service, g, legacy) {
+  var receipts = nwdReceipts_(), segs = [], ignored = [];
+  g.list.sort(function (a,b) { return a.at - b.at || a.i - b.i; });
+  g.list.forEach(function (c) {
+    var keys = [c.h];
+    if (service === 'WhatsApp' && g.name) {
+      var day = nwcDay_(c.at), hm = nwiFmt_(c.at, 'HH:mm'), x = nwdTwinKey_(g.name, day, hm, c.mine, c.sender, c.t);
+      var local = new Date(+c.at + 330 * 60000).toISOString();
+      var india = nwdTwinKey_(g.name, local.slice(0,10), local.slice(11,16), c.mine, c.sender, c.t);
+      var earlier = legacy && [c.sender].concat(c.mine ? ['Me','You',NWI_VOICE_FOLDER.split("'")[0]] : []).some(function (who) {
+        var old = nwdName_([who, day, c.t].join('|'));
+        return legacy.has[old] && !receipts.has['l' + g.zip.slice(3) + old];
+      });
+      if (receipts.has['z' + x] || receipts.has['z' + india] || earlier) { ignored.push(c.h); return; }
+      keys.push('w' + x);
+      if (india !== x) keys.push('w' + india);
+    }
+    var parts = nwcPieces_(c.t,4000);
+    parts.forEach(function (t,i) {
+      var part = 'p' + nwcHash_(c.h + '|' + i,18);
+      if (receipts.has[part]) return;
+      segs.push({t:t, by:c.mine ? (nwdPasted_(c.t) ? 'ai' : 'me') : 'other', name:c.mine ? '' : c.sender,
+        at:c.at, index:c.i, id:'message:' + c.h + ':' + i, h:i === parts.length - 1 ? keys : [part]});
+    });
+  });
+  var clean = nwdClean_(segs);
+  clean.now.forEach(function (s) { nwcFirstAdd_({srcKey:'drive',when:s.at},s.at,s.id); });
+  clean.segs.forEach(function (s) { if (!s.t || s.by === 'ai') ignored = ignored.concat(s.h); });
+  return {turns:nwdChatTurns_(clean.segs), ignored:ignored};
+}
+function nwdArchiveBudget_(service) {
+  var D = NWC.drive;
+  // A separate allowance per service leaves room for the second inbox.
+  var slot = 'archive' + (NWC.older ? 'Old' : '') + service;
+  if (!D[slot]) D[slot] = {left:NWC.older ? 2 : 3, files:2};
+  return D[slot];
+}
+function nwdArchive_(f) {
+  var service = nwdArchiveFile_(f), wait = {wait:true,done:false};
+  if (!service) return {done:true,how:'left out',what:'outside the message archive'};
+  var budget = nwdArchiveBudget_(service);
+  if (!budget.left || !budget.files || !nwdArchiveRoom_(10000)) return wait;
+  var daily = nwcGetJson_('CONSOLIDATE_CALLS',{}), limit = Number(nwcCfg_('CONSOLIDATE_DAILY_MAX'));
+  if (!NWC.byHand && daily.day === nwcDay_(new Date()) &&
+      (daily.n || 0) >= limit - NWC_KEEP_CALLS * nwcHoursLeft_() - 2) { budget.left = 0; return wait; }
+  if (f.parents[0] !== nwdArchiveRoot_(service)) return !nwdArchiveRoom_(6000) ? wait :
+    {done:true,how:'left out',what:'no unique owned message folder at this path'};
+  budget.files--;
+  var parsed = nwdArchiveThreads_(service, nwdMedia_(f.id).getDataAsString('UTF-8'));
+  if (!parsed) return wait;
+  var receipts = nwdReceipts_(), fresh = 0;
+  // The original zip reader used one State row per display name. Honour
+  // receipts made before this reader was installed, without moving its clock.
+  var legacy = service === 'WhatsApp' ? nwcStateReadMany_(parsed.groups.map(function (g) {
+    return g.zip = 'wa:' + nwcHash_(nwiSortWords_(g.name) || g.name,12);
+  })) : {};
+  for (var i = 0; i < parsed.groups.length; i++) {
+    if (!budget.left || !nwdArchiveRoom_(7000)) return wait;
+    var g = parsed.groups[i], old = legacy[g.zip];
+    var batch = nwdArchiveTurns_(service, g, old && old.exists && nwdSeen_(old));
+    var calls = nwdGroups_(batch.turns);
+    for (var j = 0; j < calls.length; j++) {
+      // The generic file reader carries old lines between calls. A message
+      // file is different: send only the turns that still need a receipt.
+      var turns = calls[j].filter(function (s) { return s.by === 'me' || s.by === 'other'; });
+      if (!turns.length) continue;
+      if (!budget.left || !nwdArchiveRoom_(7000)) return wait;
+      budget.left--;
+      var u = nwdUnit_(f, { label:service, chat:true, labels:true, idBase:turns[0].id,
+        desc:service + ' messages in one conversation' + (g.name ? ' "' + nwcClip_(g.name,60) + '"' : '') +
+          '. HIS WORDS are his sent messages. Each named speaker wrote their own lines. Consecutive date and time messages can be one appointment.' }, turns);
+      u.archive = true;
+      if (!nwcHandleUnit_(u)) return wait;
+      nwcFlush_();
+      var keys = [];
+      turns.forEach(function (s) { keys = keys.concat(s.h); });
+      receipts.add(keys);
+      fresh += keys.filter(function (h) { return h[0] === 'm'; }).length;
+    }
+    receipts.add(batch.ignored);
+  }
+  return {done:true,how:'read whole',what:service + ': ' + fresh + ' new messages' +
+    (parsed.trouble ? ', ' + parsed.trouble + ' unreadable records' : ''),whose:'by sender'};
 }
 
 // ── Siri recaps ──
@@ -1454,13 +1726,15 @@ function nwdOne_(f, q) {
   if (kind === 'picture' && f.chain.some(function (x) { return x.name === NWC_SCREENS_FOLDER; })) return { done: true, how: 'left out', what: 'a screenshot in "' + NWC_SCREENS_FOLDER + '": it has its own reader' };
   // Moved, renamed or opened, with the same content: it is still the same file, and there is nothing to read.
   var same = m.is && !m.p && !q.force && (native ? m.t === ms.toString(36) : !!md5 && m.v === md5);
+  if (kind === 'archive' && m.w !== 'archive') same = false;
   if (same && !native) return { done: true, same: true };
   var out = { done: true, how: 'read whole', what: '', whose: '' };
   if (!same) {
     if (/^(?:pdf|picture)$/.test(kind) && !m.p && nwdWorkInside_(f)) { m.v = md5; nwdSeenSave_(f, m); return { done: true, how: 'left out', what: "there are work words in it (Drive's own search found them): it can name teachers, so no model reads it here" }; }
     if (kind === 'picture') { out = nwdPicture_(f); if (out.done) { m.v = md5; nwdSeenSave_(f, m); } return out; }
-    out = kind === 'pdf' ? nwdPdf_(f, m, md5) : nwdWords_(f, kind, m, fresh);
+    out = kind === 'archive' ? nwdArchive_(f) : kind === 'pdf' ? nwdPdf_(f, m, md5) : nwdWords_(f, kind, m, fresh);
     if (out.keep === false || !out.done) return out;
+    if (kind === 'archive') { if (out.how === 'left out') return out; m.w = 'archive'; }
     m.t = ms.toString(36); if (md5) m.v = md5;
   }
   if (native) { // comments and replies: also when nothing else changed
@@ -1634,7 +1908,11 @@ function nwdRun_() {
 // Resume just the waiting files. Never poll the change feed or run the recording readers a second time for this.
 function nwdRunOld_() {
   if (!NWC.drive) return;
-  try { nwdReadWaiting_(); nwdAiRun_(); nwdMoves_(); }
+  try {
+    try { nwdArchiveCatchUp_(); }
+    catch (e) { NWC.notes.push('Message inventory waits for another run.'); }
+    nwdReadWaiting_(); nwdAiRun_(); nwdMoves_();
+  }
   finally { nwdFinish_(); }
 }
 function nwdFinish_() {
@@ -1656,6 +1934,12 @@ function nwdReadWaiting_() {
     if (NWC.stop || nwcOut_()) return;
     var q = list[i], f = D.meta[q.id], r = null, at = NWC.rows.length, now = Date.now();
     if (incoming && !nwdToday_(f, q)) continue;
+    // Skip even the metadata calls for a parked backlog. The hint is never
+    // authority to open a file. Recheck its current name, owner and location.
+    if (q.archive) {
+      var room = nwdArchiveBudget_(q.archive);
+      if (!room.left || !room.files || !nwdArchiveRoom_(10000)) continue;
+    }
     try {
       if (!f || q.tries) f = D.meta[q.id] = nwdGet_('files/' + encodeURIComponent(q.id) + '?fields=' + NWD_META);
       if (incoming && !nwdToday_(f, q)) { q.old = true; continue; }

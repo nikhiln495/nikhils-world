@@ -51,6 +51,7 @@ var NWY_HEARD = 'now:heard';
 // Keep an opaque id only. A label, subject or a model-supplied URL cannot become a link.
 function nwyEvidenceRef_(u) {
   if (!u || !u.own || u.work || u.inject || u.automated) return null;
+  if (u.srcKey === 'drive' && u.label === 'WhatsApp' && /^drive:[\w-]+$/.test(u.srcId || '')) return {kind:'drive',id:u.srcId.slice(6)};
   var mail = u.srcKey === 'email' && /^https:\/\/mail\.google\.com\/mail\/u\/0\/#all\/([\w-]+)$/.exec(u.link || '');
   if (mail) return { kind: 'gmail', id: mail[1] };
   return null;
@@ -59,6 +60,11 @@ function nwyHeard_(u, hushed) {
   var close = typeof nwzOn_ === 'function' && nwzOn_();
   if (!nwcIsLive_() || !close && (nwcCfg_('CONSOLIDATE_FACTS') === 'false' || !nwiProp_('HANDOFF_DOC_ID')) ||
       u.inject || u.given || u.automated || u.predictionsOnly || u.outcomesOnly || u.speakerUncertain) return;
+  if (u.archive) {
+    try { if (close && typeof nwzMessageTurns_ === 'function') nwzMessageTurns_(u,hushed); }
+    catch (e) { NWC.notes.push('Message evidence was unavailable.'); }
+    return;
+  }
   var at = Number(u.saidAt || u.when);
   var add = function (t, time, speaker, question, before, work) {
     t = String(t || '').trim(); time = Number(time || at);
@@ -168,7 +174,7 @@ function nwyNotes_(k, now, first, most) { // first: how far back the first time;
     var ms, plan = nwcParsePlan_(r), unit = plan && plan.u, id = /^gmail:([0-9a-f]{11})[0-9a-f]{5}:/.exec(r.Item_Id || '');
     if (!plan) return;
     try { r.read = Utilities.parseDate(r.Time, nwiTz_(String(r.Time).slice(0, 10)), 'yyyy-MM-dd HH:mm:ss').getTime(); } catch (e) { return; }
-    if (r.read < from || unit && (unit.speakerUncertain || unit.mixedChat || unit.question)) return;
+    if (r.read < from || unit && (unit.archive || unit.speakerUncertain || unit.mixedChat || unit.question)) return;
     ms = id ? Math.min(parseInt(id[1], 16), r.read) : unit && Date.parse(unit.when) || r.read;
     var mine = unit ? unit.own : /your words/.test(r.Went_To), by = !mine && unit && unit.speaker || '';
     if (by && !nwcEvidenceOk_(by) || !proof && !mine && r.Source === 'WhatsApp') return;
