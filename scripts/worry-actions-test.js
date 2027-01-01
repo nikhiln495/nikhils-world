@@ -102,6 +102,7 @@ async function across() {
     await btn(line,'Edit response').click();
     await line.getByLabel('Edit response').fill('TEST replaced the latch.');
     await btn(line,'Save response').click();
+    await btn(line,'Save response').waitFor({state:'detached'});
     await line.getByText('TEST replaced the latch.').waitFor();
     await newer.locator('[data-nw-doc-edit]').filter({hasText:'Doc changed too'}).waitFor();
     assert.equal(touched().length,2);
@@ -165,6 +166,7 @@ async function retry() {
     await btn(action(p),'Edit block').click();
     await action(p).getByLabel('Response note').fill('TEST check hedge');
     await btn(action(p),'Save changes').click();
+    await btn(action(p),'Save changes').waitFor({state:'detached'});
     await action(p).getByText(/TEST check hedge/).waitFor();
     await undo(p);
     await action(p).getByText(/TEST check hedge/).waitFor({state:'hidden'});
