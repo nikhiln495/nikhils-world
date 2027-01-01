@@ -145,6 +145,45 @@ function nwzEach_(notes, open, s, now, take, kept) {
   }
   return { left: flat(), why: why };
 }
+// A narrow historical sent-mail search also covers a worry recorded after
+// the ordinary mail cursor passed it. Reuse Gmail read-only and the existing
+// proof pass. Never move a cursor, download attachments or start a model here.
+function nwzSentEvidence_(open, notes, k, now) {
+  var end = Math.min(NWC_DEADLINE || Infinity, NWC_STEP_DEADLINE || Infinity);
+  var room = function () { return nwcIsLive_() && end - Date.now() > 76000 && !nwcOut_(); };
+  if (!room()) return;
+  var choices = open.filter(function (o) { return o.k === 'worry' && !o.work && !o.who && nwzSafe_(o.t); });
+  if (!choices.length) return;
+  var terms = [], since = now.getTime(), start = Math.floor(now.getTime() / NWZ_GAP_MS) % choices.length;
+  for (var i = 0; i < choices.length && terms.length < 8; i++) {
+    var o = choices[(start + i) % choices.length];
+    since = Math.min(since, o.at);
+    (nwcNorm_(o.t).match(/\b[a-z]{5,24}\b/g) || []).filter(function (w) {
+      return !NWC_STOP[w] && !NWC_GENERIC[nwcStem_(w)] && terms.indexOf(w) < 0;
+    }).slice(0,2).forEach(function (w) { terms.push(w); });
+  }
+  if (!terms.length) return;
+  var root = 'https://gmail.googleapis.com/gmail/v1/users/me/messages';
+  var q = 'in:sent from:me after:' + Math.floor(since/1000) + ' {' + terms.join(' ') + '}';
+  var list = nwcFetch_(root + '?maxResults=3&fields=messages(id)&q=' + encodeURIComponent(q));
+  (list.messages || []).slice(0,3).forEach(function (hit) {
+    if (!room() || !/^[\w-]+$/.test(hit.id)) return;
+    var h = nwcHash_('mail-evidence|' + hit.id, 12);
+    if (k.seen.indexOf(h) >= 0) { k.next.push(h); return; }
+    var msg = nwcFetch_(root + '/' + hit.id + '?format=full&fields=internalDate,threadId,labelIds,snippet,payload(headers)');
+    var flags = msg.labelIds || [], thread = msg.threadId, at = Number(msg.internalDate);
+    if (flags.indexOf('SENT') < 0 || flags.some(function (v) { return /^(DRAFT|SPAM|TRASH)$/.test(v); }) ||
+        !(at > since && at <= now.getTime()) || !thread || !/^[\w-]+$/.test(thread)) return;
+    var text = String(msg.snippet || '').slice(0,240), header = ['From','To','Cc','Subject','Sensitivity'].map(function (s) { return nwcHeader_(msg,s); }).join('\n');
+    if (!nwzSafe_(text) || !nwzSafe_(header + '\n' + text) || /\b(?:private|confidential|passcode|password|otp|security code|verification code|sign.in)\b/i.test(header + '\n' + text) ||
+        (header.match(/@[\w.-]+/g) || []).some(function (d) { return nwcWorkDomain_(d.slice(1).toLowerCase()); }) ||
+        !terms.some(function (w) { return text.toLowerCase().indexOf(w) >= 0; }) ||
+        notes.some(function (x) { return x.sourceLink && x.sourceLink.id === thread || nwcSameSaying_(text,x.text); })) return;
+    notes.push({at:at,src:'sent mail',kind:'his words',text:text,h:h,sourceLink:{kind:'gmail',id:thread}});
+    k.next.push(h);
+  });
+  notes.sort(function (a,b) { return a.at-b.at; });
+}
 function nwzRun_(asked) {
   if (!nwzOn_() || typeof nwyNotes_ !== 'function') return;
   nwyHeardKeep_();
@@ -154,6 +193,8 @@ function nwzRun_(asked) {
   if (!asked && NWC_DEADLINE && NWC_DEADLINE - Date.now() < 75000) return false; // it needs up to a minute: the next run
   var k = { to: s.to, seen: s.seen, proof: true }, notes = nwyNotes_(k, now, NWZ_FIRST_MS, 140000), open = nwzOpen_(now), gone = {}, n = 0, said = 0;
   if (nwcOut_()) return;
+  try { nwzSentEvidence_(open, notes, k, now); }
+  catch (e) { NWC.notes.push('The sent-mail evidence search was unavailable. Other notes were checked.'); }
   s.made.slice().forEach(function (m) { if (open.some(function (o) { return o.i === m.i; })) nwzAgain_(s, m, now.getTime()); }); // open although it was closed: he opened it himself
   var current = {}; open.forEach(function (o) { current[o.i] = o; });
   Object.keys(s.hints).forEach(function (i) { if (!current[i] || !nwzHint_(s, current[i])) delete s.hints[i]; });
@@ -216,7 +257,7 @@ function nwzProof_(s, o, note, quote, how, sure) {
   var h = nwcHash_(norm + '|' + nwcNorm_(note.question || ''), 12);
   var whole = nwcHash_(nwcNorm_(note.text) + '|' + nwcNorm_(note.question || ''), 12), refused = nwaArr_((s.refused || {})[o.i]);
   if (refused.indexOf(h) >= 0 || refused.indexOf(whole) >= 0) return null;
-  return { sig: nwzSig_(o), by: note.at, src: note.src, origin: note.origin, whole: whole, kind: note.kind, words: words, question: note.question, before: note.before, work: note.work || nwcWorkText_(note.text) || nwcWorkText_(note.question), own: own, h: h, how: how, sure: sure };
+  return { sig: nwzSig_(o), by: note.at, src: note.src, origin: note.origin, sourceLink: note.sourceLink, whole: whole, kind: note.kind, words: words, question: note.question, before: note.before, work: note.work || nwcWorkText_(note.text) || nwcWorkText_(note.question), own: own, h: h, how: how, sure: sure };
 }
 function nwzTogether_(a, b) {
   return !!a && a.how === b.how && (a.origin || a.src) !== (b.origin || b.src) && a.h !== b.h && !nwcSameSaying_(a.words, b.words);
@@ -273,6 +314,7 @@ function nwzTake_(s, c, now) {
   if (c.sure < nwzBar_(s, o.k)) {
     // A hint stays in the private log. An independent note can corroborate it in this run or a later one.
     if (!nwzHint_(s, o) || s.hints[o.i].sure < c.proof.sure) s.hints[o.i] = c.proof;
+    if (o.k === 'worry' && (c.proof.sourceLink || c.support && c.support.sourceLink)) return true; // no copied passage in a public question
     if (c.sure < NWZ_SURE || o.who || o.work || c.proof.work || c.support && c.support.work) return true;
     // A challenge or something that went wrong is a record of that day, no open question: it closes when it is sure, and he is not asked about it.
     if (/^(?:challenge|went_wrong)$/.test(o.k) || s.ask.some(function (x) { return x.i === o.i; }) || s.no[o.i]) return false;
@@ -311,7 +353,12 @@ function nwzClose_(s, o, x, now) {
   var id = nwcHash_(o.i, 10), at = now.toISOString(), item = 'close:' + id + ':' + now.getTime().toString(36), done;
   var proof = x.proof || [x], quiet = o.who || o.work || !nwzSafe_(o.t) || proof.some(function (p) { return p.work || p.words && !nwzSafe_(p.words); });
   var say = quiet ? 'settled' : nwzSafe_(x.say), words = !quiet && x.own ? nwzSafe_(nwcClip_(x.words, 200)) : '';
+  // Keep external evidence in the private log. Only a link and the fact
+  // of the match may reach the capture or the brief, even if the model echoed it.
+  var source = o.k === 'worry' && proof.filter(function (p) { return p.sourceLink; })[0];
+  if (source) { words = ''; say = ''; }
   var mark = { at: at, day: nwcDay_(new Date(x.by)), how: x.how, say: say, words: words, sure: Math.round(x.sure * 100) / 100, by: 'consolidator' };
+  if (source && !quiet) { mark.sourceLink = source.sourceLink; mark.guess = true; }
   var m = { h: id, i: o.i, k: o.k, t: quiet ? '' : nwcClip_(o.t, 140), say: say || (words ? 'you said: “' + nwcClip_(words, 90) + '”' : 'settled'),
     how: x.how, at: now.getTime(), was: o.at, ref: o.ref, row: '', hashes: proof.reduce(function (a, p) { return a.concat(p.h, p.whole !== p.h && p.whole); }, []).filter(Boolean) };
   var log = { kind: 'closed', quote: x.words || say, status: 'filed', went: NWZ_NAME[o.k] + ' closed (' + x.how + ', ' + Math.round(x.sure * 100) + '% sure): "' + nwcClip_(o.t, 120) + '"' +

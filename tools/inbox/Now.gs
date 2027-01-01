@@ -47,6 +47,14 @@ function nwySave_(k) {
 // Take the words once, before the source cursor moves. Close.gs also reads work, the other side of a
 // conversation and the question he answered. None of those is a new fact. Each gets its own time.
 var NWY_HEARD = 'now:heard';
+// Reuse the existing read of sent mail and authenticated Drive sources.
+// Keep an opaque id only. A label, subject or a model-supplied URL cannot become a link.
+function nwyEvidenceRef_(u) {
+  if (!u || !u.own || u.work || u.inject || u.automated) return null;
+  var mail = u.srcKey === 'email' && /^https:\/\/mail\.google\.com\/mail\/u\/0\/#all\/([\w-]+)$/.exec(u.link || '');
+  if (mail) return { kind: 'gmail', id: mail[1] };
+  return null;
+}
 function nwyHeard_(u, hushed) {
   var close = typeof nwzOn_ === 'function' && nwzOn_();
   if (!nwcIsLive_() || !close && (nwcCfg_('CONSOLIDATE_FACTS') === 'false' || !nwiProp_('HANDOFF_DOC_ID')) ||
@@ -57,6 +65,8 @@ function nwyHeard_(u, hushed) {
     if (!t || !(Date.now() - time < NWY_FIRST_MS) || !nwcEvidenceOk_(t) || speaker && !nwcEvidenceOk_(speaker) ||
         (hushed || []).some(function (h) { return nwcNorm_(t).indexOf(h) >= 0; })) return;
     var x = { a: time, s: u.label, t: t.slice(0, 6000) };
+    var ref = nwyEvidenceRef_(u);
+    if (ref && !speaker && !work && !nwcWorkText_(t)) x.sourceLink = ref;
     if (u.turns) x.turn = 1;
     if (work || u.work || nwcWorkText_(t)) x.w = 1;
     if (speaker) x.by = nwcClip_(speaker, 64);
@@ -98,7 +108,7 @@ function nwyLinesOf_(x, proof) {
       if (!nwcEvidenceOk_(words) || !proof && (question || nwcWorkText_(words)) ||
           words.split(/\s+/).length < (proof ? (question ? 1 : 2) : 3)) return;
       nwcPieces_(words, 900).forEach(function (p) {
-        if (proof) out.push({ t: p, by: by, question: question || '', before: x.before, work: x.w });
+        if (proof) out.push({ t: p, by: by, question: question || '', before: x.before, work: x.w, sourceLink: x.sourceLink });
         else out.push(p);
       });
     };
@@ -124,7 +134,7 @@ function nwyNotes_(k, now, first, most) { // first: how far back the first time;
     if (meta.question || meta.by) key += '|' + (meta.by || '') + '|' + nwcNorm_(meta.question || '') + '|' + nwcNorm_(meta.before || '');
     if (!key || seen[key] || !(at >= from) || at > now.getTime() + 60000) return; seen[key] = 1;
     var h = nwcHash_(src + '|' + key, 8); all[h] = 1;
-    if (!read[h]) out.push({ at: at, src: src, kind: kind, text: text, h: h, origin: meta.origin, by: meta.by, question: meta.question, before: meta.before, work: work });
+    if (!read[h]) out.push({ at: at, src: src, kind: kind, text: text, h: h, origin: meta.origin, sourceLink: meta.sourceLink, by: meta.by, question: meta.question, before: meta.before, work: work });
   };
   k.seen.forEach(function (h) { read[h] = 1; });
   nwyHeardList_().forEach(function (x) {
@@ -163,7 +173,7 @@ function nwyNotes_(k, now, first, most) { // first: how far back the first time;
     var mine = unit ? unit.own : /your words/.test(r.Went_To), by = !mine && unit && unit.speaker || '';
     if (by && !nwcEvidenceOk_(by) || !proof && !mine && r.Source === 'WhatsApp') return;
     var work = nwcIsWork_(unit || {}, plan.it || {}) || nwcWorkText_(r.Quote);
-    put(ms, r.Source === 'email' ? 'his mail' : r.Source, (mine ? '' : 'not his words, ' + (by ? by + ', ' : '')) + r.Kind.replace('_', ' '), '“' + nwcClip_(r.Quote, 260) + '”', { by: by, work: work });
+    put(ms, r.Source === 'email' ? 'his mail' : r.Source, (mine ? '' : 'not his words, ' + (by ? by + ', ' : '')) + r.Kind.replace('_', ' '), '“' + nwcClip_(r.Quote, 260) + '”', { by: by, work: work, sourceLink: !work && mine && nwyEvidenceRef_(unit) || undefined });
   });
   out.sort(function (a, b) { return a.at - b.at; });
   // What doesn't fit now is not read: it is no part of next, and cut says how much waits for the next look.
