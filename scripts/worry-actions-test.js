@@ -150,7 +150,8 @@ async function retry() {
     assert.match(await p.locator('[data-nw-savedbar]').last().innerText(),/on this device/i);
     await p.evaluate(() => window.storage.dev.flushed());
     await p.reload();
-    await p.waitForSelector('nav button',{timeout:60000});
+    await p.locator("nav button:visible").first().waitFor({timeout:60000});
+    await btn(p,"Dump").last().waitFor({timeout:60000});
     await p.evaluate(() => { Object.defineProperty(window,'LanguageModel',{value:undefined,configurable:true}); });
     await btn(p,'Dump').last().click();
     await action(p).getByText(/Waiting to match/).waitFor();
