@@ -100,6 +100,12 @@ function nwfBody_(old, answers, L, cal, read, why, now) {
   if (old.review) body.review = old.review;
   var asks = nwaArr_(old.asks).filter(function (x) { return open(x) && Number(x.until) > now.getTime(); });
   if (asks.length) body.asks = asks;
+  var pointers = nwaArr_(old.logRows).filter(function (x) {
+    return x && open(x) && /^check:[a-f0-9]{12}$/.test(x.id) && Number.isInteger(x.row) &&
+      x.row >= 2 && Number.isFinite(x.until) && x.until > now.getTime();
+  }).map(function (x) { return {id:x.id,row:x.row,until:x.until}; });
+  if (pointers.length) body.logRows = pointers;
+  if (typeof nwcQuietChecks_ === 'function') nwcQuietChecks_(body);
   if (NWC.loops && typeof nwopBrief_ === 'function') nwopBrief_(body);
   else if (Array.isArray(old.loops)) body.loops = old.loops.filter(function (x) {
     return x && /^(?:thread|l[a-z0-9]+-[a-z0-9]+)$/.test(x.id) && Number.isFinite(x.at) &&

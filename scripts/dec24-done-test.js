@@ -742,7 +742,13 @@ test('the full brief leaves room for every needed check, without quotes or links
   const tab = env.gs[env.logId()].tabs.Log, add = (id, quote, status = 'check') => tab.push(['2026-11-29 12:30:00', 'Brain Dump', 'https://file.example/', 'task', quote, 'two possible tasks', 0.8, status, '', '', 'check-item-' + id, '']);
   for (let i = 1; i <= 32; ++i) add(i, 'Pay the fee for parcel ' + i);
   add(33, 'Look at the bookshelf'); add(34, 'Take the red boat on Dec 3'); add(35, 'private: my pills'); add(36, 'Call the clinic'); add(37, 'Call the clinic', 'filed');
-  const checks = () => (appOf(env, 'brief_today').asks || []).filter(x => x.k === 'Check');
+  const checks = () => {
+    const b = appOf(env, 'brief_today');
+    const current = (b.asks || []).filter(x => x.k === 'Check');
+    assert.ok(current.every(x => x.need));
+    for (const x of b.logRows || []) assert.deepEqual(Object.keys(x).sort(),['id','row','until']);
+    return current.concat(b.logRows || []);
+  };
   go(env); assert.equal(appOf(env, 'brief_today').lines.length, 12);
   assert.equal(checks().filter(x => x.need).length, 32); assert.equal(checks().length, 34);
   assert.doesNotMatch(JSON.stringify(checks()), /parcel|file\.example|bookshelf|pills|clinic/);
@@ -847,10 +853,10 @@ test('a late log row keeps its source day, including a local time that would be 
   add('Finish the blue boat today', '2026-11-28T12:00:00Z');
   add('Pay for the boat', '2026-11-13T12:00:00Z');
   go(env);
-  const checks = appOf(env, 'brief_today').asks.filter(x => x.k === 'Check');
+  const b = appOf(env, 'brief_today'), checks = b.asks.filter(x => x.k === 'Check').concat(b.logRows || []);
   assert.equal(checks.length, 2);
   assert.equal(checks.find(x => x.t.includes('row 2')).need, 1);
-  assert.equal(!!checks.find(x => x.t.includes('row 3')).need, false);
+  assert.equal(!!checks.find(x => x.row === 3).need, false);
 });
 test('a check needs his attention only for his responsibility, and the matched task can settle it in different words', () => {
   const env = withDoc(); day(env);
@@ -1202,7 +1208,7 @@ test('undoing Seen reopens only the selected check, without changing the evidenc
   const tab = env.gs[env.logId()].tabs.Log;
   for (const id of [1,2]) tab.push(['2026-11-29 12:30:00','Brain Dump','','task','Choose table '+id,'two possible tasks',0.8,'check','','','check-'+id,'']);
   go(env);
-  const checks = () => (appOf(env,'brief_today').asks || []).filter(x=>x.k==='Check');
+  const checks = () => appOf(env,'brief_today').logRows || [];
   const items = checks().map(x=>x.id); assert.equal(items.length,2);
   newerAnswer(env,items.map((item,i)=>({item,id:'seen'+i,answer:'seen',at:'2026-11-29T22:31:00Z'}))); go(env);
   assert.equal(checks().length,0);

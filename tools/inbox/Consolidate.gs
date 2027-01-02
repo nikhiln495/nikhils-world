@@ -7410,7 +7410,7 @@ var NWA_FIELDS = {
   'med-log-daily': [['skip', '<day>', '', 'one tick for each tablet and day, which the app counts itself: a finished row for each would bury the rest']],
   'apple-health-import': [['skip', '', '', 'numbers from Apple Health']],
   'nw:return': [['skip', '', 'on at card', 'a copy of the step he was in; the step itself is read where it is']],
-  'brief:today': [['skip', '', 'day tz at u device lines[] marked[] maybe[] first[] how[] asks[] partial review loops[]', 'made by this script out of the Ledger on every run']],
+  'brief:today': [['skip', '', 'day tz at u device lines[] marked[] maybe[] first[] how[] asks[] partial review loops[] logRows[]', 'made by this script out of the Ledger on every run']],
   'brief:answers': [['else', 'entries[]', 'item answer value', 'his taps in the brief: carried out at the start of the same run (nwcAnswers_)'], ['use', 'entries[]', 'id at u device deleted applied result canRestore batch']],
   'brief:talk:<month>': [
     ['his', 'entries[]', 'text', 'his comments on a line of the brief; an answer of Claude (who: claude) is read next to them as context'],
@@ -8736,6 +8736,7 @@ function nwcNeedsAnswer_(words, when, now, due, fromDay, today) {
 }
 function nwcCostlyClause_(t, when, now, due, fromDay, today) {
   if (!t || /\b(?:no (?:more |further )?(?:payment|action|reply|money|appointment|fee|charge)s? (?:is |are )?(?:due|needed|required)|no need to|no longer (?:due|needed|required)|already (?:done|paid|refunded|sent|settled|resolved|closed)|(?:is|was|were|been|all) (?:done|paid|settled|resolved|closed|refunded|cancelled|canceled)|(?:months?|years?) ago|(?:i|we) (?:already )?(?:paid|finished|attended|completed|cancelled|canceled|resolved|settled))\b/.test(t)) return false;
+  if (/^(?:check row \d+ of the private log|(?:system|consolidator|internal) (?:note|instruction):|(?:agent|support|operator|assistant):|how (?:can|may) (?:we|i) (?:help|assist) you\b)/.test(t)) return false;
   if (due && nwcSoon_(due, now, today)) return true;
   if (/\b(?:made|received|sent|completed|processed) (?:a |the |my |your )?(?:deposit|bank transfer|payment|refund)\b/.test(t) &&
       !/\b(?:failed|missing|overdue|declined|pending|still|need|must|owe|dispute|check)\b/.test(t)) return false;
@@ -9791,6 +9792,17 @@ function nwcOpenLine_(x) {
   return y;
 }
 function nwcOpenLines_(list) { return nwaArr_(list).map(nwcOpenLine_).filter(Boolean); }
+// Leave the words in the private log. Only a pointer is needed to reopen
+// a non-urgent check on demand. Specific questions retain their own controls.
+function nwcQuietChecks_(body) {
+  if (!body.asks) return;
+  body.asks = body.asks.filter(function (x) {
+    var m = !x.need && /^check:[a-f0-9]{12}$/.test(x.id) && /^Check row (\d+) of the private log/.exec(x.t);
+    if (!m || !Number.isFinite(x.until)) return true;
+    (body.logRows || (body.logRows = [])).push({id:x.id,row:Number(m[1]),until:x.until});
+    return false;
+  });
+}
 function nwcBriefSend_(b, now) {
   if (!nwcIsLive_()) return false;
   var lines = nwcOpenLines_(b.lines);
@@ -9800,6 +9812,7 @@ function nwcBriefSend_(b, now) {
   var version = nwiProp_('NWS_VERSION');
   if (version) body.review = { version:version, row:nwcStateIndex_()['gemini:review'] };
   if (typeof nwopBrief_ === 'function') nwopBrief_(body);
+  nwcQuietChecks_(body);
   var sig = nwcHash_(JSON.stringify([body, b.first]), 24);
   if (b.first.length) body.first = b.first.map(function (x) { return { at: x.at, id: x.id }; });
   var last = nwcGetJson_('BRIEF_SIG', {});

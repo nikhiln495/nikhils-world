@@ -75,6 +75,8 @@ const mark = (more) => ({ at: at(26, '14:20'), day: '2026-12-26', how: 'worked o
     ok(!/pipe under|roof is not/.test(await box.innerText()), 'no old worry stands on the first screen'); ok(await box.getByRole('button', { name: /Marked done or closed since yesterday: 1/ }).count() === 1, 'what closed is behind one quiet line');
     ok(await lines.count() === 2 && /the mason was here/.test(await line.innerText()) && /Pay for the lamp/.test(await box.innerText()), 'all the questions that cannot wait are visible');
     ok(!/Expired when offline|you kept your cool|Nothing needs you/.test(await box.innerText()), 'quiet and expired questions stay off the first screen');
+    ok(!await catchUp.isVisible(), 'optional questions stay in the private log until it opens');
+    await box.locator('[data-private-log] summary').click();
     ok(/^Catch up: 5 questions/.test((await catchUp.innerText()).trim()), 'the others wait behind "Catch up": ' + (await catchUp.innerText()).trim());
     await line.getByRole('button', { name: 'Which one?' }).click(); ok(/the roof is not strong enough/.test(await line.innerText()) && await line.getByRole('button', { name: 'Which one?' }).count() === 0, '"Which one?" shows the worry it means');
     const fit = await line.getByRole('button').evaluateAll(l => l.every(b => { const r = b.getBoundingClientRect(); return r.x >= 0 && r.right <= 390 && r.height >= 32; })); ok(fit, 'all of its buttons fit a 390-px phone');
