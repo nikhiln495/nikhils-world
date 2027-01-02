@@ -911,6 +911,8 @@ function nwiVoiceStage_(key, it, found, recly, review) {
   var body = nwiVoiceBody_(o, found);
   if (!body) return null;
   o.hash = body.hash;
+  // Flag only an eligible first-person request. No transcript goes in the property.
+  if (typeof nwopVoiceFlag_ === 'function') nwopVoiceFlag_(o,body);
   var jobs = nwiBigJson_('VOICE_FACETS', []);
   if (jobs.some(function (j) { return j.hash === o.hash; })) return body;
   // A continuation can arrive before the hourly scan. Keep a single complete snapshot.

@@ -68,7 +68,7 @@ function nwqWorkQuestion_(text) {
 // has identified pasted material and speakers. App entries have better IDs,
 // can be edited or withdrawn, and are read from the app itself below.
 function nwqDoc_(h, raw, mark) {
-  if (mark.origin || mark.aiRules || !/[?？]/.test(raw) || NWC_BD_STAMP.test(raw) ||
+  if (typeof nwopOther === 'function' && nwopOther(raw) || mark.origin || mark.aiRules || !/[?？]/.test(raw) || NWC_BD_STAMP.test(raw) ||
       /^(?:(?:note|work|life):\s*)*(?:worry|done|wins):/i.test(raw.trim())) return null;
   var work = nwqWorkQuestion_(raw), text = work ? 'Work question' : nwqQuestion_(raw);
   return text ? { id: 'bdq:' + h, text: mark.work ? 'Work question' : text, work: !!mark.work || work } : null;
@@ -81,6 +81,14 @@ function nwqMine_(e, now) {
 }
 function nwqFromText_(e, key, put) {
   var raw = String(e.text || '').trim(), tags = String(e.tag || ''), work = !!(e.work || e.is_work || /\bwork:/i.test(tags) || nwqWork_(raw + '\n' + (e.t || '')));
+  if (typeof nwopOther === 'function' && nwopOther(raw)) return;
+  // Keep AI requests out of task extraction, even when their owner is named.
+  if (NWC.loops && !work && !/\bworry:/.test(tags) && !nwzWorries_(e).length &&
+      (!e.t || nwqSafe_(e.t)) && nwopMine_(raw) && !raw.split(/[\n\r\v]/).some(function (line) {
+        return nwopOther(line) || NWC_SPEAKER.test(line) || nwcOtherLine_(line) || NWC_PASTE_HEAD_RE.test(line);
+      })) {
+    put(key, 'question', raw, false, false); return;
+  }
   if (!raw || !nwcEvidenceOk_(raw) || e.t && !nwqSafe_(e.t) || NWD_SECRET_LINE.test(raw) ||
       typeof nwcAiJob_ === 'function' && nwcAiJob_(raw, false)) return;
   // A chat paste, a message forwarded from someone else or a draft is not
@@ -123,7 +131,7 @@ function nwqItem_(id, kind, raw, work, personal) {
 // answers. Reuse a month only with the very same Firestore updateTime.
 function nwqMonth_(d, now) {
   var key = d.key || nwaKey_(d.id).key, cache = CacheService.getScriptCache();
-  var slot = d.time && !(key in NWC.fs) && 'nwq:1:' + d.id + ':' + d.time;
+  var slot = d.time && !(key in NWC.fs) && (NWC.loops ? 'nwq:loops:' : 'nwq:2:') + d.id + ':' + d.time;
   if (slot) {
     try { var old = JSON.parse(cache.get(slot)); if (old && old.rows && old.talk) return old; } catch (e) {}
   }
@@ -131,13 +139,24 @@ function nwqMonth_(d, now) {
   nwaLive_(doc && doc.entries).forEach(function (e) {
     if (nwaMs_(e.at) > now.getTime()) slot = '';
     if (!nwqMine_(e, now)) return;
+    var collect = function (list) {
+      return function () {
+        var x = nwqItem_.apply(null, arguments);
+        if (!x) return;
+        if (NWC.loops) {
+          x.at = nwaMs_(e.at);
+          if (!x.work && nwopNorm(e.text) === nwopNorm(x.text)) x.words = e.text;
+        }
+        list.push(x);
+      };
+    };
     if (/^dump:/.test(key)) {
-      nwqFromText_(e, 'capture:' + e.id, function () { var x = nwqItem_.apply(null, arguments); if (x) rows.push(x); });
+      nwqFromText_(e, 'capture:' + e.id, collect(rows));
     } else if (e.item && (e.who === 'me' || e.who === 'claude' && String(e.text || '').trim())) {
       var t = { id: e.id, item: e.item, day: e.day, at: e.at, to: e.to, who: e.who };
       if (e.who === 'me') {
         if (typeof nwcBriefReply_ === 'function' && nwcBriefReply_(e)) t.reply = true;
-        else nwqFromText_(e, 'comment:' + e.id, function () { var x = nwqItem_.apply(null, arguments); if (x) (t.rows = t.rows || []).push(x); });
+        else nwqFromText_(e, 'comment:' + e.id, collect(t.rows = []));
       }
       talk.push(t);
     }
@@ -153,7 +172,7 @@ function nwqOpen_(now, brief) {
   brief = brief || nwcFsGet_('brief:today') || {};
   var out = [], seen = Object.create(null), answered = Object.create(null), threads = Object.create(null);
   var add = function (x) {
-    if (!x) return;
+    if (!x || typeof nwopOther === 'function' && nwopOther(x.text)) return;
     var sig = x.text.toLowerCase().trim().replace(/\s+/g, ' ');
     if (!seen[sig]) { seen[sig] = true; out.push(x); }
   };

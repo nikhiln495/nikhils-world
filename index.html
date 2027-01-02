@@ -801,7 +801,7 @@
       //  offline — this device's copy of the data, so the app opens offline, plus this device's own settings.
       // A key is a cache if it is listed here or starts with "__nw_cache:" (the way a new cache is marked).
       const DEV_CACHES = { '__nw_dump_hist': 'Brain Dump history (read again from Google)', '__nw_ledger_cache': 'Last Ledger read (read again from Google)' };
-      const DEV_PENDING = /^(__nw_upload_queue$|__nw_review_pending$|__nw_day_changes:|__nw_day_dump:|__nw_ledger_pending$|__nw_dump_queue$|__nw_media|__nw_dev_draft:)/;
+      const DEV_PENDING = /^(__nw_upload_queue$|__nw_loops_pending$|__nw_review_pending$|__nw_day_changes:|__nw_day_dump:|__nw_ledger_pending$|__nw_dump_queue$|__nw_media|__nw_dev_draft:)/;
       const devKind = (k, queued) => (DEV_PENDING.test(k) || (queued || new Set(queue.map(e => e.key))).has(k) ? 'pending' : (k in DEV_CACHES || k.startsWith('__nw_cache:')) ? 'cache' : 'offline');
       const deviceBreakdown = () => {
         const queued = new Set(queue.map(e => e.key));
@@ -17585,7 +17585,7 @@ async function nwCapMark(c, patch) {
 // A line already in the Brain Dump Doc stays there: the app never removes a paragraph from the Doc.
 function nwCapDelete(c) {
   const cur = nwCaptures().find(x => x.id === c.id) || c;
-  return nwCapMark(cur, { deleted: true, deletedAt: new Date().toISOString() });
+  return nwCapMark(cur, { deleted: true, deletedAt: new Date().toISOString() }).then(w => { if (w) window.nwopWithdraw(c.id); return w; });
 }
 function nwCapRestore(c) {
   const strip = (x) => { const { deleted, deletedAt, ...rest } = x; return { ...rest, restoredAt: new Date().toISOString(), u: Date.now() }; };
@@ -18112,6 +18112,7 @@ function NwCapExtras({ capture, tab, onChanged }) {
   };
   const finished = nwDoneList(c.text, c.tag, c.words);
   return <div data-nw-cap-extras>
+    <window.NwImmediate id={c.id}/>
     {finished && <div data-nw-cap-done style={{ fontSize: 13, color: '#86efac', marginTop: 4 }}>{finished.length} of {finished.length} done</div>}
     {long && <div style={{ marginTop: 4 }}>
       <button style={nwQuickBtn} aria-expanded={full} onClick={() => setFull(!full)}>{full ? 'Hide full text' : 'Show full text'}</button>
@@ -18922,7 +18923,7 @@ async function nwEvidenceDrive(terms,post,signal) {
   const q = "trashed=false and (" + terms.slice(0,8).map(t => "fullText contains '"+t+"'").join(" or ") + ")";
   const query = new URLSearchParams({q,orderBy:'modifiedTime desc',pageSize:'50',fields:'files(id,name,modifiedTime,mimeType,trashed,size)'});
   const result = await nwGFetch('https://www.googleapis.com/drive/v3/files?'+query,{signal});
-  const files = (result.files || []).filter(f => /^[\w-]+$/.test(f.id) && !f.trashed && nwEvidenceSafe(f.name) &&
+  const files = (result.files || []).filter(f => /^[\w-]+$/.test(f.id) && !f.trashed && ![NWOP_QUEUE,NWOP_THREAD].includes(f.name) && nwEvidenceSafe(f.name) &&
     !/^(?:image|audio|video)\//.test(f.mimeType) && !/\.jsonl$/i.test(f.name) && !(+f.size > 12000000));
   const exports = {document:'text/plain',presentation:'text/plain',spreadsheet:'text/csv'};
   const read = async f => {
@@ -19674,6 +19675,7 @@ function DumpPanel({ tab, onDone }) {
       const made = nwDumpGroups(text).map((t, i) => add(t, nwDumpLineCount(t) > 1, i));
       const kept = await Promise.all(made.map(c => c.saved)), back = async () => { let w = 'cloud'; for (const c of made) w = await nwDumpLineTakeBack(c.id); return w; };
       if (kept.some(w => !w)) { await back(); setMsg('Nothing was stored: this device is full. Copy the text somewhere safe.'); return; }
+      made.forEach(entry => window.nwopNow(entry));
       const where = kept.includes('device-only') ? 'device-only' : 'cloud', what = `${made.length} ${nwSplitNames(tag).many} in the Brain Dump`;
       const action = await saveResponse(date);
       clearText(); clearSplitPick(); if (action || !wide || !response.text.trim()) { clearWhen(); setTags([]); } setWordsSel(['mine']); setLastSent(made[0].text.split('\n')[0]);
@@ -19686,6 +19688,7 @@ function DumpPanel({ tab, onDone }) {
     const ops = nwCaptureTaskOps(text,tag,words,one);
     const c = add(text, one);
     const where = await c.saved;
+    if (where) window.nwopNow(c);
     const action = where ? await saveResponse(date) : null;
     if (where) { clearText(); clearSplitPick(); if (action || !wide || !response.text.trim()) { clearWhen(); setTags([]); } setWordsSel(['mine']); setLastSent(c.text.split('\n')[0]); }
     const tasks = where ? await nwCaptureTasks(ops,() => nwDumpLineTakeBack(c.id)) : {};
@@ -21962,7 +21965,7 @@ const nwDumpLineIds = (n) => { const ids = new Set(); while (ids.size < n) ids.a
 // Undo of a save: a line not sent yet is taken back; a line already in the Doc stays (the Doc is never edited).
 function nwDumpLineTakeBack(id) {
   const c = id && nwCaptures().find(x => x.id === id);
-  if (c?.status === 'device') return nwCapMark(c, { status: 'removed' });
+  if (c?.status === 'device') return nwCapMark(c, { status: 'removed' }).then(w => { if (w) window.nwopWithdraw(id); return w; });
   return false;
 }
 // The status a line has now, to give back after a take-back is undone ('' when there is no line, or it cannot be taken back).
@@ -24728,11 +24731,12 @@ function NwBriefTalk({ x, L, day, write = 0, review }) {
         const where = await nwbTalkPut(m, !!x.work);
         if (where) inLedger = await nwbLedgerNow(x, r, m);
         return { where, savedLabel: quiet ? 'Saved. It stays here' : inLedger ? 'Saved, and in the Ledger' : x.work ? 'Saved on this device' : r || /^row:/.test(id) ? 'Saved. It goes into the Ledger with the next check' : 'Saved', undoDone: 'Taken back', ref: { id: m.id },
-          undo: async () => { const gone = { ...m, ...(inLedger ? { led: 'app' } : {}), deleted: true, deletedAt: new Date().toISOString(), u: Date.now() }, w = await nwbTalkPut(gone, !!x.work, m); if (w) await nwbLedgerNow(x, r, gone, m); return w; } };
+          undo: async () => { const gone = { ...m, ...(inLedger ? { led: 'app' } : {}), deleted: true, deletedAt: new Date().toISOString(), u: Date.now() }, w = await nwbTalkPut(gone, !!x.work, m); if (w) { nwopWithdraw(m.id); await nwbLedgerNow(x, r, gone, m); } return w; } };
       } });
     if (!res || !res.where) return;
     clearText(); clearTags();
     if (quiet) { setState(''); return; }
+    if (!x.work && nwopNow(m,true)) { setState(''); return; }
     let note = '';
     if (r && !inLedger) {
       if (x.work) { nwLedgerQueue({ kind: 'comment', ...nwLedgerIdentity(r), row: r.row, line: nwbLedgerLine(m), mid: m.id }); note = 'Your comment waits on this device for the Ledger. It goes there with "Send to Ledger" on the Practice tab.'; }
@@ -24755,7 +24759,7 @@ function NwBriefTalk({ x, L, day, write = 0, review }) {
   return (
     <div data-nw-brief-talk style={{ marginTop: 10, padding: '10px 12px', background: '#12141c', border: '1px solid #2a2e3d', borderRadius: 10 }}>
       {r ? <NwBriefLedger r={r} L={L} /> : !nwbAllRows(L).length && /^row:/.test(id) ? <div style={{ ...nwbSmall, marginBottom: 8 }}>The Ledger isn't on this device, so Claude only sees the line itself. <button style={{ ...nwbBtn, minHeight: 32, padding: '2px 10px', fontSize: 13 }} onClick={() => { const g = window.nwGoogle; if (g) g.connect().then(() => (nwDev.get('__nw_ledger_link', '') ? nwLedgerLoad() : nwLedgerAutoFind())).catch(() => setState("Google sign-in didn't work. Try again.")); }}>Connect Google</button></div> : null}
-      {msgs.map(m => <NwBriefMsg key={m.id} m={m} x={x} r={r} L={L} />)}
+      {msgs.map(m => <React.Fragment key={m.id}><NwBriefMsg m={m} x={x} r={r} L={L} /><NwImmediate id={m.id}/></React.Fragment>)}
       {/^(?:asking|writing)$/.test(state) ? <div role="status" style={{ ...nwbSmall, marginBottom: 8 }}>{state === 'asking' ? 'Claude is reading it…' : 'Claude is writing it…'}</div> : state ? <div role="status" style={{ ...nwbSmall, color: '#fbbf24', marginBottom: 8, overflowWrap: 'anywhere' }}>{state}</div> : null}
       {waits && !/^(?:asking|writing)$/.test(state) && !busy && <button style={{ ...nwbBtn, minHeight: 36, marginBottom: 8 }} onClick={wrap(() => ask())}>Ask Claude</button>}
       <NwBriefShare x={x} L={L} id={id} r={r} />
@@ -26438,6 +26442,383 @@ function NwFindBox({active,L,schedule,close}) {
   </div>;
 }
 
+// BEGIN shared loop protocol (also in index.html)
+var NWOP_QUEUE = 'AI: open loops to work on', NWOP_THREAD = 'AI: open loops (rolling thread)';
+var NWOP_MARK = 'UPDATES START BELOW THIS LINE';
+function nwopNorm(s) { return String(s || '').trim().replace(/\s+/g,' ').toLowerCase(); }
+function nwopKey(s) {
+  var a = 2166136261, b = 5381;
+  for (var c of nwopNorm(s)) { a = Math.imul(a ^ c.codePointAt(0),16777619); b = Math.imul(b,33) ^ c.codePointAt(0); }
+  return 'l' + (a >>> 0).toString(36) + '-' + (b >>> 0).toString(36);
+}
+function nwopOther(s) {
+  return /^(?:[>"“‘]|(?:support|agent|assistant|customer|operator|bot|system|from|subject|sent|them|they|seller|user|you)\s*:|how (?:may|can) (?:we|i) (?:help|assist) you\b)|\b(?:says?|told me|wrote|asked me|quoted?|mentioned|example|phrase|wording|forwarded message|pasted chat)\b/i.test(s.replace(/https?:\/\/\S+/g,"").trim());
+}
+function nwopTime(s,day) {
+  var m = /\b(?:by|before|due(?: at)?|deadline:?|at)\s+(?:(today|tomorrow|\d{4}-\d\d-\d\d)\s+(?:at )?)?(?:my\s+)?([01]?\d|2[0-3])(?::([0-5]\d))?\s*([ap]\.?m\.?)?\b/i.exec(s);
+  if (!m) return 0;
+  var h = +m[2], date = m[1] || (/\btomorrow\b/i.test(s) ? 'tomorrow' : '');
+  if (m[4]) h = h % 12 + (/p/i.test(m[4]) ? 12 : 0);
+  else if (h < 8 && h > 0 && m[2][0] !== '0') h += 12;
+  return Date.parse((/^\d/.test(date) ? date : day) + 'T' + ('0'+h).slice(-2) + ':' + (m[3] || '00') + ':00+05:30') + (/tomorrow/i.test(date) ? 86400000 : 0) || 0;
+}
+function nwopDay(at) { return new Date(at + 19800000).toISOString().slice(0,10); }
+function nwopWhen(at) { return at ? new Date(at+19800000).toISOString().slice(0,16).replace('T',' ') + ' IST' : ''; }
+function nwopUrgent(words,at) {
+  var day = nwopDay(at), text = words.trim().replace(/^(?:(?:task|note|worry|life|question):\s*)+/i,'');
+  if (nwopOther(text) || /["“”]|\b(?:not|never|no longer|don['’]?t|doesn['’]?t|didn['’]?t|if i|they need|she needs|he needs|ignore|cancelled|was due)\b/i.test(text)) return null;
+  var until = nwopTime(text,day);
+  if (!(/\basap\b|\bas soon as possible\b/i.test(text) ||
+      until && /\b(?:need\b.*\bby|before my|please\b.*\bby|can you\b.*\bby)/i.test(text))) return null;
+  return {urgent:true, until:until || Date.parse(day+'T23:59:59+05:30'), time:nwopWhen(until)};
+}
+function nwopCandidate(s) {
+  return !nwopOther(s) && /[?？]\s*$|\b(?:can you|could you|what do you think|any ideas|see why|check (?:if|whether)|look into|look up|fill out|apply for|send (?:an? |the )?(?:message|email|reply)|price of|phone number|maybe|not sure|should i|compare|research|find|draft|explain|gemini|muse|claude|chat ?gpt|tomo|asap|tell me when|let me know when|need\b.*\bby|before my)\b/i.test(s);
+}
+function nwopDoc(raw) {
+  var body = raw.body.content, text = '', end = 1;
+  if (!raw.revisionId) throw Error('Missing revision');
+  body.forEach(function (p) {
+    if (p.sectionBreak && !text) return;
+    if (!p.paragraph || p.startIndex !== text.length+1) throw Error('Unexpected layout');
+    p.paragraph.elements.forEach(function (e) {
+      if (!e.textRun) throw Error('Unexpected object');
+      text += e.textRun.content;
+    });
+    end = p.endIndex;
+  });
+  if (end !== text.length+1 || !text.endsWith('\n')) throw Error('Incomplete document');
+  return {text:text.slice(0,-1), rev:raw.revisionId};
+}
+function nwopWrite(doc,start,remove,insert) {
+  var requests = [];
+  if (remove) requests.push({deleteContentRange:{range:{startIndex:start+1,endIndex:start+1+remove}}});
+  if (insert) requests.push({insertText:{location:{index:start+1},text:insert}});
+  return {writeControl:{requiredRevisionId:doc.rev},requests:requests};
+}
+function nwopFile(f,title) {
+  return f && /^[\w-]+$/.test(f.id) && f.name === title && f.ownedByMe && f.shared === false && !f.trashed &&
+    f.mimeType === 'application/vnd.google-apps.document';
+}
+function nwopRead(text,author) {
+  var lines = text.split('\n'), start = lines.findIndex(function (l) { return l.trim() === NWOP_MARK; });
+  if (start < 0) throw Error('Thread marker missing');
+  var out = [], header, blocks, block, field, offset = 0, previous;
+  lines.forEach(function (raw,i) {
+    var pos = offset, s = raw.trim(), m;
+    offset += raw.length + 1;
+    if (i <= start) return;
+    if ((m = /^UPDATE (\d{4}-\d\d-\d\d) (\d\d:\d\d) IST\s*·\s*(Gemini|Muse|ChatGPT|Claude|Tomo)$/i.exec(s))) {
+      header = {at:Date.parse(m[1]+'T'+m[2]+':00+05:30'),tool:m[3]};
+      blocks = []; block = null; return;
+    }
+    if (!header || !header.at) {
+      if (previous && author && s.startsWith(author+':')) previous.actions.push({text:s.slice(author.length+1).trim(),pos:pos,raw:raw});
+      return;
+    }
+    if (s === 'END OF UPDATE') {
+      if (block) block.end = pos;
+      blocks.forEach(function (x) {
+        if (!x.words || !x.result.trim() || !/^(DONE|READY FOR ME|STUCK)$/.test(x.status)) return;
+        x.result = x.result.trim(); x.key = nwopKey([x.at,x.tool,x.id,x.words,x.status,x.result].join('|'));
+        var minutes = /(\d+)\s*(?:min|m\b)/i.exec(x.left);
+        x.minutes = minutes ? +minutes[1] : 1e6;
+        var t = /(\d{4}-\d\d-\d\d) (\d\d:\d\d) IST/.exec(x.time);
+        x.due = t ? Date.parse(t[1]+'T'+t[2]+':00+05:30') : nwopTime(x.time+' '+x.words+' '+x.left,nwopDay(x.at));
+        out.push(x);
+      });
+      previous = block; header = block = null; return;
+    }
+    if (/^LOOP:\s*/.test(s)) {
+      if (block) block.end = pos;
+      var label = s.slice(5).trim(), id = /^(?:\[([\w:.-]+)\]|ID[:=]\s*([\w:.-]+)|([\w:.-]+)(?=\s*(?:\||["“])))\s*\|?\s*/i.exec(label);
+      if (id) label = label.slice(id[0].length);
+      var parts = label.split(/\s+\|\s+/), words = parts.shift().replace(/^["“]|["”]$/g,'');
+      var source = parts.join(' | '), link = /https:\/\/[^\s<>"]+/.exec(source), given = /\bID[:=]\s*([\w:.-]+)/i.exec(source);
+      block = Object.assign({id:id ? id[1] || id[2] || id[3] : given ? given[1] : '', words:words, source:source,
+        link:link ? link[0] : '', result:'',left:'',next:'',time:'',actions:[]},header);
+      blocks.push(block); field = ''; return;
+    }
+    if (!block) return;
+    if (author && s.startsWith(author+':')) {
+      block.actions.push({text:s.slice(author.length+1).trim(),pos:pos,raw:raw}); field = ''; return;
+    }
+    if ((m = /^(STATUS|RESULT|LEFT FOR ME|NEXT AI|TIME|ID):\s*(.*)$/.exec(s))) {
+      field = ({STATUS:'status',RESULT:'result','LEFT FOR ME':'left','NEXT AI':'next',TIME:'time',ID:'id'})[m[1]];
+      block[field] = m[2]; return;
+    }
+    if (field === 'result' || field === 'left' || field === 'next') block[field] += '\n'+raw;
+  });
+  return out.sort(function (a,b) { return b.at-a.at; });
+}
+function nwopStatus(x) {
+  var a = x.actions[x.actions.length-1];
+  if (!a) return x.status;
+  if (/^(?:That's it|Drop it)(?: \[op-[\w-]+\])?$/i.test(a.text)) return 'CLOSED';
+  return 'CONTINUE';
+}
+function nwopMatch(history,x) {
+  return history.find(function (h) { return (h.id && x.id && h.id === x.id) ||
+    ((!h.id || !x.id || x.urgent) && nwopNorm(h.words) === nwopNorm(x.words)); });
+}
+function nwopTop(history) {
+  var list = [];
+  history.forEach(function (x) { if (!nwopMatch(list,x)) list.push(x); });
+  return list;
+}
+function nwopHome(history) {
+  return nwopTop(history).filter(function (x) { return nwopStatus(x) === 'READY FOR ME'; })
+    .sort(function (a,b) { return (a.due || Infinity)-(b.due || Infinity) || a.minutes-b.minutes || b.at-a.at; })[0];
+}
+function nwopQueue(items) {
+  var first = items[0], title = first && first.urgent ?
+    ['URGENT',first.id,first.time,first.words.replace(/\s*\n\s*/g,' ').replace(/\|/g,'｜'),first.link].join(' | ') : 'Nothing urgent';
+  return [title].concat(items.map(function (x) {
+    return ['ID: '+x.id,'OWNER: '+x.owner,'TIME: '+x.time,'WORDS: '+JSON.stringify(x.words),'SOURCE: '+x.link,
+      'AI: '+x.ai,'ME: '+x.me,'ADDED: '+x.at,'URGENT UNTIL: '+(x.urgent ? x.until : 0)].join('\n');
+  })).join('\n\n');
+}
+function nwopItems(text) {
+  if (!text) return [];
+  var parts = text.split('\n\n'); parts.shift();
+  var list = parts.map(function (p) {
+    var l = p.split('\n'), until = Number(l[8].slice(14));
+    return {id:l[0].slice(4),owner:l[1].slice(7),time:l[2].slice(6),words:JSON.parse(l[3].slice(7)),
+      link:l[4].slice(8),ai:l[5].slice(4),me:l[6].slice(4),at:Number(l[7].slice(7)),urgent:!!until,until:until};
+  });
+  if (nwopQueue(list) !== text) throw Error('Unrecognised queue, left intact');
+  return list;
+}
+function nwopSort(a,b) {
+  return Number(!!b.urgent)-Number(!!a.urgent) || (a.until || Infinity)-(b.until || Infinity) ||
+    Number(!!b.direct)-Number(!!a.direct) || (a.due || Infinity)-(b.due || Infinity) || b.at-a.at || a.id.localeCompare(b.id);
+}
+// END shared loop protocol
+// Only opaque status receipts travel in the brief. The thread, owner replies
+// and instant answers never enter a synced record or a saved-bar description.
+const NWOP_LOCAL = '__nw_cache:loops', NWOP_SEND = '__nw_loops_pending';
+const nwopAuthor = () => document.title.split("'")[0];
+const nwopCache = () => nwDev.get(NWOP_LOCAL,{history:[],answers:{},watch:[]});
+const nwopPending = () => nwDev.get(NWOP_SEND,[]);
+const nwopEmit = () => window.dispatchEvent(new Event('nw-loops'));
+const nwopStore = patch => { nwDev.set(NWOP_LOCAL,{...nwopCache(),...patch}); nwopEmit(); };
+const nwopRoot = 'https://docs.googleapis.com/v1/documents/';
+async function nwopOpen(title) {
+  const q = new URLSearchParams({q:"trashed=false and name='"+title+"'",fields:'nextPageToken,files(id,name,mimeType,ownedByMe,shared,trashed)'});
+  const list = await nwGFetch('https://www.googleapis.com/drive/v3/files?'+q);
+  if (list.nextPageToken || list.files?.length !== 1 || !nwopFile(list.files[0],title)) throw Error('Cannot identify one private Doc');
+  const id = list.files[0].id, doc = nwopDoc(await nwGFetch(nwopRoot+id));
+  return {...doc,id};
+}
+const nwopCommit = (doc,write) => nwGFetch(nwopRoot+doc.id+':batchUpdate',{method:'POST',body:JSON.stringify(write)});
+function nwopThread(doc) {
+  const history = nwopRead(doc.text,nwopAuthor());
+  nwopStore({history,thread:doc.id,at:Date.now()});
+  return history;
+}
+async function nwopSend(op) {
+  if (op.job) {
+    const doc = await nwopOpen(NWOP_QUEUE);
+    let jobs = nwopItems(doc.text);
+    const job = op.job;
+    if (op.remove) jobs = jobs.filter(j => j.id !== job.id);
+    else if (job.until > Date.now()) {
+      // An answer may already exist through the interim Brain Dump scan.
+      const history = nwopThread(await nwopOpen(NWOP_THREAD)), hit = nwopMatch(history,job);
+      if (hit && /^(CLOSED|READY FOR ME|DONE)$/.test(nwopStatus(hit))) return;
+      jobs = [job,...jobs.filter(j => j.id !== job.id && nwopNorm(j.words) !== nwopNorm(job.words))];
+      jobs = jobs.slice(0,12);
+    }
+    const text = nwopQueue(jobs);
+    if (text !== doc.text) await nwopCommit(doc,nwopWrite(doc,0,doc.text.length,text));
+    return;
+  }
+  const doc = await nwopOpen(NWOP_THREAD);
+  if (op.thread !== doc.id) throw Error('Thread changed');
+  const matches = nwopRead(doc.text,nwopAuthor()).filter(x => x.key === op.key);
+  if (matches.length !== 1) throw Error('Update moved');
+  const x = matches[0], action = x.actions.find(a => a.raw === op.line);
+  let pos, remove, insert;
+  if (op.remove) {
+    if (!action) {
+      if (x.actions.some(a => a.raw.endsWith('['+op.token+']'))) throw Error('Reply was edited');
+      nwopThread(doc); return;
+    }
+    pos = action.pos; remove = action.raw.length+1; insert = '';
+  } else {
+    if (action) { nwopThread(doc); return; }
+    pos = x.end; remove = 0; insert = op.line+'\n';
+  }
+  await nwopCommit(doc,nwopWrite(doc,pos,remove,insert));
+  nwopThread({...doc,text:doc.text.slice(0,pos)+insert+doc.text.slice(pos+remove)});
+}
+let nwopRunning = Promise.resolve();
+function nwopFlush(refresh = false) {
+  nwopRunning = nwopRunning.then(async () => {
+    if (!nwGoogleOnline() || !window.nwGoogle?.token()) return false;
+    for (const op of nwopPending()) {
+      try {
+        await nwopSend(op);
+        nwDev.set(NWOP_SEND,nwopPending().filter(x => x.seq !== op.seq));
+        nwopEmit();
+      } catch (_) { /* never discard an unconfirmed edit */ }
+    }
+    if (refresh) {
+      nwopThread(await nwopOpen(NWOP_THREAD));
+      const jobs = nwopItems((await nwopOpen(NWOP_QUEUE)).text);
+      nwopStore({watch:jobs.filter(j => j.ai.startsWith('WATCH: ')).map(j => j.ai.slice(7))});
+    }
+    return !nwopPending().length;
+  }).catch(() => false);
+  return nwopRunning;
+}
+async function nwopEnqueue(op) {
+  const entry = {...op,seq:nwNewId('op')};
+  if (!nwDev.set(NWOP_SEND,[...nwopPending(),entry])) return false;
+  nwopEmit();
+  return await nwopFlush() ? 'cloud' : 'device-only';
+}
+['online','nw-google-connected'].forEach(event => window.addEventListener(event,() => {
+  if (nwopPending().length || nwopCache().thread) nwopFlush(true);
+}));
+function nwopUse() {
+  const [,bump] = React.useState(0);
+  React.useEffect(() => {
+    const f = () => bump(n => n+1);
+    window.addEventListener('nw-loops',f);
+    return () => window.removeEventListener('nw-loops',f);
+  },[]);
+  return nwopCache();
+}
+async function nwopAnswer(text) {
+  const instruction = 'Answer briefly now. Give a usable draft or step. Do not take actions, claim access to accounts or invent live facts.';
+  const api = window.LanguageModel;
+  if (api) {
+    let session;
+    try {
+      if (await api.availability() === 'available') {
+        session = await api.create({initialPrompts:[{role:'system',content:instruction}]});
+        const answer = await session.prompt(text);
+        if (answer) return answer;
+      }
+    } catch (_) {} finally { session?.destroy(); }
+  }
+  const system = `${P_VOICE}\n\n${instruction}`;
+  const bytes = new TextEncoder().encode(system+pHow()+text).length;
+  const reserve = ((bytes+2048)*NW_HAIKU_PRICES.cacheWrite+NW_WORRY_TOKENS*NW_HAIKU_PRICES.output)/1e6;
+  const month = await nwMonthAsks();
+  if (month.unreadable || month.fromDevice || nwClaudeCost(month.records).total.usd+reserve > MONTHLY_LIMIT_USD)
+    throw Error('Budget unavailable');
+  const {data} = await pCallClaude({system,text,screen:'urgent',haiku:true,ask:{kind:'urgent',redact:true}});
+  return data.content.find(b => b.type === 'text').text;
+}
+let nwopAsking = Promise.resolve();
+function nwopNow(c,brief = false) {
+  if (c.onlyHere || c.quiet || c.private || c.work || c.words && c.words !== 'mine' ||
+      !nwEvidenceSafe([c.tag,c.text,c.t].join(' ')) || nwiCare_(c.text) || /^(?:work|paste|feedback|done):/i.test(c.tag || '') ||
+      /^(?:[^\n:]{1,32}: |>|["“])|\b(?:forwarded|transcript)\b/im.test(c.text)) return false;
+  const at = Date.parse(c.at), urgent = nwopUrgent(c.text,at);
+  if (!urgent || urgent.until <= Date.now()) return false;
+  const source = (brief ? 'comment:' : 'capture:')+c.id;
+  const job = {...urgent,id:nwopKey(source),words:c.text,owner:'Muse',at,link:location.origin+location.pathname+'#'+encodeURIComponent(source),
+    ai:'Prepare an answer now',me:'Review it'};
+  const save = patch => nwopStore({answers:{...nwopCache().answers,[c.id]:{...nwopCache().answers[c.id],...patch}}});
+  save({job,busy:true});
+  nwopEnqueue({job}).then(where => save({failed:!where}));
+  nwopAsking = nwopAsking.then(() => nwopAnswer(c.text)).then(answer => save({answer,busy:false})).catch(() => save({busy:false}));
+  return true;
+}
+function nwopWithdraw(id) {
+  const job = nwopCache().answers[id]?.job;
+  if (job) nwopEnqueue({job,remove:true});
+}
+function NwImmediate({id}) {
+  const value = nwopUse().answers[id];
+  if (!value) return null;
+  const waiting = nwopPending().some(p => p.job?.id === value.job?.id);
+  return <div role="status" style={{margin:'8px 0',whiteSpace:'pre-wrap',color:'#99f6e4'}}>
+    {value.busy ? 'Preparing a quick answer…' : value.answer || 'No instant answer available.'}
+    {value.failed ? ' Could not queue on this device.' : waiting ? ' Waiting to send to Muse.' : ' Sent to the urgent queue.'}
+  </div>;
+}
+function NwLoopCard({x,thread,active}) {
+  const [text,set,clear] = useDeviceDraft('loop:'+x.key,'',true);
+  const [busy,wrap] = window.useBusy();
+  const [show,open] = React.useState(false);
+  const pending = nwopPending().filter(p => p.key === x.key);
+  const last = x.actions[x.actions.length-1];
+  const act = (kind,undo) => wrap(async () => {
+    if (kind === 'Reply' && (!text.trim() || nwbPrivate(text) || nwiCare_(text))) return;
+    const token = 'op-'+nwNewId('r'), reply = kind === 'Reply' ? ' '+text.replace(/[\n\r\v]/g,' ') : '';
+    const op = undo || {thread,key:x.key,token,line:nwopAuthor()+': '+kind+reply+' ['+token+']'};
+    const where = await nwopEnqueue(op);
+    if (where && kind === 'Reply') { clear(); open(false); }
+    window.nwShowBar({tab:'home',mode:'saved',what:'Open loops',where,undo:where ? () => nwopEnqueue({...op,remove:!op.remove}) : undefined});
+  });
+  const lastToken = last && /\[(op-[\w-]+)\]$/.exec(last.raw);
+  const btn = label => <button disabled={busy} style={nwbBtn} onClick={act(label)}>{label}</button>;
+  return <article data-loop={x.key} style={{padding:'12px 0',borderTop:'1px solid #374151',whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>
+    <div style={nwbSmall}>{x.tool} · {nwopWhen(x.at)} · {nwopStatus(x)}</div>
+    <b>{x.words}</b>
+    <p>{x.result}</p>
+    {x.left && <p>Left for me · {x.left}</p>}
+    {x.next && <p>Next AI · {x.next}</p>}
+    <a href={'https://docs.google.com/document/d/'+thread+'/edit'} target="_blank" rel="noreferrer" style={{color:'#5eead4'}}>Thread</a>
+    {x.link && <a style={{marginLeft:16,color:'#5eead4'}} href={x.link} target="_blank" rel="noreferrer">Source</a>}
+    {x.actions.map((a,i) => <div key={i}>{a.text.replace(/ \[op-[\w-]+\]$/,'')}</div>)}
+    {pending.length > 0 && <div>Waiting for Google · {pending.length}</div>}
+    {active && <div style={{display:'flex',flexWrap:'wrap',gap:6,marginTop:8}}>
+      <button style={nwbBtn} onClick={() => open(!show)}>Reply</button>
+      {btn("That's it")}{btn('Keep going')}{btn('Drop it')}
+      {lastToken ? <button style={nwbBtn} disabled={busy} onClick={act('',{thread,key:x.key,token:lastToken[1],line:last.raw,remove:true})}>Undo</button>
+        : x.status === 'DONE' && !last && btn('Undo')}
+    </div>}
+    {show && <div>
+      <textarea aria-label="Reply to update" style={nwbInput} value={text} onChange={e => set(e.target.value)}/>
+      {text.trim() && (nwbPrivate(text) || nwiCare_(text)) ? <div>Private draft kept here.</div> :
+        <button style={nwbBtn} disabled={busy || !text.trim()} onClick={act('Reply')}>Send reply</button>}
+    </div>}
+  </article>;
+}
+function NwOpenLoops({active}) {
+  const {brief} = useBrief(), data = nwopUse(), [open,set] = React.useState(false), [offline,fail] = React.useState(false);
+  const L = useLedger();
+  const [source,dismiss] = React.useState(() => {
+    try { return decodeURIComponent(location.hash.slice(1)); } catch (_) { return ''; }
+  });
+  const sourceId = source.split(':')[1];
+  const cap = active && /^(?:capture|w):/.test(source) && nwCaptures().find(c => c.id === sourceId && !c.deleted && c.status !== 'removed');
+  const comment = active && /^comment:/.test(source) && Object.values(NWB.talk).flat().find(m => m.id === sourceId && !m.deleted);
+  const refresh = () => nwopFlush(true).then(ok => fail(!ok));
+  React.useEffect(() => {
+    if (active && (brief?.loops || data.thread || nwopPending().length)) refresh();
+  },[active,brief?.at,!!brief?.loops]);
+  const history = data.history, top = nwopTop(history), visible = nwopHome(top);
+  const summary = top.length ? top.map(x => ({status:nwopStatus(x)})) : brief?.loops || [];
+  const count = status => summary.filter(x => x.status === status).length;
+  const more = count('READY FOR ME')-(visible ? 1 : 0);
+  return <div data-open-loops style={{margin:'8px 16px',color:'#e4e4e7',fontSize:14}}>
+    {cap && <HistoryEntryEdit editor={{type:'dump',entry:cap}} onClose={() => dismiss('')} onChanged={() => dismiss('')}/>}
+    {comment && <NwBriefMsg x={{id:comment.item,t:comment.t}} r={nwbRow({id:comment.item},L)} L={L} m={comment}/>}
+    <button style={{...nwbBtn,width:'100%',textAlign:'left',height:'auto',padding:12}} aria-expanded={open} onClick={() => {if (!open) refresh(); set(!open);}}>
+      {open ? 'Open loops' : visible ? (visible.left || 'Needs you') : 'Open loops'}
+      {!open && visible?.due ? ' · '+nwopWhen(visible.due) : ''}
+      {more > 0 ? ' · +'+more : ''} · Done for you {count('DONE')}
+    </button>
+    {brief?.loops?.some(x => x.status === 'STALE') && <div>No update for 26 hours. Check the schedule.</div>}
+    {brief?.loops?.some(x => x.status === 'MISSED') && <div>An urgent request passed its deadline without an answer.</div>}
+    {open && <>
+      <button style={nwbBtn} onClick={refresh}>Refresh</button>
+      {offline && <div>Showing this device’s copy. Check Google and the private Docs.</div>}
+      {nwopPending().length > 0 && <div>{nwopPending().length} changes waiting on this device</div>}
+      {!history.length && <p>No updates saved here yet.</p>}
+      {data.watch.map((line,i) => <p key={i}>Paste in Google Search AI Mode · {line}</p>)}
+      {history.map((x,i) => <NwLoopCard key={x.key+i} x={x} thread={data.thread} active={top.includes(x)}/>)}
+    </>}
+  </div>;
+}
+Object.assign(window,{NwOpenLoops,NwImmediate,nwopNow,nwopWithdraw});
+
 function NwBrief({ active }) {
   const S = useBrief(), L = useLedger();
   const [hidden, setHidden] = React.useState(() => nwDev.get(NWB_HIDDEN, ''));
@@ -27733,6 +28114,7 @@ function App() {
         <NwWakeUpTop />
         {window.NwWakeDays && <window.NwWakeDays />}
         {window.NwBrief && <window.NwBrief active={activeTab === 'home'} />}
+        {window.NwOpenLoops && <window.NwOpenLoops active={activeTab === 'home'} />}
         {window.NwPlayGoogle && <window.NwPlayGoogle />}
         <button data-nw-pending-open onClick={() => setActiveTab('pending')} style={{ display: 'flex', alignItems: 'center', gap: 10, width: 'calc(100% - 32px)', margin: '12px 16px 20px', minHeight: 48, padding: '10px 14px', background: '#1a1d27', border: '1px solid #2a2e3d', borderRadius: 12, color: '#e4e4e7', fontSize: 15, fontWeight: 600, fontFamily: "'DM Sans', system-ui, sans-serif", textAlign: 'left', cursor: 'pointer' }}>
           <Inbox size={18} /><span style={{ flex: 1 }}>Pending{glance.loaded ? `: ${(glance.pending || []).length}` : ''}</span><span aria-hidden="true">▸</span>

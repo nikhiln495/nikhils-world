@@ -155,7 +155,7 @@ const raw = e => e.ownerCalls.map(c => JSON.parse(c.body.contents[0].parts[0].te
 const personal = (name,o={}) => row({Parent_Task:name,Step_Action:name,...o});
 const choices = items => ({items:items.map(({n})=>({n,owner:'ChatGPT',reason:'research'}))});
 const firstLine = (text, name) => text.split('\nFor '+name+'\n')[1]?.split('\n')[0];
-test('one small call for new items only, one owner each, and no names, work details or private lines in tool prompts', () => {
+test('all items routed locally, one owner each, and no names, work details or private lines in tool prompts', () => {
   const q = {id:'q1',text:'What glazes are food safe?',kind:'question'}, w = {id:'w1',text:'I am worried about losing the clay recipe',kind:'worry'};
   const shop = 'Is this real or a scam? https://shop.example.org/item/76';
   const e = active([personal('Compare glaze prices'),personal('Pay the studio deposit',{AI_Queue:'Gemini'}),
@@ -164,9 +164,9 @@ test('one small call for new items only, one owner each, and no names, work deta
     personal('Find a gift',{Comments:'private: secret celebration'}), personal('Dropped item',{Bucket:STALE}), personal('Done here',{Done:true})],
     [q,w,{id:'q2',text:shop,kind:'question'}]);
   e.owners = choices; e.go();
-  assert.equal(e.ownerCalls.length,1);
+  assert.equal(e.ownerCalls.length,0);
   const requests = raw(e);
-  assert.equal(requests[0].length,4,JSON.stringify(requests));
+  assert.equal(requests.length,0,JSON.stringify(requests));
   assert.doesNotMatch(JSON.stringify(requests),/shop\.example|Teacher|Pat|secret|Dropped item|Done here/);
   const page = docText(e);
   assert.equal(firstLine(page,'Tomo'),shop);
@@ -175,28 +175,28 @@ test('one small call for new items only, one owner each, and no names, work deta
   assert.equal(firstLine(page,'me'),'Pay the studio deposit');
   assert.doesNotMatch(page,/Teacher Pat|secret celebration|Dropped item/);
   const state = picks(e);
-  assert.equal(Object.keys(state.items).length,8); assert.equal(state.items.q1.owner,'ChatGPT');
+  assert.equal(Object.keys(state.items).length,8); assert.equal(state.items.q1.owner,'Gemini');
   assert.equal(state.items.q1.why,'Research the question');
   assert.ok(!Object.values(state.items).some(x=>x.owner==='Both'));
-  e.go(); assert.equal(e.ownerCalls.length,1);
+  e.go(); assert.equal(e.ownerCalls.length,0);
   w.text = 'I am worried about losing the firing schedule';
-  e.go(); assert.deepEqual(raw(e)[1].map(x=>x.text),[w.text]);
-  assert.match(e.ctx.ownersShow(),/w1.*Research/);
+  e.go(); assert.deepEqual(raw(e),[]); assert.equal(picks(e).items.w1.owner,'');
+  assert.match(e.ctx.ownersShow(),/w1.*No action/);
   e.ctx.ownerSet('q1','Claude'); e.go(); assert.equal(picks(e).items.q1.owner,'Claude');
-  e.ctx.ownerUndo('q1'); e.go(); assert.equal(picks(e).items.q1.owner,'ChatGPT');
-  assert.equal(e.ownerCalls.length,2);
+  e.ctx.ownerUndo('q1'); e.go(); assert.equal(picks(e).items.q1.owner,'Gemini');
+  assert.equal(e.ownerCalls.length,0);
 });
-test('an incomplete choice cannot leave an item unowned or erase good choices. One portion per run', () => {
+test('a broken model cannot leave an item unowned, even beyond the old batch size', () => {
   const e = active(Array.from({length:40},(_,i)=>personal('Research station number '+i)));
   e.owners = items => ({items:[{n:1,owner:'Claude',reason:'draft'},{n:2,owner:'Me',reason:'personal'},{n:2,owner:'Tomo',reason:'offer'},{n:3,owner:'Invalid',reason:'draft'}]});
-  e.go(); assert.equal(raw(e)[0].length,36); assert.equal(raw(e).length,1);
+  e.go(); assert.deepEqual(raw(e),[]);
   const a = Object.values(picks(e).items);
-  assert.equal(a.length,40); assert.equal(a.filter(x=>!x.retry).length,1); assert.equal(a[0].owner,'Claude');
-  assert.equal(a[1].owner,'Me');
+  assert.equal(a.length,40); assert.equal(a.filter(x=>!x.retry).length,40); assert.equal(a[0].owner,'Gemini');
+  assert.equal(a[1].owner,'Gemini');
   e.owners = choices; e.go(); e.go();
-  assert.deepEqual(raw(e).map(x=>x.length),[36,36,3]);
+  assert.deepEqual(raw(e).map(x=>x.length),[]);
   assert.ok(Object.values(picks(e).items).every(x=>!x.retry));
-  e.go(); assert.equal(raw(e).length,3);
+  e.go(); assert.equal(raw(e).length,0);
 });
 const reply = (id,target,line='Check the measurements before printing') => ({
   id,tool:'ChatGPT',date:'2026-11-28',link:'https://docs.google.com/document/d/'+id+'/edit',target,targets:[target],line
@@ -211,7 +211,7 @@ test('an answer names the exact item, includes its link once, routes one line to
   assert.equal(firstLine(docText(e),'Claude'),doc.line+' · '+doc.link);
   assert.equal(docText(e).split(doc.line).length,2);
   assert.ok(docText(e).includes('Job 73. Compare kiln prices — '+note));
-  assert.equal(e.ownerCalls.length,1);
+  assert.equal(e.ownerCalls.length,0);
   doc.date = '2026-11-29'; doc.line = 'Compare only the two larger models'; e.go();
   assert.equal(e.ledgerObjs()[0].Comments,'Keep this\n'+note.replace('28','29'));
   assert.equal(firstLine(docText(e),'Claude'),doc.line+' · '+doc.link);
@@ -243,7 +243,7 @@ test('a lost reply cannot duplicate a Ledger answer and deleting its line preven
   e.ledger()[1][e.ledger()[0].indexOf('Comments')] = 'Keep my wording';
   e.go(); e.go(); assert.equal(e.ledgerObjs()[0].Comments,'Keep my wording');
   assert.doesNotMatch(docText(e),/test44/);
-  assert.equal(e.ownerCalls.length,1);
+  assert.equal(e.ownerCalls.length,0);
 });
 
 test('a shopping question keeps its link when it comes from Comments and does not expose the rest of the line', () => {
@@ -264,7 +264,7 @@ test('a quiet question stays in Catch up. An AI answer or a manual edit never ta
   assert.doesNotMatch(docText(e),/Test which one/);
 });
 
-test('no owner call during a dry run or past the shared cap, and the next live run saves one batch', () => {
+test('no owner call during a dry run or past the shared cap, and the next live run costs no model calls', () => {
   const e = active([personal('Compare public paint brands')]);
   e.props.CONSOLIDATE_DRY_RUN = 'true'; e.go();
   assert.equal(e.ownerCalls.length,0);
@@ -273,9 +273,9 @@ test('no owner call during a dry run or past the shared cap, and the next live r
   assert.equal(e.ownerCalls.length,0);
   e.props.CONSOLIDATE_DAILY_MAX = '300';
   const before = JSON.parse(e.props.CONSOLIDATE_CALLS).hand;
-  e.go(); assert.equal(e.ownerCalls.length,1);
-  assert.equal(JSON.parse(e.props.CONSOLIDATE_CALLS).hand,before+1);
-  e.go(); assert.equal(e.ownerCalls.length,1);
+  e.go(); assert.equal(e.ownerCalls.length,0);
+  assert.equal(JSON.parse(e.props.CONSOLIDATE_CALLS).hand,before);
+  e.go(); assert.equal(e.ownerCalls.length,0);
 });
 
 console.log(failed ? '\n' + failed + ' FAILED, ' + passed + ' passed' : '\nALL PASS (' + passed + ')');

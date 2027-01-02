@@ -3379,7 +3379,7 @@ function nwcTask_(u, it, live) {
 // Match a whole name only. "Tomorrow", "Home", and lists of names are not owners.
 function nwcAiName_(v) {
   var key = String(v || '').toLowerCase().replace(/^[^\p{L}\p{N}_=]+|[^\p{L}\p{N}_=]+$/gu, '');
-  var names = { claude:'Claude', 'claude duet':'Claude', 'claude code':'Claude', gemini:'Gemini', chatgpt:'ChatGPT', 'chat gpt':'ChatGPT', tomo:'Tomo', both:'Both', me:'Me', human:'Me' };
+  var names = { muse:'Muse', claude:'Claude', 'claude duet':'Claude', 'claude code':'Claude', gemini:'Gemini', chatgpt:'ChatGPT', 'chat gpt':'ChatGPT', tomo:'Tomo', both:'Both', me:'Me', human:'Me' };
   return Object.prototype.hasOwnProperty.call(names, key) ? names[key] : '';
 }
 // The owner must come from his request, not another sender, a suggested filing or a name supplied only by the model.
@@ -7029,7 +7029,7 @@ var NWC_SKIP_NAME = /^(NW Daily handoff|NW Live Mirror INDEX\.txt$|NW Chunk [a-z
 var NWC_SKIP_FOLDERS = ['nw inbox prediction backups', "nikhil's world backups", 'fireflies meetings', "nikhil's world voice inbox"];
 function nwcOwnIds_() {
   var o = {}; o[nwcLedgerId_()] = 1; if (nwcLogId_()) o[nwcLogId_()] = 1;
-  ['TRANSCRIPTS_DOC_ID', 'ROLLING_DOC_ID', 'NW_LOG_SHEET_ID', 'HANDOFF_DOC_ID', 'HISTORY_DOC_ID'].forEach(function (k) { var v = nwiProp_(k); if (v) o[v] = 1; });
+  ['TRANSCRIPTS_DOC_ID', 'ROLLING_DOC_ID', 'NW_LOG_SHEET_ID', 'HANDOFF_DOC_ID', 'HISTORY_DOC_ID', 'OPEN_LOOPS_THREAD_ID', 'OPEN_LOOPS_QUEUE_ID'].forEach(function (k) { var v = nwiProp_(k); if (v) o[v] = 1; });
   (nwiProp_('TRANSCRIPTS_DOC_IDS') || '').split(',').forEach(function (x) { x = x.trim(); if (x) o[x] = 1; });
   o[NWI_FIRST_TRANSCRIPTS_DOC_ID] = 1;
   return o;
@@ -7410,7 +7410,7 @@ var NWA_FIELDS = {
   'med-log-daily': [['skip', '<day>', '', 'one tick for each tablet and day, which the app counts itself: a finished row for each would bury the rest']],
   'apple-health-import': [['skip', '', '', 'numbers from Apple Health']],
   'nw:return': [['skip', '', 'on at card', 'a copy of the step he was in; the step itself is read where it is']],
-  'brief:today': [['skip', '', 'day tz at u device lines[] marked[] maybe[] first[] how[] asks[] partial review', 'made by this script out of the Ledger on every run']],
+  'brief:today': [['skip', '', 'day tz at u device lines[] marked[] maybe[] first[] how[] asks[] partial review loops[]', 'made by this script out of the Ledger on every run']],
   'brief:answers': [['else', 'entries[]', 'item answer value', 'his taps in the brief: carried out at the start of the same run (nwcAnswers_)'], ['use', 'entries[]', 'id at u device deleted applied result canRestore batch']],
   'brief:talk:<month>': [
     ['his', 'entries[]', 'text', 'his comments on a line of the brief; an answer of Claude (who: claude) is read next to them as context'],
@@ -9610,7 +9610,7 @@ function nwcBriefLine_(L, r, due, o) {
   if (kind === 'Do' && step && nwcNorm_(step) !== nwcNorm_(task) && nwcNorm_(step) !== nwcNorm_(small)) x.s = nwcClip_(step, 160);
   var up = nwcBriefUp_(r, o.today); if (up) x.up = up;
   if (/\d/.test(String(r.Hands_On_Mins || ''))) x.mins = String(r.Hands_On_Mins).trim().replace(/^(\d+)$/, '$1 min');
-  if (kind === 'Answer') { var tip = /\b(?:suggest(?:ed|ion|s)?|recommend(?:ed|ation|s)?|my pick|best guess)\b[:,]?\s*([^.\n]{3,140})/i.exec(String(r.Comments || '')); if (tip) x.tip = nwcClip_(nwcHandoffClean_(tip[1]), 110); }
+  if (kind === 'Answer') { var tip = /\b(?:suggest(?:ed|ion|s)?|recommend(?:ed|ation|s)?|my pick|best guess)\b[:,]?\s*([^.\n]{3,140})/i.exec(String(r.Comments || '').replace(/^Ready for me · .*$/gm,'')); if (tip) x.tip = nwcClip_(nwcHandoffClean_(tip[1]), 110); }
   if (/\((?:link|address|number|code) in the Ledger\)/.test(x.t + ' ' + (x.first || ''))) x.see = 1;
   return x;
 }
@@ -9742,6 +9742,12 @@ function nwcWorkDomain_(d) { d = String(d || '').toLowerCase(); return !!d && nw
 // The brief as lines of text, for the Doc.
 function nwcBriefText_(b, now) {
   var clock = nwcHandoffClock_(nwiFmt_(now, 'HH:mm')), out = [['h', 'Brief for ' + nwcHandoffLabel_(nwcDay_(now))]];
+  if (NWC.loops) {
+    var loops = {};
+    nwopBrief_(loops);
+    if (loops.loops.some(function (x) { return x.status === 'STALE'; })) out.push(['p','No loop update for 26 hours. Check the schedule.']);
+    if (loops.loops.some(function (x) { return x.status === 'MISSED'; })) out.push(['p','An urgent request passed its deadline without an answer.']);
+  }
   var visible = b.lines.concat(nwaArr_(b.asks).filter(function (q) { return q.need; }));
   visible.forEach(function (x) {
     var t = x.k + (x.when ? ', ' + x.when : '') + ': ' + (x.doc || x.t) + (x.s ? (/[.!?…:]$/.test(x.t) ? ' ' : ': ') + x.s : '');
@@ -9793,6 +9799,7 @@ function nwcBriefSend_(b, now) {
   if (b.asks && b.asks.length) body.asks = nwcOpenLines_(b.asks);
   var version = nwiProp_('NWS_VERSION');
   if (version) body.review = { version:version, row:nwcStateIndex_()['gemini:review'] };
+  if (typeof nwopBrief_ === 'function') nwopBrief_(body);
   var sig = nwcHash_(JSON.stringify([body, b.first]), 24);
   if (b.first.length) body.first = b.first.map(function (x) { return { at: x.at, id: x.id }; });
   var last = nwcGetJson_('BRIEF_SIG', {});
@@ -11071,6 +11078,10 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
       reporting = true; phase('startup');
     }
     NWC_DEADLINE = Math.min(NWC_DEADLINE, finishBy);
+    if (typeof nwopStart_ === 'function' && nwcIsLive_() && nwiProp_('OPEN_LOOPS_THREAD_ID')) {
+      try { timed('urgent loops', nwopStart_); }
+      catch (_) { NWC.notes.push('Check the private loop Docs and retry next hour'); }
+    }
     timed('start', function () {
       nwcLoadLog_(); nwcLoadRules_(); nwcReadLedger_();
       nwcJournalRecover_(); // Dec 13: a Ledger write whose log status was not saved is recorded first

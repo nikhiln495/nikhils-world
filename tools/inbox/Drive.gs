@@ -606,6 +606,8 @@ var NWD_UPDATE_RE = /\b(?:provider update|(?:draft|update|hand-?off) for dr\b|dr
 // { own } this project's own · { quiet } in a shared drive that is left out whole · { why } left out and why · { kind } to be read. Fills in
 // f.folder, f.folderId, f.path.
 function nwdPlace_(f) {
+  if (typeof NWOP_QUEUE !== 'undefined' && (f.name === NWOP_QUEUE || f.name === NWOP_THREAD ||
+      f.id && (f.id === nwiProp_('OPEN_LOOPS_THREAD_ID') || f.id === nwiProp_('OPEN_LOOPS_QUEUE_ID')))) return {own:true};
   if (typeof nwsDoc_ === 'function' && nwsDoc_(f)) return { own: true };
   var D = NWC.drive;
   if (f.driveId && (D.out || {})[f.driveId]) return { quiet: true };
