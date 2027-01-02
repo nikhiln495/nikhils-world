@@ -238,16 +238,25 @@ const checks = {
     await list.getByLabel('Feedback for the app (System tab)').fill('Invented feedback');
     await click(list, 'Save feedback');
     const row = list.locator('[data-nw-feedback-item]');
+    assert.doesNotMatch(await list.innerText(),/Comparison/);
+    await page.evaluate(async () => {
+      await nwFeedbackRevise((await nwFeedbackRead())[0].id,{tags:['Comparison'],answer:'TEST prior'});
+      window.dispatchEvent(new Event('nw-feedback-changed'));
+    });
+    await row.getByText(/TEST prior/).waitFor();
     await click(row, 'Edit');
-    await click(row, 'Comparison');
+    assert.doesNotMatch(await list.innerText(),/Comparison/);
+    await row.getByLabel('Edit feedback answer').fill('TEST changed');
     await page.evaluate(async () => nwFeedbackRevise((await nwFeedbackRead())[0].id, { text: 'Invented newer feedback' }));
     await click(row, 'Save edit');
     await row.getByRole('button', { name: 'Edit', exact: true }).waitFor();
     const read = async () => page.evaluate(async () => nwFeedbackLatest((await nwFeedbackRead())[0]));
     assert.equal((await read()).text, 'Invented newer feedback');
     assert.deepEqual((await read()).tags, ['Comparison']);
+    assert.equal((await read()).answer,'TEST changed');
     await undoLast(page);
-    assert.deepEqual((await read()).tags, []);
+    assert.deepEqual((await read()).tags, ['Comparison']);
+    assert.equal((await read()).answer,'TEST prior');
     assert.equal((await read()).text, 'Invented newer feedback');
   },
   async 'Feedback append-only edit'(page) {

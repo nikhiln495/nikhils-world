@@ -31,6 +31,7 @@ async function test(label,opts,run) {
   try {
     await p.evaluate(() => { Object.defineProperty(window,'LanguageModel',{value:undefined,configurable:true}); });
     await btn(p,'Dump').last().click();
+    await dump(p).locator('[data-nw-wide]').click();
     await response(p).waitFor();
     await run(p,ctx);
     assert.deepEqual(ctx.errors.filter(e => !/Failed to load resource|net::ERR/.test(e)),[]);
@@ -154,6 +155,7 @@ async function retry() {
     await btn(p,"Dump").last().waitFor({timeout:60000});
     await p.evaluate(() => { Object.defineProperty(window,'LanguageModel',{value:undefined,configurable:true}); });
     await btn(p,'Dump').last().click();
+    await dump(p).locator('[data-nw-wide]').click();
     await action(p).getByText(/Waiting to match/).waitFor();
     assert.equal(await action(p).locator('[data-nw-action-original]').textContent(),raw);
     await online(p);
@@ -250,6 +252,46 @@ async function controls() {
     assert.equal(ctx.proxyCalls.length,1);
   });
 }
+async function scoped() {
+  const entries = ['TEST canvas leak - ADDRESSED\nTEST broken zipper','TEST spare tire'].map((text,i) =>
+    ({text,tag:'worry:',id:'scope-'+i,at:'2026-11-28T11:00:00Z',status:'sent'}));
+  const draft = {text:'TEST earlier draft',confidential:false};
+  await test('Responses under a batch keep guesses here, allow certain matches elsewhere and preserve a separate draft',{
+    fakeFirestore:docs({'dump:captures:2026_11':{month:'2026_11',entries}}),
+    device:{'__nw_dev_draft:dump-response':JSON.stringify(draft)},
+    proxy:async body => {
+      const {worries} = JSON.parse(body.messages[0].content);
+      assert.deepEqual(worries.map(w=>w.preferred),[true,true,false]);
+      return reply([match(0,2,'guess'),match(1,2)]);
+    }
+  },async (p,ctx)=>{
+    assert.equal(await response(p).inputValue(),draft.text);
+    await dump(p).locator('[data-nw-wide]').click();
+    assert.equal(await response(p).count(),0);
+    assert.equal(await dump(p).locator('[data-nw-entry-response]').count(),2);
+    const row = capture(p,'canvas leak');
+    await btn(row,'What did you do about this?').click();
+    const box = row.getByLabel('Response to this worry entry');
+    await box.fill('TEST patched canvas.');
+    await p.evaluate(()=>{ window.SpeechRecognition=class {
+      start(){ this.onresult({resultIndex:0,results:[{0:{transcript:'TEST replaced the tire.'},isFinal:true}]}); }
+      stop(){ this.onend(); }
+    }; });
+    await btn(row,'Record').click(); await btn(row,'Stop recording').click();
+    assert.equal(await box.inputValue(),'TEST patched canvas. TEST replaced the tire.');
+    await btn(row,'Save response').click();
+    await action(p).getByText('2 worries addressed',{exact:true}).waitFor();
+    const all=await current(p);
+    const first=all.find(c=>c.id==='scope-0').worryReplies[0];
+    assert.equal(first.guess,true); assert.equal(first.i,0); assert.equal(first.text,'TEST patched canvas.');
+    assert.equal(all.find(c=>c.id==='scope-1').worryReplies[0].text,'TEST replaced the tire.');
+    assert.equal(ctx.proxyCalls.length,1);
+    await undo(p);
+    assert.equal((await current(p)).find(c=>c.id==='scope-0').text,entries[0].text);
+    await dump(p).locator('[data-nw-wide]').click();
+    assert.equal(await response(p).inputValue(),draft.text);
+  });
+}
 (async () => {
-  for (const fn of [across,retry,controls]) if (!process.argv[2] || process.argv[2] === fn.name) await fn();
+  for (const fn of [across,retry,controls,scoped]) if (!process.argv[2] || process.argv[2] === fn.name) await fn();
 })().catch(e => { console.error(e); process.exitCode = 1; });

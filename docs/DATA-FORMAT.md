@@ -683,7 +683,7 @@ Separate paragraphs keep their own status. A heading never carries over to the n
 Dump accepts an optional response with or without a new capture. The full block lives in
 `practice:worry-actions:<YYYY_MM>` (month saved), merged by entry id. Each entry keeps
 `id, at, happenedAt, month, owner, text, note, rev, pending, confidential` and optional
-`plan, provider, changed, skipLocal, edits`. Editing the block preserves its earlier wording.
+`capture, plan, provider, changed, skipLocal, edits`. The optional capture id scopes guesses to the entry where the response started. An explicit strong match can reach another entry. Editing the block preserves its earlier wording.
 Deletion uses the usual tombstones. Confidential blocks stay in `__nw_dump_actions`
 on the originating device and use only a local comparison. Both input drafts stay on the device.
 
