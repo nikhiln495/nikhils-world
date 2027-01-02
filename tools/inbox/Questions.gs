@@ -80,7 +80,7 @@ function nwqMine_(e, now) {
     !/(?:^|\s)(?:private|confidential|done):/i.test(e.tag || '') && nwaMs_(e.at) <= now.getTime();
 }
 function nwqFromText_(e, key, put) {
-  var raw = String(e.text || '').trim(), tags = String(e.tag || ''), work = !!(e.work || e.is_work || /\bwork:/i.test(tags) || nwqWork_(raw + '\n' + (e.t || '')));
+  var raw = String(e.text || '').trim(), tags = String(e.tag || ''), work = !!(e.work || e.is_work || typeof nwopWorkItem === 'function' && nwopWorkItem(e) || /\bwork:/i.test(tags) || nwqWork_(raw + '\n' + (e.t || '')));
   if (typeof nwopOther === 'function' && nwopOther(raw)) return;
   // Keep AI requests out of task extraction, even when their owner is named.
   if (NWC.loops && !work && !/\bworry:/.test(tags) && !nwzWorries_(e).length &&
@@ -131,7 +131,7 @@ function nwqItem_(id, kind, raw, work, personal) {
 // answers. Reuse a month only with the very same Firestore updateTime.
 function nwqMonth_(d, now) {
   var key = d.key || nwaKey_(d.id).key, cache = CacheService.getScriptCache();
-  var slot = d.time && !(key in NWC.fs) && (NWC.loops ? 'nwq:loops:' : 'nwq:2:') + d.id + ':' + d.time;
+  var slot = d.time && !(key in NWC.fs) && (NWC.loops ? 'nwq:loops2:' : 'nwq:2:') + d.id + ':' + d.time;
   if (slot) {
     try { var old = JSON.parse(cache.get(slot)); if (old && old.rows && old.talk) return old; } catch (e) {}
   }

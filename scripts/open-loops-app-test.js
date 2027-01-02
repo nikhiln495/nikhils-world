@@ -8,11 +8,22 @@ const data = ['UPDATES START BELOW THIS LINE\nUPDATE 2026-11-30 09:00 IST · Gem
     '\nRESULT: TEST private '+i+'\n\nSecond paragraph\nLEFT FOR ME: TEST check '+i+' · '+(i+1)+' min\n'+(i===1?'TIME: 2026-11-30 18:00 IST\n':'')+'NEXT AI: none\n').join('')+'END OF UPDATE','Nothing urgent'];
 const names = ['thread','queue'], revision = [1,1];
 const fake = G.makeGoogle({doc:{title:'Brain Dump Nov 2026',paras:[]}});
-let shared = false;
+let shared = false, issue = '', workReads = 0;
 async function google(route,url) {
   const r = route.request(), u = new URL(url);
   const ok = json => route.fulfill({status:200,json,headers:{'access-control-allow-origin':'*'}});
   if (r.method()==='OPTIONS') return fake.handler(route,url);
+  if (u.searchParams.get('q')?.includes('NW Consolidator log')) {
+    assert.ok(u.searchParams.get('q').includes("'me' in owners"));
+    await ok({files:[{id:'status',shared:false}]}); return true;
+  }
+  if (u.pathname.includes('/spreadsheets/status/')) {
+    const range=u.searchParams.get('ranges'), key='work:status';
+    const status={count:2,doc:issue?'':'restricted',issue,held:[55]};
+    const values=range==='State!A2:A' ? [['other'],[key]] : range==='State!A3:E3' ? [[key,'','','',JSON.stringify(status)]] : [];
+    await ok({valueRanges:[{values}]}); return true;
+  }
+  if (u.pathname.includes('/documents/restricted')) workReads++;
   const file = title.findIndex(n => u.searchParams.get('q')?.includes(n));
   if (file >= 0) {
     await ok({files:[{name:title[file],id:names[file],ownedByMe:true,shared,mimeType:'application/vnd.google-apps.document'}]}); return true;
@@ -32,7 +43,7 @@ async function google(route,url) {
   }
   return true;
 }
-const docs = Object.fromEntries(Object.entries({...F.base(),'brief:today':{day:'2026-11-30',lines:[],loops:[{id:'thread',status:'STALE',at:0}]}}).map(([key,v]) =>
+const docs = Object.fromEntries(Object.entries({...F.base(),'brief:today':{day:'2026-11-30',lines:[],workCount:2,loops:[{id:'thread',status:'STALE',at:0}]}}).map(([key,v]) =>
   [key.replace(/[:/.#$[\]]/g,'_'),{key,value:typeof v==='string'?v:JSON.stringify(v),updatedAt:new Date(1000)}]));
 const button = (p,name) => p.getByRole('button',{name,exact:true});
 (async () => {
@@ -44,6 +55,21 @@ const button = (p,name) => p.getByRole('button',{name,exact:true});
     await loops.getByText(/TEST check 1/).waitFor();
     assert.doesNotMatch(await loops.innerText(),/TEST check 0/);
     await loops.locator('button').first().click();
+    const link=loops.getByRole('link',{name:'Work: 2 in your UAF list'});
+    await link.waitFor();
+    assert.ok((await link.getAttribute('href')).endsWith('/restricted/edit'));
+    await loops.getByText(/Work items kept here/).click();
+    await loops.getByText('Work item kept here: Ledger row 55').waitFor();
+    issue='sharing';
+    await button(loops,'Refresh').click();
+    await loops.getByText(/Check the owner and sharing/).waitFor();
+    await link.waitFor({state:'detached'});
+    issue='';
+    await button(loops,'Refresh').click();
+    await link.waitFor();
+    assert.equal(workReads,0);
+    for(const fields of [{work:true},{tag:'work:'},{tags:['work:']},{text:'task: work: TEST need this asap'}])
+      assert.equal(await p.evaluate(f=>window.nwopNow({text:'TEST need this asap',at:new Date().toISOString(),...f}),fields),false);
     const item=loops.locator('article').first();
     await button(item,'Reply').click();
     await item.getByLabel('Reply to update').fill('TEST reply');
@@ -76,7 +102,7 @@ const button = (p,name) => p.getByRole('button',{name,exact:true});
     await panel.getByText(/TEST quick answer/).waitFor();
     await panel.getByText(/Sent to the urgent queue/).waitFor();
     assert.match(data[1],/^URGENT \| .+ \|  \| TEST compare the paper weights asap \| /);
-    assert.doesNotMatch(await p.evaluate(() => JSON.stringify([...window.__fakeDocs.values()])),/TEST private|TEST reply|TEST quick answer/);
+    assert.doesNotMatch(await p.evaluate(() => JSON.stringify([...window.__fakeDocs.values()])),/TEST private|TEST reply|TEST quick answer|restricted|Ledger row 55|work:status/);
     await p.context().setOffline(true);
     await p.evaluate(() => window.dispatchEvent(new Event('online')));
     assert.ok(await p.evaluate(() => window.storage.dev.getItem('__nw_cache:loops').includes('TEST private')));

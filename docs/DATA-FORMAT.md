@@ -1837,6 +1837,8 @@ The private State entry `look:batch` holds the Sheet id, fingerprint, cursor, co
 
 ### Open loops
 
+The restricted list contributes only a nonnegative integer, workCount, to brief:today. The private log State row work:status holds its link target, count, held Ledger row numbers and any warning category. Open loops reads that cell on demand with the existing Google connection. No work responses are fetched or stored.
+
 The optional `brief:today.loops` array contains only a derived opaque ID, enumerated status and millisecond time per update or alert. No source words, AI content, replies or Doc links go there. The queue and rolling thread are separate private Google Docs. See [Open loops](OPEN-LOOPS.md). The private owners state adds ai, me, at, changed and loopLinks for assignments and one-time step receipts. A voice facet can have a boolean loop flag for a verified reread.
 
 Device storage keeps parsed thread updates, watches and immediate answers in __nw_cache:loops. The pending __nw_loops_pending array holds revision-checked sends or removals. Reply drafts use the device draft prefix with loop and the update key. These never sync to appdata. Clearing caches keeps pending edits and drafts.

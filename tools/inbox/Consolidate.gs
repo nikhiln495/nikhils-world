@@ -7029,7 +7029,7 @@ var NWC_SKIP_NAME = /^(NW Daily handoff|NW Live Mirror INDEX\.txt$|NW Chunk [a-z
 var NWC_SKIP_FOLDERS = ['nw inbox prediction backups', "nikhil's world backups", 'fireflies meetings', "nikhil's world voice inbox"];
 function nwcOwnIds_() {
   var o = {}; o[nwcLedgerId_()] = 1; if (nwcLogId_()) o[nwcLogId_()] = 1;
-  ['TRANSCRIPTS_DOC_ID', 'ROLLING_DOC_ID', 'NW_LOG_SHEET_ID', 'HANDOFF_DOC_ID', 'HISTORY_DOC_ID', 'OPEN_LOOPS_THREAD_ID', 'OPEN_LOOPS_QUEUE_ID'].forEach(function (k) { var v = nwiProp_(k); if (v) o[v] = 1; });
+  ['TRANSCRIPTS_DOC_ID', 'ROLLING_DOC_ID', 'NW_LOG_SHEET_ID', 'HANDOFF_DOC_ID', 'HISTORY_DOC_ID', 'OPEN_LOOPS_THREAD_ID', 'OPEN_LOOPS_QUEUE_ID', 'WORK_LOOPS_DOC_ID'].forEach(function (k) { var v = nwiProp_(k); if (v) o[v] = 1; });
   (nwiProp_('TRANSCRIPTS_DOC_IDS') || '').split(',').forEach(function (x) { x = x.trim(); if (x) o[x] = 1; });
   o[NWI_FIRST_TRANSCRIPTS_DOC_ID] = 1;
   return o;
@@ -7410,7 +7410,7 @@ var NWA_FIELDS = {
   'med-log-daily': [['skip', '<day>', '', 'one tick for each tablet and day, which the app counts itself: a finished row for each would bury the rest']],
   'apple-health-import': [['skip', '', '', 'numbers from Apple Health']],
   'nw:return': [['skip', '', 'on at card', 'a copy of the step he was in; the step itself is read where it is']],
-  'brief:today': [['skip', '', 'day tz at u device lines[] marked[] maybe[] first[] how[] asks[] partial review loops[] logRows[]', 'made by this script out of the Ledger on every run']],
+  'brief:today': [['skip', '', 'day tz at u device lines[] marked[] maybe[] first[] how[] asks[] partial review loops[] logRows[] workCount', 'made by this script out of the Ledger on every run']],
   'brief:answers': [['else', 'entries[]', 'item answer value', 'his taps in the brief: carried out at the start of the same run (nwcAnswers_)'], ['use', 'entries[]', 'id at u device deleted applied result canRestore batch']],
   'brief:talk:<month>': [
     ['his', 'entries[]', 'text', 'his comments on a line of the brief; an answer of Claude (who: claude) is read next to them as context'],
@@ -8360,6 +8360,13 @@ function nwaReadsWaking_(day) {
 // ── End app entries ──
 function nwcDriveSkip_(f, own, extraMirrors) {
   var name = f.getName();
+  if (typeof nwulFile_ === 'function') {
+    if (nwulFile_({id:f.getId(),name:name})) return 'restricted list';
+    if (nwiProp_('WORK_ACCOUNT') && typeof f.getOwner === 'function') {
+      var owner = f.getOwner();
+      if (owner && nwulFile_({owners:[{emailAddress:owner.getEmail()}]})) return 'restricted account';
+    }
+  }
   if (typeof NWS_TITLES !== 'undefined' && NWS_TITLES.indexOf(name) >= 0) return 'proposal data';
   if (own[f.getId()] || NWC_SKIP_NAME.test(name) || nwiSortHash_(f.getId()) === NWC_LEDGER_HASH) return 'this project\'s own file';
   var folders = nwcFolders_(f), voice = nwiProp_('VOICE_INBOX_FOLDER_ID'), ff = nwiProp_('FIREFLIES_FOLDER_ID'), recly = nwiProp_('RECLY_ROOT_FOLDER_ID');
@@ -9813,6 +9820,7 @@ function nwcBriefSend_(b, now) {
   if (version) body.review = { version:version, row:nwcStateIndex_()['gemini:review'] };
   if (typeof nwopBrief_ === 'function') nwopBrief_(body);
   nwcQuietChecks_(body);
+  if (typeof nwulCount_ === 'function') nwulCount_(body);
   var sig = nwcHash_(JSON.stringify([body, b.first]), 24);
   if (b.first.length) body.first = b.first.map(function (x) { return { at: x.at, id: x.id }; });
   var last = nwcGetJson_('BRIEF_SIG', {});
@@ -11169,6 +11177,8 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     steps.forEach(function (s) { runStep(s, true, false); });
     var enough = fromTrigger ? NWC_OLDER_MIN_MS : 1, again = stopped; stopped = [];
     again.forEach(function (s) { runStep(s, false, true); });
+    if (typeof nwulSync_ === 'function' && nwcIsLive_() && (nwiProp_('WORK_LOOPS_DOC_ID') || nwiProp_('WORK_ACCOUNT')))
+      timed('restricted list',function () { nwulSync_(NWC.ledger,new Date()); });
     var waiting = Object.keys(NWC.bdWaiting || {}).reduce(function (n, id) { return n + NWC.bdWaiting[id]; }, 0);
     if (waiting) NWC.notes.push('Brain Dump: ' + waiting + ' new lines still waiting');
     // A scan can return normally without reaching a single line. Count this only after both turns, separately from read errors.

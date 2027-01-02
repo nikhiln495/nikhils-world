@@ -31,7 +31,7 @@ function nwoTaskItems_(L) {
     if (!name || nwcIsDone_(r) || /stale|dropped|done log/i.test(r.Bucket) ||
         skip.some(function (s) { return area.indexOf(s) >= 0; }) ||
         !nwcEvidenceOk_([name, step, r.First_Physical_Step, r.Comments].join('\n'))) return;
-    var work = nwcWorkNamed_(r) || nwcWorkText_(r.First_Physical_Step);
+    var work = nwcWorkNamed_(r) || nwcWorkText_(r.First_Physical_Step) || typeof nwulWork_ === 'function' && nwulWork_(r);
     var text = name + (step && nwcNorm_(name) !== nwcNorm_(step) ? ' — ' + step : '');
     if (!work && typeof nwqSafe_ === 'function' && !nwqSafe_(text)) return;
     var source = text + '\n' + (r.Comments || '');
@@ -57,7 +57,7 @@ function nwoItems_(L, now, brief) {
       return;
     }
     words[k] = x;
-    x.work = !!(x.work || nwcWorkText_(x.text));
+    x.work = !!(nwopWorkItem(x) || nwcWorkText_(x.text));
     if (x.work && !x.row) x.text = 'Work ' + x.kind + ' (private log ' + nwcHash_(x.id) + ')';
     x.personal = !!(x.personal || !x.row && nwoMustDo_(x.text));
     x.sig = nwcHash_(JSON.stringify([x.id, x.text, x.kind, x.owner, x.work, x.personal, x.change]), 24);
@@ -173,7 +173,7 @@ function nwoPage_(items, answers) {
   var more = false;
   items.slice().sort(function (a,b) { return (a.due || Infinity)-(b.due || Infinity) || Number(b.owner === b.pick.owner)-Number(a.owner === a.pick.owner) || Number(b.pick.direct)-Number(a.pick.direct) || b.changed-a.changed; }).forEach(function (x) {
     var name = x.pick.owner;
-    if (answered[x.id] || x.answered || !name || x.quiet && name === 'Me') return;
+    if (nwopWorkItem(x) || name === 'UAF Gemini' || answered[x.id] || x.answered || !name || x.quiet && name === 'Me') return;
     if (name === 'Me' && !(x.due <= Date.now()+86400000 || x.changed > Date.now()-86400000) ||
         groups[name].length >= (name === 'Me' ? 12 : NWC.loops ? 3 : 12)) { more = true; return; }
     groups[name].push(x.text.replace(/\s+/g,' ').trim());
@@ -220,6 +220,7 @@ function ownerSet(id, tool) {
     if (!nwcIsLive_()) return 'Dry run';
     var s = nwoRead_(), x = s.items[id];
     if (!x || NWO_NAMES.indexOf(tool) < 0) return 'Choose a current item and one owner';
+    if (x.owner === 'UAF Gemini') return 'Work items stay on the restricted list';
     if (s.overrides[id] === tool) return 'Already chosen';
     x.before = s.overrides[id] || x.owner;
     s.overrides[id] = tool;
@@ -232,7 +233,8 @@ function ownerUndo(id) {
     if (!nwcIsLive_()) return 'Dry run';
     var s = nwoRead_(), x = s.items[id];
     if (!x) return 'No current item';
-    s.overrides[id] = x.before || 'Me';
+    if (x.owner === 'UAF Gemini') return 'Work items stay on the restricted list';
+    s.overrides[id] = x.before && x.before !== 'UAF Gemini' ? x.before : 'Me';
     nwoSave_(s);
     return 'Previous owner restored for the next run';
   });

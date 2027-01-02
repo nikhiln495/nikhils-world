@@ -18920,10 +18920,10 @@ async function nwEvidenceDrive(terms,post,signal) {
   // Drive indexes the body of Docs, including old months and pastes. Search
   // before downloading. No question, sentence or other identifying context
   // in the query. Use plain text exports for Docs, slides and spreadsheets.
-  const q = "trashed=false and (" + terms.slice(0,8).map(t => "fullText contains '"+t+"'").join(" or ") + ")";
+  const q = "trashed=false and (mimeType!='application/vnd.google-apps.document' or 'me' in owners) and (" + terms.slice(0,8).map(t => "fullText contains '"+t+"'").join(" or ") + ")";
   const query = new URLSearchParams({q,orderBy:'modifiedTime desc',pageSize:'50',fields:'files(id,name,modifiedTime,mimeType,trashed,size)'});
   const result = await nwGFetch('https://www.googleapis.com/drive/v3/files?'+query,{signal});
-  const files = (result.files || []).filter(f => /^[\w-]+$/.test(f.id) && !f.trashed && ![NWOP_QUEUE,NWOP_THREAD].includes(f.name) && nwEvidenceSafe(f.name) &&
+  const files = (result.files || []).filter(f => /^[\w-]+$/.test(f.id) && !f.trashed && ![NWOP_QUEUE,NWOP_THREAD,NWOP_WORK].includes(f.name) && nwEvidenceSafe(f.name) &&
     !/^(?:image|audio|video)\//.test(f.mimeType) && !/\.jsonl$/i.test(f.name) && !(+f.size > 12000000));
   const exports = {document:'text/plain',presentation:'text/plain',spreadsheet:'text/csv'};
   const read = async f => {
@@ -24736,7 +24736,7 @@ function NwBriefTalk({ x, L, day, write = 0, review }) {
     if (!res || !res.where) return;
     clearText(); clearTags();
     if (quiet) { setState(''); return; }
-    if (!x.work && nwopNow(m,true)) { setState(''); return; }
+    if (!x.work && !(r && nwIsWorkRow(r)) && nwopNow(m,true)) { setState(''); return; }
     let note = '';
     if (r && !inLedger) {
       if (x.work) { nwLedgerQueue({ kind: 'comment', ...nwLedgerIdentity(r), row: r.row, line: nwbLedgerLine(m), mid: m.id }); note = 'Your comment waits on this device for the Ledger. It goes there with "Send to Ledger" on the Practice tab.'; }
@@ -24745,6 +24745,9 @@ function NwBriefTalk({ x, L, day, write = 0, review }) {
     if (reply) {
       setState([note, reply === 'all' ? 'The next check will look at all open steps in this task.' : 'The next check will look at this step.'].filter(Boolean).join(' '));
       return;
+    }
+    if ((x.work || r && nwIsWorkRow(r) || nwopWorkItem(m)) && nwopUrgent(t,Date.parse(now))) {
+      setState(note || 'Saved for the work list check.'); return;
     }
     await ask();
     if (note) setState(v => v || note);
@@ -26631,6 +26634,15 @@ function NwFindBox({active,L,schedule,close}) {
 
 // BEGIN shared loop protocol (also in index.html)
 var NWOP_QUEUE = 'AI: open loops to work on', NWOP_THREAD = 'AI: open loops (rolling thread)';
+var NWOP_WORK = 'Work: loops to work on';
+function nwopWorkItem(x) {
+  if (x.work || x.is_work || x.owner === 'UAF Gemini' || x.tool === 'UAF Gemini' || /^W-[a-f0-9]{12}$/.test(x.id)) return true;
+  if ([x.tag].concat(x.tags || []).some(function (s) { return /(?:^|\s)#?work(?:$|\s|:)/i.test(s || ''); })) return true;
+  return [x.words,x.text,x.tag,x.t].concat(x.tags || []).some(function (v) {
+    return /(?:^|\s)work\s*:|^\s*work(?: task, Ledger row| (?:question|worry|task) \(private log)|\b(?:at work|from work|work meeting|my (?:boss|manager)|co-?workers?|colleagues?)\b/i.test(v || '');
+  });
+}
+function nwopPersonal(x) { return !nwopWorkItem(x); }
 var NWOP_MARK = 'UPDATES START BELOW THIS LINE';
 function nwopNorm(s) { return String(s || '').trim().replace(/\s+/g,' ').toLowerCase(); }
 function nwopKey(s) {
@@ -26699,6 +26711,7 @@ function nwopRead(text,author) {
       header = {at:Date.parse(m[1]+'T'+m[2]+':00+05:30'),tool:m[3]};
       blocks = []; block = null; return;
     }
+    if (/^UPDATE /.test(s)) { header = block = previous = null; return; }
     if (!header || !header.at) {
       if (previous && author && s.startsWith(author+':')) previous.actions.push({text:s.slice(author.length+1).trim(),pos:pos,raw:raw});
       return;
@@ -26706,7 +26719,7 @@ function nwopRead(text,author) {
     if (s === 'END OF UPDATE') {
       if (block) block.end = pos;
       blocks.forEach(function (x) {
-        if (!x.words || !x.result.trim() || !/^(DONE|READY FOR ME|STUCK)$/.test(x.status)) return;
+        if (nwopWorkItem(x) || !x.words || !x.result.trim() || !/^(DONE|READY FOR ME|STUCK)$/.test(x.status)) return;
         x.result = x.result.trim(); x.key = nwopKey([x.at,x.tool,x.id,x.words,x.status,x.result].join('|'));
         var minutes = /(\d+)\s*(?:min|m\b)/i.exec(x.left);
         x.minutes = minutes ? +minutes[1] : 1e6;
@@ -26750,7 +26763,7 @@ function nwopMatch(history,x) {
 }
 function nwopTop(history) {
   var list = [];
-  history.forEach(function (x) { if (!nwopMatch(list,x)) list.push(x); });
+  history.filter(nwopPersonal).forEach(function (x) { if (!nwopMatch(list,x)) list.push(x); });
   return list;
 }
 function nwopHome(history) {
@@ -26806,10 +26819,10 @@ function nwopThread(doc) {
 async function nwopSend(op) {
   if (op.job) {
     const doc = await nwopOpen(NWOP_QUEUE);
-    let jobs = nwopItems(doc.text);
+    let jobs = nwopItems(doc.text).filter(nwopPersonal);
     const job = op.job;
     if (op.remove) jobs = jobs.filter(j => j.id !== job.id);
-    else if (job.until > Date.now()) {
+    else if (nwopPersonal(job) && job.until > Date.now()) {
       // An answer may already exist through the interim Brain Dump scan.
       const history = nwopThread(await nwopOpen(NWOP_THREAD)), hit = nwopMatch(history,job);
       if (hit && /^(CLOSED|READY FOR ME|DONE)$/.test(nwopStatus(hit))) return;
@@ -26852,7 +26865,7 @@ function nwopFlush(refresh = false) {
     }
     if (refresh) {
       nwopThread(await nwopOpen(NWOP_THREAD));
-      const jobs = nwopItems((await nwopOpen(NWOP_QUEUE)).text);
+      const jobs = nwopItems((await nwopOpen(NWOP_QUEUE)).text).filter(nwopPersonal);
       nwopStore({watch:jobs.filter(j => j.ai.startsWith('WATCH: ')).map(j => j.ai.slice(7))});
     }
     return !nwopPending().length;
@@ -26901,7 +26914,7 @@ async function nwopAnswer(text) {
 }
 let nwopAsking = Promise.resolve();
 function nwopNow(c,brief = false) {
-  if (c.onlyHere || c.quiet || c.private || c.work || c.words && c.words !== 'mine' ||
+  if (c.onlyHere || c.quiet || c.private || nwopWorkItem(c) || c.words && c.words !== 'mine' ||
       !nwEvidenceSafe([c.tag,c.text,c.t].join(' ')) || nwiCare_(c.text) || /^(?:work|paste|feedback|done):/i.test(c.tag || '') ||
       /^(?:[^\n:]{1,32}: |>|["“])|\b(?:forwarded|transcript)\b/im.test(c.text)) return false;
   const at = Date.parse(c.at), urgent = nwopUrgent(c.text,at);
@@ -26921,7 +26934,7 @@ function nwopWithdraw(id) {
 }
 function NwImmediate({id}) {
   const value = nwopUse().answers[id];
-  if (!value) return null;
+  if (!value || value.job && nwopWorkItem(value.job)) return null;
   const waiting = nwopPending().some(p => p.job?.id === value.job?.id);
   return <div role="status" style={{margin:'8px 0',whiteSpace:'pre-wrap',color:'#99f6e4'}}>
     {value.busy ? 'Preparing a quick answer…' : value.answer || 'No instant answer available.'}
@@ -26967,6 +26980,47 @@ function NwLoopCard({x,thread,active}) {
     </div>}
   </article>;
 }
+// Read only the status cell from the owner's private log. The browser
+// never fetches the restricted Doc or a response from the other account.
+async function nwopWorkStatus() {
+  const file = nwVrOnly(await nwVrFiles("mimeType='application/vnd.google-apps.spreadsheet' and name='NW Consolidator log'"),'private Inbox log');
+  if (file.shared !== false) throw Error();
+  const url = nwdAPI(file.id)+':batchGet?ranges=State!';
+  const keys = (await nwGFetch(url+'A2:A')).valueRanges[0].values || [];
+  const hits = keys.flatMap((r,i) => r[0] === 'work:status' ? [i+2] : []);
+  if (hits.length !== 1) throw Error();
+  const n = hits[0], row = (await nwGFetch(url+'A'+n+':E'+n)).valueRanges[0].values?.[0];
+  if (row?.[0] !== 'work:status') throw Error();
+  const status = JSON.parse(row[4]);
+  if (!Array.isArray(status.held) || !status.held.every(r => Number.isSafeInteger(r) && r >= 2) ||
+      !Number.isSafeInteger(status.count) || status.count < 0 || (!status.issue && !/^[\w-]+$/.test(status.doc))) throw Error();
+  return status;
+}
+function NwWorkLoops({count,refresh}) {
+  const [status,set] = React.useState(null);
+  React.useEffect(() => {
+    let live = true;
+    if (Number.isSafeInteger(count) && count >= 0) {
+      if (nwGoogleOnline() && window.nwGoogle?.token())
+        nwopWorkStatus().then(s => { if (live) set(s); }).catch(() => { if (live) set({issue:'log'}); });
+      else set({issue:'log'});
+    }
+    return () => { live = false; };
+  },[count,refresh]);
+  if (!Number.isSafeInteger(count) || count < 0) return null;
+  const label = 'Work: '+(status && !status.issue ? status.count : count)+' in your UAF list';
+  const warning = status?.issue === 'sharing' ? 'Work list paused. Check the owner and sharing settings.' :
+    status?.issue === 'verify' ? 'Check the work Doc. The fixed section or list could not be verified.' :
+    status?.issue === 'log' ? 'Sign in to Google and check the private log for work list details.' :
+    status?.issue ? 'Work list paused. Check the Ledger and the work Doc layout.' : '';
+  return <div style={{margin:'12px 0'}}>
+    {status?.doc && /^[\w-]+$/.test(status.doc) ? <a href={'https://docs.google.com/document/d/'+status.doc+'/edit'} target="_blank" rel="noopener noreferrer" aria-description="UAF Gemini" style={{color:'#99f6e4'}}>{label}</a> : label}
+    {warning && <div role="status">{warning}</div>}
+    {!!status?.held?.length && <details><summary>Work items kept here · {status.held.length}</summary>
+      {status.held.map(r => <div key={r}>Work item kept here: Ledger row {r}</div>)}
+    </details>}
+  </div>;
+}
 function NwOpenLoops({active}) {
   const {brief} = useBrief(), data = nwopUse(), [open,set] = React.useState(false), [offline,fail] = React.useState(false);
   const L = useLedger();
@@ -26976,11 +27030,12 @@ function NwOpenLoops({active}) {
   const sourceId = source.split(':')[1];
   const cap = active && /^(?:capture|w):/.test(source) && nwCaptures().find(c => c.id === sourceId && !c.deleted && c.status !== 'removed');
   const comment = active && /^comment:/.test(source) && Object.values(NWB.talk).flat().find(m => m.id === sourceId && !m.deleted);
-  const refresh = () => nwopFlush(true).then(ok => fail(!ok));
+  const [version,reload] = React.useReducer(n => n+1,0);
+  const refresh = () => { reload(); return nwopFlush(true).then(ok => fail(!ok)); };
   React.useEffect(() => {
     if (active && (brief?.loops || data.thread || nwopPending().length)) refresh();
   },[active,brief?.at,!!brief?.loops]);
-  const history = data.history, top = nwopTop(history), visible = nwopHome(top);
+  const history = data.history.filter(nwopPersonal), top = nwopTop(history), visible = nwopHome(top);
   const summary = top.length ? top.map(x => ({status:nwopStatus(x)})) : brief?.loops || [];
   const count = status => summary.filter(x => x.status === status).length;
   const more = count('READY FOR ME')-(visible ? 1 : 0);
@@ -26995,6 +27050,7 @@ function NwOpenLoops({active}) {
     {brief?.loops?.some(x => x.status === 'STALE') && <div>No update for 26 hours. Check the schedule.</div>}
     {brief?.loops?.some(x => x.status === 'MISSED') && <div>An urgent request passed its deadline without an answer.</div>}
     {open && <>
+      <NwWorkLoops count={brief?.workCount} refresh={version}/>
       <button style={nwbBtn} onClick={refresh}>Refresh</button>
       {offline && <div>Showing this device’s copy. Check Google and the private Docs.</div>}
       {nwopPending().length > 0 && <div>{nwopPending().length} changes waiting on this device</div>}
