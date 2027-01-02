@@ -3352,6 +3352,7 @@ function nwAddNote({ tab, screen, practice, step, text, ref, happenedAt, tags })
     let where = false;
     try { where = await window.storage.set(key, JSON.stringify(next)); } catch (_) {}
     if (where) await nwMovedSync(key, doc.notes, next.notes);
+    if (where) nwChangedNote(note);
     return { where, note, key };
   });
 }
@@ -3407,6 +3408,7 @@ function nwEditNote(key, id, patch, expected) {
     let where = false;
     try { where = await window.storage.set(key, JSON.stringify({ ...doc, notes })); } catch (_) { return false; }
     if (where) await nwMovedSync(key, doc.notes, notes);
+    if (where) nwChangedNote(notes.find(n => n.id === id));
     return where;
   });
 }
@@ -3440,6 +3442,25 @@ function NwNoteEdit({ note: liveNote, tab, onClose, onChanged }) {
 }
 window.NwNoteEdit = NwNoteEdit;
 // Notes from today and the days before it, newest first (removed notes left out).
+// All saved days, including notes whose occurrence date was edited.
+async function nwNotesArchive() {
+  const rows = await window.storage.listPrefix('notes:');
+  if (!rows) throw Error('Notes unavailable');
+  const notes = new Map();
+  for (const {key,value} of rows) {
+    if (!/^notes:\d{4}_\d\d_\d\d$/.test(key)) continue;
+    for (const n of JSON.parse(value)?.notes || []) {
+      if (n?.id && n.text && !n.deleted) notes.set(n.id,{...n,key});
+    }
+  }
+  return [...notes.values()].sort((a,b) => String(b.happenedAt || b.at).localeCompare(String(a.happenedAt || a.at)));
+}
+window.nwNotesArchive = nwNotesArchive;
+function nwChangedNote(n) {
+  window.dispatchEvent(new Event('nw-notes-changed'));
+  if (n?.text && !n.deleted) window.nwArchiveSource?.({note:n});
+}
+
 async function nwListNotes(days = 2) {
   const out = [];
   for (let i = 0; i < days; i++) {
@@ -3658,8 +3679,23 @@ function NwQuickNote({ tab, children }) {
   const [notes, setNotes] = _nS(null);
   const [msg, setMsg] = _nS('');
   const [busy, wrap] = useBusy();
-  const refresh = async () => setNotes(await nwListNotes(2));
-  _nE(() => { if (open) refresh(); }, [open]);
+  const [all,setAll] = _nS(false);
+  const [query,setQuery] = _nS('');
+  const [failed,setFailed] = _nS([]);
+  _nE(() => {
+    const warn = e => setFailed(old => [...old,e.detail]);
+    window.addEventListener('nw-copy-failed',warn);
+    return () => window.removeEventListener('nw-copy-failed',warn);
+  },[]);
+  const generation = React.useRef(0);
+  const refresh = async () => {
+    const stamp = ++generation.current;
+    try {
+      const list = await (all ? nwNotesArchive() : nwListNotes(2));
+      if (stamp === generation.current) setNotes(list);
+    } catch (_) { if (stamp === generation.current) setMsg('Could not load all notes. Try again when connected.'); }
+  };
+  _nE(() => { if (open) refresh(); }, [open,all]);
   _nE(() => { setOpen(false); setMsg(''); }, [tab]);
   const save = wrap(async () => {
     const t = text.trim();
@@ -3675,7 +3711,7 @@ function NwQuickNote({ tab, children }) {
   });
   const when = (n) => {
     const d = new Date(n.happenedAt || n.at);
-    return Number.isFinite(d.getTime()) ? `${nwISODate(d) === nwISODate() ? 'Today' : 'Yesterday'} ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` : '';
+    return Number.isFinite(d.getTime()) ? `${all ? d.toLocaleDateString() : nwISODate(d) === nwISODate() ? 'Today' : 'Yesterday'} ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}` : '';
   };
   return (
     <>
@@ -3693,10 +3729,11 @@ function NwQuickNote({ tab, children }) {
             <button style={{ ...nwBarBtn, background: '#4ECDC4', color: '#0f1117' }} disabled={busy || !text.trim()} onClick={save}>Save note</button>
             {msg && <span role="status" style={{ fontSize: 13, color: /^Note saved/.test(msg) ? '#86efac' : '#fbbf24' }}>{msg}</span>}
           </div>
-          <div style={{ fontSize: 11, color: '#9ca3af', letterSpacing: 1, margin: '12px 0 4px', fontFamily: "'Space Mono', monospace" }}>TODAY AND YESTERDAY</div>
+          <div style={{ fontSize: 11, color: '#9ca3af', letterSpacing: 1, margin: '12px 0 4px', fontFamily: "'Space Mono', monospace" }}>{all ? 'ALL NOTES' : 'TODAY AND YESTERDAY'} <button style={nwBarBtn} onClick={() => { setQuery(''); setNotes(null); setAll(!all); }}>{all ? 'Recent notes' : 'All notes'}</button></div>
+          {all && <input placeholder="Search all notes" aria-label="Search all notes" value={query} onChange={e => setQuery(e.target.value)} style={nwBarInput}/>} 
           {notes === null ? <div style={{ fontSize: 13, color: '#9ca3af' }}>Loading…</div>
             : notes.length === 0 ? <div style={{ fontSize: 13, color: '#9ca3af' }}>No notes yet.</div>
-            : notes.map(n => (
+            : notes.filter(n => !query || [n.text,n.ref?.what,NW_TAB_NAMES[n.tab],n.screen,n.at].join(' ').toLowerCase().includes(query.toLowerCase())).map(n => (
               <div key={n.id} data-nw-note style={{ fontSize: 14, lineHeight: 1.5, padding: '6px 0', borderBottom: '1px solid #262626' }}>
                 <div style={{ fontSize: 11, color: '#9ca3af' }}>{when(n)} · {NW_TAB_NAMES[n.tab] || n.tab}{n.screen ? ` · ${n.screen}` : ''}{n.practice ? ` · ${n.practice}` : ''}{n.step ? ` · step ${n.step}` : ''}{n.ref?.what ? ` · on: ${n.ref.what}` : ''}</div>
                 <NwComparisonLabel tags={n.tags} />
@@ -3708,6 +3745,7 @@ function NwQuickNote({ tab, children }) {
         </div>
       )}
       <div style={{ flexShrink: 0, display: 'flex', alignItems: 'stretch', position:'relative', background: '#141414', borderTop: '1px solid #262626' }}>
+        {failed.length > 0 && <button style={nwBarBtn} onClick={() => { failed.forEach(window.nwArchiveSource); setFailed([]); }}>Brain Dump copy failed · Retry</button>}
         <button data-nw-notebtn aria-expanded={open} onClick={() => setOpen(o => !o)} style={{ flexShrink: 0, minWidth: 64, minHeight: 32, padding: '2px 12px', background: open ? '#1f3f3c' : 'transparent', color: '#4ECDC4', border: 'none', borderRight: '1px solid #262626', fontSize: 12, fontWeight: 700, fontFamily: "'Space Mono', monospace", cursor: 'pointer' }}>Note</button>
         <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>{children}</div>
         <NwUndoHistory />
@@ -10230,6 +10268,29 @@ function CreativeRoulette() {
   const EntryDateTime = window.NwEntryDateTime;
   const playDateTime = window.nwEntryDateTime;
   const whenValue = entryWhen || playDateTime();
+  const [linked,setLinked] = useState([]);
+  const [noteError,setNoteError] = useState(false);
+  useEffect(() => {
+    let generation = 0;
+    const refresh = async () => {
+      const stamp = ++generation;
+      try {
+        const notes = await window.nwNotesArchive();
+        if (stamp === generation) { setLinked(notes.filter(n => n.tab === 'roulette')); setNoteError(false); }
+      } catch (_) { if (stamp === generation) setNoteError(true); }
+    };
+    refresh();
+    window.addEventListener('nw-notes-changed',refresh);
+    window.addEventListener('focus',refresh);
+    return () => { generation++; window.removeEventListener('nw-notes-changed',refresh); window.removeEventListener('focus',refresh); };
+  }, [view]);
+  const attached = e => linked.filter(n => window.nwPlayMatch(e,n));
+  const showNotes = e => attached(e).map(n => (
+    <div key={n.id} data-play-note style={{borderLeft:'2px solid #4ECDC4',paddingLeft:10,margin:'10px 0',whiteSpace:'pre-wrap',overflowWrap:'anywhere',color:'#ddd',fontSize:14,lineHeight:1.5}}>
+      <div style={{fontSize:11,color:'#4ECDC4'}}>Note · {new Date(n.happenedAt || n.at).toLocaleString()}</div>{n.text}
+    </div>
+  ));
+
   const occurrence = (entry) => entry.happenedAt || entry.date;
   useEffect(() => {
     const open = ({detail:d}) => {
@@ -10502,7 +10563,8 @@ function CreativeRoulette() {
   const logWithBar = (entry, what) => window.nwLog({ tab: 'roulette', what, scope: 'play-log', sig: JSON.stringify({ ...entry, date: null, happenedAt: entryWhen || null }), run: async () => {
     const where = await saveLog([entry, ...logRef.current]);
     if (where) clearEntryWhen();
-    return { where, ref: { time: entry.date, what }, undo: () => saveLog(logRef.current.filter(e => e.date !== entry.date)) };
+    if (where) window.nwArchiveSource({entry});
+    return { where, ref: { time: entry.date, what }, undo: async () => { const ok = await saveLog(logRef.current.filter(e => e.date !== entry.date)); if (ok) window.nwArchiveSource({entry,undo:true}); return ok; } };
   } });
 
   const saveCatchEntries = useCallback((mutate) => {
@@ -10562,9 +10624,11 @@ function CreativeRoulette() {
   const dumpLine = async (text, occurred = happenedAt(), onUndo) => {
     const entry = { id: 'c_' + Math.random().toString(36).slice(2, 9), date: new Date().toISOString(), happenedAt: occurred, kind: 'dump', text: String(text).trim(), fileLink: '', blobURL: '', hasAudio: false };
     const where = await saveCatchEntries(list => [entry, ...list]);
+    if (where) window.nwArchiveSource({entry});
     if (where) clearEntryWhen();
     window.nwShowBar({ tab: 'roulette', mode: 'saved', what: 'Idea', ref: { id: entry.id }, where, undo: async () => {
       const undone = await saveCatchEntries(list => list.filter(c => c.id !== entry.id));
+      if (undone) window.nwArchiveSource({entry,undo:true});
       if (undone && onUndo) onUndo();
       return undone;
     } });
@@ -10585,9 +10649,9 @@ function CreativeRoulette() {
     if (!before) return;
     const next = { ...before, ...(editDraft.tags ? { tags: editDraft.tags } : {}), notes: editText, fileLink: editFileLink, prompt: editDraft.prompt ?? before.prompt,
       happenedAt: window.nwWhenChanged(editDraft.when, editDraft.start) ? new Date(editDraft.when).toISOString() : before.happenedAt };
-    const put = (value) => saveLog(logRef.current.map(e => e.date === before.date ? value : e));
+    const put = async (value) => { const where = await saveLog(logRef.current.map(e => e.date === before.date ? value : e)); if (where) window.nwArchiveSource({entry:value}); return where; };
     const where = await put(next);
-    window.nwShowBar({ tab: 'roulette', mode: 'saved', what: 'Play entry edited', where, undo: () => put(before) });
+    window.nwShowBar({ tab: 'roulette', mode: 'saved', what: 'Play entry edited', where, ref: {time:before.date}, undo: () => put(before) });
     if (where) clearEditDraft();
   });
 
@@ -10635,17 +10699,18 @@ function CreativeRoulette() {
     };
     const result = await window.nwLog({ tab: 'roulette', what: 'Creative catch', scope: 'play-catch', sig: JSON.stringify([kind, entry.text, entry.fileLink]), run: async () => {
       const where = await saveCatchEntries(list => [entry, ...list]);
+      if (where) window.nwArchiveSource({entry});
       if (where) clearEntryWhen();
-      return { where, ref: { id: entry.id, what: 'Creative catch' }, undo: () => saveCatchEntries(list => list.filter(c => c.id !== entry.id)) };
+      return { where, ref: { id: entry.id, what: 'Creative catch' }, undo: async () => { const ok = await saveCatchEntries(list => list.filter(c => c.id !== entry.id)); if (ok) window.nwArchiveSource({entry,undo:true}); return ok; } };
     } });
     if (result?.where) { setCatchInput(""); setCatchFileLink(""); setRecordedBlob(null); }
   };
   const updateCatch = editWrap(async () => {
     const before = catchRef.current.find(c => c.id === catchEdit?.id);
     if (!before || !catchEdit.when) return;
-    const put = (value) => saveCatchEntries(list => list.map(c => c.id === before.id ? value : c));
+    const put = async (value) => { const where = await saveCatchEntries(list => list.map(c => c.id === before.id ? value : c)); if (where) window.nwArchiveSource({entry:value}); return where; };
     const where = await put({ ...before, ...(catchEdit.tags ? { tags: catchEdit.tags } : {}), text: catchEdit.text, fileLink: catchEdit.link, ...(window.nwWhenChanged(catchEdit.when, catchEdit.start) ? { happenedAt: new Date(catchEdit.when).toISOString() } : {}) });
-    window.nwShowBar({ tab: 'roulette', mode: 'saved', what: 'Catch edited', where, undo: () => put(before) });
+    window.nwShowBar({ tab: 'roulette', mode: 'saved', what: 'Catch edited', where, ref: {id:before.id}, undo: () => put(before) });
     if (where) clearCatchEdit();
   });
   const removeCatch = (id) => {
@@ -10694,15 +10759,17 @@ function CreativeRoulette() {
   const filteredLog = logFilter === "all" ? sortedLog : sortedLog.filter(e => {
     if (logFilter === "sense") return e.type === "sense";
     if (logFilter === "build") return e.type === "build";
-    if (logFilter === "with-notes") return e.notes?.trim().length > 0;
+    if (logFilter === "with-notes") return e.notes?.trim().length > 0 || attached(e).length;
     return (e.category || e.type).toLowerCase() === logFilter;
   });
   const editingIdx = editDraft && editDraft.date ? filteredLog.findIndex(e => e.date === editDraft.date) : -1;
 
   const notesCount = log.filter(e => e.notes?.trim()).length;
+  const recentPlay = [...log, ...catchEntries].sort((a,b) => new Date(occurrence(b)) - new Date(occurrence(a)));
 
   return (
     <div style={{ minHeight: "100vh", background: "#0f0f0f", color: "#eee", fontFamily: "'Space Mono', 'Courier New', monospace", padding: 0, margin: 0 }}>
+      {noteError && <div role="status">Attached notes unavailable. Reopen Play when connected.</div>}
       <link href="https://fonts.googleapis.com/css2?family=Space+Mono:wght@400;700&family=JetBrains+Mono:wght@400;700&display=swap" rel="stylesheet" />
 
       {view === "home" && window.NwPlayGoogle && <window.NwPlayGoogle />}
@@ -10874,13 +10941,14 @@ function CreativeRoulette() {
             </div>
           </div>
 
-          {notesCount > 0 && (
+          {recentPlay.length > 0 && (
             <div style={{ background: "#1a1a1a", border: "1px solid #333", borderRadius: 12, padding: 20, cursor: "pointer" }}
               onClick={() => { setView("log"); setLogFilter("with-notes"); }}>
               <div style={{ fontSize: 11, color: "#DDA0DD", letterSpacing: 2, textTransform: "uppercase", marginBottom: 10 }}>Recent Captures</div>
-              {log.filter(e => e.notes?.trim()).slice(0, 2).map((entry, i) => (
-                <div key={i} style={{ fontSize: 13, color: "#888", lineHeight: 1.5, marginBottom: 8, borderLeft: `2px solid ${cc[entry.category?.toLowerCase()] || cc[entry.type] || "#555"}`, paddingLeft: 10 }}>
-                  {entry.notes.substring(0, 120)}{entry.notes.length > 120 ? "..." : ""}
+              {recentPlay.slice(0, 2).map((entry, i) => (
+                <div key={i} onClick={ev => { ev.stopPropagation(); setView(entry.kind ? 'catch' : 'log'); setLogFilter('all'); }} style={{ fontSize: 13, color: "#888", lineHeight: 1.5, marginBottom: 8, borderLeft: `2px solid ${cc[entry.category?.toLowerCase()] || cc[entry.type] || "#555"}`, paddingLeft: 10 }}>
+                  {String(entry.notes || entry.text || entry.prompt || entry.fileLink || entry.kind || '').slice(0,120)}
+                  {showNotes(entry)}
                 </div>
               ))}
               <div style={{ fontSize: 11, color: "#444", marginTop: 4 }}>tap to see all {notesCount} captures →</div>
@@ -11203,6 +11271,7 @@ function CreativeRoulette() {
                   {c.blobURL && (
                     <audio controls src={c.blobURL} style={{ width: "100%", marginBottom: 8, height: 32 }}/>
                   )}
+                  {showNotes(c)}
                   {c.fileLink && (
                     <a href={c.fileLink} target="_blank" rel="noopener" style={{
                       display: "inline-block", fontSize: 11, color: "#4ECDC4", textDecoration: "underline", marginBottom: 8
@@ -11358,6 +11427,7 @@ function CreativeRoulette() {
                       transition: "max-height 0.4s ease, color 0.2s", whiteSpace: "pre-wrap"
                     }}>{entry.notes}<window.NwComparisonLabel tags={entry.tags} /></div>
                   )}
+                  {showNotes(entry)}
                   {!isEditing && entry.fileLink && isExpanded && (
                     <div style={{ fontSize: 11, color: "#888", marginTop: 6 }}>📎 {entry.fileLink}</div>
                   )}
@@ -18216,6 +18286,56 @@ function nwCapAdd(text, tag, extra) {
   });
   return c;
 }
+// A Play log is keyed by its immutable date. Catch and Idea use the catch ID.
+window.nwPlayMatch = (e,n) => n.tab === 'roulette' && (e.id ? e.id === n.ref?.id : !!e.date && e.date === n.ref?.time);
+function nwPlayBody(e,notes) {
+  return ['Play · ' + (e.kind || e.type || 'Capture'), e.prompt, e.text, e.notes,
+    e.fileLink && !/^blob:/i.test(e.fileLink) && e.fileLink,
+    e.hasAudio && 'Voice recording (audio not included)',
+    ...notes.slice().reverse().map(n => 'Note · ' + (n.happenedAt || n.at) + '\n' + n.text)
+  ].filter(Boolean).join('\n');
+}
+let nwSourceChain = Promise.resolve();
+async function nwArchiveWrite({entry,note,undo}) {
+  const play = note?.tab === 'roulette' && (note.ref?.id || note.ref?.time);
+  if (play) {
+    for (const key of note.ref.id ? ['creative-catch'] : ['creative-log-v2','creative-log']) {
+      const r = await window.storage.getAll(key);
+      entry = JSON.parse(r?.value || '[]').find(e => window.nwPlayMatch(e,note));
+      if (entry) break;
+    }
+  }
+  const source = entry || note;
+  const at = entry ? entry.date : note.at;
+  const id = 'd_' + (entry ? (entry.id ? 'catch_'+entry.id : 'play_'+Date.parse(at)) : 'note_'+note.id);
+  const mk = nwCapMonth({at});
+  const linked = entry && !undo ? (await window.nwNotesArchive()).filter(n => window.nwPlayMatch(entry,n)) : [];
+  if (entry && note && !linked.some(n => n.id === note.id)) linked.unshift(note);
+  const text = undo ? '' : entry ? nwPlayBody(entry,linked) :
+    [[note.tab === 'roulette' ? 'Play' : note.tab, note.screen, note.practice, note.ref?.what].filter(Boolean).join(' · '),note.text].filter(Boolean).join('\n');
+  const happenedAt = source.happenedAt || at;
+  const saved = await window.storage.get(nwCapKey(mk));
+  const current = JSON.parse(saved?.value || '{}').entries?.find(x => x.id === id);
+  if (current?.deleted || current?.status === 'removed') return;
+  if (current) {
+    const c = {...current,storageMonth:mk};
+    if (undo) return nwCapDelete(c);
+    if (text === c.text && happenedAt === c.happenedAt) return;
+    if (c.sourceCopy !== c.text || c.tag !== 'note:') throw Error('Brain Dump copy was edited separately');
+    await nwCapEdit(c,{text,happenedAt,sourceCopy:text},{text:c.text,tag:c.tag,happenedAt:c.happenedAt});
+  } else if (!undo) {
+    const c = nwCapAdd(text,'note:',{at,happenedAt,id,sourceCopy:text});
+    if (!await c.saved) throw Error('Could not queue the copy');
+  }
+  if (nwGoogleOnline() && window.nwGoogle?.token()) nwDumpSendWaiting().catch(() => {});
+}
+window.nwArchiveSource = data => {
+  nwSourceChain = nwSourceChain.then(() => nwArchiveWrite(data)).catch(() => {
+    window.dispatchEvent(new CustomEvent('nw-copy-failed',{detail:data}));
+  });
+  return nwSourceChain;
+};
+
 window.nwBrainDump = {
   captures: nwCaptures,
   // One day's captures: its month's doc and any month the moved-entry index points to (never every month).
