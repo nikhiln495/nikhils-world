@@ -87,6 +87,7 @@ const mark = (more) => ({ at: at(26, '14:20'), day: '2026-12-26', how: 'worked o
     ok(await lines.count() === 0 && /I may have paid/.test(await task.innerText()), 'a needed question stays until he answers it');
     await task.getByRole('button', { name: 'Yes, done' }).click(); await wait(page, 700);
     ok(/it:pay\|yes$/.test(await saved()) && /Nothing needs you/.test(await box.innerText()), 'the third answer is saved and Catch up is optional');
+    await box.locator('[data-private-log] summary').click();
     await catchUp.getByRole('button', { name: /Catch up/ }).click(); ok(await lines.count() === 5, 'one tap shows them all'); await lines.first().getByRole('button', { name: 'No', exact: true }).click(); await wait(page, 700); ok(/mine:m1\|no$/.test(await saved()) && await lines.count() === 4, 'and they are answered there: ' + await saved());
     await page.getByRole('button', { name: 'Undo', exact: true }).last().click(); await wait(page, 700); ok(await lines.count() === 5, '"Undo" brings a question back'); await finish(ctx, 'brief');
   }

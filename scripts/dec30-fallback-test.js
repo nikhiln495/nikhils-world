@@ -93,6 +93,16 @@ test('replay: the same hour twice writes once, and a brief somebody wrote meanwh
   env.run('runConsolidator');
   assert.deepEqual(brief(env).lines, newer.lines, 'the newer one stays');
 });
+test('short briefs carry only unexpired unacknowledged private pointers and never their words', () => {
+  const env = world(), old = brief(env), at = clock(env);
+  const rows = [1,2,3].map(i => ({id:'check:'+String(i).repeat(12),row:i+1,until:i===2 ? at-1 : at+7*86400000,quote:'TEST log words'}));
+  env.fsPut('brief_today',{...old,logRows:rows});
+  const soon = new Date(at+100).toISOString();
+  env.fsPut('brief_answers',{entries:[{id:'testSeen',at:soon,item:rows[0].id,answer:'seen',applied:soon,result:'seen'}]});
+  spend(env,80); hour(env);
+  assert.deepEqual(brief(env).logRows,[{id:rows[2].id,row:4,until:rows[2].until}]);
+  assert.doesNotMatch(JSON.stringify(brief(env)),/TEST log words/);
+});
 test('two at once: a run that finds the lock taken writes nothing', () => {
   const env = world(); spend(env, 80); env.advance(H); const at = brief(env).at; env.lockOk = false; env.run('runConsolidator'); env.lockOk = true;
   assert.equal(brief(env).at, at);

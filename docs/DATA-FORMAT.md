@@ -1840,3 +1840,11 @@ The private State entry `look:batch` holds the Sheet id, fingerprint, cursor, co
 The optional `brief:today.loops` array contains only a derived opaque ID, enumerated status and millisecond time per update or alert. No source words, AI content, replies or Doc links go there. The queue and rolling thread are separate private Google Docs. See [Open loops](OPEN-LOOPS.md). The private owners state adds ai, me, at, changed and loopLinks for assignments and one-time step receipts. A voice facet can have a boolean loop flag for a verified reread.
 
 Device storage keeps parsed thread updates, watches and immediate answers in __nw_cache:loops. The pending __nw_loops_pending array holds revision-checked sends or removals. Reply drafts use the device draft prefix with loop and the update key. These never sync to appdata. Clearing caches keeps pending edits and drafts.
+
+### Private log and group review
+
+The current brief keeps quiet check pointers in logRows. Each has only id, row and until. A short brief rechecks expiry and acknowledgements. Existing questions with specific controls keep their answer format and remain available in the collapsed log. Only questions flagged as time-sensitive appear without opening it. Older saved briefs with row labels still work.
+
+Opening log groups reads eligible rows in batches through the existing Google connection. The app checks item IDs, status and corrections again before marking the selected rows seen. It keeps the text in memory. Batch receipts in brief answers retain the existing Seen and Undo format. They never teach a correction.
+
+Ledger review uses the existing private Sheet connection. Only the displayed steps move to an existing Dropped or Stale bucket. The app records the original bucket, row identity, destination, Sheet identity and time in __nw_tidy_undo on that device before sending the change. This is device state outside the cache. Undo checks the current rows before restoring any original bucket. No Ledger or private log words are copied to public storage.

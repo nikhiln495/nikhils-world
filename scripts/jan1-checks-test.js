@@ -45,6 +45,7 @@ const fakeFirestore = Object.fromEntries(Object.entries(docs).map(([key, value])
     await box.getByText('“Please cancel the lamp”').waitFor({ timeout: 20000 });
     assert.match(await lines.first().innerText(), /Check · email · Wed, Dec 23[\s\S]*an update to a task\. No open task fits it\./);
     assert.equal(await lines.first().getByRole('link').count(), 0, 'only a Google link is opened');
+    await box.locator('[data-private-log] summary').click();
     assert.ok(await btn(box, 'Catch up: 1 question ▸').count() === 1 && await btn(box, "Lines the Inbox wasn't sure about: 30 ▸").count() === 1, 'real questions and unsure lines are apart');
     console.log('✓ the words behind a check, why it is asked, and real questions apart from unsure lines');
 

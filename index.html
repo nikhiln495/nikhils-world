@@ -15972,7 +15972,7 @@ const nwStep = (r) => { const n = nwStepNo(r.Step_Num); return n == null ? Infin
 const nwByFlow = (a, b) => (nwFlow(a) - nwFlow(b) || nwStep(a) - nwStep(b) || a.row - b.row);
 // Open rows for the strip: { spark, week, soon } each a list of { task, rows } (rows ordered by Flow_Order then step).
 function nwLedgerGroups(rows, now = new Date()) {
-  const open = rows.filter(r => !nwIsDone(r));
+  const open = rows.filter(r => !nwIsDone(r) && !/stale|dropped|done log/i.test(r.Bucket || ''));
   const has = (r, w) => String(r.Bucket || '').toUpperCase().includes(w);
   const group = (list) => {
     const by = new Map();
@@ -24942,16 +24942,20 @@ const nwbCheckRow = x => (/^check:/.test(x?.id || '') ? Number((/^Check (?:the p
 const nwbCheckId = async item => 'check:' + [...new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(item)))].map(b => b.toString(16).padStart(2, '0')).join('').slice(0, 12);
 // What the Inbox made of it: only a name, steps and a last day to start a task from, in memory like the words.
 function nwbCheckPlan(cell) {
-  let it = {}; try { it = JSON.parse(cell).it || {}; } catch (_) {}
-  return { name: String(it.title || '').trim(), steps: (Array.isArray(it.steps) ? it.steps : []).map(v => String(v?.action ?? v ?? '').trim()).filter(Boolean),
+  let plan = {}; try { plan = JSON.parse(cell) || {}; } catch (_) {}
+  const it = plan.it || {}, u = plan.u || {};
+  return { other:it.otherOnly || it.about === 'other' || it.speakerRole === 'other' || it.attribution === 'other' ||
+      u.own === false && it.speakerRole !== 'to_me' && it.attribution !== 'to_me',
+    work:!!(u.work || it.work), name: String(it.title || '').trim(), steps: (Array.isArray(it.steps) ? it.steps : []).map(v => String(v?.action ?? v ?? '').trim()).filter(Boolean),
     by: it.deadline_quote && /^\d{4}-\d\d-\d\d$/.test(it.deadline || '') ? it.deadline : '' };
 }
-async function nwbChecksLoad() {
-  const list = [...NWB_CHECKS.want.values()].filter(x => !NWB_CHECKS.rows.has(x.id)); NWB_CHECKS.want.clear();
+async function nwbChecksLoad(refresh) {
+  const list = refresh || [...NWB_CHECKS.want.values()].filter(x => !NWB_CHECKS.rows.has(x.id));
+  if (!refresh) NWB_CHECKS.want.clear();
   if (!list.length) return;
   if (!nwGoogleOnline() || !window.nwGoogle?.token()) { NWB_CHECKS.error = 'signin'; nwbEmit(); return; }
   try {
-    if (!NWB_CHECKS.file) {
+    if (refresh || !NWB_CHECKS.file) {
       const f = nwVrOnly(await nwVrFiles("mimeType='application/vnd.google-apps.spreadsheet' and name='NW Consolidator log'"), 'private Inbox log');
       if (f.shared !== false) throw new Error('shared');
       NWB_CHECKS.file = f.id;
@@ -24960,7 +24964,7 @@ async function nwbChecksLoad() {
       const part = list.slice(i, i + 40), res = await nwGFetch(nwdAPI(NWB_CHECKS.file) + ':batchGet?' + part.map(x => `ranges=Log!A${nwbCheckRow(x)}:L${nwbCheckRow(x)}`).join('&'));
       for (let n = 0; n < part.length; n++) {
         const c = res.valueRanges?.[n]?.values?.[0] || [], same = c[10] && await nwbCheckId(c[10]) === part[n].id; // a row can have moved: only the very same item counts
-        NWB_CHECKS.rows.set(part[n].id, same ? { row: nwbCheckRow(part[n]), time: c[0], source: c[1], link: nwrLink(c[2]), kind: c[3], quote: c[4], went: c[5] || '', item: c[10], plan: nwbCheckPlan(c[11]) } : { gone: true });
+        NWB_CHECKS.rows.set(part[n].id, same ? { row: nwbCheckRow(part[n]), time: c[0], source: c[1], link: nwrLink(c[2]), kind: c[3], quote: c[4], went: c[5] || '', item: c[10], open:c[7] === 'check' && !c[8], plan: nwbCheckPlan(c[11]) } : { gone: true });
       }
     }
     NWB_CHECKS.error = '';
@@ -25062,7 +25066,7 @@ function NwBriefChecks({ list, L, day, onAnswer }) {
     <button aria-expanded={open} onClick={() => setOpen(v => !v)} style={{ ...nwbBtn, width: '100%', textAlign: 'left' }}>Lines the Inbox wasn't sure about: {list.length} {open ? '▾' : '▸'}</button>
     {open && <>
       <div style={{ ...nwbSmall, marginTop: 8 }}>Nothing waits on these. They stay in your private log either way.</div>
-      <button data-nw-brief-seenall style={{ ...nwbBtn, marginTop: 8 }} disabled={busy} onClick={wrap(() => nwbSeenAll(list))}>Mark all {list.length} as seen</button>
+      {n >= list.length && <button data-nw-brief-seenall style={{ ...nwbBtn, marginTop: 8 }} disabled={busy} onClick={wrap(() => nwbSeenAll(list))}>Mark all {list.length} as seen</button>}
       {list.slice(0, n).map(x => <NwBriefCheck key={x.id} x={x} L={L} day={day} onAnswer={onAnswer} />)}
       {list.length > n && <button style={{ ...nwbBtn, marginTop: 8 }} onClick={() => setN(v => v + 10)}>Show 10 more</button>}
     </>}
@@ -25076,6 +25080,189 @@ function NwBriefQuestion(props) {
     <NwBriefMaybe {...props} />
   </div>;
 }
+// Private review. A candidate never changes anything until its full list
+// has been opened and the button beneath that particular list is pressed.
+const NW_TIDY_UNDO = '__nw_tidy_undo';
+const nwTidyLabels = {
+  old:'More than a week overdue', copy:'Extra copies', other:'Another speaker', script:'Inbox instructions',
+};
+function nwTidyReason(words,by,other,today) {
+  if (other || /^(?:(?:support(?: agent)?|seller|agent|operator|assistant|customer service|bot)\s*:|how (?:can|may) (?:i|we) (?:assist|help) you\b|(?:she|he|they) (?:wrote|asked|said):)/i.test(words)) return 'other';
+  if (/^(?:check (?:the proposed rule in )?row \d+ of the private log|(?:the )?(?:inbox|consolidator|script) (?:will |should |must )?(?:retry|recheck|skip|read|process|resume)\b|(?:retry|recheck) (?:in|on) the next (?:run|scan)|(?:internal|system|consolidator) (?:note|instruction):)/i.test(words)) return 'script';
+  const date = /^(\d{4}-\d\d-\d\d)(?:[ T]|$)/.exec(by || '')?.[1] ||
+    (/^[34-6]\d{4}$/.test(by || '') ? new Date(Date.UTC(1899,11,30)+Number(by)*86400000).toISOString().slice(0,10) : '');
+  if (date && Number.isFinite(Date.parse(date)) && new Date(date).toISOString().slice(0,10) === date &&
+      Date.parse(today)-Date.parse(date) > 7*86400000) return 'old';
+  return '';
+}
+function nwTidyGroups(rows,today) {
+  const groups = new Map(), seen = new Map();
+  const canon = s => {
+    const plain = String(s || '').trim().replace(/\s+/g,' ');
+    return /https?:\/\//i.test(plain) ? plain : plain.replace(/[.!?]$/,'').toLowerCase();
+  };
+  rows.forEach(entry => {
+    const key = JSON.stringify([entry.work,entry.domain,entry.kind,canon(entry.parent),canon(entry.text),entry.by,entry.context]);
+    const kept = seen.get(key);
+    if (!kept) seen.set(key,entry);
+    else kept.keep = true;
+    entry.reason = kept ? 'copy' : nwTidyReason(entry.text,entry.by,entry.other,today);
+    if (kept) entry.original = kept.row;
+  });
+  rows.forEach(entry => {
+    if (!entry.reason || entry.keep) return;
+    const key = (entry.work ? 'work-' : '')+entry.reason;
+    if (!groups.has(key)) groups.set(key,[]);
+    groups.get(key).push(entry);
+  });
+  return groups;
+}
+function nwTidyLedger(L,today) {
+  const work = new Set(L.workRows || []);
+  return nwTidyGroups(nwbAllRows(L).filter(r => nwGroupStep(r) && (r.Parent_Task || r.Step_Action) &&
+    !/^(?:true|yes|pinned|1)$/i.test(String(r.Pin || '')) &&
+    !/\b(?:private(?! log\b)|confidential|union|sign[ -]?in|password)\b/i.test([r.Parent_Task,r.Step_Action,r.Comments,r.Domain].join(' ')))
+    .map(r => ({row:r.row,work:work.has(r),parent:r.Parent_Task,text:r.Step_Action || r.Parent_Task,
+      domain:r.Domain || '',kind:r.Bucket,context:[r.Comments,r.First_Physical_Step,r.Recurrence_Or_Dependency],
+      by:r.Deadline || '',step:r.Step_Num,identity:nwTidyIdentity(r)})),today);
+}
+function nwTidyIdentity(r) {
+  return JSON.stringify([r.Parent_Task,r.Step_Num,r.Step_Action,r.Domain,r.Trello_Board,r.Trello_Card_ID,
+    r.Deadline,r.Comments,r.First_Physical_Step,r.Recurrence_Or_Dependency,r.Pin,r.Done,r.Status_Flags]);
+}
+function nwTidyLog(list,today) {
+  const rows = [];
+  for (const x of list) {
+    const r = NWB_CHECKS.rows.get(x.id);
+    if (!r || r.gone || !r.open || !r.quote || x.need) continue;
+    const text = nwbEdited(nwbCheckSource(x,r),nwbCheckDay(r,today)).t.trim();
+    if (!text || nwbPrivate(text) || nwiCare_(text) || /\b(?:union|password|sign[ -]?in)\b/i.test(text)) continue;
+    rows.push({id:x.id,row:r.row,work:!!(x.work || r.plan.work || L_WORK.test(text)),text,by:r.plan.by,kind:r.kind,
+      context:r.source,other:r.plan.other,time:r.time,link:r.link});
+  }
+  return nwTidyGroups(rows,today);
+}
+async function nwTidyRead(id) {
+  if (!id || id !== nwLedgerCurrentId() || !nwGoogleOnline() || !window.nwGoogle?.token()) throw Error('Connect the same Ledger to continue.');
+  const sheet = await nwGFetch(nwdAPI(id)+'/Ledger?valueRenderOption=FORMATTED_VALUE');
+  const parsed = nwParseLedger(sheet.values || []);
+  if (['Bucket','Parent_Task','Done','Step_Action'].some(k => parsed.head.filter(h => h === k).length !== 1))
+    throw Error('The Ledger columns changed. Nothing was written.');
+  return parsed;
+}
+async function nwTidyDestination(id,L) {
+  const available = nwbAllRows(L).map(r => r.Bucket).filter(Boolean);
+  let dest = available.find(b => /dropped|stale/i.test(b));
+  if (!dest) {
+    const range = 'Ledger!'+nwColLetter(L.idx.Bucket)+'2';
+    const url = 'https://sheets.googleapis.com/v4/spreadsheets/'+id+'?ranges='+encodeURIComponent(range)+'&includeGridData=true&fields=sheets(data(rowData(values(dataValidation))))';
+    const v = (await nwGFetch(url)).sheets?.[0]?.data?.[0]?.rowData?.[0]?.values?.[0]?.dataValidation?.condition;
+    if (v?.type === 'ONE_OF_LIST') dest = v.values?.map(x => x.userEnteredValue).find(b => /dropped|stale/i.test(b));
+  }
+  if (!dest) throw Error('There is no dropped or stale list in this Ledger. Nothing was written.');
+  return dest;
+}
+const nwTidyReceipts = () => nwDev.get(NW_TIDY_UNDO,[]);
+function nwTidyKeep(receipts) {
+  if (!nwDev.set(NW_TIDY_UNDO,receipts)) throw Error('No room for Undo on this device.');
+  nwbEmit();
+}
+async function nwTidyRestore(id) {
+  const receipt = nwTidyReceipts().find(v => v.id === id);
+  if (!receipt) throw Error('This group has already been restored.');
+  const L = await nwTidyRead(receipt.sheet), all = nwbAllRows(L), cells = [];
+  for (const x of receipt.rows) {
+    const row = all.find(r => r.row === x.row);
+    if (!row || nwTidyIdentity(row) !== x.identity || ![receipt.to,x.was].includes(row.Bucket))
+      throw Error('A reviewed step changed. No later edit was replaced.');
+    if (row.Bucket !== x.was) cells.push({row:x.row,col:'Bucket',value:x.was});
+  }
+  if (cells.length) await nwLedgerBatchWrite(receipt.sheet,L,cells,{});
+  nwTidyKeep(nwTidyReceipts().filter(v => v.id !== id));
+  await nwLedgerLoad({force:true});
+  return 'cloud';
+}
+async function nwTidyClose(key,shown,sheet,today) {
+  const L = await nwTidyRead(sheet);
+  const fresh = nwTidyLedger(L,today).get(key);
+  if (!shown.length || JSON.stringify(fresh) !== JSON.stringify(shown)) {
+    await nwLedgerLoad({force:true});
+    throw Error('The group changed. Check the new list before closing it.');
+  }
+  const to = await nwTidyDestination(sheet,L);
+  if (fresh.some(x => x.work && !nwIsWorkRow({...L.workRows.find(r => r.row === x.row),Bucket:to})))
+    throw Error('Moving these steps would remove their work label. Nothing was written.');
+  const id = nwNewId('review'), rows = fresh.map(x => ({row:x.row,identity:x.identity,was:x.kind}));
+  const receipt = {id,sheet,rows,to,at:Date.now()};
+  // A lost HTTP response must leave a way to restore exactly these cells.
+  nwTidyKeep([...nwTidyReceipts(),receipt]);
+  await nwLedgerBatchWrite(sheet,L,rows.map(x => ({row:x.row,col:'Bucket',value:to})),{});
+  await nwLedgerLoad({force:true});
+  return {where:'cloud',savedLabel:'Moved to the dropped list',noNote:true,undoDone:'Back in the original lists',undo:() => nwTidyRestore(id)};
+}
+function NwTidyGroup({label,entries,ledger,close,busy}) {
+  const [open,set] = React.useState(false);
+  return <div style={{marginTop:10}} data-tidy-group>
+    <button style={{...nwbBtn,width:'100%',textAlign:'left'}} aria-expanded={open} onClick={() => set(!open)}>
+      {label} · {entries.length} {open ? '▾' : '▸'}
+    </button>
+    {open && <div style={{overflowWrap:'anywhere'}}>
+      <p style={nwbSmall}>{ledger ? 'Only the listed steps move to the dropped or stale list. Other steps stay open. Nothing is marked done.' :
+        'Only these questions are marked seen. The private log keeps every line.'}</p>
+      {entries.map(x => <div key={x.row} data-tidy-row style={{borderTop:'1px solid #374151',padding:'10px 0'}}>
+        <small style={nwbSmall}>{[ledger ? 'Ledger' : 'Log','row '+x.row,x.kind,x.step,x.by || x.time].filter(Boolean).join(' · ')}</small>
+        <div style={{whiteSpace:'pre-wrap'}}>{x.parent && x.parent !== x.text ? x.parent+' — ' : ''}{x.text}</div>
+        {x.original && <div style={{color:'#86efac'}}>Keeping row {x.original}</div>}
+        {x.link && <a target="_blank" href={x.link} rel="noreferrer" style={{color:'#5eead4'}}>Open source</a>}
+      </div>)}
+      <button style={{...nwbBtn,minHeight:44}} disabled={busy} onClick={close}>Close group · {entries.length}</button>
+    </div>}
+  </div>;
+}
+function NwTidy({L,checks,day}) {
+  const [loaded,set] = React.useState(false), [busy,wrap] = window.useBusy(), [status,say] = React.useState('');
+  const tasks = React.useMemo(() => nwTidyLedger(L,day),[L.rows,L.workRows,day]);
+  const log = loaded ? nwTidyLog(checks,day) : new Map();
+  const receipts = nwTidyReceipts().filter(x => x.sheet === nwLedgerCurrentId());
+  const run = fn => wrap(async () => {
+    say('');
+    try { await fn(); } catch (_) { say('Could not confirm the change. Refresh and check before trying again.'); }
+  });
+  const render = (groups,ledger) => [...groups].map(([key,entries]) => {
+    const label = (ledger ? 'Ledger' : 'Log')+(key.startsWith('work-') ? ' · Work' : '')+' · '+nwTidyLabels[entries[0].reason];
+    const version = nwopKey(JSON.stringify(entries));
+    return <NwTidyGroup key={label+version} label={label} entries={entries} ledger={ledger} busy={busy} close={run(async () => {
+      if (ledger) await window.nwLog({tab:'home',what:'Reviewed steps',run:() => nwTidyClose(key,entries,L.reviewSheet,day)});
+      else {
+        const targets = new Set(entries.map(x => x.row).concat(entries.map(x => x.original)));
+        await nwbChecksLoad(checks.filter(x => targets.has(nwbCheckRow(x))));
+        if (NWB_CHECKS.error) { say('Could not verify the group. No questions were closed.'); return; }
+        const current = nwTidyLog(checks,day).get(key);
+        if (JSON.stringify(current) !== JSON.stringify(entries)) { say('Check the changed list first.'); return; }
+        await nwbSeenAll(entries);
+      }
+    })}/>;
+  });
+  return <div data-tidy>
+    <p style={nwbSmall}>Open a group to see every item. Nothing closes until you tap Close group.</p>
+    {render(tasks,true)}
+    {!tasks.size && <div style={nwbSmall}>{L.readAt ? 'No old or repeated steps found.' : 'Connect the Ledger to review steps.'}</div>}
+    {receipts.map(r => <div key={r.id} style={{marginTop:8}}>
+      {r.rows.length} reviewed · {new Date(r.at).toLocaleDateString()}{' '}
+      <button style={nwbBtn} disabled={busy} onClick={run(() => window.nwLog({tab:'home',what:'Restore reviewed steps',
+        run:async () => ({where:await nwTidyRestore(r.id),noNote:true,savedLabel:'Restored'})}))}>Undo group</button>
+    </div>)}
+    {checks.length > 0 && <button style={{...nwbBtn,marginTop:10}} disabled={busy} onClick={run(async () => {
+      await nwbChecksLoad(checks);
+      set(true);
+      if (NWB_CHECKS.error) say('Connect Google to review the private log.');
+    })}>{loaded ? 'Refresh log groups' : 'Review log groups'}</button>}
+    {loaded && !log.size && !NWB_CHECKS.error && <div style={nwbSmall}>No groups in the available log rows.</div>}
+    {render(log,false)}
+    {status && <div role="status">{status}</div>}
+  </div>;
+}
+
 function NwBriefCatch({ active, questions = [], L, day, onAnswer }) {
   const [open, setOpen] = React.useState(false), changes = window.useChangeQuestions(active);
   const checks = questions.filter(nwbCheckRow), asked = questions.filter(x => !nwbCheckRow(x)), count = asked.length + changes.count;
@@ -26830,9 +27017,17 @@ function NwBrief({ active }) {
   const b = S.brief, box = { margin: '12px 16px 0', padding: '12px 14px', background: '#1a1d27', border: '1px solid #2a2e3d', borderRadius: 12, color: '#e4e4e7', fontFamily: "'DM Sans', system-ui, sans-serif" };
   const schedule = useDayPlan(active,L,b);
   const find = <NwFind active={active} L={L} schedule={schedule} />;
-  if (!b) return <>{find}{S.loaded ? <section data-nw-brief-none aria-label="Brief" style={box}><span style={{ fontSize: 17, fontWeight: 700 }}>Brief</span><div style={{ fontSize: 15, padding: '8px 0 2px' }}>{schedule.view ? 'Other updates arrive hourly.' : 'No brief yet. It is written once an hour.'}</div><NwDayPlan model={schedule} /><NwBriefCatch active={active} /></section> : null}</>;
+  if (!b) return <>{find}{S.loaded ? <section data-nw-brief-none aria-label="Brief" style={box}><span style={{ fontSize: 17, fontWeight: 700 }}>Brief</span><div style={{ fontSize: 15, padding: '8px 0 2px' }}>{schedule.view ? 'Other updates arrive hourly.' : 'No brief yet. It is written once an hour.'}</div><NwDayPlan model={schedule} /><NwBriefCatch active={active} />
+    <details data-private-log><summary style={{cursor:'pointer',padding:'12px 0'}}>Group review</summary>
+      <NwTidy L={L} checks={[]} day={nwISODate()}/>
+    </details></section> : null}</>;
   const answered = nwbOpenAnswers(b), left = (id) => !answered.has(id);
   const asks = nwbQuestions(b, answered), needed = asks.filter(x => x.need), others = asks.filter(x => !x.need);
+  // Only pointers are in the index. Never send a log quote to synced storage.
+  for (const x of Array.isArray(b.logRows) ? b.logRows : []) {
+    if (!x || !/^check:[a-f0-9]{12}$/.test(x.id) || !Number.isInteger(x.row) || x.row < 2 || !(x.until > Date.now()) || answered.has(x.id)) continue;
+    others.push({id:x.id,k:'Check',t:'Check row '+x.row+' of the private log.',taps:['seen'],until:x.until});
+  }
   const lines = b.lines.filter(x => !nwbTail(x) && left(x.id)), maybe = (b.maybe || []).filter(x => left(x.id)), marked = (b.marked || []).filter(x => left(x.id));
   const known = (id) => b.lines.concat(b.maybe || [], b.marked || [], b.asks || []).find(v => v.id === id);
   const lastOf = (id) => { const e = S.answers.filter(v => v.item === id && !v.deleted && v.applied && Date.now() - Date.parse(v.applied) < 86400000 && v.result && !/^(marked done|undone|left open|added|moved|dropped|left out|taken off|kept)/.test(v.result)).slice(-1)[0]; return e ? e.result : ''; };
@@ -26847,8 +27042,10 @@ function NwBrief({ active }) {
   const asked = S.answers.filter(e => e.item === 'run' && !e.deleted && Date.now() - Date.parse(e.at) < 2 * 3600000).slice(-1)[0];
   const ask = wrap(async () => { await nwbAnswer('run', 'now'); });
   const visibleLines = lines.filter(x => {
-    if (!x.id?.startsWith('row:') || !schedule.view) return true;
+    if (!x.id?.startsWith('row:')) return true;
     const row = nwbRow(x,L);
+    if (row && /stale|dropped/i.test(row.Bucket || '')) return false;
+    if (!schedule.view) return true;
     return !schedule.view.represented.has(x.id.slice(4)) && !(row && nwIsDone(row) && !nwLedgerQueuedUndone(nwMakeDoneOp(nwbAllRows(L),row)));
   });
   const moreFor = tag => {
@@ -26885,7 +27082,6 @@ function NwBrief({ active }) {
           )}
           {needed.map(x => <NwBriefQuestion key={x.id} x={x} L={L} day={b.day} onAnswer={answer} />)}
           <NwBriefActions L={L} brief={b} />
-          <NwBriefCatch active={active} questions={others} L={L} day={b.day} onAnswer={answer} />
           {marked.length > 0 && (
             <div data-nw-brief-marked style={{ padding: '10px 0', borderTop: '1px solid #2a2e3d' }}>
               <button aria-expanded={marks} onClick={() => setMarks(v => !v)} style={{ ...nwbBtn, width: '100%', textAlign: 'left' }}>{marked.some(x => x.closed) ? 'Marked done or closed since yesterday' : 'Marked done since yesterday'}: {marked.length} {marks ? '▾' : '▸'}</button>
@@ -26897,6 +27093,11 @@ function NwBrief({ active }) {
             <button data-nw-brief-run style={nwbBtn} disabled={busy || !!(asked && !asked.applied)} onClick={ask}>Check everything now</button>
             {asked && <span role="status" style={{ ...nwbSmall, flex: '1 1 160px' }}>{asked.applied ? `Checked at ${nwbTime(asked.applied)}.` : `Asked at ${nwbTime(asked.at)}. It starts with the next voice check, within about 15 minutes.`}</span>}
           </div>
+          <details data-private-log style={{marginTop:12}}>
+            <summary style={{cursor:'pointer',padding:'12px 0',color:'#99f6e4'}}>Private log and group review</summary>
+            <NwTidy L={L} day={b.day} checks={others.filter(nwbCheckRow)}/>
+            <NwBriefCatch active={active} questions={others} L={L} day={b.day} onAnswer={answer} />
+          </details>
         </>
       )}
     </section></>
