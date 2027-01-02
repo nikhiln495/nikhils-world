@@ -189,11 +189,11 @@ const parts = {
     await box.fill('TEST the first\nTEST the second'); await wait(page, 300);
     ok(await btn(B, 'Save feedback').count() === 1, 'lines of feedback start as one piece, because one is often long');
     await btn(B, 'Each line on its own').click(); await wait(page, 200);
-    await btn(B, 'Comparison').click();
+    ok(await btn(B, 'Comparison').count() === 0, 'feedback omits Comparison');
     await btn(B, 'Save 2 pieces of feedback').click(); await wait(page, 1200);
     const list = live(await cloud(page, 'feedback_app'));
     ok(list.length === 2 && list.every(e => e.status === 'new') && list[0].text === 'TEST the first', 'split when he asks: two entries, each with its own status');
-    ok(list.length === 2 && list.every(e => e.tags?.includes('Comparison')), 'a chosen label follows both entries');
+    ok(list.length === 2 && list.every(e => !e.tags?.includes('Comparison')), 'neither piece gains an unrelated label');
     await finish(ctx, 'feedback');
   },
   async wins() {

@@ -7333,7 +7333,7 @@ var NWA_FIELDS = {
     ['use', 'notes[]', 'id u bd ref.id ref.day device deleted deletedAt restoredAt edits[]'],
   ],
   'practice:worry-actions:<month>': [
-    ['skip', 'entries[]', 'id at happenedAt month owner device u rev pending plan[] provider changed skipLocal confidential deleted deletedAt restoredAt edits[]', 'app matching queue, timing and edit history'],
+    ['skip', 'entries[]', 'id at happenedAt month owner capture device u rev pending plan[] provider changed skipLocal confidential deleted deletedAt restoredAt edits[]', 'app matching queue, timing and edit history'],
     ['else', 'entries[]', 'text note', 'matched words are read on the worry line in the Brain Dump. Unassigned words and notes stay in the app for manual attachment'],
   ],
   'dump:captures:<month>': [

@@ -101,6 +101,7 @@ async function app() {
     await linked.waitFor({state:'detached'});
     const read = () => p.evaluate(() => window.nwBrainDump.captures().find(x => x.id === 'lamp1'));
     assert.equal((await read()).text,cap.text);
+    await d.locator('[data-nw-wide]').click();
     await d.getByLabel('What did you do about your worries?').fill('TEST I charged the lighthouse cells.');
     await btn(d,'Send').click();
     await d.locator('[data-nw-action]').getByText('1 worry addressed',{exact:true}).waitFor();
