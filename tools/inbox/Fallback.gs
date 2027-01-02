@@ -100,6 +100,11 @@ function nwfBody_(old, answers, L, cal, read, why, now) {
   if (old.review) body.review = old.review;
   var asks = nwaArr_(old.asks).filter(function (x) { return open(x) && Number(x.until) > now.getTime(); });
   if (asks.length) body.asks = asks;
+  if (NWC.loops && typeof nwopBrief_ === 'function') nwopBrief_(body);
+  else if (Array.isArray(old.loops)) body.loops = old.loops.filter(function (x) {
+    return x && /^(?:thread|l[a-z0-9]+-[a-z0-9]+)$/.test(x.id) && Number.isFinite(x.at) &&
+      /^(?:DONE|READY FOR ME|STUCK|STALE|MISSED|CONTINUE|CLOSED)$/.test(x.status);
+  }).map(function (x) { return {id:x.id,status:x.status,at:x.at}; });
   var first = nwcFirst_(); // the card with people to call: from where it is kept, not from the old brief
   if (first.length) body.first = first.map(function (x) { return { at: x.at, id: x.id }; });
   return body;

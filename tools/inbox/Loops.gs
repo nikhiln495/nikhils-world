@@ -241,25 +241,35 @@ function nwopVoice_(now) {
   });
   return rows;
 }
+// Resolve the app and voice markers in memory. Calling getRange on
+// hundreds of separate markers would make the first step unbounded.
+function nwopUnmarked_(doc) {
+  var spans = [], at = 0;
+  Object.keys(doc.namedRanges || {}).forEach(function (name) {
+    if (!/^nw-(?:app|cap|voice):/.test(name)) return;
+    doc.namedRanges[name].namedRanges.forEach(function (n) {
+      n.ranges.forEach(function (r) { if (!r.segmentId) spans.push(r); });
+    });
+  });
+  spans.sort(function (a,b) { return a.startIndex-b.startIndex; });
+  return doc.body.content.map(function (p) {
+    if (!p.paragraph) return '';
+    while (at < spans.length && spans[at].endIndex <= p.startIndex) at++;
+    if (at < spans.length && spans[at].startIndex < p.endIndex) return '';
+    var bits = p.paragraph.elements;
+    if (bits.some(function (e) { return !e.textRun; })) return '';
+    return bits.map(function (e) { return e.textRun.content; }).join('').replace(/\n$/,'');
+  });
+}
 function nwopDump_(now) {
   var cache = CacheService.getScriptCache(), rows = [];
   nwiBrainDumpParts_(now,nwiTz_(now),false).reverse().forEach(function (part) {
     var id = part.file.getId(), stamp = part.file.getLastUpdated().getTime();
-    var slot = 'loop3:'+id+':'+stamp+':'+nwcDay_(now), saved;
+    var slot = 'loop4:'+id+':'+stamp+':'+nwcDay_(now), saved;
     try { saved = JSON.parse(cache.get(slot)); } catch (_) {}
     if (!Array.isArray(saved)) {
-      var doc = DocumentApp.openById(id);
-      // Honour the app's named ranges, including multiline and attributed
-      // captures. Those enter through nwqMine_ with their edit/delete history.
-      var body = doc.getBody(), paras = body.getParagraphs(), lines = nwcParaTexts_(doc,paras);
-      doc.getNamedRanges().forEach(function (r) {
-        if (!/^nw-(?:app|cap|voice):/.test(r.getName())) return;
-        r.getRange().getRangeElements().forEach(function (part) {
-          var p = part.getElement();
-          if (!p.getHeading && p.getParent) p = p.getParent();
-          if (p && p.getHeading) lines[body.getChildIndex(p)] = '';
-        });
-      });
+      var fields = 'namedRanges,body(content(startIndex,endIndex,paragraph(elements(textRun(content)))))';
+      var lines = nwopUnmarked_(nwcFetch_(NWOP_API+id+'?fields='+encodeURIComponent(fields)));
       saved = nwopParagraphs_(lines,id,now);
       try { cache.put(slot,JSON.stringify(saved),21600); } catch (_) {}
     }
@@ -320,6 +330,7 @@ function nwopPlan_(x,given,until) {
   var ai = '', me = human ? 'Decide and carry out the action' : '';
   if (x.work) { who = 'Claude'; ai = 'Prepare privately with work access'; }
   else if (x.quiet) who = 'Me';
+  else if (x.kind === 'worry' && !given && /^(?:what if|i (?:am worried|worry|fear))\b/i.test(s) && !/\b(?:look|find|check|research|compare|can you|should i|explain)\b/i.test(s)) who = '';
   else if (nwopOther(s) || /^check row \d+ of the private log/i.test(s)) who = '';
   else if (/\b(?:tell me|let me know|notify me|alert me) when\b/i.test(s)) {
     who = 'Me'; me = 'Set a public watch in Search'; ai = '';

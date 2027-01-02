@@ -125,3 +125,8 @@ c.nwopStart_();c.nwopBrief_(report);
 assert.ok(report.loops.some(x=>x.status==='STALE'));
 assert.equal(docText.queue,'Nothing urgent');
 console.log('PASS early send, unchanged run, answer by words, expiry, stale warning');
+
+const para=(startIndex,content)=>({startIndex,endIndex:startIndex+content.length,paragraph:{elements:[{textRun:{content}}]}});
+const namedRanges={'nw-app:test':{namedRanges:[{ranges:[{startIndex:3,endIndex:7}]}]}};
+const lines=c.nwopUnmarked_({namedRanges,body:{content:[para(1,'a\n'),para(3,'b\n'),para(5,'c\n'),para(7,'d\n')]}});
+assert.deepEqual(Array.from(lines),['a','','','d']);
