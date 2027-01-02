@@ -142,6 +142,7 @@ const steps = [
   ['Dump worry responses', ['worry-actions-test.js']],
   ['Worry evidence links and privacy', ['worry-evidence-test.js']],
   ['Reviewed groups and private log pointers', ['group-review-test.js']],
+  ['Restricted work list', ['work-loops-test.js']],
   ['Routing and private loop protocol', ['open-loops-test.js']],
   ['Home loop actions and urgent sends', ['open-loops-app-test.js']],
   ['Daily message archives', ['drive-archive-test.js']],

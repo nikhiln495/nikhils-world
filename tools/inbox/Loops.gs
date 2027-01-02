@@ -1,5 +1,14 @@
 // BEGIN shared loop protocol (also in index.html)
 var NWOP_QUEUE = 'AI: open loops to work on', NWOP_THREAD = 'AI: open loops (rolling thread)';
+var NWOP_WORK = 'Work: loops to work on';
+function nwopWorkItem(x) {
+  if (x.work || x.is_work || x.owner === 'UAF Gemini' || x.tool === 'UAF Gemini' || /^W-[a-f0-9]{12}$/.test(x.id)) return true;
+  if ([x.tag].concat(x.tags || []).some(function (s) { return /(?:^|\s)#?work(?:$|\s|:)/i.test(s || ''); })) return true;
+  return [x.words,x.text,x.tag,x.t].concat(x.tags || []).some(function (v) {
+    return /(?:^|\s)work\s*:|^\s*work(?: task, Ledger row| (?:question|worry|task) \(private log)|\b(?:at work|from work|work meeting|my (?:boss|manager)|co-?workers?|colleagues?)\b/i.test(v || '');
+  });
+}
+function nwopPersonal(x) { return !nwopWorkItem(x); }
 var NWOP_MARK = 'UPDATES START BELOW THIS LINE';
 function nwopNorm(s) { return String(s || '').trim().replace(/\s+/g,' ').toLowerCase(); }
 function nwopKey(s) {
@@ -68,6 +77,7 @@ function nwopRead(text,author) {
       header = {at:Date.parse(m[1]+'T'+m[2]+':00+05:30'),tool:m[3]};
       blocks = []; block = null; return;
     }
+    if (/^UPDATE /.test(s)) { header = block = previous = null; return; }
     if (!header || !header.at) {
       if (previous && author && s.startsWith(author+':')) previous.actions.push({text:s.slice(author.length+1).trim(),pos:pos,raw:raw});
       return;
@@ -75,7 +85,7 @@ function nwopRead(text,author) {
     if (s === 'END OF UPDATE') {
       if (block) block.end = pos;
       blocks.forEach(function (x) {
-        if (!x.words || !x.result.trim() || !/^(DONE|READY FOR ME|STUCK)$/.test(x.status)) return;
+        if (nwopWorkItem(x) || !x.words || !x.result.trim() || !/^(DONE|READY FOR ME|STUCK)$/.test(x.status)) return;
         x.result = x.result.trim(); x.key = nwopKey([x.at,x.tool,x.id,x.words,x.status,x.result].join('|'));
         var minutes = /(\d+)\s*(?:min|m\b)/i.exec(x.left);
         x.minutes = minutes ? +minutes[1] : 1e6;
@@ -119,7 +129,7 @@ function nwopMatch(history,x) {
 }
 function nwopTop(history) {
   var list = [];
-  history.forEach(function (x) { if (!nwopMatch(list,x)) list.push(x); });
+  history.filter(nwopPersonal).forEach(function (x) { if (!nwopMatch(list,x)) list.push(x); });
   return list;
 }
 function nwopHome(history) {
@@ -173,7 +183,7 @@ function nwopGetQueue_() {
 }
 function nwopSave_(ctx,items) {
   var seen = new Set(), rows = [];
-  items.forEach(function (x) {
+  items.filter(nwopPersonal).forEach(function (x) {
     var k = nwopNorm(x.words);
     if (!seen.has(k) && rows.length < 12) { seen.add(k); rows.push(x); }
   });
@@ -187,7 +197,7 @@ function nwopSave_(ctx,items) {
 }
 function nwopUrl_(id) { return 'https://docs.google.com/document/d/'+id+'/edit'; }
 function nwopMine_(text) {
-  return nwopCandidate(text) && !nwcDoneMark_(text) && nwqSafe_(text) && !nwqWork_(text) &&
+  return nwopPersonal({text:text}) && nwopCandidate(text) && !nwcDoneMark_(text) && nwqSafe_(text) && !nwqWork_(text) &&
     !/^(?:work|paste|private|confidential|done|wins|feedback|speaker \d+):|\(consolidator,|voice memo, .+ characters,/i.test(text) &&
     !NWC_CHAT_PASTE_RE.test(text) && !nwcOtherLine_(text);
 }
@@ -265,7 +275,7 @@ function nwopDump_(now) {
   var cache = CacheService.getScriptCache(), rows = [];
   nwiBrainDumpParts_(now,nwiTz_(now),false).reverse().forEach(function (part) {
     var id = part.file.getId(), stamp = part.file.getLastUpdated().getTime();
-    var slot = 'loop4:'+id+':'+stamp+':'+nwcDay_(now), saved;
+    var slot = 'loop5:'+id+':'+stamp+':'+nwcDay_(now), saved;
     try { saved = JSON.parse(cache.get(slot)); } catch (_) {}
     if (!Array.isArray(saved)) {
       var fields = 'namedRanges,body(content(startIndex,endIndex,paragraph(elements(textRun(content)))))';
@@ -284,7 +294,7 @@ function nwopStart_() {
   nwopPrivate_(thread,NWOP_THREAD);
   var history = nwopRead(nwopDoc(nwcFetch_(NWOP_API+thread)).text,NWI_VOICE_FOLDER.split("'")[0]);
   var queue = nwopGetQueue_(), doc = nwopDoc(nwcFetch_(NWOP_API+queue));
-  var ctx = {thread:thread,queue:queue,history:history,doc:doc,rows:nwopItems(doc.text),dump:[],missed:{}};
+  var ctx = {thread:thread,queue:queue,history:history,doc:doc,rows:nwopItems(doc.text).filter(nwopPersonal),dump:[],missed:{}};
   NWC.loops = ctx;
   try { ctx.dump = nwopDump_(now); } catch (_) { NWC.notes.push('Early loop scan waits for the next check'); }
   try { ctx.dump = ctx.dump.concat(nwopVoice_(now)); } catch (_) { NWC.notes.push('Voice requests wait for verification'); }
@@ -301,7 +311,7 @@ function nwopStart_() {
     else if (x.until <= Date.now()) ctx.missed[nwopKey(x.words)] = x.until;
     else urgent.push(x);
   });
-  ctx.dump.forEach(function (x) {
+  ctx.dump.filter(nwopPersonal).forEach(function (x) {
     var u = nwopUrgent(x.text,x.at);
     if (!u || nwopMatch(history,{words:x.text,urgent:true})) return;
     if (u.until <= Date.now()) { if (u.until > Date.now()-86400000) ctx.missed[nwopKey(x.text)] = u.until; return; }
@@ -328,7 +338,7 @@ function nwopPlan_(x,given,until) {
   var direct = /[?？]\s*(?:https?:\/\/\S+)?$|\b(?:can you|could you|any ideas|what do you think|muse|gemini|chat ?gpt|claude|tomo)\b/i.test(s);
   var human = x.personal || /\b(?:file|filing|booking|book|send|submit|pay|decide|sign|buy|choose|apply|order|call|approve)\b/i.test(s);
   var ai = '', me = human ? 'Decide and carry out the action' : '';
-  if (x.work) { who = 'Claude'; ai = 'Prepare privately with work access'; }
+  if (nwopWorkItem(x)) { who = 'UAF Gemini'; ai = 'Prepare the plain task in the restricted list'; }
   else if (x.quiet) who = 'Me';
   else if (x.kind === 'worry' && !given && /^(?:what if|i (?:am worried|worry|fear))\b/i.test(s) && !/\b(?:look|find|check|research|compare|can you|should i|explain)\b/i.test(s)) who = '';
   else if (nwopOther(s) || /^check row \d+ of the private log/i.test(s)) who = '';
@@ -358,35 +368,40 @@ function nwopRoute_(x,pick) {
   var ctx = NWC.loops;
   var due = x.row && nwcHandoffDue_(x.row.Deadline);
   if (due) x.due = Date.parse(due.day+'T'+(due.time || '23:59')+':00+05:30');
-  if (!ctx || !pick.owner || x.ambiguous) return;
+  if (!ctx || !pick.owner || x.ambiguous || nwopWorkItem(x) || pick.owner === 'UAF Gemini') return;
   var id = nwopKey(x.id), words = x.words || x.text, u = nwopUrgent(words,x.at), h = nwopMatch(ctx.history,{id:id,words:words,urgent:!!u});
   x.update = h;
   if (h) {
     var status = nwopStatus(h);
     if (status !== 'STUCK' && status !== 'CONTINUE') { x.answered = true; return; }
-    if (status === 'STUCK' && !x.work) {
+    if (status === 'STUCK') {
       pick.owner = /^gemini$/i.test(h.tool) ? 'Muse' : 'Gemini';
       pick.ai = 'Try the remaining research in the thread';
     }
-    if (status === 'CONTINUE' && !pick.ai) { pick.ai = 'Follow up on the reply'; pick.owner = x.work ? 'Claude' : 'Gemini'; }
+    if (status === 'CONTINUE' && !pick.ai) { pick.ai = 'Follow up on the reply'; pick.owner = 'Gemini'; }
     if (h.status === 'DONE' || h.status === 'READY FOR ME' || status === 'STUCK') u = null;
   }
   if (!pick.ai && !x.watch) return;
-  if (x.work && h && h.status === 'STUCK') return;
   if (u && u.until <= Date.now()) {
     if (!h && u.until > Date.now()-86400000) ctx.missed[nwopKey(words)] = u.until;
     return;
   }
   var link = x.link || (x.row ? 'https://docs.google.com/spreadsheets/d/'+nwcLedgerId_()+'/edit#range=A'+x.row.row : NWC_APP_URL+'#'+encodeURIComponent(x.id));
-  x.job = Object.assign({id:id,owner:u && !x.work ? 'Muse' : pick.owner,words:words,time:nwopWhen(x.due),link:link,at:x.at,
+  x.job = Object.assign({id:id,owner:u ? 'Muse' : pick.owner,words:words,time:nwopWhen(x.due),link:link,at:x.at,
     direct:pick.direct,due:x.due,ai:x.watch ? 'WATCH: '+x.watch : pick.ai,me:pick.me},u || {});
 }
 // Only the step and a private link go to an open row. The answer stays in the Doc.
 function nwopPublish_(L,state,items) {
   var ctx = NWC.loops;
   if (!ctx) return;
+  var restricted = new Set();
+  (L.rows || []).forEach(function (r) {
+    if (nwcWorkNamed_(r) || nwcWorkText_(r.First_Physical_Step) || typeof nwulWork_ === 'function' && nwulWork_(r))
+      restricted.add(nwopKey('row:'+nwcKeyTag_(nwcRowKey_(L,r))));
+  });
   var receipts = state.loopLinks || (state.loopLinks = {}), jobs = [], edits = [], prior = [];
   items.forEach(function (x) {
+    if (nwopWorkItem(x)) return;
     if (x.job) jobs.push(x.job);
     var h = x.update, r = x.row;
     if (!h || !r || !h.id && items.filter(function (y) { return y.update === h; }).length !== 1 || nwopStatus(h) !== 'READY FOR ME' || x.ambiguous || nwcIsDone_(r) ||
@@ -398,7 +413,7 @@ function nwopPublish_(L,state,items) {
   });
   // Keep a just-sent request that has not reached the hourly input yet.
   ctx.rows.forEach(function (j) {
-    if (j.urgent && !jobs.some(function (k) { return nwopNorm(k.words) === nwopNorm(j.words); })) jobs.push(j);
+    if (j.urgent && !restricted.has(j.id) && !jobs.some(function (k) { return nwopNorm(k.words) === nwopNorm(j.words); })) jobs.push(j);
   });
   if (!ctx.doc.rev) {
     var fresh = nwopDoc(nwcFetch_(NWOP_API+ctx.queue));

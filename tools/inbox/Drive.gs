@@ -178,9 +178,9 @@ function nwdAiSource_(u, read, it) {
   if (NWC.drive && NWC.drive.answers && NWC.drive.answers.docs[id]) return true;
   if (Object.prototype.hasOwnProperty.call(read, key)) return read[key];
   var f;
-  try { f = nwdGet_('files/' + encodeURIComponent(id) + '?fields=id,name,mimeType,parents,trashed'); }
+  try { f = nwdGet_('files/' + encodeURIComponent(id) + '?fields=id,name,mimeType,parents,trashed,owners(emailAddress)'); }
   catch (e) { if (e.retry || e.code !== 404 && e.code !== 403) throw e; return read[key] = true; }
-  if (f.trashed || nwdAiDoc_(f.name)) return read[key] = true;
+  if (f.trashed || typeof nwulFile_ === 'function' && nwulFile_(f) || nwdAiDoc_(f.name)) return read[key] = true;
   if (nwiProp_('AI_FOLDER_IDS')) {
     var chain = NWC.drive ? nwdChain_(f) : nwcFolders_(DriveApp.getFileById(id));
     if (nwdAiFolder_(chain)) return read[key] = true;
@@ -606,6 +606,7 @@ var NWD_UPDATE_RE = /\b(?:provider update|(?:draft|update|hand-?off) for dr\b|dr
 // { own } this project's own · { quiet } in a shared drive that is left out whole · { why } left out and why · { kind } to be read. Fills in
 // f.folder, f.folderId, f.path.
 function nwdPlace_(f) {
+  if (typeof nwulFile_ === 'function' && nwulFile_(f)) return {own:true};
   if (typeof NWOP_QUEUE !== 'undefined' && (f.name === NWOP_QUEUE || f.name === NWOP_THREAD ||
       f.id && (f.id === nwiProp_('OPEN_LOOPS_THREAD_ID') || f.id === nwiProp_('OPEN_LOOPS_QUEUE_ID')))) return {own:true};
   if (typeof nwsDoc_ === 'function' && nwsDoc_(f)) return { own: true };
@@ -911,6 +912,7 @@ function nwdDeck_(zip) {
 // A Google Doc: every tab (also tabs in tabs), tables, dates, names and links that are chips, footnotes. Suggested edits nobody accepted are not
 // in it. A line that is crossed out says so.
 function nwdDoc_(f, answer) {
+  if (typeof nwulFile_ === 'function' && nwulFile_(f)) return [];
   var p = 'paragraph(elements(textRun(content,textStyle/strikethrough),person/personProperties,richLink/richLinkProperties,dateElement/dateElementProperties/displayText))', t = function (inner) { return 'table/tableRows/tableCells/content(' + inner + ')'; };
   var tab = 'tabProperties/title,documentTab(body/content(' + p + ',' + t(p + ',' + t(p)) + '),footnotes)', url = 'https://docs.googleapis.com/v1/documents/' + encodeURIComponent(f.id) + '?includeTabsContent=true&suggestionsViewMode=PREVIEW_WITHOUT_SUGGESTIONS&fields=', d;
   try { d = nwcFetch_(url + 'tabs(' + tab + ',childTabs(' + tab + ',childTabs/' + 'documentTab/body/content/' + 'paragraph/elements/textRun/content))'); }

@@ -44,6 +44,7 @@ function nwfWrite_(why, now, state) {
   var read = { ledger: new Date(NWC.ledgerAt).toISOString() }, cal = null;
   try { cal = nwfCalendar_(now); read.calendar = new Date().toISOString(); } catch (e) { NWC.notes.push('short brief: the calendar was not read'); }
   var answers = old ? nwiFsValue_('brief:answers') : null; // read before anything is written: without it an answered question could come back
+  if (why === 'budget' && typeof nwulSync_ === 'function') nwulSync_(L,now);
   var body = nwfBody_(old, answers, L, cal, read, why, now);
   if (!nwcFsWrite_('brief:today', { lines: [] }, function (v) {
     if (old ? v.at !== old.at : v.at) return 0; // somebody wrote a newer one
@@ -98,6 +99,7 @@ function nwfBody_(old, answers, L, cal, read, why, now) {
     partial: { full: full, why: why, read: read } };
   if (old.how) body.how = old.how;
   if (old.review) body.review = old.review;
+  if (typeof nwulCount_ === 'function') nwulCount_(body,old);
   var asks = nwaArr_(old.asks).filter(function (x) { return open(x) && Number(x.until) > now.getTime(); });
   if (asks.length) body.asks = asks;
   var pointers = nwaArr_(old.logRows).filter(function (x) {

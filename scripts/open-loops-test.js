@@ -11,7 +11,7 @@ for(const s of ['TEST see why the paint cracked','Maybe TEST orange','What about
 for(const s of ['Send a TEST message','Pay TEST deposit','File TEST form','Decide on TEST colour','Book TEST travel']) assert.ok(plan(s).me);
 assert.equal(plan('TEST nervous',{kind:'worry'}).owner,'');
 assert.equal(plan('TEST seller reviews').owner,'Tomo');
-assert.equal(plan('TEST shop',{work:true}).owner,'Claude');
+assert.equal(plan('TEST shop',{work:true}).owner,'UAF Gemini');
 assert.equal(plan('Muse, compare TEST prices').owner,'Muse');
 assert.equal(plan('ChatGPT, compare TEST sizes').owner,'Gemini');
 assert.equal(plan('ChatGPT, compare TEST sizes',{},true).owner,'ChatGPT');

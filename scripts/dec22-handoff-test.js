@@ -171,7 +171,8 @@ test('all items routed locally, one owner each, and no names, work details or pr
   const page = docText(e);
   assert.equal(firstLine(page,'Tomo'),shop);
   assert.equal(firstLine(page,'Gemini'),'Look up the kiln manual');
-  assert.match(firstLine(page,'Claude'),/Work task, Ledger row/);
+  assert.doesNotMatch(page,/Work task, Ledger row/);
+  assert.ok(Object.values(picks(e).items).some(item=>item.owner==='UAF Gemini'));
   assert.equal(firstLine(page,'me'),'Pay the studio deposit');
   assert.doesNotMatch(page,/Teacher Pat|secret celebration|Dropped item/);
   const state = picks(e);
