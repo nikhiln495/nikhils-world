@@ -22,33 +22,44 @@ function nwulAccess_(id,account) {
     f.permissions.some(function (p) { return p.id !== me && /^(reader|commenter|writer)$/.test(p.role) && nwopNorm(p.emailAddress) === account; });
 }
 
-// Strong evidence is needed to cross accounts. A generic word like "student"
-// or a mention of a job in a conversation does not qualify.
-function nwulWork_(r) {
-  var tags = [r.Domain,r.Bucket,r.Trello_Board].map(function (v) {
-    return String(v || '').replace(/\b(?:non[- ]?|not |personal )work\b|\bwork (?:out|in progress)\b/ig,'');
-  }).join(' ');
-  return nwcWorkRow_({Domain:tags}) || [r.Parent_Task,r.Step_Action].some(function (s) { return /^\s*work\s*:/i.test(s); });
+// The outbound list needs an explicit work label. Keep the broader privacy
+// check for excluding possible work from the personal list.
+function nwulEligible_(r) {
+  return [r.Domain,r.Bucket].some(function (v) {
+    return /\bwork\b/i.test(String(v || '').replace(/\b(?:non[- ]?|not |personal )work\b|\bwork (?:out|in progress)\b/ig,''));
+  }) || /^\s*work\s*:/i.test(r.Step_Action || '');
 }
-// Build one sentence from a closed vocabulary. Never shorten free text by
-// blacklisting sensitive words and copying whatever is left.
-var NWUL_VERB = /^(?:draft|write|read|review|revise|edit|update|check|proofread|prepare|make|create|finish|complete|submit|send|share|file|print|publish|grade|mark|design|plan|organize|organise|schedule|confirm|compare|find|compile|summarize|summarise|format|finalize|finalise|upload|outline|collect|assemble|post|process|return|fill out|follow up on)$/;
-var NWUL_OBJECT = /^(?:(?:the|a|an) )?(?:(?:draft|final|weekly|monthly|annual|new|next|midterm|project|course|class|lesson|meeting|committee|team|training|workshop|lecture|research|conference|seminar|program|application|exam|quiz|assessment|lab|reading|review|progress|status|activity|event|presentation|student|teaching) ){0,2}(?:agendas?|slides?|reports?|forms?|documents?|assignments?|presentations?|minutes|notes?|outlines?|materials?|worksheets?|syllabus|syllabi|rubrics?|papers?|plans?|lessons?|templates?|schedules?|spreadsheets?|files?|drafts?|abstracts?|proposals?|applications?|meetings?|exams?|quiz|quizzes|exercises?|questionnaires?|questions?|answers?|resources?|lists?|checklists?|summar(?:y|ies)|guides?|instructions?|announcements?|posters?|surveys?|feedback|data|tables?|records?|counts?|charts?|examples?|copies|handouts?|handbooks?|bibliograph(?:y|ies)|references?|curriculum|calendar|deadlines?|submissions?|discussions?|revisions?|tasks?|projects?)$/;
-function nwulSentence_(text) {
-  var parts = /^(fill out|follow up on|[a-z]+) (.+)$/.exec(text);
-  if (!parts || !NWUL_VERB.test(parts[1]) || !NWUL_OBJECT.test(parts[2])) return '';
-  return parts[1][0].toUpperCase()+parts[1].slice(1)+' '+parts[2]+'.';
+function nwulWork_(r) {
+  return nwulEligible_(r) || nwcWorkRow_({Domain:r.Trello_Board}) || /^\s*work\s*:/i.test(r.Parent_Task || '');
+}
+function nwulSensitive_(r) {
+  var text = [r.Parent_Task,r.Step_Action,r.First_Physical_Step].join('\n').normalize('NFKC').replace(/[_‐‑–—-]+/g,' ');
+  var tags = [r.Domain,r.Bucket,r.Priority_Labels,r.Tags,r.Status_Flags].join('\n');
+  var notes = [r.My_Notes,r.Comments].join('\n');
+  return r.private || r.confidential || /\b(?:private|confidential)\b/i.test(text+'\n'+tags) ||
+    /(?:#(?:private|confidential)\b|\b(?:private|confidential)\s*:)/i.test(notes) ||
+    /\b(?:health\w*|medical|therapy|doctor|diagnos\w*|sick\w*|illness|medication|mental|hospital|pain|stress\w*|anxi\w*|worr(?:y|ied|ies)|nervous|angry|anger|sad|happy|upset|afraid|fear\w*|frustrat\w*|overwhelmed|feel(?:s|ing|ings)?|felt|emotion\w*)\b/i.test(text) ||
+    /\b(?:pay(?:s|check|roll|ments?|ing)?|paid|salar\w*|wages?|raises?|compensation|benefits?|leave|vacation|pto|time\s*sheets?|hr|human resources|unions?|money|cash|costs?|reimburse\w*|expenses?|budget\w*|funding|invoices?|dollars?|rupees?)\b|[$£€₹]/i.test(text) ||
+    /\b(?:travel\w*|flights?|trips?|visa|hotels?|india|indian|time\s*zones?|ist|utc|gmt|remote work\w*|work(?:ing)? remotely|telework\w*|wfh|home)\b/i.test(text) ||
+    /\b(?:claude|chat\s?gpt|gpt|gemini|muse|tomo|copilot|codex|perplexity|grok|notebook\s?lm|openai|anthropic|deepseek|duet)\b/i.test(text);
+}
+function nwulSentence_(r) {
+  var parent = String(r.Parent_Task || '').trim(), step = String(r.Step_Action || '').trim().split(/[\r\n]/)[0];
+  // Keep the closing punctuation and common titles before a name.
+  var stop = /[.!?。！？]+["'”’)]*(?=\s|$)/g, m;
+  while ((m = stop.exec(step))) {
+    if (m[0] === '.' && /\b(?:dr|mr|mrs|ms|prof|sr|jr|e\.g|i\.e)$/i.test(step.slice(0,m.index))) continue;
+    step = step.slice(0,stop.lastIndex); break;
+  }
+  var line = [parent,step === parent ? '' : step].filter(Boolean).join(' — ')
+    .replace(/[\x00-\x1f\u2028\u2029\ue000-\uf8ff]/g,' ').replace(/\|/g,'｜');
+  return Array.from(line).slice(0,160).join('').trim();
 }
 function nwulTask_(r,day,today) {
-  var meta = Object.keys(r).map(function (k) { return r[k]; }).join('\n');
-  if (r.private || r.confidential || /(?:^|[^a-z])(?:private|confidential|union)(?![a-z])/i.test(meta) || !nwcEvidenceOk_(meta)) return null;
-  // A general step such as "Submit the form" must not become a disguised
-  // request about a restricted subject in the parent or first step.
-  var context = [r.Parent_Task,r.First_Physical_Step].join('\n');
-  if (/\b(?:health|medical|therapy|doctor|diagnosis|sick|leave|vacation|salary|pay|payroll|money|payment|cost|reimburse\w*|expenses?|budget|funding|travel|flight|trip|visa|hotel|location|address|whereabouts|ai|chat\s?gpt|gemini|claude|muse|copilot|tomo)\b|[$£€₹]/i.test(context)) return null;
-  var action = String(r.Step_Action || '').trim() || String(r.Parent_Task || '').trim();
-  if (/[\r\n]/.test(action)) return null;
-  var text = nwopNorm(action).replace(/^(?:work|task)\s*:\s*/,'').replace(/^(?:please |can you |could you |i need to )/,'').replace(/[.?]$/,'');
+  if (nwulSensitive_(r)) return null;
+  var sentence = nwulSentence_(r);
+  if (!sentence) return null;
+  var text = String(r.Step_Action || '').trim();
   var due = nwcHandoffDue_(r.Deadline), urgent = /\burgent\b/i.test(String(r.Priority_Labels || '').replace(/\bnot urgent\b/ig,''));
   var at = Date.parse(day+'T00:00:00+05:30');
   // Only the owner's dated brief comments can supply a same-day override.
@@ -63,17 +74,13 @@ function nwulTask_(r,day,today) {
       if (flag.time) due = {day:nwopDay(flag.until),time:flag.time.slice(11,16)};
     });
   }
-  var time = /\s*[,.-]?\s+(?:i need (?:it|this) )?(?:by|before|due(?: at)?) (?:my )?(?:[01]?\d|2[0-3])(?::[0-5]\d)?\s*(?:[ap]m)?$/.exec(text);
-  if (time) {
-    var until = nwopTime(time[0],due ? due.day : day);
-    if (!until || due && due.time && due.time !== nwopWhen(until).slice(11,16)) return null;
-    due = {day:nwopDay(until),time:nwopWhen(until).slice(11,16)};
-    text = text.slice(0,time.index); urgent = true;
+  var until = nwopTime(text,due ? due.day : day);
+  if (until && /\b(?:by|before|due)\b/i.test(text)) {
+    urgent = true;
+    if (!due || !due.time) due = {day:nwopDay(until),time:nwopWhen(until).slice(11,16)};
   }
-  text = text.replace(/^(?:urgent|asap)[: ,]+|[, -]+(?:urgent|asap|as soon as possible)$/g,function () { urgent = true; return ''; });
-  var sentence = nwulSentence_(text);
-  if (!sentence || r.Deadline && !due) return null;
-  if (due && (!Number.isFinite(Date.parse(due.day)) || due.time && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(due.time))) return null;
+  if (/\b(?:asap|as soon as possible|urgent)\b/i.test(text.replace(/\bnot urgent\b/ig,''))) urgent = true;
+  if (due && (!Number.isFinite(Date.parse(due.day)) || due.time && !/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(due.time))) due = null;
   return {sentence:sentence,urgent:urgent,due:due ? due.day+(due.time ? ' '+due.time+' IST' : '') : ''};
 }
 function nwulList_(L,now,status) {
@@ -82,7 +89,9 @@ function nwulList_(L,now,status) {
   })) throw Error('Ledger layout');
   var seen = Object.create(null), day = nwopDay(+now), today = nwiFmt_(now,'MMM d')+', ', jobs = [];
   L.rows.forEach(function (r) {
-    if (nwcIsDone_(r) || /stale|dropped|done log/i.test(r.Bucket) || !nwulWork_(r)) return;
+    if (nwcIsDone_(r) || /stale|dropped|done log/i.test(r.Bucket) || !nwulEligible_(r)) return;
+    var deadline = nwcHandoffDue_(r.Deadline);
+    if (deadline && nwcHandoffDays_(deadline.day,day) < -14) return;
     var task = nwulTask_(r,day,today);
     if (!task) { status.held.push(r.row); return; }
     var key = nwcRowKey_(L,r), id = 'W-'+nwcHash_(key.trello || nwcKeyTag_(key),12);
@@ -118,7 +127,7 @@ function nwulLine_(p) {
   return s;
 }
 function nwulRead_(id) {
-  var raw = nwcFetch_(NWOP_API+id+'?includeTabsContent=true&fields=revisionId,tabs(tabId,childTabs(tabId),documentTab(body(content)))');
+  var raw = nwcFetch_(NWOP_API+id+'?includeTabsContent=true&fields=revisionId,tabs(tabProperties(tabId),childTabs(tabProperties(tabId)),documentTab(body(content)))');
   if (!raw.revisionId || !raw.tabs || raw.tabs.length !== 1 || (raw.tabs[0].childTabs || []).length) throw Error('Layout');
   var tab = raw.tabs[0], body = tab.documentTab.body.content, marker = -1;
   body.forEach(function (p,i) {
@@ -126,7 +135,7 @@ function nwulRead_(id) {
     if (marker >= 0) throw Error('Duplicate divider');
     marker = i;
   });
-  if (marker < 0 || !tab.tabId || body[marker].paragraph.bullet || body[marker].paragraph.elements.some(function (e) { return e.textRun.textStyle && e.textRun.textStyle.link; })) throw Error('Missing divider');
+  if (marker < 0 || !tab.tabProperties || !tab.tabProperties.tabId || body[marker].paragraph.bullet || body[marker].paragraph.elements.some(function (e) { return e.textRun.textStyle && e.textRun.textStyle.link; })) throw Error('Missing divider');
   var end = body[marker].endIndex, start = end, lines = [], ids = new Set();
   if (!Number.isInteger(end) || end !== body[marker].startIndex+NWUL_MARK.length+1) throw Error('Divider range');
   body.slice(marker+1).forEach(function (p) {
@@ -137,11 +146,11 @@ function nwulRead_(id) {
         })) throw Error('Unexpected layout');
     end = p.endIndex;
     if (s === '\n' && !lines.length) { lines.push(''); return; }
-    var m = /^(?:URGENT \| )?(W-[a-f0-9]{12}) \| ([A-Za-z ]+)\.(?: \| \d{4}-\d\d-\d\d(?: \d\d:\d\d IST)?)?\n$/.exec(s);
-    if (!m || ids.has(m[1]) || nwulSentence_(m[2].toLowerCase()) !== m[2]+'.' || lines[0] === '') throw Error('Unrecognized list');
+    var m = /^(?:URGENT \| )?(W-[a-f0-9]{12}) \| ([^|\n]{1,160})(?: \| \d{4}-\d\d-\d\d(?: \d\d:\d\d IST)?)?\n$/u.exec(s);
+    if (!m || ids.has(m[1]) || m[2].trim() !== m[2] || lines[0] === '') throw Error('Unrecognized list');
     ids.add(m[1]); lines.push(s.slice(0,-1));
   });
-  return {rev:raw.revisionId,tab:tab.tabId,start:start,empty:!lines.length,text:lines.join('\n'),
+  return {rev:raw.revisionId,tab:tab.tabProperties.tabId,start:start,empty:!lines.length,text:lines.join('\n'),
     fixed:JSON.stringify(nwulStable_(body.slice(0,marker+1)))};
 }
 function nwulRun_(L,now) {

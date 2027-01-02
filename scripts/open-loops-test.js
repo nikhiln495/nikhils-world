@@ -130,3 +130,49 @@ const para=(startIndex,content)=>({startIndex,endIndex:startIndex+content.length
 const namedRanges={'nw-app:test':{namedRanges:[{ranges:[{startIndex:3,endIndex:7}]}]}};
 const lines=c.nwopUnmarked_({namedRanges,body:{content:[para(1,'a\n'),para(3,'b\n'),para(5,'c\n'),para(7,'d\n')]}});
 assert.deepEqual(Array.from(lines),['a','','','d']);
+
+// The hourly run must have filled a previously empty queue even when the
+// brief runs out of time before owners or the handoff can finish.
+const early=cEnv({rows:Array.from({length:16},(_,i)=>({
+  Parent_Task:'Compare TEST paper '+i,Step_Action:'Check TEST options',Step_Num:'1',
+  Domain:i===0?'Work':'Personal',Bucket:'Inbox',Done:i===1?'TRUE':'FALSE'
+}))}).setup(), h=early.ctx;
+h.console={...h.console,log:()=>{}};
+h.setupHandoff();
+early.props.OPEN_LOOPS_THREAD_ID='thread';
+early.props.OPEN_LOOPS_QUEUE_ID='queue';
+const get=h.nwdGet_,fetch=h.nwcFetch_,post=h.nwcPost_,brief=h.nwcBrief_;
+const local={thread:h.NWOP_MARK,queue:'Nothing urgent'}, published=[];
+h.nwdGet_=s=>{
+  const id=s.split('/')[1]?.split('?')[0];
+  return info[id]?{id,name:info[id],ownedByMe:true,shared:false,mimeType:'application/vnd.google-apps.document'}:get(s);
+};
+h.nwcFetch_=(url,opts)=>{
+  const id=url.slice(h.NWOP_API.length);
+  if (!url.startsWith(h.NWOP_API) || !local[id]) return fetch(url,opts);
+  return {revisionId:'r'+published.length,body:{content:[para(1,local[id]+'\n')]}};
+};
+h.nwcPost_=(url,b)=>{
+  if(url!==h.NWOP_API+'queue:batchUpdate') return post(url,b);
+  assert.equal(b.writeControl.requiredRevisionId,'r'+published.length);
+  local.queue=b.requests.at(-1).insertText.text;
+  published.push(local.queue);
+  return {writeControl:{requiredRevisionId:'r'+published.length}};
+};
+h.nwopDump_=()=>[{id:'inbox',text:'TEST compare two inks?',at:h.Date.now(),link:'https://example.invalid'}];
+h.nwopVoice_=()=>[];
+let atBrief;
+h.nwcBrief_=()=>{atBrief=local.queue;early.advance(360000);h.nwcHandoffRoom_('brief');};
+early.go();
+assert.ok(atBrief && atBrief.startsWith('Nothing urgent\n\nID: '));
+assert.equal(published.length,1);
+const earlyJobs=h.nwopItems(atBrief);
+assert.equal(earlyJobs.length,12);
+assert.equal(earlyJobs[0].words,'TEST compare two inks?');
+assert.ok(earlyJobs.every(j=>!/^Compare TEST paper [01] —/.test(j.words)));
+assert.equal(h.NWC.ownerPage,undefined);
+h.nwcBrief_=brief;
+early.go();
+assert.equal(h.nwopItems(local.queue).length,12);
+assert.ok(h.NWC.ownerPage);
+console.log('PASS full queue before handoff timeout and normal owner refresh next hour');

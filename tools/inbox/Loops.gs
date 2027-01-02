@@ -390,26 +390,13 @@ function nwopRoute_(x,pick) {
   x.job = Object.assign({id:id,owner:u ? 'Muse' : pick.owner,words:words,time:nwopWhen(x.due),link:link,at:x.at,
     direct:pick.direct,due:x.due,ai:x.watch ? 'WATCH: '+x.watch : pick.ai,me:pick.me},u || {});
 }
-// Only the step and a private link go to an open row. The answer stays in the Doc.
-function nwopPublish_(L,state,items) {
-  var ctx = NWC.loops;
-  if (!ctx) return;
+function nwopWriteJobs_(L,items) {
+  var ctx = NWC.loops, jobs = [];
+  items.forEach(function (x) { if (x.job && nwopPersonal(x)) jobs.push(x.job); });
   var restricted = new Set();
   (L.rows || []).forEach(function (r) {
     if (nwcWorkNamed_(r) || nwcWorkText_(r.First_Physical_Step) || typeof nwulWork_ === 'function' && nwulWork_(r))
       restricted.add(nwopKey('row:'+nwcKeyTag_(nwcRowKey_(L,r))));
-  });
-  var receipts = state.loopLinks || (state.loopLinks = {}), jobs = [], edits = [], prior = [];
-  items.forEach(function (x) {
-    if (nwopWorkItem(x)) return;
-    if (x.job) jobs.push(x.job);
-    var h = x.update, r = x.row;
-    if (!h || !r || !h.id && items.filter(function (y) { return y.update === h; }).length !== 1 || nwopStatus(h) !== 'READY FOR ME' || x.ambiguous || nwcIsDone_(r) ||
-        !nwcWritable_(L,'Comments') || receipts[h.key] || !nwqSafe_(h.left) || h.left.length > 400 || /https?:|^\s*(?:none|nothing)\s*$/i.test(h.left)) return;
-    var line = 'Ready for me · '+h.left.replace(/\s+/g,' ').trim()+' · '+nwopUrl_(ctx.thread);
-    var old = String(r.Comments || '');
-    if (!old.split('\n').includes(line)) edits.push({row:r.row,col:'Comments',value:[old,line].filter(Boolean).join('\n')});
-    prior.push(h.key);
   });
   // Keep a just-sent request that has not reached the hourly input yet.
   ctx.rows.forEach(function (j) {
@@ -421,6 +408,23 @@ function nwopPublish_(L,state,items) {
     ctx.doc = fresh;
   }
   nwopSave_(ctx,jobs.sort(nwopSort));
+}
+// Only the step and a private link go to an open row. The answer stays in the Doc.
+function nwopPublish_(L,state,items) {
+  var ctx = NWC.loops;
+  if (!ctx) return;
+  nwopWriteJobs_(L,items);
+  var receipts = state.loopLinks || (state.loopLinks = {}), edits = [], prior = [];
+  items.forEach(function (x) {
+    if (nwopWorkItem(x)) return;
+    var h = x.update, r = x.row;
+    if (!h || !r || !h.id && items.filter(function (y) { return y.update === h; }).length !== 1 || nwopStatus(h) !== 'READY FOR ME' || x.ambiguous || nwcIsDone_(r) ||
+        !nwcWritable_(L,'Comments') || receipts[h.key] || !nwqSafe_(h.left) || h.left.length > 400 || /https?:|^\s*(?:none|nothing)\s*$/i.test(h.left)) return;
+    var line = 'Ready for me · '+h.left.replace(/\s+/g,' ').trim()+' · '+nwopUrl_(ctx.thread);
+    var old = String(r.Comments || '');
+    if (!old.split('\n').includes(line)) edits.push({row:r.row,col:'Comments',value:[old,line].filter(Boolean).join('\n')});
+    prior.push(h.key);
+  });
   if (edits.length && nwcSetCells_(L,edits) !== edits.length) throw Error('Loop step waits for a fresh row');
   prior.forEach(function (k) { receipts[k] = true; });
 }

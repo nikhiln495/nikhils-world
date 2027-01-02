@@ -43,6 +43,8 @@ END OF UPDATE
 
 Home reads the private thread through the existing Google sign-in. Open loops shows the full updates. Replies append one owner line inside the matching block. Undo removes only that exact operation or reopens an answered question. A pending edit waits on the device when Google is unavailable. A public-news watch provides a sentence to copy into Google Search AI Mode. Search cannot inspect Drive. Never include personal details in a public watch.
 
+The hourly script publishes the personal queue after scanning incoming sources, before the slow handoff work. It uses saved owner choices and the last brief, then refreshes with the new brief when ready.
+
 The app can answer a typed or dictated urgent request locally or through the configured small Claude model within the existing limit. Audio uploaded for transcription becomes eligible when the verified owner transcript is available. Existing visibility and redaction rules still apply. A scheduled assistant may be delayed by quota, sign-in or its own scheduling service.
 
 ## Restricted work list
@@ -55,6 +57,6 @@ Keep the work list in a single tab. Tables, formatted text and links can stay in
 LOOPS START BELOW THIS LINE
 ~~~
 
-The hourly check requires personal ownership and exactly one other direct user. It stops for public, link, group, domain, extra or unverifiable access. It checks again just before writing. Each generated line has an opaque ID, a plain task and the deadline if known. Urgent lines come first. Only explicitly classified open Ledger rows qualify. An ambiguous source stays on the personal side. Unsupported wording, private tags and ambiguous row identities stay off the shared list. Look in Open loops for held row numbers or a warning.
+The hourly check requires personal ownership and exactly one other direct user. It stops for public, link, group, domain, extra or unverifiable access. It checks again just before writing. Each generated line has an opaque ID, up to 160 characters from the parent and first sentence of the step, and the deadline if known. Urgent lines come first. Only open rows marked work in Domain, Bucket or a leading step label qualify. Deadlines over 14 days past, sensitive subjects, private tags and ambiguous row identities stay off the list. The check screens the entire parent, action and first physical step before shortening the text. Comments never appear in the list. Look in Open loops for held row numbers or a warning.
 
 A normal check reads the list once. A change uses a single revision-guarded batch below the divider and a verification read comparing the structured fixed section and new list. An unexpected layout or conflict stops the update. If verification fails, inspect the fixed section and restore it from version history if necessary. The script never tries a blind repair. Closing or dropping a step removes its line at the next successful check.

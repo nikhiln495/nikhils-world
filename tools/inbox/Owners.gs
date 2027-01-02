@@ -46,7 +46,7 @@ function nwoTaskItems_(L) {
 function nwoItems_(L, now, brief) {
   var all = nwoTaskItems_(L);
   if (typeof nwqOpen_ === 'function') all = all.concat(nwqOpen_(now, brief));
-  if (NWC.loops) all = all.concat(NWC.loops.dump);
+  if (NWC.loops) all = all.concat(NWC.loops.dump.map(function (x) { return Object.assign({},x); }));
   var ids = Object.create(null), words = Object.create(null);
   all.forEach(function (x) {
     if (!x || !x.id || !nwcEvidenceOk_(x.text)) return;
@@ -72,7 +72,7 @@ function nwoAssign_(state, items) {
   var valid = /^\d{4}-\d\d-\d\d$/.test(end) && end >= nwopDay(now) && Number.isFinite(Date.parse(end));
   items.forEach(function (x) {
     var old = state.items[x.id], pick = nwopPlan_(x,state.overrides[x.id],valid);
-    x.at = x.at || old && old.at || now;
+    x.at = x.at || old && old.at || NWC.timing || now;
     x.pick = pick;
     nwopRoute_(x,pick);
     var same = old && x.sig === old.sig && old.owner === pick.owner;
@@ -189,11 +189,21 @@ function nwoPage_(items, answers) {
   answers.forEach(function (a) { parts.push(['p',a.item.text + ' — ' + a.line]); });
   return parts;
 }
+// Publish before late work can use the handoff allowance. Reuse the prior
+// owner choices and last brief with the newly scanned inputs. Only the
+// normal handoff saves owners, updates Ledger links and renders the page.
+function nwoQueueEarly_() {
+  if (!NWC.loops || !nwcIsLive_() || !nwoReady_()) return;
+  var L = nwcLedger_(), saved = NWC.loops.owners = nwoRead_();
+  var items = nwoItems_(L,new Date(),null);
+  nwoAssign_({items:saved.items,overrides:saved.overrides},items);
+  nwopWriteJobs_(L,items);
+}
 function nwoRun_(L, now, brief) {
   if (!nwcIsLive_() || !nwcLogId_() || !NWC.timing || !nwoReady_()) return [];
   if (NWC.ownerPage) return NWC.ownerPage;
   NWC.ownerPage = [];
-  var state = nwoRead_(), before = JSON.stringify(state), items = nwoItems_(L, now, brief);
+  var state = NWC.loops && NWC.loops.owners || nwoRead_(), before = JSON.stringify(state), items = nwoItems_(L, now, brief);
   nwoAssign_(state, items);
   // Preserve corrections before the optional answer writes.
   var choices = JSON.stringify(state);

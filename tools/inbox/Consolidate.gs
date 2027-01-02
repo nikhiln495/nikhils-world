@@ -11177,6 +11177,10 @@ function nwcRun_(fromTrigger, maxMs, executionStart) {
     steps.forEach(function (s) { runStep(s, true, false); });
     var enough = fromTrigger ? NWC_OLDER_MIN_MS : 1, again = stopped; stopped = [];
     again.forEach(function (s) { runStep(s, false, true); });
+    if (NWC.loops && typeof nwoQueueEarly_ === 'function') {
+      try { timed('personal queue',nwoQueueEarly_); }
+      catch (_) { NWC.notes.push('Personal queue waits for the handoff retry'); }
+    }
     if (typeof nwulSync_ === 'function' && nwcIsLive_() && (nwiProp_('WORK_LOOPS_DOC_ID') || nwiProp_('WORK_ACCOUNT')))
       timed('restricted list',function () { nwulSync_(NWC.ledger,new Date()); });
     var waiting = Object.keys(NWC.bdWaiting || {}).reduce(function (n, id) { return n + NWC.bdWaiting[id]; }, 0);
